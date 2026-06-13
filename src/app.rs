@@ -195,6 +195,70 @@ impl App {
         });
     }
 
+    /// Pull a single repo (selected) or all repos (fast-forward only).
+    fn spawn_pull(&self, all: bool) {
+        let tx = match self.status_tx.clone() {
+            Some(tx) => tx,
+            None => return,
+        };
+
+        let targets: Vec<(usize, PathBuf)> = if all {
+            self.repos
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (i, r.full_path.clone()))
+                .collect()
+        } else {
+            self.repos
+                .get(self.selected_index)
+                .map(|r| vec![(self.selected_index, r.full_path.clone())])
+                .unwrap_or_default()
+        };
+
+        if targets.is_empty() {
+            return;
+        }
+
+        tokio::spawn(async move {
+            let semaphore = Arc::new(tokio::sync::Semaphore::new(FETCH_CONCURRENCY));
+
+            for (i, repo_path) in targets {
+                let tx = tx.clone();
+                let sem = semaphore.clone();
+
+                tokio::spawn(async move {
+                    let _permit = sem.acquire().await.unwrap();
+
+                    // Pull (ff-only), then refresh local + remote status.
+                    if RepoEntry::pull(&repo_path).await.is_ok() {
+                        if let Ok((branch, dirty, stash_count)) =
+                            RepoEntry::refresh_local(&repo_path).await
+                        {
+                            let _ = tx.send(StatusUpdate::Local {
+                                index: i,
+                                branch,
+                                dirty,
+                                stash_count,
+                            });
+                        }
+                        if let Ok(ahead_behind) =
+                            RepoEntry::refresh_remote(&repo_path).await
+                        {
+                            let _ = tx.send(StatusUpdate::Remote {
+                                index: i,
+                                ahead_behind,
+                            });
+                        }
+                        let _ = tx.send(StatusUpdate::FetchComplete {
+                            index: i,
+                            success: true,
+                        });
+                    }
+                });
+            }
+        });
+    }
+
     /// Drain all pending status updates from the channel without blocking.
     fn drain_status(&mut self) {
         let rx = match self.status_rx.as_mut() {
@@ -324,6 +388,12 @@ impl App {
             }
             KeyCode::Char('F') => {
                 self.spawn_fetch(true);
+            }
+            KeyCode::Char('p') => {
+                self.spawn_pull(false);
+            }
+            KeyCode::Char('P') => {
+                self.spawn_pull(true);
             }
             KeyCode::Char('/') => {
                 self.filter.clear();
