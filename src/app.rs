@@ -45,17 +45,155 @@ struct PendingSpawn {
     blocking: bool,
 }
 
-pub(crate) enum ViewState {
-    Flat {
-        selected: usize,
-    },
-    Tree {
-        nodes: Vec<TreeNode>,
-        flat: Vec<FlatNode>,
-        selected: usize,
-        collapsed: HashSet<String>,
-    },
+// ── Tree view state ───────────────────────────────────────────────────
+
+pub(crate) struct TreeState {
+    nodes: Vec<TreeNode>,
+    pub(crate) flat: Vec<FlatNode>,
+    pub(crate) selected: usize,
+    collapsed: HashSet<String>,
 }
+
+impl TreeState {
+    fn new() -> Self {
+        Self {
+            nodes: Vec::new(),
+            flat: Vec::new(),
+            selected: 0,
+            collapsed: HashSet::new(),
+        }
+    }
+
+    pub(crate) fn flat_nodes(&self) -> &[FlatNode] {
+        &self.flat
+    }
+
+    pub(crate) fn selected_idx(&self) -> usize {
+        self.selected
+    }
+
+    pub(crate) fn selected_repo_index(&self) -> Option<usize> {
+        self.flat.get(self.selected).and_then(|n| n.repo_index)
+    }
+
+    pub(crate) fn visible_repo_indices(&self) -> Vec<usize> {
+        self.flat.iter().filter_map(|n| n.repo_index).collect()
+    }
+
+    pub(crate) fn rebuild(&mut self, repos: &[RepoEntry], filtered_indices: &[usize]) {
+        let repo_pairs: Vec<(usize, &RepoEntry)> =
+            filtered_indices.iter().map(|&i| (i, &repos[i])).collect();
+        self.nodes = tree_mod::build_tree(&repo_pairs);
+        self.rebuild_flat();
+        self.clamp();
+    }
+
+    fn rebuild_flat(&mut self) {
+        self.flat = tree_mod::flatten(&self.nodes, &self.collapsed, "");
+    }
+
+    fn clamp(&mut self) {
+        if self.flat.is_empty() {
+            self.selected = 0;
+        } else if self.selected >= self.flat.len() {
+            self.selected = self.flat.len() - 1;
+        }
+    }
+
+    pub(crate) fn move_selection(&mut self, delta: isize) {
+        self.selected = if self.flat.is_empty() {
+            0
+        } else {
+            (self.selected as isize + delta).clamp(0, self.flat.len() as isize - 1) as usize
+        };
+    }
+
+    pub(crate) fn jump_top(&mut self) {
+        self.selected = 0;
+    }
+
+    pub(crate) fn jump_bottom(&mut self) {
+        if !self.flat.is_empty() {
+            self.selected = self.flat.len() - 1;
+        }
+    }
+
+    pub(crate) fn expand(&mut self) {
+        let path = match self.flat.get(self.selected) {
+            Some(n) if n.is_dir && !n.expanded => n.path.clone(),
+            _ => return,
+        };
+        self.collapsed.remove(&path);
+        self.rebuild_flat();
+        if let Some(pos) = self.find_dir_pos(&path) {
+            self.selected = (pos + 1).min(self.flat.len().saturating_sub(1));
+        }
+    }
+
+    pub(crate) fn collapse(&mut self) {
+        let Some(path) = self.collapse_target_path() else {
+            return;
+        };
+        self.collapsed.insert(path.clone());
+        self.rebuild_flat();
+        if let Some(pos) = self.find_dir_pos(&path) {
+            self.selected = pos;
+        }
+    }
+
+    fn collapse_target_path(&self) -> Option<String> {
+        let node = self.flat.get(self.selected)?;
+        let (is_dir, expanded, path, idx) =
+            (node.is_dir, node.expanded, node.path.clone(), self.selected);
+        if is_dir {
+            if expanded {
+                Some(path)
+            } else {
+                self.find_parent_dir_path(idx)
+            }
+        } else {
+            self.find_parent_dir_path(idx)
+        }
+    }
+
+    fn find_parent_dir_path(&self, idx: usize) -> Option<String> {
+        let node_depth = self.flat.get(idx)?.depth;
+        for i in (0..idx).rev() {
+            if let Some(n) = self.flat.get(i) {
+                if n.is_dir && n.depth < node_depth {
+                    return Some(n.path.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn find_dir_pos(&self, path: &str) -> Option<usize> {
+        self.flat.iter().position(|n| n.is_dir && n.path == path)
+    }
+
+    /// After rebuilding, try to keep the same repo selected as was selected in flat view.
+    fn sync_from_flat_selected(&mut self, flat_selected: usize) {
+        if let Some(pos) = self
+            .flat
+            .iter()
+            .position(|n| n.repo_index == Some(flat_selected))
+        {
+            self.selected = pos;
+        } else if !self.flat.is_empty() {
+            self.selected = 0;
+        }
+    }
+}
+
+// ── View state ────────────────────────────────────────────────────────
+
+pub(crate) enum ViewState {
+    Flat { selected: usize },
+    Tree(TreeState),
+}
+
+// ── App ───────────────────────────────────────────────────────────────
 
 pub struct App {
     pub config: Config,
@@ -109,21 +247,21 @@ impl App {
     }
 
     pub fn is_tree_view(&self) -> bool {
-        matches!(self.view, ViewState::Tree { .. })
+        matches!(self.view, ViewState::Tree(_))
     }
 
     /// The selected flat-list index (only valid in flat view).
     pub fn flat_selected(&self) -> usize {
         match &self.view {
             ViewState::Flat { selected } => *selected,
-            ViewState::Tree { .. } => 0,
+            ViewState::Tree(_) => 0,
         }
     }
 
     /// The flattened tree nodes (only valid in tree view).
     pub(crate) fn tree_flat(&self) -> &[FlatNode] {
         match &self.view {
-            ViewState::Tree { flat, .. } => flat,
+            ViewState::Tree(state) => state.flat_nodes(),
             ViewState::Flat { .. } => &[],
         }
     }
@@ -131,7 +269,7 @@ impl App {
     /// The selected tree row index (only valid in tree view).
     pub(crate) fn tree_selected_idx(&self) -> usize {
         match &self.view {
-            ViewState::Tree { selected, .. } => *selected,
+            ViewState::Tree(state) => state.selected_idx(),
             ViewState::Flat { .. } => 0,
         }
     }
@@ -333,7 +471,7 @@ impl App {
 
         match &self.view {
             ViewState::Flat { .. } => ui::list::draw(frame, main_area, self),
-            ViewState::Tree { .. } => ui::tree::draw(frame, main_area, self),
+            ViewState::Tree(_) => ui::tree::draw(frame, main_area, self),
         }
 
         if let (Some(fa), Some(text)) = (footer_area, &footer) {
@@ -473,13 +611,13 @@ impl App {
                 }
             }
             Some(Action::TreeExpand) => {
-                if self.is_tree_view() {
-                    self.tree_expand();
+                if let ViewState::Tree(state) = &mut self.view {
+                    state.expand();
                 }
             }
             Some(Action::TreeCollapse) => {
-                if self.is_tree_view() {
-                    self.tree_collapse();
+                if let ViewState::Tree(state) = &mut self.view {
+                    state.collapse();
                 }
             }
             Some(Action::Filter) => {
@@ -511,28 +649,14 @@ impl App {
     fn toggle_view(&mut self) {
         if matches!(self.view, ViewState::Flat { .. }) {
             let flat_selected = self.flat_selected();
-            self.view = ViewState::Tree {
-                nodes: Vec::new(),
-                flat: Vec::new(),
-                selected: 0,
-                collapsed: HashSet::new(),
-            };
-            self.rebuild_tree();
-            if let ViewState::Tree { flat, selected, .. } = &mut self.view {
-                if let Some(pos) = flat
-                    .iter()
-                    .position(|n| n.repo_index == Some(flat_selected))
-                {
-                    *selected = pos;
-                } else if !flat.is_empty() {
-                    *selected = 0;
-                }
-            }
+            let indices = self.filtered_indices();
+            let mut tree = TreeState::new();
+            tree.rebuild(&self.repos, &indices);
+            tree.sync_from_flat_selected(flat_selected);
+            self.view = ViewState::Tree(tree);
         } else {
             let repo_idx = match &self.view {
-                ViewState::Tree { flat, selected, .. } => {
-                    flat.get(*selected).and_then(|n| n.repo_index)
-                }
+                ViewState::Tree(state) => state.selected_repo_index(),
                 _ => None,
             };
             self.view = ViewState::Flat {
@@ -543,14 +667,8 @@ impl App {
     }
 
     fn move_selection(&mut self, delta: isize) {
-        if matches!(self.view, ViewState::Tree { .. }) {
-            if let ViewState::Tree { flat, selected, .. } = &mut self.view {
-                *selected = if flat.is_empty() {
-                    0
-                } else {
-                    (*selected as isize + delta).clamp(0, flat.len() as isize - 1) as usize
-                };
-            }
+        if let ViewState::Tree(state) = &mut self.view {
+            state.move_selection(delta);
             return;
         }
         let current = self.flat_selected();
@@ -593,14 +711,8 @@ impl App {
     }
 
     fn clamp_selection(&mut self) {
-        if matches!(self.view, ViewState::Tree { .. }) {
-            if let ViewState::Tree { flat, selected, .. } = &mut self.view {
-                if flat.is_empty() {
-                    *selected = 0;
-                } else if *selected >= flat.len() {
-                    *selected = flat.len() - 1;
-                }
-            }
+        if let ViewState::Tree(state) = &mut self.view {
+            state.clamp();
             return;
         }
         let current = self.flat_selected();
@@ -618,10 +730,8 @@ impl App {
     }
 
     fn jump_top(&mut self) {
-        if matches!(self.view, ViewState::Tree { .. }) {
-            if let ViewState::Tree { selected, .. } = &mut self.view {
-                *selected = 0;
-            }
+        if let ViewState::Tree(state) = &mut self.view {
+            state.jump_top();
             return;
         }
         let indices = self.filtered_indices();
@@ -633,12 +743,8 @@ impl App {
     }
 
     fn jump_bottom(&mut self) {
-        if matches!(self.view, ViewState::Tree { .. }) {
-            if let ViewState::Tree { flat, selected, .. } = &mut self.view {
-                if !flat.is_empty() {
-                    *selected = flat.len() - 1;
-                }
-            }
+        if let ViewState::Tree(state) = &mut self.view {
+            state.jump_bottom();
             return;
         }
         let indices = self.filtered_indices();
@@ -665,16 +771,14 @@ impl App {
     fn current_repo_index(&self) -> Option<usize> {
         match &self.view {
             ViewState::Flat { selected } => self.repos.get(*selected).map(|_| *selected),
-            ViewState::Tree { flat, selected, .. } => {
-                flat.get(*selected).and_then(|n| n.repo_index)
-            }
+            ViewState::Tree(state) => state.selected_repo_index(),
         }
     }
 
     fn visible_repo_indices(&self) -> Vec<usize> {
         match &self.view {
             ViewState::Flat { .. } => self.filtered_indices(),
-            ViewState::Tree { flat, .. } => flat.iter().filter_map(|n| n.repo_index).collect(),
+            ViewState::Tree(state) => state.visible_repo_indices(),
         }
     }
 
@@ -691,125 +795,13 @@ impl App {
         }
     }
 
-    // ── Tree view helpers ────────────────────────────────────────
+    // ── Tree view ────────────────────────────────────────────────
 
     pub(crate) fn rebuild_tree(&mut self) {
-        let indices: Vec<usize> = if self.filter.is_empty() {
-            (0..self.repos.len()).collect()
-        } else {
-            self.filtered_indices()
-        };
-        let new_nodes = {
-            let repos: Vec<(usize, &RepoEntry)> =
-                indices.iter().map(|&i| (i, &self.repos[i])).collect();
-            tree_mod::build_tree(&repos)
-        };
-        if let ViewState::Tree {
-            nodes,
-            flat,
-            selected,
-            collapsed,
-        } = &mut self.view
-        {
-            *nodes = new_nodes;
-            *flat = tree_mod::flatten(nodes, collapsed, "");
-            if flat.is_empty() {
-                *selected = 0;
-            } else if *selected >= flat.len() {
-                *selected = flat.len() - 1;
-            }
+        let indices = self.filtered_indices();
+        if let ViewState::Tree(state) = &mut self.view {
+            state.rebuild(&self.repos, &indices);
         }
-    }
-
-    fn rebuild_tree_flat(&mut self) {
-        if let ViewState::Tree {
-            nodes,
-            flat,
-            collapsed,
-            ..
-        } = &mut self.view
-        {
-            *flat = tree_mod::flatten(nodes, collapsed, "");
-        }
-    }
-
-    fn tree_expand(&mut self) {
-        let path = {
-            let ViewState::Tree { flat, selected, .. } = &self.view else {
-                return;
-            };
-            match flat.get(*selected) {
-                Some(n) if n.is_dir && !n.expanded => n.path.clone(),
-                _ => return,
-            }
-        };
-        if let ViewState::Tree { collapsed, .. } = &mut self.view {
-            collapsed.remove(&path);
-        }
-        self.rebuild_tree_flat();
-        if let Some(pos) = self.find_dir_pos(&path) {
-            if let ViewState::Tree { flat, selected, .. } = &mut self.view {
-                *selected = (pos + 1).min(flat.len().saturating_sub(1));
-            }
-        }
-    }
-
-    fn tree_collapse(&mut self) {
-        let Some(path) = self.collapse_target_path() else {
-            return;
-        };
-        if let ViewState::Tree { collapsed, .. } = &mut self.view {
-            collapsed.insert(path.clone());
-        }
-        self.rebuild_tree_flat();
-        if let Some(pos) = self.find_dir_pos(&path) {
-            if let ViewState::Tree { selected, .. } = &mut self.view {
-                *selected = pos;
-            }
-        }
-    }
-
-    fn collapse_target_path(&self) -> Option<String> {
-        let (is_dir, expanded, path, idx) = match &self.view {
-            ViewState::Tree { flat, selected, .. } => {
-                let node = flat.get(*selected)?;
-                (node.is_dir, node.expanded, node.path.clone(), *selected)
-            }
-            ViewState::Flat { .. } => return None,
-        };
-        if is_dir {
-            if expanded {
-                Some(path)
-            } else {
-                self.find_parent_dir_path(idx)
-            }
-        } else {
-            self.find_parent_dir_path(idx)
-        }
-    }
-
-    fn find_parent_dir_path(&self, idx: usize) -> Option<String> {
-        let flat = match &self.view {
-            ViewState::Tree { flat, .. } => flat.as_slice(),
-            ViewState::Flat { .. } => return None,
-        };
-        let node_depth = flat.get(idx)?.depth;
-        for i in (0..idx).rev() {
-            if let Some(n) = flat.get(i) {
-                if n.is_dir && n.depth < node_depth {
-                    return Some(n.path.clone());
-                }
-            }
-        }
-        None
-    }
-
-    fn find_dir_pos(&self, path: &str) -> Option<usize> {
-        let flat = match &self.view {
-            ViewState::Tree { flat, .. } => flat.as_slice(),
-            ViewState::Flat { .. } => return None,
-        };
-        flat.iter().position(|n| n.is_dir && n.path == path)
     }
 }
 
@@ -954,12 +946,7 @@ mod tests {
             ("beatgen", "/home/code/beatgen"),
         ]);
 
-        app.view = ViewState::Tree {
-            nodes: Vec::new(),
-            flat: Vec::new(),
-            selected: 0,
-            collapsed: HashSet::new(),
-        };
+        app.view = ViewState::Tree(TreeState::new());
         app.rebuild_tree();
         assert_eq!(app.tree_flat().len(), 5); // GitHub dir, jdiamond dir, ccrpg, companions, beatgen
 
@@ -990,7 +977,6 @@ mod tests {
         ]);
         app.filter = "alpha".into();
 
-        // Press "/" — should preserve filter text, just enter filtering mode.
         let key = KeyEvent::new(KeyCode::Char('/'), crossterm::event::KeyModifiers::NONE);
         app.handle_key(key);
 
@@ -1006,27 +992,18 @@ mod tests {
             ("beatgen", "/code/beatgen"),
         ]);
 
-        app.view = ViewState::Tree {
-            nodes: Vec::new(),
-            flat: Vec::new(),
-            selected: 0,
-            collapsed: HashSet::new(),
-        };
+        app.view = ViewState::Tree(TreeState::new());
         app.rebuild_tree();
 
-        // Filter to just ccrpg.
         app.filter = "ccrpg".into();
         app.rebuild_tree();
-        assert_eq!(app.tree_flat().len(), 3); // GitHub dir, jdiamond dir, ccrpg
+        assert_eq!(app.tree_flat().len(), 3);
 
-        // Press "/" to re-enter filtering — should rebuild tree with
-        // current filter preserved, not show stale pre-filter nodes.
         let key = KeyEvent::new(KeyCode::Char('/'), crossterm::event::KeyModifiers::NONE);
         app.handle_key(key);
 
         assert!(app.filtering);
         assert_eq!(app.filter, "ccrpg");
-        // Tree should still reflect the filter (only ccrpg visible).
         assert_eq!(app.tree_flat().len(), 3);
     }
 }
