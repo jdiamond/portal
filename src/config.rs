@@ -78,9 +78,9 @@ impl Default for Config {
 }
 
 fn config_path() -> Result<PathBuf> {
-    let dir = dirs::config_dir()
-        .ok_or_else(|| anyhow::anyhow!("no config dir found"))?
-        .join("workspace-browser");
+    let home = dirs::home_dir()
+        .ok_or_else(|| anyhow::anyhow!("no home dir found"))?;
+    let dir = home.join(".config").join("workspace-browser");
     std::fs::create_dir_all(&dir)?;
     Ok(dir.join("config.toml"))
 }
