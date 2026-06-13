@@ -181,8 +181,47 @@ impl Action {
     }
 }
 
-/// Build help lines from a keymap: grouped and ordered logically.
-pub fn help_entries(keymap: &HashMap<KeyCode, Action>) -> Vec<(String, String)> {
+/// A labeled group of keybinding entries for the help popup.
+pub struct HelpSection {
+    pub label: &'static str,
+    pub entries: Vec<(String, String)>,
+}
+
+/// Return a sort key `(group, position)` for logical help ordering.
+fn action_help_order(desc: &str) -> (u8, u8) {
+    match desc {
+        "Navigate down" => (0, 0),
+        "Navigate up" => (0, 1),
+        "Jump to top" => (0, 2),
+        "Jump to bottom" => (0, 3),
+
+        "Enter repo" => (1, 0),
+        "Fetch selected repo" => (1, 1),
+        "Fetch all repos" => (1, 2),
+        "Pull selected repo" => (1, 3),
+        "Pull all repos" => (1, 4),
+        "Refresh selected repo" => (1, 5),
+        "Refresh all repos" => (1, 6),
+
+        "Toggle tree/flat view" => (2, 0),
+        "Filter repos" => (2, 1),
+        "Expand tree dir / select child" => (2, 2),
+        "Collapse tree dir / parent" => (2, 3),
+
+        "Toggle help" => (3, 0),
+        "Show error log" => (3, 1),
+
+        "Quit (clears filter first)" => (4, 0),
+
+        // Shell commands land in Repository.
+        _ => (1, 7),
+    }
+}
+
+const SECTION_LABELS: &[&str] = &["Navigation", "Repository", "View", "Help", "Quit"];
+
+/// Build help lines from a keymap: grouped into labeled sections, ordered logically.
+pub fn help_entries(keymap: &HashMap<KeyCode, Action>) -> Vec<HelpSection> {
     // Group keys by action, sort keys within each group.
     let mut groups: HashMap<&Action, Vec<String>> = HashMap::new();
     for (key, action) in keymap {
@@ -203,13 +242,35 @@ pub fn help_entries(keymap: &HashMap<KeyCode, Action>) -> Vec<(String, String)> 
         .map(|(action, keys)| (keys.join(" / "), action.desc()))
         .collect();
 
-    // Sort entries case-insensitively so f/F, p/P, r/R are adjacent.
-    entries.sort_by(|a, b| {
-        a.0.to_lowercase()
-            .cmp(&b.0.to_lowercase())
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    entries
+    entries.sort_by(|a, b| action_help_order(&a.1).cmp(&action_help_order(&b.1)));
+
+    // Partition into sections.
+    let mut sections: Vec<HelpSection> = Vec::new();
+    let mut current_label = "";
+    let mut current_entries: Vec<(String, String)> = Vec::new();
+
+    for entry in entries {
+        let group = action_help_order(&entry.1).0 as usize;
+        let label = SECTION_LABELS.get(group).copied().unwrap_or("");
+        if label != current_label {
+            if !current_entries.is_empty() {
+                sections.push(HelpSection {
+                    label: current_label,
+                    entries: std::mem::take(&mut current_entries),
+                });
+            }
+            current_label = label;
+        }
+        current_entries.push(entry);
+    }
+    if !current_entries.is_empty() {
+        sections.push(HelpSection {
+            label: current_label,
+            entries: current_entries,
+        });
+    }
+
+    sections
 }
 
 /// Merge user config overrides into the default keymap.
@@ -400,38 +461,44 @@ mod tests {
     #[test]
     fn help_entries_non_empty() {
         let map = default_keymap();
-        let entries = help_entries(&map);
-        assert!(!entries.is_empty());
+        let sections = help_entries(&map);
+        assert!(!sections.is_empty());
+        let total: usize = sections.iter().map(|s| s.entries.len()).sum();
+        assert!(total > 5);
     }
 
     #[test]
     fn help_entries_contains_navigation() {
         let map = default_keymap();
-        let entries = help_entries(&map);
-        let descs: Vec<&str> = entries.iter().map(|(_, d)| d.as_str()).collect();
+        let sections = help_entries(&map);
+        let descs: Vec<&str> = sections
+            .iter()
+            .flat_map(|s| s.entries.iter().map(|(_, d)| d.as_str()))
+            .collect();
         assert!(descs.contains(&"Navigate down"));
         assert!(descs.contains(&"Navigate up"));
         assert!(descs.contains(&"Quit (clears filter first)"));
     }
 
     #[test]
-    fn help_entries_sorted_case_insensitive() {
-        // f/F, p/P, r/R should be adjacent (case-insensitive sort).
+    fn help_entries_grouped_logically() {
         let map = default_keymap();
-        let entries = help_entries(&map);
-        let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+        let sections = help_entries(&map);
 
-        // Find indexes of f and F entries
-        let f_pos = keys.iter().position(|k| k.contains('f'));
-        let f_upper_pos = keys.iter().position(|k| k.contains('F'));
-        if let (Some(a), Some(b)) = (f_pos, f_upper_pos) {
-            assert!(
-                (a as isize - b as isize).abs() <= 2,
-                "f and F should be adjacent, got positions {} and {}",
-                a,
-                b
-            );
-        }
+        // First section should be Navigation.
+        assert_eq!(sections[0].label, "Navigation");
+        let nav_descs: Vec<&str> = sections[0]
+            .entries
+            .iter()
+            .map(|(_, d)| d.as_str())
+            .collect();
+        assert_eq!(nav_descs[0], "Navigate down");
+        assert_eq!(nav_descs[1], "Navigate up");
+
+        // Quit should be in its own section at the end.
+        let last = sections.last().unwrap();
+        assert_eq!(last.label, "Quit");
+        assert_eq!(last.entries[0].1, "Quit (clears filter first)");
     }
 
     // ── build_keymap ─────────────────────────────────────────────────

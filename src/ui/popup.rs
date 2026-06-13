@@ -11,15 +11,21 @@ use crate::ui;
 
 /// Show a help popup with keybindings from the live keymap.
 pub fn help(frame: &mut Frame, _area: Rect, keymap: &HashMap<KeyCode, Action>) {
-    let popup_area = centered_rect(50, 60, frame.area());
+    let popup_area = centered_rect(52, 65, frame.area());
     frame.render_widget(Clear, popup_area);
 
-    let entries = keymap::help_entries(keymap);
-    let body: String = entries
-        .iter()
-        .map(|(key, desc)| format!("  {:12}  {}", key, desc))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let sections = keymap::help_entries(keymap);
+    let mut lines: Vec<String> = Vec::new();
+    for (i, section) in sections.iter().enumerate() {
+        if i > 0 {
+            lines.push(String::new());
+        }
+        lines.push(format!("  {}", section.label));
+        for (key, desc) in &section.entries {
+            lines.push(format!("    {:12}  {}", key, desc));
+        }
+    }
+    let body = lines.join("\n");
 
     let paragraph = Paragraph::new(body)
         .block(
