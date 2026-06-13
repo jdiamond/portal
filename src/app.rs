@@ -88,6 +88,8 @@ impl App {
 
                 let handle = tokio::spawn(async move {
                     let _permit = sem.acquire().await.unwrap();
+
+                    // Local status: branch, dirty, stash.
                     if let Ok((branch, dirty, stash_count)) =
                         RepoEntry::refresh_local(&repo_path).await
                     {
@@ -96,6 +98,14 @@ impl App {
                             branch,
                             dirty,
                             stash_count,
+                        });
+                    }
+
+                    // Remote status: ahead/behind (returns "—" if no upstream).
+                    if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
+                        let _ = tx.send(StatusUpdate::Remote {
+                            index: i,
+                            ahead_behind,
                         });
                     }
                 });

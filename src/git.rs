@@ -168,7 +168,14 @@ async fn ahead_behind(repo_path: &Path) -> Result<String> {
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let parts: Vec<&str> = stdout.split_whitespace().collect();
     if parts.len() == 2 {
-        Ok(format!("+{} -{}", parts[1], parts[0]))
+        let behind: i32 = parts[0].parse().unwrap_or(0);
+        let ahead: i32 = parts[1].parse().unwrap_or(0);
+        match (ahead, behind) {
+            (0, 0) => Ok("—".into()),
+            (0, b) => Ok(format!("↓{}", b)),
+            (a, 0) => Ok(format!("↑{}", a)),
+            (a, b) => Ok(format!("↑{} ↓{}", a, b)),
+        }
     } else {
         Ok("—".to_string())
     }
