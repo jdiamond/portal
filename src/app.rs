@@ -3,7 +3,6 @@
 /// Orchestrates: discovery → status → render → input.
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
@@ -16,9 +15,7 @@ use crate::git::StatusUpdate;
 use crate::keymap::{self, Action};
 use crate::ui::tree::{self as tree_mod, FlatNode, TreeNode};
 use crate::ui::{self, View};
-
-const WORKER_CONCURRENCY: usize = 8;
-const FETCH_CONCURRENCY: usize = 4;
+use crate::workers;
 
 /// Format a `SystemTime` as a human-readable relative string.
 pub fn format_relative(time: SystemTime) -> String {
@@ -39,58 +36,6 @@ fn format_duration(d: Duration) -> String {
         3600..=86399 => format!("{}h ago", secs / 3600),
         _ => format!("{}d ago", secs / 86400),
     }
-}
-
-/// Spawn background workers to refresh git status (local + remote) for the given repos.
-fn spawn_status_workers(
-    targets: Vec<(usize, PathBuf)>,
-    tx: tokio::sync::mpsc::UnboundedSender<StatusUpdate>,
-    concurrency: usize,
-) {
-    // Signal start for each target before spawning async work.
-    for (i, _) in &targets {
-        let _ = tx.send(StatusUpdate::OperationStarted { index: *i });
-    }
-
-    tokio::spawn(async move {
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
-        let handles: Vec<_> = targets
-            .into_iter()
-            .map(|(i, repo_path)| {
-                let tx = tx.clone();
-                let sem = semaphore.clone();
-                tokio::spawn(async move {
-                    let _permit = match sem.acquire().await {
-                        Ok(permit) => permit,
-                        Err(_) => {
-                            let _ = tx.send(StatusUpdate::OperationFinished { index: i });
-                            return;
-                        }
-                    };
-                    if let Ok((branch, dirty, stash_count)) =
-                        RepoEntry::refresh_local(&repo_path).await
-                    {
-                        let _ = tx.send(StatusUpdate::Local {
-                            index: i,
-                            branch,
-                            dirty,
-                            stash_count,
-                        });
-                    }
-                    if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
-                        let _ = tx.send(StatusUpdate::Remote {
-                            index: i,
-                            ahead_behind,
-                        });
-                    }
-                    let _ = tx.send(StatusUpdate::OperationFinished { index: i });
-                })
-            })
-            .collect();
-        for handle in handles {
-            let _ = handle.await;
-        }
-    });
 }
 
 /// A command to spawn in a repo directory, suspending the TUI.
@@ -243,7 +188,7 @@ impl App {
             .map(|(i, r)| (i, r.full_path.clone()))
             .collect();
 
-        spawn_status_workers(targets, tx, WORKER_CONCURRENCY);
+        workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
 
         Ok(())
     }
@@ -254,63 +199,11 @@ impl App {
             Some(tx) => tx,
             None => return,
         };
-
-        let targets: Vec<(usize, PathBuf)> = if all {
-            self.visible_repo_indices()
-                .into_iter()
-                .filter_map(|i| self.repos.get(i).map(|r| (i, r.full_path.clone())))
-                .collect()
-        } else {
-            self.current_repo_index()
-                .and_then(|i| self.repos.get(i).map(|r| vec![(i, r.full_path.clone())]))
-                .unwrap_or_default()
-        };
-
+        let targets = self.build_targets(all);
         if targets.is_empty() {
             return;
         }
-
-        for (i, _) in &targets {
-            let _ = tx.send(StatusUpdate::OperationStarted { index: *i });
-        }
-
-        tokio::spawn(async move {
-            let semaphore = Arc::new(tokio::sync::Semaphore::new(FETCH_CONCURRENCY));
-
-            for (i, repo_path) in targets {
-                let tx = tx.clone();
-                let sem = semaphore.clone();
-
-                tokio::spawn(async move {
-                    let _permit = match sem.acquire().await {
-                        Ok(permit) => permit,
-                        Err(_) => {
-                            let _ = tx.send(StatusUpdate::OperationFinished { index: i });
-                            return;
-                        }
-                    };
-
-                    match RepoEntry::fetch(&repo_path).await {
-                        Ok(_) => {
-                            if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
-                                let _ = tx.send(StatusUpdate::Remote {
-                                    index: i,
-                                    ahead_behind,
-                                });
-                            }
-                            let _ = tx.send(StatusUpdate::FetchComplete { index: i });
-                        }
-                        Err(e) => {
-                            let _ = tx.send(StatusUpdate::OperationError {
-                                index: i,
-                                message: e.to_string(),
-                            });
-                        }
-                    }
-                    let _ = tx.send(StatusUpdate::OperationFinished { index: i });
-                });
-            }
-        });
+        workers::spawn_fetch_workers(targets, tx, workers::FETCH_CONCURRENCY);
     }
 
     /// Pull a single repo (selected) or all repos (fast-forward only).
@@ -319,73 +212,11 @@ impl App {
             Some(tx) => tx,
             None => return,
         };
-
-        let targets: Vec<(usize, PathBuf)> = if all {
-            self.visible_repo_indices()
-                .into_iter()
-                .filter_map(|i| self.repos.get(i).map(|r| (i, r.full_path.clone())))
-                .collect()
-        } else {
-            self.current_repo_index()
-                .and_then(|i| self.repos.get(i).map(|r| vec![(i, r.full_path.clone())]))
-                .unwrap_or_default()
-        };
-
+        let targets = self.build_targets(all);
         if targets.is_empty() {
             return;
         }
-
-        for (i, _) in &targets {
-            let _ = tx.send(StatusUpdate::OperationStarted { index: *i });
-        }
-
-        tokio::spawn(async move {
-            let semaphore = Arc::new(tokio::sync::Semaphore::new(FETCH_CONCURRENCY));
-
-            for (i, repo_path) in targets {
-                let tx = tx.clone();
-                let sem = semaphore.clone();
-
-                tokio::spawn(async move {
-                    let _permit = match sem.acquire().await {
-                        Ok(permit) => permit,
-                        Err(_) => {
-                            let _ = tx.send(StatusUpdate::OperationFinished { index: i });
-                            return;
-                        }
-                    };
-
-                    match RepoEntry::pull(&repo_path).await {
-                        Ok(_) => {
-                            if let Ok((branch, dirty, stash_count)) =
-                                RepoEntry::refresh_local(&repo_path).await
-                            {
-                                let _ = tx.send(StatusUpdate::Local {
-                                    index: i,
-                                    branch,
-                                    dirty,
-                                    stash_count,
-                                });
-                            }
-                            if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
-                                let _ = tx.send(StatusUpdate::Remote {
-                                    index: i,
-                                    ahead_behind,
-                                });
-                            }
-                            let _ = tx.send(StatusUpdate::FetchComplete { index: i });
-                        }
-                        Err(e) => {
-                            let _ = tx.send(StatusUpdate::OperationError {
-                                index: i,
-                                message: e.to_string(),
-                            });
-                        }
-                    }
-                    let _ = tx.send(StatusUpdate::OperationFinished { index: i });
-                });
-            }
-        });
+        workers::spawn_pull_workers(targets, tx, workers::FETCH_CONCURRENCY);
     }
 
     /// Refresh git status for selected repo or all repos (no network).
@@ -394,23 +225,11 @@ impl App {
             Some(tx) => tx,
             None => return,
         };
-
-        let targets: Vec<(usize, PathBuf)> = if all {
-            self.visible_repo_indices()
-                .into_iter()
-                .filter_map(|i| self.repos.get(i).map(|r| (i, r.full_path.clone())))
-                .collect()
-        } else {
-            self.current_repo_index()
-                .and_then(|i| self.repos.get(i).map(|r| vec![(i, r.full_path.clone())]))
-                .unwrap_or_default()
-        };
-
+        let targets = self.build_targets(all);
         if targets.is_empty() {
             return;
         }
-
-        spawn_status_workers(targets, tx, WORKER_CONCURRENCY);
+        workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
     }
 
     /// Drain all pending status updates from the channel without blocking.
@@ -835,6 +654,19 @@ impl App {
         match self.view {
             View::Flat => self.filtered_indices(),
             View::Tree => self.tree_flat.iter().filter_map(|n| n.repo_index).collect(),
+        }
+    }
+
+    fn build_targets(&self, all: bool) -> Vec<(usize, PathBuf)> {
+        if all {
+            self.visible_repo_indices()
+                .into_iter()
+                .filter_map(|i| self.repos.get(i).map(|r| (i, r.full_path.clone())))
+                .collect()
+        } else {
+            self.current_repo_index()
+                .and_then(|i| self.repos.get(i).map(|r| vec![(i, r.full_path.clone())]))
+                .unwrap_or_default()
         }
     }
 

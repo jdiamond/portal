@@ -4,3 +4,4 @@ pub mod discovery;
 pub mod git;
 pub mod keymap;
 pub mod ui;
+pub mod workers;
