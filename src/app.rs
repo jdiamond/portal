@@ -74,6 +74,13 @@ fn spawn_status_workers(
     });
 }
 
+/// A command to spawn in a repo directory, suspending the TUI.
+struct PendingSpawn {
+    cwd: PathBuf,
+    command: String,
+    blocking: bool,
+}
+
 pub struct App {
     pub config: Config,
     pub repos: Vec<RepoEntry>,
@@ -86,7 +93,7 @@ pub struct App {
     pub selected_index: usize,
     pub show_help: bool,
     pub filtering: bool,
-    spawn_lazygit: Option<PathBuf>,
+    pending_spawn: Option<PendingSpawn>,
 }
 
 impl App {
@@ -103,7 +110,7 @@ impl App {
             selected_index: 0,
             show_help: false,
             filtering: false,
-            spawn_lazygit: None,
+            pending_spawn: None,
         }
     }
 
@@ -115,15 +122,21 @@ impl App {
             terminal.draw(|frame| self.draw(frame))?;
             self.drain_status();
 
-            // Suspend TUI, spawn lazgit, then resume.
-            if let Some(path) = self.spawn_lazygit.take() {
-                ratatui::restore();
-                let _ = std::process::Command::new("lazygit")
-                    .current_dir(&path)
-                    .status();
-                *terminal = ratatui::init();
-                while event::poll(Duration::from_millis(0)).unwrap_or(false) {
-                    let _ = event::read();
+            // Suspend TUI to spawn an external command, then resume.
+            if let Some(spawn) = self.pending_spawn.take() {
+                if spawn.blocking {
+                    ratatui::restore();
+                    let _ = std::process::Command::new(&spawn.command)
+                        .current_dir(&spawn.cwd)
+                        .status();
+                    *terminal = ratatui::init();
+                    while event::poll(Duration::from_millis(0)).unwrap_or(false) {
+                        let _ = event::read();
+                    }
+                } else {
+                    std::process::Command::new(&spawn.command)
+                        .current_dir(&spawn.cwd)
+                        .spawn().ok();
                 }
                 continue;
             }
@@ -420,7 +433,11 @@ impl App {
             }
             KeyCode::Char('l') => {
                 if let Some(repo) = self.repos.get(self.selected_index) {
-                    self.spawn_lazygit = Some(repo.full_path.clone());
+                    self.pending_spawn = Some(PendingSpawn {
+                        cwd: repo.full_path.clone(),
+                        command: "lazygit".into(),
+                        blocking: true,
+                    });
                 }
             }
             KeyCode::Char('t') => {
