@@ -12,13 +12,14 @@ pub fn help(frame: &mut Frame, _area: Rect) {
 
     let text = [
         ("j/k or ↓/↑", "Navigate"),
+        ("g / G",      "Jump to top / bottom"),
         ("Enter",      "Enter repo (cd + write outfile)"),
         ("f",          "Fetch selected repo"),
         ("F",          "Fetch all repos"),
         ("/",          "Filter repos"),
         ("t",          "Toggle tree/flat view"),
         ("?",          "Toggle help"),
-        ("Esc / q",    "Quit"),
+        ("Esc / q",    "Quit (Esc clears filter first)"),
     ];
 
     let body: String = text

@@ -307,6 +307,15 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => {
                 self.move_selection(-1);
             }
+            KeyCode::Char('g') => {
+                self.jump_top();
+            }
+            KeyCode::Char('G') => {
+                self.jump_bottom();
+            }
+            KeyCode::Char('l') => {
+                // TODO: launch lazygit
+            }
             KeyCode::Char('t') => {
                 self.view.toggle();
             }
@@ -372,6 +381,22 @@ impl App {
             self.selected_index = 0;
         } else if !indices.contains(&self.selected_index) {
             self.selected_index = indices[0];
+        }
+    }
+
+    /// Jump to the first repo (respects filter).
+    fn jump_top(&mut self) {
+        let indices = self.filtered_indices();
+        if !indices.is_empty() {
+            self.selected_index = indices[0];
+        }
+    }
+
+    /// Jump to the last repo (respects filter).
+    fn jump_bottom(&mut self) {
+        let indices = self.filtered_indices();
+        if let Some(&last) = indices.last() {
+            self.selected_index = last;
         }
     }
 
