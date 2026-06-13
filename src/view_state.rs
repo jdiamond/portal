@@ -102,16 +102,10 @@ impl TreeState {
 
     fn collapse_target_path(&self) -> Option<String> {
         let node = self.flat.get(self.selected)?;
-        let (is_dir, expanded, path, idx) =
-            (node.is_dir, node.expanded, node.path.clone(), self.selected);
-        if is_dir {
-            if expanded {
-                Some(path)
-            } else {
-                self.find_parent_dir_path(idx)
-            }
+        if node.is_dir && node.expanded {
+            Some(node.path.clone())
         } else {
-            self.find_parent_dir_path(idx)
+            self.find_parent_dir_path(self.selected)
         }
     }
 
