@@ -1,7 +1,7 @@
+use ratatui::Frame;
 /// Flat list view: all repos in a single filterable/sortable list.
 use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders, Row, Table, TableState};
-use ratatui::Frame;
 
 use crate::app::App;
 use crate::ui;
@@ -9,7 +9,11 @@ use crate::ui;
 /// Draw the flat repo list.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     if app.repos.is_empty() {
-        ui::centered_message(frame, area, "No repos found. Configure roots in ~/.config/workspace-browser/config.toml");
+        ui::centered_message(
+            frame,
+            area,
+            "No repos found. Configure roots in ~/.config/workspace-browser/config.toml",
+        );
         return;
     }
 
@@ -60,11 +64,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     let table = Table::new(rows, widths)
         .header(header)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(title(app)),
-        )
+        .block(Block::default().borders(Borders::ALL).title(title(app)))
         .row_highlight_style(ui::theme::selected_style());
 
     frame.render_stateful_widget(table, area, &mut table_state);
@@ -74,11 +74,17 @@ fn title(app: &App) -> String {
     let count = app.filtered_indices().len();
     let total = app.repos.len();
     if app.filtering {
-        format!("Workspace Browser — filter: {}▏ (press Enter to confirm, Esc to clear)", app.filter)
+        format!(
+            "Workspace Browser — filter: {}▏ (press Enter to confirm, Esc to clear)",
+            app.filter
+        )
     } else if app.filter.is_empty() {
         format!("Workspace Browser — {} repos", total)
     } else {
-        format!("Workspace Browser — {} / {} repos [filter: {}]", count, total, app.filter)
+        format!(
+            "Workspace Browser — {} / {} repos [filter: {}]",
+            count, total, app.filter
+        )
     }
 }
 

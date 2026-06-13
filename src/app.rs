@@ -145,7 +145,8 @@ impl App {
                 } else {
                     std::process::Command::new(&spawn.command)
                         .current_dir(&spawn.cwd)
-                        .spawn().ok();
+                        .spawn()
+                        .ok();
                 }
                 continue;
             }
@@ -224,17 +225,13 @@ impl App {
 
                     // Fetch, then recheck remote ahead/behind.
                     if RepoEntry::fetch(&repo_path).await.is_ok() {
-                        if let Ok(ahead_behind) =
-                            RepoEntry::refresh_remote(&repo_path).await
-                        {
+                        if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
                             let _ = tx.send(StatusUpdate::Remote {
                                 index: i,
                                 ahead_behind,
                             });
                         }
-                        let _ = tx.send(StatusUpdate::FetchComplete {
-                            index: i,
-                        });
+                        let _ = tx.send(StatusUpdate::FetchComplete { index: i });
                     }
                 });
             }
@@ -287,17 +284,13 @@ impl App {
                                 stash_count,
                             });
                         }
-                        if let Ok(ahead_behind) =
-                            RepoEntry::refresh_remote(&repo_path).await
-                        {
+                        if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
                             let _ = tx.send(StatusUpdate::Remote {
                                 index: i,
                                 ahead_behind,
                             });
                         }
-                        let _ = tx.send(StatusUpdate::FetchComplete {
-                            index: i,
-                        });
+                        let _ = tx.send(StatusUpdate::FetchComplete { index: i });
                     }
                 });
             }
@@ -352,7 +345,10 @@ impl App {
                         repo.stash_count = (stash_count > 0).then_some(stash_count);
                     }
                 }
-                StatusUpdate::Remote { index, ahead_behind } => {
+                StatusUpdate::Remote {
+                    index,
+                    ahead_behind,
+                } => {
                     if let Some(repo) = self.repos.get_mut(index) {
                         repo.ahead_behind = Some(ahead_behind);
                     }
@@ -488,7 +484,11 @@ impl App {
             .enumerate()
             .filter(|(_, r)| {
                 r.display_name.to_lowercase().contains(&f)
-                    || r.full_path.display().to_string().to_lowercase().contains(&f)
+                    || r.full_path
+                        .display()
+                        .to_string()
+                        .to_lowercase()
+                        .contains(&f)
             })
             .map(|(i, _)| i)
             .collect()
@@ -654,9 +654,7 @@ mod tests {
 
     #[test]
     fn filter_case_insensitive_path() {
-        let app = app_with_repos(&[
-            ("repo", "/home/user/GitHub/org/repo"),
-        ]);
+        let app = app_with_repos(&[("repo", "/home/user/GitHub/org/repo")]);
         let mut app = app;
         app.filter = "github".into();
         assert_eq!(app.filtered_indices(), vec![0]);

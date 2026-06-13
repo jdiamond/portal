@@ -8,7 +8,11 @@ use workspace_browser::app;
 use workspace_browser::config;
 
 #[derive(Parser)]
-#[command(name = "workspace-browser", version, about = "TUI dashboard for local git repos")]
+#[command(
+    name = "workspace-browser",
+    version,
+    about = "TUI dashboard for local git repos"
+)]
 struct Args {
     /// File to write the selected repo path to on "enter" (for shell cd integration).
     #[arg(short, long)]

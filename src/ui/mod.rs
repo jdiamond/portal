@@ -4,8 +4,8 @@ pub mod popup;
 pub mod theme;
 pub mod tree;
 
-use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
+use ratatui::widgets::{Block, Borders, Paragraph};
 
 /// Which view mode we're in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

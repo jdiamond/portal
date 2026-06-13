@@ -22,10 +22,7 @@ pub enum Action {
     PullAll,
     RefreshSelected,
     RefreshAll,
-    Shell {
-        command: String,
-        blocking: bool,
-    },
+    Shell { command: String, blocking: bool },
 }
 
 /// Raw deserialized value from `[keybindings]`: either a string or a shell table.
@@ -120,10 +117,13 @@ pub fn default_keymap() -> HashMap<KeyCode, Action> {
     m.insert(KeyCode::Char('P'), Action::PullAll);
     m.insert(KeyCode::Char('r'), Action::RefreshSelected);
     m.insert(KeyCode::Char('R'), Action::RefreshAll);
-    m.insert(KeyCode::Char('l'), Action::Shell {
-        command: "lazygit".into(),
-        blocking: true,
-    });
+    m.insert(
+        KeyCode::Char('l'),
+        Action::Shell {
+            command: "lazygit".into(),
+            blocking: true,
+        },
+    );
     m
 }
 
@@ -192,14 +192,17 @@ pub fn help_entries(keymap: &HashMap<KeyCode, Action>) -> Vec<(String, String)> 
 
     // Sort entries case-insensitively so f/F, p/P, r/R are adjacent.
     entries.sort_by(|a, b| {
-        a.0.to_lowercase().cmp(&b.0.to_lowercase())
+        a.0.to_lowercase()
+            .cmp(&b.0.to_lowercase())
             .then_with(|| a.0.cmp(&b.0))
     });
     entries
 }
 
 /// Merge user config overrides into the default keymap.
-pub fn build_keymap(config_bindings: &HashMap<String, KeyBindingConfig>) -> HashMap<KeyCode, Action> {
+pub fn build_keymap(
+    config_bindings: &HashMap<String, KeyBindingConfig>,
+) -> HashMap<KeyCode, Action> {
     let mut keymap = default_keymap();
 
     for (key_str, binding) in config_bindings {
@@ -305,7 +308,12 @@ mod tests {
         ];
         for (name, expected) in pairs {
             let cfg = KeyBindingConfig::Action(name.into());
-            assert_eq!(parse_action(&cfg), Some(expected), "mismatch for '{}'", name);
+            assert_eq!(
+                parse_action(&cfg),
+                Some(expected),
+                "mismatch for '{}'",
+                name
+            );
         }
     }
 
@@ -401,8 +409,12 @@ mod tests {
         let f_pos = keys.iter().position(|k| k.contains('f'));
         let f_upper_pos = keys.iter().position(|k| k.contains('F'));
         if let (Some(a), Some(b)) = (f_pos, f_upper_pos) {
-            assert!((a as isize - b as isize).abs() <= 2,
-                "f and F should be adjacent, got positions {} and {}", a, b);
+            assert!(
+                (a as isize - b as isize).abs() <= 2,
+                "f and F should be adjacent, got positions {} and {}",
+                a,
+                b
+            );
         }
     }
 
@@ -419,10 +431,7 @@ mod tests {
     #[test]
     fn build_keymap_user_override() {
         let mut overrides = HashMap::new();
-        overrides.insert(
-            "x".into(),
-            KeyBindingConfig::Action("quit".into()),
-        );
+        overrides.insert("x".into(), KeyBindingConfig::Action("quit".into()));
         let map = build_keymap(&overrides);
         // User binding added
         assert_eq!(map.get(&KeyCode::Char('x')), Some(&Action::Quit));
@@ -433,10 +442,7 @@ mod tests {
     #[test]
     fn build_keymap_ignores_invalid_key() {
         let mut overrides = HashMap::new();
-        overrides.insert(
-            "<F5>".into(),
-            KeyBindingConfig::Action("quit".into()),
-        );
+        overrides.insert("<F5>".into(), KeyBindingConfig::Action("quit".into()));
         let map = build_keymap(&overrides);
         // Unknown key is silently skipped; defaults remain.
         assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
@@ -445,10 +451,7 @@ mod tests {
     #[test]
     fn build_keymap_ignores_invalid_action() {
         let mut overrides = HashMap::new();
-        overrides.insert(
-            "x".into(),
-            KeyBindingConfig::Action("bogus".into()),
-        );
+        overrides.insert("x".into(), KeyBindingConfig::Action("bogus".into()));
         let map = build_keymap(&overrides);
         // Invalid action name is silently skipped.
         assert_eq!(map.get(&KeyCode::Char('x')), None);

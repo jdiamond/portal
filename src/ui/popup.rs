@@ -2,9 +2,9 @@
 use std::collections::HashMap;
 
 use crossterm::event::KeyCode;
+use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
-use ratatui::Frame;
 
 use crate::keymap::{self, Action};
 use crate::ui;

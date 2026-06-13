@@ -52,7 +52,14 @@ pub fn discover(config: &Config) -> Result<Vec<RepoEntry>> {
             };
             repos.push(entry);
         } else {
-            walk(&root_path, max_depth, &root_path, &config.settings.exclude, &mut repos, 0)?;
+            walk(
+                &root_path,
+                max_depth,
+                &root_path,
+                &config.settings.exclude,
+                &mut repos,
+                0,
+            )?;
         }
     }
 

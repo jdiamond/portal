@@ -21,14 +21,9 @@ pub enum StatusUpdate {
         stash_count: usize,
     },
     /// Remote ahead/behind resolved for a repo.
-    Remote {
-        index: usize,
-        ahead_behind: String,
-    },
+    Remote { index: usize, ahead_behind: String },
     /// A fetch completed for a repo.
-    FetchComplete {
-        index: usize,
-    },
+    FetchComplete { index: usize },
 }
 
 impl RepoEntry {

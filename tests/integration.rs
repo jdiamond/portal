@@ -61,7 +61,11 @@ impl TempRepo {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         init_repo_at(&path);
-        Self { _dir: dir, path, branch: "main".into() }
+        Self {
+            _dir: dir,
+            path,
+            branch: "main".into(),
+        }
     }
 
     /// Create a repo at `relative` inside a new temp dir.
@@ -71,7 +75,11 @@ impl TempRepo {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(relative);
         init_repo_at(&path);
-        Self { _dir: dir, path, branch: "main".into() }
+        Self {
+            _dir: dir,
+            path,
+            branch: "main".into(),
+        }
     }
 
     /// The temp dir root — used as the discovery root in tests.
@@ -271,7 +279,8 @@ fn discover_multiple_repos() {
     let repos = discovery::discover(&cfg).unwrap();
     assert_eq!(repos.len(), 3);
 
-    let paths: Vec<&str> = repos.iter()
+    let paths: Vec<&str> = repos
+        .iter()
         .map(|r| r.full_path.file_name().unwrap().to_str().unwrap())
         .collect();
     assert!(paths.contains(&"alpha"));
@@ -442,7 +451,12 @@ async fn ahead_behind_behind_after_remote_advances() {
     let other = TempRepo::new();
     git(
         &other.path,
-        &["remote", "add", "origin", &remote.path.display().to_string()],
+        &[
+            "remote",
+            "add",
+            "origin",
+            &remote.path.display().to_string(),
+        ],
     );
     git(&other.path, &["fetch", "origin"]);
     git(&other.path, &["reset", "--hard", "origin/main"]);
@@ -467,7 +481,12 @@ async fn pull_fast_forward() {
     let other = TempRepo::new();
     git(
         &other.path,
-        &["remote", "add", "origin", &remote.path.display().to_string()],
+        &[
+            "remote",
+            "add",
+            "origin",
+            &remote.path.display().to_string(),
+        ],
     );
     git(&other.path, &["fetch", "origin"]);
     git(&other.path, &["reset", "--hard", "origin/main"]);
@@ -492,4 +511,3 @@ async fn fetch_succeeds() {
     let result = RepoEntry::fetch(&local.path).await;
     assert!(result.is_ok());
 }
-
