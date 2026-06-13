@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap};
 
 use crate::keymap::{self, Action};
 use crate::ui;
@@ -31,6 +31,7 @@ pub fn help(frame: &mut Frame, _area: Rect, keymap: &HashMap<KeyCode, Action>) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
+                .padding(Padding::new(1, 1, 0, 0))
                 .title(" Keybindings ")
                 .style(ui::theme::popup_border_style()),
         )
@@ -65,6 +66,7 @@ pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>
         .block(
             Block::default()
                 .borders(Borders::ALL)
+                .padding(Padding::new(1, 1, 0, 0))
                 .title(" Errors (press any key to dismiss) ")
                 .style(ui::theme::error_border_style()),
         )

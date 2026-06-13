@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::widgets::{Block, Borders, Row, Table, TableState};
+use ratatui::widgets::{Block, Borders, Padding, Row, Table, TableState};
 
 use crate::app::{self, App};
 use crate::discovery::RepoEntry;
@@ -197,6 +197,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
+                .padding(Padding::new(1, 1, 0, 0))
                 .title(tree_title(app, visible)),
         )
         .row_highlight_style(ui::theme::selected_style());

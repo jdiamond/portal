@@ -1,7 +1,7 @@
 /// Flat list view: all repos in a single filterable/sortable list.
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::widgets::{Block, Borders, Row, Table, TableState};
+use ratatui::widgets::{Block, Borders, Padding, Row, Table, TableState};
 
 use crate::app::App;
 use crate::ui;
@@ -47,6 +47,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
+                .padding(Padding::new(1, 1, 0, 0))
                 .title(title(app, indices.len())),
         )
         .row_highlight_style(ui::theme::selected_style());
