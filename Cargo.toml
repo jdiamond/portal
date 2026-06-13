@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "A TUI dashboard for local git repositories"
 
+[dev-dependencies]
+tempfile = "3"
+
 [dependencies]
 ratatui = "0.30"
 crossterm = "0.29"

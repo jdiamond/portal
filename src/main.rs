@@ -4,13 +4,8 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Parser;
 use ratatui::DefaultTerminal;
-
-mod app;
-mod config;
-mod discovery;
-mod git;
-mod keymap;
-mod ui;
+use workspace_browser::app;
+use workspace_browser::config;
 
 #[derive(Parser)]
 #[command(name = "workspace-browser", version, about = "TUI dashboard for local git repos")]
