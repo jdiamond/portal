@@ -17,20 +17,3 @@ pub fn selected_style() -> Style {
 pub fn popup_border_style() -> Style {
     Style::default().fg(Color::Yellow)
 }
-
-/// Status indicator colors.
-pub fn dirty_modified_style() -> Style {
-    Style::default().fg(Color::Yellow)
-}
-
-pub fn dirty_staged_style() -> Style {
-    Style::default().fg(Color::Green)
-}
-
-pub fn dirty_conflict_style() -> Style {
-    Style::default().fg(Color::Red)
-}
-
-pub fn branch_style() -> Style {
-    Style::default().fg(Color::Magenta)
-}

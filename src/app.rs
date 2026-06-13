@@ -187,7 +187,6 @@ impl App {
                         }
                         let _ = tx.send(StatusUpdate::FetchComplete {
                             index: i,
-                            success: true,
                         });
                     }
                 });
@@ -251,7 +250,6 @@ impl App {
                         }
                         let _ = tx.send(StatusUpdate::FetchComplete {
                             index: i,
-                            success: true,
                         });
                     }
                 });
@@ -285,7 +283,7 @@ impl App {
                         repo.ahead_behind = Some(ahead_behind);
                     }
                 }
-                StatusUpdate::FetchComplete { index, success: _ } => {
+                StatusUpdate::FetchComplete { index } => {
                     if let Some(repo) = self.repos.get_mut(index) {
                         repo.last_fetch = Some(SystemTime::now());
                     }
@@ -338,10 +336,6 @@ impl App {
                 }
                 // Any other key exits filter mode and processes normally.
                 _ => {
-                    self.filtering = false;
-                }
-                _ => {
-                    // Any other key exits filter mode and processes normally.
                     self.filtering = false;
                 }
             }

@@ -12,7 +12,6 @@ use crate::git;
 pub struct RepoEntry {
     pub display_name: String,
     pub full_path: PathBuf,
-    pub depth: usize,
     // git status fields — empty/unknown until background tasks populate them
     pub branch: Option<String>,
     pub ahead_behind: Option<String>,
@@ -27,12 +26,6 @@ pub struct DirtyStatus {
     pub staged: bool,
     pub untracked: bool,
     pub conflicts: bool,
-}
-
-impl DirtyStatus {
-    pub fn is_clean(&self) -> bool {
-        !self.modified && !self.staged && !self.untracked && !self.conflicts
-    }
 }
 
 /// Discover all git repos from the configured roots.
@@ -51,7 +44,6 @@ pub fn discover(config: &Config) -> Result<Vec<RepoEntry>> {
             let entry = RepoEntry {
                 display_name: display_name_for(&root_path, &root_path),
                 full_path: root_path.clone(),
-                depth: 0,
                 branch: None,
                 ahead_behind: None,
                 dirty: DirtyStatus::default(),
@@ -108,7 +100,6 @@ fn walk(
             let entry = RepoEntry {
                 display_name: display_name_for(&path, root),
                 full_path: path.clone(),
-                depth: current_depth + 1,
                 branch: None,
                 ahead_behind: None,
                 dirty: DirtyStatus::default(),

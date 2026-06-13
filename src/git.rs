@@ -28,7 +28,6 @@ pub enum StatusUpdate {
     /// A fetch completed for a repo.
     FetchComplete {
         index: usize,
-        success: bool,
     },
 }
 
@@ -63,18 +62,6 @@ impl RepoEntry {
             .args(["-C"])
             .arg(repo_path)
             .args(["pull", "--ff-only", "--quiet"])
-            .output()
-            .await?;
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        Ok(stdout)
-    }
-
-    /// Push to the default remote.
-    pub async fn push(repo_path: &Path) -> Result<String> {
-        let output = Command::new("git")
-            .args(["-C"])
-            .arg(repo_path)
-            .args(["push", "--quiet"])
             .output()
             .await?;
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
