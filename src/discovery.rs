@@ -1,5 +1,5 @@
 /// Repo discovery: walk configured roots to find git repos.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::Result;
@@ -155,7 +155,7 @@ fn walk(
 }
 
 /// Derive a short human-readable name from a path relative to its root.
-fn display_name_for(full_path: &PathBuf, root: &PathBuf) -> String {
+fn display_name_for(full_path: &Path, root: &PathBuf) -> String {
     if let Ok(relative) = full_path.strip_prefix(root) {
         let s = relative.to_string_lossy();
         if s.is_empty() {

@@ -238,7 +238,7 @@ pub fn help_entries(keymap: &HashMap<KeyCode, Action>) -> Vec<HelpSection> {
         .map(|(action, keys)| (action, keys.join(" / "), action.desc()))
         .collect();
 
-    entries.sort_by(|a, b| action_help_order(a.0).cmp(&action_help_order(b.0)));
+    entries.sort_by_key(|a| action_help_order(a.0));
 
     // Partition into sections.
     let mut sections: Vec<HelpSection> = Vec::new();
@@ -276,10 +276,10 @@ pub fn build_keymap(
     let mut keymap = default_keymap();
 
     for (key_str, binding) in config_bindings {
-        if let Some(key) = parse_key(key_str) {
-            if let Some(action) = parse_action(binding) {
-                keymap.insert(key, action);
-            }
+        if let Some(key) = parse_key(key_str)
+            && let Some(action) = parse_action(binding)
+        {
+            keymap.insert(key, action);
         }
     }
 

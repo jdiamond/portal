@@ -170,12 +170,11 @@ impl App {
             }
 
             // Non-blocking poll: 10ms cap so status drains frequently.
-            if event::poll(Duration::from_millis(10))? {
-                if let Event::Key(key) = event::read()? {
-                    if key.kind == KeyEventKind::Press {
-                        self.handle_key(key);
-                    }
-                }
+            if event::poll(Duration::from_millis(10))?
+                && let Event::Key(key) = event::read()?
+                && key.kind == KeyEventKind::Press
+            {
+                self.handle_key(key);
             }
         }
 
@@ -484,14 +483,14 @@ impl App {
             Some(Action::RefreshSelected) => self.spawn_refresh(false),
             Some(Action::RefreshAll) => self.spawn_refresh(true),
             Some(Action::Shell { command, blocking }) => {
-                if let Some(idx) = self.current_repo_index() {
-                    if let Some(repo) = self.repos.get(idx) {
-                        self.pending_spawn = Some(PendingSpawn {
-                            cwd: repo.full_path.clone(),
-                            command,
-                            blocking,
-                        });
-                    }
+                if let Some(idx) = self.current_repo_index()
+                    && let Some(repo) = self.repos.get(idx)
+                {
+                    self.pending_spawn = Some(PendingSpawn {
+                        cwd: repo.full_path.clone(),
+                        command,
+                        blocking,
+                    });
                 }
             }
             None => {}
@@ -587,10 +586,10 @@ impl App {
             return;
         }
         let indices = self.filtered_indices();
-        if let Some(&first) = indices.first() {
-            if let ViewState::List { selected } = &mut self.view {
-                *selected = first;
-            }
+        if let Some(&first) = indices.first()
+            && let ViewState::List { selected } = &mut self.view
+        {
+            *selected = first;
         }
     }
 
@@ -600,20 +599,19 @@ impl App {
             return;
         }
         let indices = self.filtered_indices();
-        if let Some(&last) = indices.last() {
-            if let ViewState::List { selected } = &mut self.view {
-                *selected = last;
-            }
+        if let Some(&last) = indices.last()
+            && let ViewState::List { selected } = &mut self.view
+        {
+            *selected = last;
         }
     }
 
     fn enter_repo(&mut self) {
-        if let Some(idx) = self.current_repo_index() {
-            if let Some(repo) = self.repos.get(idx) {
-                if let Some(ref outfile) = self.outfile {
-                    let _ = std::fs::write(outfile, repo.full_path.display().to_string());
-                }
-            }
+        if let Some(idx) = self.current_repo_index()
+            && let Some(repo) = self.repos.get(idx)
+            && let Some(ref outfile) = self.outfile
+        {
+            let _ = std::fs::write(outfile, repo.full_path.display().to_string());
         }
         self.running = false;
     }

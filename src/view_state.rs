@@ -112,10 +112,11 @@ impl TreeState {
     fn find_parent_dir_path(&self, idx: usize) -> Option<String> {
         let node_depth = self.flat.get(idx)?.depth;
         for i in (0..idx).rev() {
-            if let Some(n) = self.flat.get(i) {
-                if n.is_dir && n.depth < node_depth {
-                    return Some(n.path.clone());
-                }
+            if let Some(n) = self.flat.get(i)
+                && n.is_dir
+                && n.depth < node_depth
+            {
+                return Some(n.path.clone());
             }
         }
         None

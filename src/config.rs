@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::keymap::KeyBindingConfig;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Default)]
 pub struct Config {
     #[serde(default)]
     pub settings: Settings,
@@ -70,16 +70,6 @@ impl Config {
         let expanded = shellexpand::tilde(raw);
         let path = PathBuf::from(expanded.as_ref());
         Ok(path.canonicalize().unwrap_or(path))
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            settings: Settings::default(),
-            roots: Vec::new(),
-            keybindings: HashMap::new(),
-        }
     }
 }
 
