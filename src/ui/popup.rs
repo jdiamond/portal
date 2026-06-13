@@ -1,5 +1,5 @@
 /// Popup helpers: help screen, progress notifications, confirmations.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crossterm::event::KeyCode;
 use ratatui::Frame;
@@ -41,7 +41,7 @@ pub fn help(frame: &mut Frame, _area: Rect, keymap: &HashMap<KeyCode, Action>) {
 }
 
 /// Show an error log popup with recent errors.
-pub fn errors(frame: &mut Frame, area: Rect, errors: &[(String, String)]) {
+pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>) {
     if errors.is_empty() {
         return;
     }

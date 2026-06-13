@@ -5,8 +5,71 @@ pub mod theme;
 pub mod tree;
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::layout::{Constraint, Rect};
+use ratatui::widgets::{Block, Borders, Paragraph, Row};
+
+pub(crate) const TABLE_WIDTHS: [Constraint; 6] = [
+    Constraint::Percentage(35),
+    Constraint::Percentage(20),
+    Constraint::Percentage(12),
+    Constraint::Percentage(8),
+    Constraint::Percentage(8),
+    Constraint::Percentage(17),
+];
+
+pub(crate) fn table_header() -> Row<'static> {
+    Row::new(["Name", "Branch", "Ahead/Behind", "Dirty", "Stash", "Fetch"])
+        .style(theme::header_style())
+}
+
+pub(crate) fn stash_display(count: Option<usize>) -> String {
+    count
+        .filter(|&n| n > 0)
+        .map(|n| n.to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) -> bool {
+    if app.repos.is_empty() {
+        if app.discovering {
+            centered_message(
+                frame,
+                area,
+                &format!(
+                    "Discovering repos... ({} found so far)",
+                    app.discovery_count
+                ),
+            );
+        } else {
+            centered_message(
+                frame,
+                area,
+                "No repos found. Configure roots in ~/.config/workspace-browser/config.toml",
+            );
+        }
+        true
+    } else {
+        false
+    }
+}
+
+pub(crate) fn title_string(
+    count: usize,
+    total: usize,
+    filter: &str,
+    filtering: bool,
+    suffix: &str,
+) -> String {
+    let cursor = if filtering { "│" } else { "" };
+    if filter.is_empty() && !filtering {
+        format!("Workspace Browser — {} repos{}", total, suffix)
+    } else {
+        format!(
+            "Workspace Browser — {} / {} repos [filter: {}{}]{}",
+            count, total, filter, cursor, suffix
+        )
+    }
+}
 
 /// Draw a one-line footer / status bar.
 pub fn render_footer(frame: &mut Frame, area: Rect, text: &str) {

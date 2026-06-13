@@ -166,7 +166,7 @@ impl Action {
             Action::Quit => "Quit (clears filter first)".into(),
             Action::Help => "Toggle help".into(),
             Action::Filter => "Filter repos".into(),
-            Action::ToggleView => "Toggle tree/flat view".into(),
+            Action::ToggleView => "Toggle tree/list view".into(),
             Action::FetchSelected => "Fetch selected repo".into(),
             Action::FetchAll => "Fetch all repos".into(),
             Action::PullSelected => "Pull selected repo".into(),
@@ -187,34 +187,31 @@ pub struct HelpSection {
     pub entries: Vec<(String, String)>,
 }
 
-/// Return a sort key `(group, position)` for logical help ordering.
-fn action_help_order(desc: &str) -> (u8, u8) {
-    match desc {
-        "Navigate down" => (0, 0),
-        "Navigate up" => (0, 1),
-        "Jump to top" => (0, 2),
-        "Jump to bottom" => (0, 3),
+fn action_help_order(action: &Action) -> (u8, u8) {
+    match action {
+        Action::NavigateDown => (0, 0),
+        Action::NavigateUp => (0, 1),
+        Action::JumpTop => (0, 2),
+        Action::JumpBottom => (0, 3),
 
-        "Enter repo" => (1, 0),
-        "Fetch selected repo" => (1, 1),
-        "Fetch all repos" => (1, 2),
-        "Pull selected repo" => (1, 3),
-        "Pull all repos" => (1, 4),
-        "Refresh selected repo" => (1, 5),
-        "Refresh all repos" => (1, 6),
+        Action::EnterRepo => (1, 0),
+        Action::FetchSelected => (1, 1),
+        Action::FetchAll => (1, 2),
+        Action::PullSelected => (1, 3),
+        Action::PullAll => (1, 4),
+        Action::RefreshSelected => (1, 5),
+        Action::RefreshAll => (1, 6),
+        Action::Shell { .. } => (1, 7),
 
-        "Toggle tree/flat view" => (2, 0),
-        "Filter repos" => (2, 1),
-        "Expand tree dir / select child" => (2, 2),
-        "Collapse tree dir / parent" => (2, 3),
+        Action::ToggleView => (2, 0),
+        Action::Filter => (2, 1),
+        Action::TreeExpand => (2, 2),
+        Action::TreeCollapse => (2, 3),
 
-        "Toggle help" => (3, 0),
-        "Show error log" => (3, 1),
+        Action::Help => (3, 0),
+        Action::ShowErrors => (3, 1),
 
-        "Quit (clears filter first)" => (4, 0),
-
-        // Shell commands land in Repository.
-        _ => (1, 7),
+        Action::Quit => (4, 0),
     }
 }
 
@@ -236,21 +233,20 @@ pub fn help_entries(keymap: &HashMap<KeyCode, Action>) -> Vec<HelpSection> {
         });
     }
 
-    // Merge grouped keys with " / " separator.
     let mut entries: Vec<_> = groups
         .into_iter()
-        .map(|(action, keys)| (keys.join(" / "), action.desc()))
+        .map(|(action, keys)| (action, keys.join(" / "), action.desc()))
         .collect();
 
-    entries.sort_by(|a, b| action_help_order(&a.1).cmp(&action_help_order(&b.1)));
+    entries.sort_by(|a, b| action_help_order(a.0).cmp(&action_help_order(b.0)));
 
     // Partition into sections.
     let mut sections: Vec<HelpSection> = Vec::new();
     let mut current_label = "";
     let mut current_entries: Vec<(String, String)> = Vec::new();
 
-    for entry in entries {
-        let group = action_help_order(&entry.1).0 as usize;
+    for (action, keys, desc) in entries {
+        let group = action_help_order(action).0 as usize;
         let label = SECTION_LABELS.get(group).copied().unwrap_or("");
         if label != current_label {
             if !current_entries.is_empty() {
@@ -261,7 +257,7 @@ pub fn help_entries(keymap: &HashMap<KeyCode, Action>) -> Vec<HelpSection> {
             }
             current_label = label;
         }
-        current_entries.push(entry);
+        current_entries.push((keys, desc));
     }
     if !current_entries.is_empty() {
         sections.push(HelpSection {

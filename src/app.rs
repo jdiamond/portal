@@ -1,7 +1,7 @@
 /// Top-level App struct and event loop.
 ///
 /// Orchestrates: discovery → status → render → input.
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -67,7 +67,7 @@ pub struct App {
     /// Running count of repos found during discovery.
     pub discovery_count: usize,
     /// Ring buffer of recent errors: (repo_name, message).
-    pub errors: Vec<(String, String)>,
+    pub errors: VecDeque<(String, String)>,
     /// Timestamp when the last batch of operations finished, for footer linger.
     operations_done_at: Option<SystemTime>,
     pending_spawn: Option<PendingSpawn>,
@@ -92,7 +92,7 @@ impl App {
             in_flight: HashSet::new(),
             discovering: false,
             discovery_count: 0,
-            errors: Vec::new(),
+            errors: VecDeque::new(),
             operations_done_at: None,
             pending_spawn: None,
             keymap,
@@ -144,11 +144,13 @@ impl App {
                         .status()
                     {
                         Ok(status) if !status.success() => {
-                            self.errors
-                                .push((spawn.command.clone(), format!("exited with {}", status)));
+                            self.push_error(
+                                spawn.command.clone(),
+                                format!("exited with {}", status),
+                            );
                         }
                         Err(e) => {
-                            self.errors.push((spawn.command.clone(), e.to_string()));
+                            self.push_error(spawn.command.clone(), e.to_string());
                         }
                         _ => {}
                     }
@@ -161,11 +163,8 @@ impl App {
                         .current_dir(&spawn.cwd)
                         .spawn()
                     {
-                        self.errors.push((spawn.command.clone(), e.to_string()));
+                        self.push_error(spawn.command.clone(), e.to_string());
                     }
-                }
-                while self.errors.len() > 100 {
-                    self.errors.remove(0);
                 }
                 continue;
             }
@@ -289,18 +288,18 @@ impl App {
                         .get(index)
                         .map(|r| r.display_name.clone())
                         .unwrap_or_else(|| format!("repo #{}", index));
-                    self.errors.push((name, message));
+                    self.errors.push_back((name, message));
                     if self.errors.len() > 100 {
-                        self.errors.remove(0);
+                        self.errors.pop_front();
                     }
                 }
                 StatusUpdate::DiscoveryProgress { found } => {
                     self.discovery_count = found;
                 }
                 StatusUpdate::DiscoveryError { path, message } => {
-                    self.errors.push((path, message));
+                    self.errors.push_back((path, message));
                     if self.errors.len() > 100 {
-                        self.errors.remove(0);
+                        self.errors.pop_front();
                     }
                 }
             }
@@ -365,7 +364,7 @@ impl App {
         }
 
         if !self.errors.is_empty() {
-            let last = self.errors.last().unwrap();
+            let last = self.errors.back().unwrap();
             let msg = if last.1.len() > 40 {
                 format!("{}…", &last.1[..39])
             } else {
@@ -649,6 +648,13 @@ impl App {
     }
 
     // ── Tree view ────────────────────────────────────────────────
+
+    fn push_error(&mut self, name: String, message: String) {
+        self.errors.push_back((name, message));
+        if self.errors.len() > 100 {
+            self.errors.pop_front();
+        }
+    }
 
     pub(crate) fn rebuild_tree(&mut self) {
         let indices = self.filtered_indices();

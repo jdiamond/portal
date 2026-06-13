@@ -107,16 +107,16 @@ pub fn parse_porcelain(output: &str) -> DirtyStatus {
         if line.len() < 2 {
             continue;
         }
-        let chars: Vec<char> = line.chars().collect();
-        match (chars[0], chars[1]) {
+        let b = line.as_bytes();
+        match (b[0], b[1]) {
             // Staged
-            ('M', ' ') | ('A', ' ') | ('D', ' ') | ('R', ' ') => dirty.staged = true,
+            (b'M', b' ') | (b'A', b' ') | (b'D', b' ') | (b'R', b' ') => dirty.staged = true,
             // Modified in working tree
-            (' ', 'M') | (' ', 'D') => dirty.modified = true,
+            (b' ', b'M') | (b' ', b'D') => dirty.modified = true,
             // Untracked
-            ('?', '?') => dirty.untracked = true,
+            (b'?', b'?') => dirty.untracked = true,
             // Conflicts
-            ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D') => dirty.conflicts = true,
+            (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => dirty.conflicts = true,
             _ => {}
         }
     }

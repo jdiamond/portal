@@ -1,5 +1,5 @@
-use ratatui::Frame;
 /// Flat list view: all repos in a single filterable/sortable list.
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders, Row, Table, TableState};
 
@@ -8,23 +8,7 @@ use crate::ui;
 
 /// Draw the repo list.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    if app.repos.is_empty() {
-        if app.discovering {
-            ui::centered_message(
-                frame,
-                area,
-                &format!(
-                    "Discovering repos... ({} found so far)",
-                    app.discovery_count
-                ),
-            );
-        } else {
-            ui::centered_message(
-                frame,
-                area,
-                "No repos found. Configure roots in ~/.config/workspace-browser/config.toml",
-            );
-        }
+    if ui::draw_empty_state(frame, area, app) {
         return;
     }
 
@@ -37,10 +21,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             let branch = repo.branch.as_deref().unwrap_or("...");
             let ab = repo.ahead_behind.as_deref().unwrap_or("");
             let dirty_str = ui::dirty_indicator(&repo.dirty);
-            let stash = repo
-                .stash_count
-                .map(|n| if n > 0 { n.to_string() } else { String::new() })
-                .unwrap_or_default();
+            let stash = ui::stash_display(repo.stash_count);
             let fetch = repo
                 .last_fetch
                 .map(crate::app::format_relative)
@@ -57,42 +38,24 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
 
-    let header = Row::new(["Name", "Branch", "Ahead/Behind", "Dirty", "Stash", "Fetch"])
-        .style(ui::theme::header_style());
-
-    let widths = [
-        ratatui::layout::Constraint::Percentage(35),
-        ratatui::layout::Constraint::Percentage(20),
-        ratatui::layout::Constraint::Percentage(12),
-        ratatui::layout::Constraint::Percentage(8),
-        ratatui::layout::Constraint::Percentage(8),
-        ratatui::layout::Constraint::Percentage(17),
-    ];
-
-    let mut table_state = TableState::default();
     let selected_row = indices.iter().position(|&i| i == app.list_selected());
+    let mut table_state = TableState::default();
     table_state.select(selected_row);
 
-    let table = Table::new(rows, widths)
-        .header(header)
-        .block(Block::default().borders(Borders::ALL).title(title(app)))
+    let table = Table::new(rows, ui::TABLE_WIDTHS)
+        .header(ui::table_header())
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(title(app, indices.len())),
+        )
         .row_highlight_style(ui::theme::selected_style());
 
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
-pub(crate) fn title(app: &App) -> String {
-    let count = app.filtered_indices().len();
-    let total = app.repos.len();
-    let cursor = if app.filtering { "│" } else { "" };
-    if app.filter.is_empty() && !app.filtering {
-        format!("Workspace Browser — {} repos", total)
-    } else {
-        format!(
-            "Workspace Browser — {} / {} repos [filter: {}{}]",
-            count, total, app.filter, cursor
-        )
-    }
+pub(crate) fn title(app: &App, count: usize) -> String {
+    ui::title_string(count, app.repos.len(), &app.filter, app.filtering, "")
 }
 
 #[cfg(test)]
@@ -111,7 +74,7 @@ mod tests {
     #[test]
     fn filtering_true_shows_filter_prompt() {
         let app = make_app(true, "");
-        let t = title(&app);
+        let t = title(&app, 0);
         assert!(
             t.contains("filter:"),
             "expected 'filter:' in title, got: {t}"
@@ -122,14 +85,14 @@ mod tests {
     #[test]
     fn filtering_true_shows_typed_text() {
         let app = make_app(true, "abc");
-        let t = title(&app);
+        let t = title(&app, 1);
         assert!(t.contains("filter: abc│"), "got: {t}");
     }
 
     #[test]
     fn not_filtering_empty_filter_shows_repo_count() {
         let app = make_app(false, "");
-        let t = title(&app);
+        let t = title(&app, 0);
         assert!(!t.contains("filter:"), "got: {t}");
         assert!(t.contains("repos"), "got: {t}");
     }
@@ -137,7 +100,7 @@ mod tests {
     #[test]
     fn not_filtering_active_filter_shows_bracket() {
         let app = make_app(false, "xyz");
-        let t = title(&app);
+        let t = title(&app, 1);
         assert!(t.contains("[filter: xyz]"), "got: {t}");
     }
 }

@@ -130,28 +130,13 @@ pub(crate) fn flatten(
 // ── Drawing ────────────────────────────────────────────────────────
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    if app.repos.is_empty() {
-        if app.discovering {
-            ui::centered_message(
-                frame,
-                area,
-                &format!(
-                    "Discovering repos... ({} found so far)",
-                    app.discovery_count
-                ),
-            );
-        } else {
-            ui::centered_message(
-                frame,
-                area,
-                "No repos found. Configure roots in ~/.config/workspace-browser/config.toml",
-            );
-        }
+    if ui::draw_empty_state(frame, area, app) {
         return;
     }
 
-    let rows: Vec<Row> = app
-        .tree_flat()
+    let flat = app.tree_flat();
+
+    let rows: Vec<Row> = flat
         .iter()
         .map(|node| {
             if node.is_dir {
@@ -181,10 +166,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                 let branch = repo.branch.as_deref().unwrap_or("...");
                 let ab = repo.ahead_behind.as_deref().unwrap_or("");
                 let dirty_str = ui::dirty_indicator(&repo.dirty);
-                let stash = repo
-                    .stash_count
-                    .map(|n| if n > 0 { n.to_string() } else { String::new() })
-                    .unwrap_or_default();
+                let stash = ui::stash_display(repo.stash_count);
                 let fetch = repo
                     .last_fetch
                     .map(app::format_relative)
@@ -203,51 +185,33 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
 
-    let header = Row::new(["Name", "Branch", "Ahead/Behind", "Dirty", "Stash", "Fetch"])
-        .style(ui::theme::header_style());
-
-    let widths = [
-        ratatui::layout::Constraint::Percentage(35),
-        ratatui::layout::Constraint::Percentage(20),
-        ratatui::layout::Constraint::Percentage(12),
-        ratatui::layout::Constraint::Percentage(8),
-        ratatui::layout::Constraint::Percentage(8),
-        ratatui::layout::Constraint::Percentage(17),
-    ];
+    let visible = flat.iter().filter(|n| n.repo_index.is_some()).count();
 
     let mut table_state = TableState::default();
-    if !app.tree_flat().is_empty() {
+    if !flat.is_empty() {
         table_state.select(Some(app.tree_selected_idx()));
     }
 
-    let table = Table::new(rows, widths)
-        .header(header)
+    let table = Table::new(rows, ui::TABLE_WIDTHS)
+        .header(ui::table_header())
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(tree_title(app)),
+                .title(tree_title(app, visible)),
         )
         .row_highlight_style(ui::theme::selected_style());
 
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
-pub(crate) fn tree_title(app: &App) -> String {
-    let visible: usize = app
-        .tree_flat()
-        .iter()
-        .filter(|n| n.repo_index.is_some())
-        .count();
-    let total = app.repos.len();
-    let cursor = if app.filtering { "│" } else { "" };
-    if app.filter.is_empty() && !app.filtering {
-        format!("Workspace Browser — {} repos (tree view)", total)
-    } else {
-        format!(
-            "Workspace Browser — {} / {} repos [filter: {}{}] (tree view)",
-            visible, total, app.filter, cursor
-        )
-    }
+pub(crate) fn tree_title(app: &App, visible: usize) -> String {
+    ui::title_string(
+        visible,
+        app.repos.len(),
+        &app.filter,
+        app.filtering,
+        " (tree view)",
+    )
 }
 
 #[cfg(test)]
@@ -266,7 +230,7 @@ mod tests {
     #[test]
     fn filtering_true_shows_filter_prompt() {
         let app = make_app(true, "");
-        let t = tree_title(&app);
+        let t = tree_title(&app, 0);
         assert!(
             t.contains("filter:"),
             "expected 'filter:' in title, got: {t}"
@@ -278,14 +242,14 @@ mod tests {
     #[test]
     fn filtering_true_shows_typed_text() {
         let app = make_app(true, "abc");
-        let t = tree_title(&app);
+        let t = tree_title(&app, 0);
         assert!(t.contains("filter: abc│"), "got: {t}");
     }
 
     #[test]
     fn not_filtering_empty_filter_shows_repo_count() {
         let app = make_app(false, "");
-        let t = tree_title(&app);
+        let t = tree_title(&app, 0);
         assert!(!t.contains("filter:"), "got: {t}");
         assert!(t.contains("(tree view)"), "got: {t}");
     }
@@ -293,7 +257,7 @@ mod tests {
     #[test]
     fn not_filtering_active_filter_shows_bracket() {
         let app = make_app(false, "xyz");
-        let t = tree_title(&app);
+        let t = tree_title(&app, 0);
         assert!(t.contains("[filter: xyz]"), "got: {t}");
     }
 }
