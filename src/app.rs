@@ -86,6 +86,7 @@ pub struct App {
     pub selected_index: usize,
     pub show_help: bool,
     pub filtering: bool,
+    spawn_lazygit: Option<PathBuf>,
 }
 
 impl App {
@@ -102,6 +103,7 @@ impl App {
             selected_index: 0,
             show_help: false,
             filtering: false,
+            spawn_lazygit: None,
         }
     }
 
@@ -112,6 +114,19 @@ impl App {
         while self.running {
             terminal.draw(|frame| self.draw(frame))?;
             self.drain_status();
+
+            // Suspend TUI, spawn lazgit, then resume.
+            if let Some(path) = self.spawn_lazygit.take() {
+                ratatui::restore();
+                let _ = std::process::Command::new("lazygit")
+                    .current_dir(&path)
+                    .status();
+                *terminal = ratatui::init();
+                while event::poll(Duration::from_millis(0)).unwrap_or(false) {
+                    let _ = event::read();
+                }
+                continue;
+            }
 
             // Non-blocking poll: check for input, 10ms cap so status drains frequently.
             if event::poll(Duration::from_millis(10))? {
@@ -404,7 +419,9 @@ impl App {
                 self.jump_bottom();
             }
             KeyCode::Char('l') => {
-                // TODO: launch lazygit
+                if let Some(repo) = self.repos.get(self.selected_index) {
+                    self.spawn_lazygit = Some(repo.full_path.clone());
+                }
             }
             KeyCode::Char('t') => {
                 self.view.toggle();

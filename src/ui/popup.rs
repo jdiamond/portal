@@ -14,6 +14,7 @@ pub fn help(frame: &mut Frame, _area: Rect) {
         ("j/k or ↓/↑", "Navigate"),
         ("g / G",      "Jump to top / bottom"),
         ("Enter",      "Enter repo (cd + write outfile)"),
+        ("l",          "Launch lazygit"),
         ("f / F",      "Fetch selected / all repos"),
         ("p / P",      "Pull selected / all repos (ff-only)"),
         ("r / R",      "Refresh selected / all repos"),
