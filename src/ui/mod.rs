@@ -62,10 +62,10 @@ pub(crate) fn title_string(
 ) -> String {
     let cursor = if filtering { "│" } else { "" };
     if filter.is_empty() && !filtering {
-        format!("Workspace Browser — {} repos{}", total, suffix)
+        format!(" Workspace Browser — {} repos{} ", total, suffix)
     } else {
         format!(
-            "Workspace Browser — {} / {} repos [filter: {}{}]{}",
+            " Workspace Browser — {} / {} repos [filter: {}{}]{} ",
             count, total, filter, cursor, suffix
         )
     }
