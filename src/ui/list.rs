@@ -36,7 +36,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .map(|repo| {
             let branch = repo.branch.as_deref().unwrap_or("...");
             let ab = repo.ahead_behind.as_deref().unwrap_or("");
-            let dirty_str = dirty_indicator(&repo.dirty);
+            let dirty_str = ui::dirty_indicator(&repo.dirty);
             let stash = repo
                 .stash_count
                 .map(|n| if n > 0 { n.to_string() } else { String::new() })
@@ -97,25 +97,4 @@ fn title(app: &App) -> String {
             count, total, app.filter
         )
     }
-}
-
-/// Compact dirty indicator: `M` for modified, `S` for staged, `U` for untracked, `!` for conflicts.
-fn dirty_indicator(d: &crate::discovery::DirtyStatus) -> String {
-    let mut s = String::new();
-    if d.staged {
-        s.push('S');
-    }
-    if d.modified {
-        s.push('M');
-    }
-    if d.untracked {
-        s.push('U');
-    }
-    if d.conflicts {
-        s.push('!');
-    }
-    if s.is_empty() {
-        s.push('·');
-    }
-    s
 }

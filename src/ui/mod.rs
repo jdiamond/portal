@@ -30,6 +30,27 @@ pub fn render_footer(frame: &mut Frame, area: Rect, text: &str) {
     frame.render_widget(paragraph, area);
 }
 
+/// Compact dirty indicator: `M` for modified, `S` for staged, `U` for untracked, `!` for conflicts.
+pub(crate) fn dirty_indicator(d: &crate::discovery::DirtyStatus) -> String {
+    let mut s = String::new();
+    if d.staged {
+        s.push('S');
+    }
+    if d.modified {
+        s.push('M');
+    }
+    if d.untracked {
+        s.push('U');
+    }
+    if d.conflicts {
+        s.push('!');
+    }
+    if s.is_empty() {
+        s.push('·');
+    }
+    s
+}
+
 /// Draw a small centered message (for empty states, loading, errors).
 pub fn centered_message(frame: &mut Frame, area: ratatui::layout::Rect, message: &str) {
     let block = Block::default().borders(Borders::NONE);
