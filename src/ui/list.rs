@@ -84,17 +84,13 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 pub(crate) fn title(app: &App) -> String {
     let count = app.filtered_indices().len();
     let total = app.repos.len();
-    if app.filtering {
-        format!(
-            "Workspace Browser — filter: {}▏ (press Enter to confirm, Esc to clear)",
-            app.filter
-        )
-    } else if app.filter.is_empty() {
+    let cursor = if app.filtering { "│" } else { "" };
+    if app.filter.is_empty() && !app.filtering {
         format!("Workspace Browser — {} repos", total)
     } else {
         format!(
-            "Workspace Browser — {} / {} repos [filter: {}]",
-            count, total, app.filter
+            "Workspace Browser — {} / {} repos [filter: {}{}]",
+            count, total, app.filter, cursor
         )
     }
 }
@@ -120,14 +116,14 @@ mod tests {
             t.contains("filter:"),
             "expected 'filter:' in title, got: {t}"
         );
-        assert!(t.contains('▏'), "expected '▏' cursor in title, got: {t}");
+        assert!(t.contains('│'), "expected '│' cursor in title, got: {t}");
     }
 
     #[test]
     fn filtering_true_shows_typed_text() {
         let app = make_app(true, "abc");
         let t = title(&app);
-        assert!(t.contains("filter: abc▏"), "got: {t}");
+        assert!(t.contains("filter: abc│"), "got: {t}");
     }
 
     #[test]

@@ -239,17 +239,13 @@ pub(crate) fn tree_title(app: &App) -> String {
         .filter(|n| n.repo_index.is_some())
         .count();
     let total = app.repos.len();
-    if app.filtering {
-        format!(
-            "Workspace Browser — filter: {}▏ (press Enter to confirm, Esc to clear) (tree view)",
-            app.filter
-        )
-    } else if app.filter.is_empty() {
+    let cursor = if app.filtering { "│" } else { "" };
+    if app.filter.is_empty() && !app.filtering {
         format!("Workspace Browser — {} repos (tree view)", total)
     } else {
         format!(
-            "Workspace Browser — {} / {} repos [filter: {}] (tree view)",
-            visible, total, app.filter
+            "Workspace Browser — {} / {} repos [filter: {}{}] (tree view)",
+            visible, total, app.filter, cursor
         )
     }
 }
@@ -275,7 +271,7 @@ mod tests {
             t.contains("filter:"),
             "expected 'filter:' in title, got: {t}"
         );
-        assert!(t.contains('▏'), "expected '▏' cursor in title, got: {t}");
+        assert!(t.contains('│'), "expected '│' cursor in title, got: {t}");
         assert!(t.contains("(tree view)"), "got: {t}");
     }
 
@@ -283,7 +279,7 @@ mod tests {
     fn filtering_true_shows_typed_text() {
         let app = make_app(true, "abc");
         let t = tree_title(&app);
-        assert!(t.contains("filter: abc▏"), "got: {t}");
+        assert!(t.contains("filter: abc│"), "got: {t}");
     }
 
     #[test]
