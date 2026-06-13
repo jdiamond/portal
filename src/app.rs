@@ -13,8 +13,8 @@ use crate::config::Config;
 use crate::discovery::{self, RepoEntry};
 use crate::git::StatusUpdate;
 use crate::keymap::{self, Action};
+use crate::ui;
 use crate::ui::tree::{self as tree_mod, FlatNode, TreeNode};
-use crate::ui::{self, View};
 use crate::workers;
 
 /// Format a `SystemTime` as a human-readable relative string.
@@ -45,16 +45,27 @@ struct PendingSpawn {
     blocking: bool,
 }
 
+pub(crate) enum ViewState {
+    Flat {
+        selected: usize,
+    },
+    Tree {
+        nodes: Vec<TreeNode>,
+        flat: Vec<FlatNode>,
+        selected: usize,
+        collapsed: HashSet<String>,
+    },
+}
+
 pub struct App {
     pub config: Config,
     pub repos: Vec<RepoEntry>,
-    pub view: View,
+    pub(crate) view: ViewState,
     pub filter: String,
     pub outfile: Option<PathBuf>,
     pub running: bool,
     status_tx: Option<tokio::sync::mpsc::UnboundedSender<StatusUpdate>>,
     pub status_rx: Option<tokio::sync::mpsc::UnboundedReceiver<StatusUpdate>>,
-    pub selected_index: usize,
     pub show_help: bool,
     pub show_errors: bool,
     pub filtering: bool,
@@ -68,12 +79,6 @@ pub struct App {
     pub errors: Vec<(String, String)>,
     /// Timestamp when the last batch of operations finished, for footer linger.
     operations_done_at: Option<SystemTime>,
-    // ── Tree view state ──────────────────────────────────────────
-    pub(crate) tree_nodes: Vec<TreeNode>,
-    pub(crate) tree_flat: Vec<FlatNode>,
-    pub(crate) tree_selected: usize,
-    /// Dir paths that are currently collapsed (absent = expanded).
-    pub(crate) tree_collapsed: HashSet<String>,
     pending_spawn: Option<PendingSpawn>,
     keymap: HashMap<KeyCode, Action>,
 }
@@ -84,13 +89,12 @@ impl App {
         Self {
             config,
             repos: Vec::new(),
-            view: View::Flat,
+            view: ViewState::Flat { selected: 0 },
             filter: String::new(),
             outfile,
             running: true,
             status_tx: None,
             status_rx: None,
-            selected_index: 0,
             show_help: false,
             show_errors: false,
             filtering: false,
@@ -99,12 +103,36 @@ impl App {
             discovery_count: 0,
             errors: Vec::new(),
             operations_done_at: None,
-            tree_nodes: Vec::new(),
-            tree_flat: Vec::new(),
-            tree_selected: 0,
-            tree_collapsed: HashSet::new(),
             pending_spawn: None,
             keymap,
+        }
+    }
+
+    pub fn is_tree_view(&self) -> bool {
+        matches!(self.view, ViewState::Tree { .. })
+    }
+
+    /// The selected flat-list index (only valid in flat view).
+    pub fn flat_selected(&self) -> usize {
+        match &self.view {
+            ViewState::Flat { selected } => *selected,
+            ViewState::Tree { .. } => 0,
+        }
+    }
+
+    /// The flattened tree nodes (only valid in tree view).
+    pub(crate) fn tree_flat(&self) -> &[FlatNode] {
+        match &self.view {
+            ViewState::Tree { flat, .. } => flat,
+            ViewState::Flat { .. } => &[],
+        }
+    }
+
+    /// The selected tree row index (only valid in tree view).
+    pub(crate) fn tree_selected_idx(&self) -> usize {
+        match &self.view {
+            ViewState::Tree { selected, .. } => *selected,
+            ViewState::Flat { .. } => 0,
         }
     }
 
@@ -145,14 +173,13 @@ impl App {
                         self.errors.push((spawn.command.clone(), e.to_string()));
                     }
                 }
-                // Cap error ring buffer.
                 while self.errors.len() > 100 {
                     self.errors.remove(0);
                 }
                 continue;
             }
 
-            // Non-blocking poll: check for input, 10ms cap so status drains frequently.
+            // Non-blocking poll: 10ms cap so status drains frequently.
             if event::poll(Duration::from_millis(10))? {
                 if let Event::Key(key) = event::read()? {
                     if key.kind == KeyEventKind::Press {
@@ -174,15 +201,14 @@ impl App {
         self.discovering = true;
         self.repos = discovery::discover(&self.config, Some(&tx)).unwrap_or_default();
         self.discovering = false;
-        self.drain_status(); // consume DiscoveryProgress / DiscoveryError
+        self.drain_status();
 
         if self.repos.is_empty() {
             return Ok(());
         }
 
-        let repos = self.repos.clone();
-
-        let targets: Vec<(usize, PathBuf)> = repos
+        let targets: Vec<(usize, PathBuf)> = self
+            .repos
             .iter()
             .enumerate()
             .map(|(i, r)| (i, r.full_path.clone()))
@@ -193,50 +219,40 @@ impl App {
         Ok(())
     }
 
-    /// Fetch a single repo (selected) or all repos.
     fn spawn_fetch(&self, all: bool) {
-        let tx = match self.status_tx.clone() {
-            Some(tx) => tx,
-            None => return,
+        let Some(tx) = self.status_tx.clone() else {
+            return;
         };
         let targets = self.build_targets(all);
-        if targets.is_empty() {
-            return;
+        if !targets.is_empty() {
+            workers::spawn_fetch_workers(targets, tx, workers::FETCH_CONCURRENCY);
         }
-        workers::spawn_fetch_workers(targets, tx, workers::FETCH_CONCURRENCY);
     }
 
-    /// Pull a single repo (selected) or all repos (fast-forward only).
     fn spawn_pull(&self, all: bool) {
-        let tx = match self.status_tx.clone() {
-            Some(tx) => tx,
-            None => return,
+        let Some(tx) = self.status_tx.clone() else {
+            return;
         };
         let targets = self.build_targets(all);
-        if targets.is_empty() {
-            return;
+        if !targets.is_empty() {
+            workers::spawn_pull_workers(targets, tx, workers::FETCH_CONCURRENCY);
         }
-        workers::spawn_pull_workers(targets, tx, workers::FETCH_CONCURRENCY);
     }
 
-    /// Refresh git status for selected repo or all repos (no network).
     fn spawn_refresh(&self, all: bool) {
-        let tx = match self.status_tx.clone() {
-            Some(tx) => tx,
-            None => return,
+        let Some(tx) = self.status_tx.clone() else {
+            return;
         };
         let targets = self.build_targets(all);
-        if targets.is_empty() {
-            return;
+        if !targets.is_empty() {
+            workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
         }
-        workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
     }
 
     /// Drain all pending status updates from the channel without blocking.
     fn drain_status(&mut self) {
-        let rx = match self.status_rx.as_mut() {
-            Some(rx) => rx,
-            None => return,
+        let Some(rx) = self.status_rx.as_mut() else {
+            return;
         };
 
         while let Ok(update) = rx.try_recv() {
@@ -303,7 +319,6 @@ impl App {
     fn draw(&self, frame: &mut Frame) {
         let area = frame.area();
 
-        // If there's footer text, reserve the bottom row.
         let footer = self.footer_text();
         let (main_area, footer_area) = if footer.is_some() {
             let chunks = ratatui::layout::Layout::vertical([
@@ -316,9 +331,9 @@ impl App {
             (area, None)
         };
 
-        match self.view {
-            View::Flat => ui::list::draw(frame, main_area, self),
-            View::Tree => ui::tree::draw(frame, main_area, self),
+        match &self.view {
+            ViewState::Flat { .. } => ui::list::draw(frame, main_area, self),
+            ViewState::Tree { .. } => ui::tree::draw(frame, main_area, self),
         }
 
         if let (Some(fa), Some(text)) = (footer_area, &footer) {
@@ -333,7 +348,6 @@ impl App {
         }
     }
 
-    /// Build the footer status line, if there's anything to show.
     fn footer_text(&self) -> Option<String> {
         let mut parts = Vec::new();
 
@@ -345,10 +359,12 @@ impl App {
             ));
         } else if !self.in_flight.is_empty() {
             let spinner = self.spinner_char();
-            let n = self.in_flight.len();
-            parts.push(format!("{} {} operation(s) in progress...", spinner, n));
+            parts.push(format!(
+                "{} {} operation(s) in progress...",
+                spinner,
+                self.in_flight.len()
+            ));
         } else if let Some(done_at) = self.operations_done_at {
-            // Linger: show confirmation briefly after the last operation finishes.
             let elapsed = SystemTime::now()
                 .duration_since(done_at)
                 .unwrap_or_default();
@@ -379,7 +395,6 @@ impl App {
         }
     }
 
-    /// Return an animated spinner character based on wall-clock time.
     fn spinner_char(&self) -> char {
         const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
         let dur = SystemTime::now()
@@ -388,9 +403,8 @@ impl App {
         SPINNER[(dur.as_millis() / 120) as usize % SPINNER.len()]
     }
 
-    /// Re-clamp selection after a filter change, rebuilding the tree if needed.
     fn after_filter_change(&mut self) {
-        if self.view == View::Tree {
+        if self.is_tree_view() {
             self.rebuild_tree();
         } else {
             self.clamp_selection();
@@ -398,7 +412,6 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
-        // When help or error popup is open, any key dismisses it.
         if self.show_help {
             self.show_help = false;
             return;
@@ -408,7 +421,6 @@ impl App {
             return;
         }
 
-        // Filter mode: capture keystrokes; Esc clears, Enter confirms.
         if self.filtering {
             match key.code {
                 KeyCode::Esc => {
@@ -432,7 +444,6 @@ impl App {
                     self.after_filter_change();
                     return;
                 }
-                // Any other key exits filter mode and processes normally.
                 _ => {
                     self.filtering = false;
                     self.after_filter_change();
@@ -440,121 +451,123 @@ impl App {
             }
         }
 
-        match key.code {
-            _ => {
-                let action = self.keymap.get(&key.code).cloned();
-                match action {
-                    Some(Action::Quit) => {
-                        if !self.filter.is_empty() {
-                            self.filter.clear();
-                            self.after_filter_change();
-                        } else {
-                            self.running = false;
-                        }
-                    }
-                    Some(Action::NavigateDown) => self.move_selection(1),
-                    Some(Action::NavigateUp) => self.move_selection(-1),
-                    Some(Action::JumpTop) => self.jump_top(),
-                    Some(Action::JumpBottom) => self.jump_bottom(),
-                    Some(Action::EnterRepo) => self.enter_repo(),
-                    Some(Action::Help) => self.show_help = true,
-                    Some(Action::ShowErrors) => {
-                        if !self.errors.is_empty() {
-                            self.show_errors = true;
-                        }
-                    }
-                    Some(Action::TreeExpand) => {
-                        if self.view == View::Tree {
-                            self.tree_expand();
-                        }
-                    }
-                    Some(Action::TreeCollapse) => {
-                        if self.view == View::Tree {
-                            self.tree_collapse();
-                        }
-                    }
-                    Some(Action::Filter) => {
-                        self.filter.clear();
-                        self.filtering = true;
-                    }
-                    Some(Action::ToggleView) => {
-                        self.view.toggle();
-                        if self.view == View::Tree {
-                            if self.tree_nodes.is_empty() {
-                                self.rebuild_tree();
-                            } else {
-                                self.rebuild_tree_flat();
-                            }
-                            // Try to select the same repo we had in flat view.
-                            if let Some(pos) = self
-                                .tree_flat
-                                .iter()
-                                .position(|n| n.repo_index == Some(self.selected_index))
-                            {
-                                self.tree_selected = pos;
-                            } else if !self.tree_flat.is_empty() {
-                                self.tree_selected = 0;
-                            }
-                        } else {
-                            // Switching to flat: carry the repo index back.
-                            if let Some(idx) = self
-                                .tree_flat
-                                .get(self.tree_selected)
-                                .and_then(|n| n.repo_index)
-                            {
-                                self.selected_index = idx;
-                            }
-                            self.clamp_selection();
-                        }
-                    }
-                    Some(Action::FetchSelected) => self.spawn_fetch(false),
-                    Some(Action::FetchAll) => self.spawn_fetch(true),
-                    Some(Action::PullSelected) => self.spawn_pull(false),
-                    Some(Action::PullAll) => self.spawn_pull(true),
-                    Some(Action::RefreshSelected) => self.spawn_refresh(false),
-                    Some(Action::RefreshAll) => self.spawn_refresh(true),
-                    Some(Action::Shell { command, blocking }) => {
-                        if let Some(idx) = self.current_repo_index() {
-                            if let Some(repo) = self.repos.get(idx) {
-                                self.pending_spawn = Some(PendingSpawn {
-                                    cwd: repo.full_path.clone(),
-                                    command,
-                                    blocking,
-                                });
-                            }
-                        }
-                    }
-                    None => {}
+        let action = self.keymap.get(&key.code).cloned();
+        match action {
+            Some(Action::Quit) => {
+                if !self.filter.is_empty() {
+                    self.filter.clear();
+                    self.after_filter_change();
+                } else {
+                    self.running = false;
                 }
             }
+            Some(Action::NavigateDown) => self.move_selection(1),
+            Some(Action::NavigateUp) => self.move_selection(-1),
+            Some(Action::JumpTop) => self.jump_top(),
+            Some(Action::JumpBottom) => self.jump_bottom(),
+            Some(Action::EnterRepo) => self.enter_repo(),
+            Some(Action::Help) => self.show_help = true,
+            Some(Action::ShowErrors) => {
+                if !self.errors.is_empty() {
+                    self.show_errors = true;
+                }
+            }
+            Some(Action::TreeExpand) => {
+                if self.is_tree_view() {
+                    self.tree_expand();
+                }
+            }
+            Some(Action::TreeCollapse) => {
+                if self.is_tree_view() {
+                    self.tree_collapse();
+                }
+            }
+            Some(Action::Filter) => {
+                self.filter.clear();
+                self.filtering = true;
+            }
+            Some(Action::ToggleView) => self.toggle_view(),
+            Some(Action::FetchSelected) => self.spawn_fetch(false),
+            Some(Action::FetchAll) => self.spawn_fetch(true),
+            Some(Action::PullSelected) => self.spawn_pull(false),
+            Some(Action::PullAll) => self.spawn_pull(true),
+            Some(Action::RefreshSelected) => self.spawn_refresh(false),
+            Some(Action::RefreshAll) => self.spawn_refresh(true),
+            Some(Action::Shell { command, blocking }) => {
+                if let Some(idx) = self.current_repo_index() {
+                    if let Some(repo) = self.repos.get(idx) {
+                        self.pending_spawn = Some(PendingSpawn {
+                            cwd: repo.full_path.clone(),
+                            command,
+                            blocking,
+                        });
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn toggle_view(&mut self) {
+        if matches!(self.view, ViewState::Flat { .. }) {
+            let flat_selected = self.flat_selected();
+            self.view = ViewState::Tree {
+                nodes: Vec::new(),
+                flat: Vec::new(),
+                selected: 0,
+                collapsed: HashSet::new(),
+            };
+            self.rebuild_tree();
+            if let ViewState::Tree { flat, selected, .. } = &mut self.view {
+                if let Some(pos) = flat
+                    .iter()
+                    .position(|n| n.repo_index == Some(flat_selected))
+                {
+                    *selected = pos;
+                } else if !flat.is_empty() {
+                    *selected = 0;
+                }
+            }
+        } else {
+            let repo_idx = match &self.view {
+                ViewState::Tree { flat, selected, .. } => {
+                    flat.get(*selected).and_then(|n| n.repo_index)
+                }
+                _ => None,
+            };
+            self.view = ViewState::Flat {
+                selected: repo_idx.unwrap_or(0),
+            };
+            self.clamp_selection();
         }
     }
 
     fn move_selection(&mut self, delta: isize) {
-        if self.view == View::Tree {
-            if self.tree_flat.is_empty() {
-                self.tree_selected = 0;
-                return;
+        if matches!(self.view, ViewState::Tree { .. }) {
+            if let ViewState::Tree { flat, selected, .. } = &mut self.view {
+                *selected = if flat.is_empty() {
+                    0
+                } else {
+                    (*selected as isize + delta).clamp(0, flat.len() as isize - 1) as usize
+                };
             }
-            let new = (self.tree_selected as isize + delta)
-                .clamp(0, self.tree_flat.len() as isize - 1) as usize;
-            self.tree_selected = new;
             return;
         }
+        let current = self.flat_selected();
         let indices = self.filtered_indices();
-        if indices.is_empty() {
-            self.selected_index = 0;
-            return;
-        }
-        let pos = indices.iter().position(|&i| i == self.selected_index);
-        let new_pos = match pos {
-            Some(p) => {
-                let n = p as isize + delta;
-                n.clamp(0, indices.len() as isize - 1) as usize
-            }
-            None => 0,
+        let new_selected = if indices.is_empty() {
+            0
+        } else {
+            let pos = indices.iter().position(|&i| i == current);
+            let new_pos = match pos {
+                Some(p) => (p as isize + delta).clamp(0, indices.len() as isize - 1) as usize,
+                None => 0,
+            };
+            indices[new_pos]
         };
-        self.selected_index = indices[new_pos];
+        if let ViewState::Flat { selected } = &mut self.view {
+            *selected = new_selected;
+        }
     }
 
     /// Returns indices of repos matching the current filter.
@@ -579,51 +592,63 @@ impl App {
             .collect()
     }
 
-    /// Ensure selected_index points to a repo in the filtered set.
     fn clamp_selection(&mut self) {
-        if self.view == View::Tree {
-            if self.tree_flat.is_empty() {
-                self.tree_selected = 0;
-            } else if self.tree_selected >= self.tree_flat.len() {
-                self.tree_selected = self.tree_flat.len() - 1;
+        if matches!(self.view, ViewState::Tree { .. }) {
+            if let ViewState::Tree { flat, selected, .. } = &mut self.view {
+                if flat.is_empty() {
+                    *selected = 0;
+                } else if *selected >= flat.len() {
+                    *selected = flat.len() - 1;
+                }
+            }
+            return;
+        }
+        let current = self.flat_selected();
+        let indices = self.filtered_indices();
+        let new_selected = if indices.is_empty() {
+            0
+        } else if !indices.contains(&current) {
+            indices[0]
+        } else {
+            current
+        };
+        if let ViewState::Flat { selected } = &mut self.view {
+            *selected = new_selected;
+        }
+    }
+
+    fn jump_top(&mut self) {
+        if matches!(self.view, ViewState::Tree { .. }) {
+            if let ViewState::Tree { selected, .. } = &mut self.view {
+                *selected = 0;
             }
             return;
         }
         let indices = self.filtered_indices();
-        if indices.is_empty() {
-            self.selected_index = 0;
-        } else if !indices.contains(&self.selected_index) {
-            self.selected_index = indices[0];
+        if let Some(&first) = indices.first() {
+            if let ViewState::Flat { selected } = &mut self.view {
+                *selected = first;
+            }
         }
     }
 
-    /// Jump to the first repo (respects filter).
-    fn jump_top(&mut self) {
-        if self.view == View::Tree {
-            self.tree_selected = 0;
-            return;
-        }
-        let indices = self.filtered_indices();
-        if !indices.is_empty() {
-            self.selected_index = indices[0];
-        }
-    }
-
-    /// Jump to the last repo (respects filter).
     fn jump_bottom(&mut self) {
-        if self.view == View::Tree {
-            if !self.tree_flat.is_empty() {
-                self.tree_selected = self.tree_flat.len() - 1;
+        if matches!(self.view, ViewState::Tree { .. }) {
+            if let ViewState::Tree { flat, selected, .. } = &mut self.view {
+                if !flat.is_empty() {
+                    *selected = flat.len() - 1;
+                }
             }
             return;
         }
         let indices = self.filtered_indices();
         if let Some(&last) = indices.last() {
-            self.selected_index = last;
+            if let ViewState::Flat { selected } = &mut self.view {
+                *selected = last;
+            }
         }
     }
 
-    /// Write the selected repo path to outfile and exit (for shell cd).
     fn enter_repo(&mut self) {
         if let Some(idx) = self.current_repo_index() {
             if let Some(repo) = self.repos.get(idx) {
@@ -638,22 +663,18 @@ impl App {
     // ── View-aware repo lookup ───────────────────────────────────
 
     fn current_repo_index(&self) -> Option<usize> {
-        match self.view {
-            View::Flat => self
-                .repos
-                .get(self.selected_index)
-                .map(|_| self.selected_index),
-            View::Tree => self
-                .tree_flat
-                .get(self.tree_selected)
-                .and_then(|n| n.repo_index),
+        match &self.view {
+            ViewState::Flat { selected } => self.repos.get(*selected).map(|_| *selected),
+            ViewState::Tree { flat, selected, .. } => {
+                flat.get(*selected).and_then(|n| n.repo_index)
+            }
         }
     }
 
     fn visible_repo_indices(&self) -> Vec<usize> {
-        match self.view {
-            View::Flat => self.filtered_indices(),
-            View::Tree => self.tree_flat.iter().filter_map(|n| n.repo_index).collect(),
+        match &self.view {
+            ViewState::Flat { .. } => self.filtered_indices(),
+            ViewState::Tree { flat, .. } => flat.iter().filter_map(|n| n.repo_index).collect(),
         }
     }
 
@@ -672,75 +693,110 @@ impl App {
 
     // ── Tree view helpers ────────────────────────────────────────
 
-    fn rebuild_tree(&mut self) {
+    pub(crate) fn rebuild_tree(&mut self) {
         let indices: Vec<usize> = if self.filter.is_empty() {
             (0..self.repos.len()).collect()
         } else {
             self.filtered_indices()
         };
-        let repos: Vec<(usize, &RepoEntry)> =
-            indices.iter().map(|&i| (i, &self.repos[i])).collect();
-        self.tree_nodes = tree_mod::build_tree(&repos);
-        self.rebuild_tree_flat();
-
-        // Clamp selection.
-        if self.tree_flat.is_empty() {
-            self.tree_selected = 0;
-        } else if self.tree_selected >= self.tree_flat.len() {
-            self.tree_selected = self.tree_flat.len() - 1;
+        let new_nodes = {
+            let repos: Vec<(usize, &RepoEntry)> =
+                indices.iter().map(|&i| (i, &self.repos[i])).collect();
+            tree_mod::build_tree(&repos)
+        };
+        if let ViewState::Tree {
+            nodes,
+            flat,
+            selected,
+            collapsed,
+        } = &mut self.view
+        {
+            *nodes = new_nodes;
+            *flat = tree_mod::flatten(nodes, collapsed, "");
+            if flat.is_empty() {
+                *selected = 0;
+            } else if *selected >= flat.len() {
+                *selected = flat.len() - 1;
+            }
         }
     }
 
     fn rebuild_tree_flat(&mut self) {
-        self.tree_flat = tree_mod::flatten(&self.tree_nodes, &self.tree_collapsed, "");
+        if let ViewState::Tree {
+            nodes,
+            flat,
+            collapsed,
+            ..
+        } = &mut self.view
+        {
+            *flat = tree_mod::flatten(nodes, collapsed, "");
+        }
     }
 
     fn tree_expand(&mut self) {
-        let node = match self.tree_flat.get(self.tree_selected) {
-            Some(n) if n.is_dir && !n.expanded => n.clone(),
-            _ => return,
+        let path = {
+            let ViewState::Tree { flat, selected, .. } = &self.view else {
+                return;
+            };
+            match flat.get(*selected) {
+                Some(n) if n.is_dir && !n.expanded => n.path.clone(),
+                _ => return,
+            }
         };
-        self.tree_collapsed.remove(&node.path);
+        if let ViewState::Tree { collapsed, .. } = &mut self.view {
+            collapsed.remove(&path);
+        }
         self.rebuild_tree_flat();
-        // Select first child — the node right after this dir.
-        if let Some(pos) = self.find_dir_pos(&node.path) {
-            self.tree_selected = (pos + 1).min(self.tree_flat.len().saturating_sub(1));
+        if let Some(pos) = self.find_dir_pos(&path) {
+            if let ViewState::Tree { flat, selected, .. } = &mut self.view {
+                *selected = (pos + 1).min(flat.len().saturating_sub(1));
+            }
         }
     }
 
     fn tree_collapse(&mut self) {
-        let target = self.collapse_target_path();
-        if let Some(path) = target {
-            self.tree_collapsed.insert(path.clone());
-            self.rebuild_tree_flat();
-            if let Some(pos) = self.find_dir_pos(&path) {
-                self.tree_selected = pos;
+        let Some(path) = self.collapse_target_path() else {
+            return;
+        };
+        if let ViewState::Tree { collapsed, .. } = &mut self.view {
+            collapsed.insert(path.clone());
+        }
+        self.rebuild_tree_flat();
+        if let Some(pos) = self.find_dir_pos(&path) {
+            if let ViewState::Tree { selected, .. } = &mut self.view {
+                *selected = pos;
             }
         }
     }
 
-    /// Which dir path should be collapsed, given the current selection?
     fn collapse_target_path(&self) -> Option<String> {
-        let node = self.tree_flat.get(self.tree_selected)?;
-        if node.is_dir {
-            if node.expanded {
-                Some(node.path.clone())
+        let (is_dir, expanded, path, idx) = match &self.view {
+            ViewState::Tree { flat, selected, .. } => {
+                let node = flat.get(*selected)?;
+                (node.is_dir, node.expanded, node.path.clone(), *selected)
+            }
+            ViewState::Flat { .. } => return None,
+        };
+        if is_dir {
+            if expanded {
+                Some(path)
             } else {
-                // Already collapsed: collapse its parent.
-                self.find_parent_dir_path(self.tree_selected)
+                self.find_parent_dir_path(idx)
             }
         } else {
-            // Repo leaf: collapse parent.
-            self.find_parent_dir_path(self.tree_selected)
+            self.find_parent_dir_path(idx)
         }
     }
 
-    /// Walk backward from `idx` to find the nearest ancestor dir.
     fn find_parent_dir_path(&self, idx: usize) -> Option<String> {
-        let node = self.tree_flat.get(idx)?;
+        let flat = match &self.view {
+            ViewState::Tree { flat, .. } => flat.as_slice(),
+            ViewState::Flat { .. } => return None,
+        };
+        let node_depth = flat.get(idx)?.depth;
         for i in (0..idx).rev() {
-            if let Some(n) = self.tree_flat.get(i) {
-                if n.is_dir && n.depth < node.depth {
+            if let Some(n) = flat.get(i) {
+                if n.is_dir && n.depth < node_depth {
                     return Some(n.path.clone());
                 }
             }
@@ -749,9 +805,11 @@ impl App {
     }
 
     fn find_dir_pos(&self, path: &str) -> Option<usize> {
-        self.tree_flat
-            .iter()
-            .position(|n| n.is_dir && n.path == path)
+        let flat = match &self.view {
+            ViewState::Tree { flat, .. } => flat.as_slice(),
+            ViewState::Flat { .. } => return None,
+        };
+        flat.iter().position(|n| n.is_dir && n.path == path)
     }
 }
 
@@ -801,7 +859,6 @@ mod tests {
 
     // ── helpers ──────────────────────────────────────────────────────
 
-    /// Build an App with the given display-name/path pairs.
     fn app_with_repos(names: &[(&str, &str)]) -> App {
         let config = Config::default();
         let mut app = App::new(config, None);
@@ -833,103 +890,91 @@ mod tests {
 
     #[test]
     fn filter_exact_display_name() {
-        let app = app_with_repos(&[
+        let mut app = app_with_repos(&[
             ("alpha", "/home/user/code/alpha"),
             ("beta", "/home/user/code/beta"),
         ]);
-        let mut app = app;
         app.filter = "beta".into();
         assert_eq!(app.filtered_indices(), vec![1]);
     }
 
     #[test]
     fn filter_case_insensitive_display_name() {
-        let app = app_with_repos(&[
+        let mut app = app_with_repos(&[
             ("Alpha", "/home/user/code/alpha"),
             ("BETA", "/home/user/code/beta"),
         ]);
-        let mut app = app;
         app.filter = "beta".into();
         assert_eq!(app.filtered_indices(), vec![1]);
     }
 
     #[test]
     fn filter_substring_display_name() {
-        let app = app_with_repos(&[
+        let mut app = app_with_repos(&[
             ("workspace-browser", "/home/user/code/workspace-browser"),
             ("workspace-api", "/home/user/code/workspace-api"),
             ("other-thing", "/home/user/code/other-thing"),
         ]);
-        let mut app = app;
         app.filter = "workspace".into();
         assert_eq!(app.filtered_indices(), vec![0, 1]);
     }
 
     #[test]
     fn filter_by_path() {
-        let app = app_with_repos(&[
+        let mut app = app_with_repos(&[
             ("foo", "/home/user/work/foo"),
             ("bar", "/home/user/personal/bar"),
         ]);
-        let mut app = app;
         app.filter = "personal".into();
         assert_eq!(app.filtered_indices(), vec![1]);
     }
 
     #[test]
     fn filter_case_insensitive_path() {
-        let app = app_with_repos(&[("repo", "/home/user/GitHub/org/repo")]);
-        let mut app = app;
+        let mut app = app_with_repos(&[("repo", "/home/user/GitHub/org/repo")]);
         app.filter = "github".into();
         assert_eq!(app.filtered_indices(), vec![0]);
     }
 
     #[test]
     fn filter_no_matches() {
-        let app = app_with_repos(&[
+        let mut app = app_with_repos(&[
             ("alpha", "/home/user/code/alpha"),
             ("beta", "/home/user/code/beta"),
         ]);
-        let mut app = app;
         app.filter = "zzz".into();
         assert!(app.filtered_indices().is_empty());
     }
 
     #[test]
     fn tree_rebuild_on_filter_clear() {
-        // Repos with mixed hierarchy: one nested, two flat.
         let mut app = app_with_repos(&[
             ("GitHub/jdiamond/ccrpg", "/home/code/GitHub/jdiamond/ccrpg"),
             ("companions", "/home/code/companions"),
             ("beatgen", "/home/code/beatgen"),
         ]);
 
-        // Switch to tree view — triggers rebuild.
-        app.view = View::Tree;
+        app.view = ViewState::Tree {
+            nodes: Vec::new(),
+            flat: Vec::new(),
+            selected: 0,
+            collapsed: HashSet::new(),
+        };
         app.rebuild_tree();
-        assert_eq!(app.tree_flat.len(), 5); // GitHub dir, jdiamond dir, ccrpg, companions, beatgen
+        assert_eq!(app.tree_flat().len(), 5); // GitHub dir, jdiamond dir, ccrpg, companions, beatgen
 
-        // Apply filter — only ccrpg matches.
         app.filter = "ccrpg".into();
         app.rebuild_tree();
-        assert_eq!(app.tree_flat.len(), 3); // GitHub dir, jdiamond dir, ccrpg
+        assert_eq!(app.tree_flat().len(), 3); // GitHub dir, jdiamond dir, ccrpg
 
-        // Clear filter — all repos should come back.
         app.filter.clear();
         app.rebuild_tree();
-        assert_eq!(app.tree_flat.len(), 5);
+        assert_eq!(app.tree_flat().len(), 5);
 
-        // Verify root-level repos are present.
         let names: Vec<&str> = app
-            .tree_flat
+            .tree_flat()
             .iter()
-            .filter_map(|n| {
-                if let Some(i) = n.repo_index {
-                    Some(app.repos[i].display_name.as_str())
-                } else {
-                    None
-                }
-            })
+            .filter_map(|n| n.repo_index.map(|i| app.repos[i].display_name.as_str()))
             .collect();
         assert!(names.contains(&"GitHub/jdiamond/ccrpg"));
         assert!(names.contains(&"companions"));

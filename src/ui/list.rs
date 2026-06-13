@@ -70,7 +70,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     ];
 
     let mut table_state = TableState::default();
-    let selected_row = indices.iter().position(|&i| i == app.selected_index);
+    let selected_row = indices.iter().position(|&i| i == app.flat_selected());
     table_state.select(selected_row);
 
     let table = Table::new(rows, widths)

@@ -8,22 +8,6 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-/// Which view mode we're in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum View {
-    Flat,
-    Tree,
-}
-
-impl View {
-    pub fn toggle(&mut self) {
-        match self {
-            View::Flat => *self = View::Tree,
-            View::Tree => *self = View::Flat,
-        }
-    }
-}
-
 /// Draw a one-line footer / status bar.
 pub fn render_footer(frame: &mut Frame, area: Rect, text: &str) {
     let paragraph = Paragraph::new(text.to_string()).style(theme::footer_style());

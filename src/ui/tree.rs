@@ -151,7 +151,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     let rows: Vec<Row> = app
-        .tree_flat
+        .tree_flat()
         .iter()
         .map(|node| {
             if node.is_dir {
@@ -216,8 +216,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     ];
 
     let mut table_state = TableState::default();
-    if !app.tree_flat.is_empty() {
-        table_state.select(Some(app.tree_selected));
+    if !app.tree_flat().is_empty() {
+        table_state.select(Some(app.tree_selected_idx()));
     }
 
     let table = Table::new(rows, widths)
@@ -234,7 +234,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
 fn tree_title(app: &App) -> String {
     let visible: usize = app
-        .tree_flat
+        .tree_flat()
         .iter()
         .filter(|n| n.repo_index.is_some())
         .count();
