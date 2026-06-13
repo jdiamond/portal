@@ -142,9 +142,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_display_name_for() {
+    fn display_name_relative_path() {
         let root = PathBuf::from("/home/user/code");
         let full = PathBuf::from("/home/user/code/github/org/repo");
         assert_eq!(display_name_for(&full, &root), "github/org/repo");
+    }
+
+    #[test]
+    fn display_name_equals_root() {
+        let root = PathBuf::from("/home/user/code");
+        // Path *is* the root — strip_prefix yields "", falls back to file_name.
+        assert_eq!(display_name_for(&root, &root), "code");
+    }
+
+    #[test]
+    fn display_name_not_under_root() {
+        let root = PathBuf::from("/home/user/code");
+        let full = PathBuf::from("/opt/other/repo");
+        assert_eq!(display_name_for(&full, &root), "repo");
+    }
+
+    #[test]
+    fn display_name_no_filename() {
+        // Root filesystem has no file_name component.
+        let root = PathBuf::from("/");
+        let full = PathBuf::from("/");
+        assert_eq!(display_name_for(&full, &root), "");
+    }
+
+    #[test]
+    fn display_name_single_level() {
+        let root = PathBuf::from("/home/user/code");
+        let full = PathBuf::from("/home/user/code/myproject");
+        assert_eq!(display_name_for(&full, &root), "myproject");
     }
 }

@@ -90,3 +90,86 @@ fn config_path() -> Result<PathBuf> {
     std::fs::create_dir_all(&dir)?;
     Ok(dir.join("config.toml"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_empty_config() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.settings.max_depth, 3);
+        assert!(cfg.settings.exclude.contains(&"node_modules".into()));
+        assert!(cfg.roots.is_empty());
+        assert!(cfg.keybindings.is_empty());
+    }
+
+    #[test]
+    fn parse_settings() {
+        let toml = r#"
+[settings]
+max_depth = 2
+exclude = ["target", ".cache"]
+"#;
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert_eq!(cfg.settings.max_depth, 2);
+        assert_eq!(cfg.settings.exclude, vec!["target", ".cache"]);
+    }
+
+    #[test]
+    fn parse_roots() {
+        let toml = r#"
+[[roots]]
+path = "~/code"
+
+[[roots]]
+path = "/opt/projects"
+max_depth = 4
+"#;
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert_eq!(cfg.roots.len(), 2);
+        assert_eq!(cfg.roots[0].path, "~/code");
+        assert_eq!(cfg.roots[0].max_depth, None);
+        assert_eq!(cfg.roots[1].path, "/opt/projects");
+        assert_eq!(cfg.roots[1].max_depth, Some(4));
+    }
+
+    #[test]
+    fn parse_keybindings() {
+        let toml = r#"
+[keybindings]
+q = "quit"
+"/" = "filter"
+t = "toggle_view"
+"#;
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert_eq!(cfg.keybindings.len(), 3);
+        match &cfg.keybindings["q"] {
+            KeyBindingConfig::Action(name) => assert_eq!(name, "quit"),
+            _ => panic!("expected Action"),
+        }
+    }
+
+    #[test]
+    fn parse_keybindings_shell() {
+        let toml = r#"
+[keybindings.l]
+shell = "lazygit"
+blocking = false
+"#;
+        let cfg: Config = toml::from_str(toml).unwrap();
+        match &cfg.keybindings["l"] {
+            KeyBindingConfig::Shell { shell, blocking } => {
+                assert_eq!(shell, "lazygit");
+                assert!(!blocking);
+            }
+            _ => panic!("expected Shell"),
+        }
+    }
+
+    #[test]
+    fn parse_invalid_toml() {
+        let result: Result<Config, _> = toml::from_str("[settings\nmax_depth = 1");
+        assert!(result.is_err());
+    }
+}

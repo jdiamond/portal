@@ -92,17 +92,13 @@ async fn branch_name(repo_path: &Path) -> Result<String> {
     }
 }
 
-async fn dirty_status(repo_path: &Path) -> Result<DirtyStatus> {
-    let output = Command::new("git")
-        .args(["-C"])
-        .arg(repo_path)
-        .args(["status", "--porcelain"])
-        .output()
-        .await?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
+/// Parse `git status --porcelain` output into a `DirtyStatus`.
+///
+/// Each line of porcelain output represents one file. The first two characters
+/// encode the index (staging area) and working tree status respectively.
+pub fn parse_porcelain(output: &str) -> DirtyStatus {
     let mut dirty = DirtyStatus::default();
-    for line in stdout.lines() {
+    for line in output.lines() {
         if line.len() < 2 {
             continue;
         }
@@ -119,7 +115,18 @@ async fn dirty_status(repo_path: &Path) -> Result<DirtyStatus> {
             _ => {}
         }
     }
-    Ok(dirty)
+    dirty
+}
+
+async fn dirty_status(repo_path: &Path) -> Result<DirtyStatus> {
+    let output = Command::new("git")
+        .args(["-C"])
+        .arg(repo_path)
+        .args(["status", "--porcelain"])
+        .output()
+        .await?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_porcelain(&stdout))
 }
 
 async fn stash_count(repo_path: &Path) -> Result<usize> {
@@ -131,6 +138,16 @@ async fn stash_count(repo_path: &Path) -> Result<usize> {
         .await?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     Ok(stdout.lines().filter(|l| !l.is_empty()).count())
+}
+
+/// Format a "<behind> <ahead>" rev-list count pair into a human-readable string.
+pub fn format_ahead_behind(behind: i32, ahead: i32) -> String {
+    match (ahead, behind) {
+        (0, 0) => "—".into(),
+        (0, b) => format!("↓{}", b),
+        (a, 0) => format!("↑{}", a),
+        (a, b) => format!("↑{} ↓{}", a, b),
+    }
 }
 
 async fn ahead_behind(repo_path: &Path) -> Result<String> {
@@ -158,12 +175,7 @@ async fn ahead_behind(repo_path: &Path) -> Result<String> {
     if parts.len() == 2 {
         let behind: i32 = parts[0].parse().unwrap_or(0);
         let ahead: i32 = parts[1].parse().unwrap_or(0);
-        match (ahead, behind) {
-            (0, 0) => Ok("—".into()),
-            (0, b) => Ok(format!("↓{}", b)),
-            (a, 0) => Ok(format!("↑{}", a)),
-            (a, b) => Ok(format!("↑{} ↓{}", a, b)),
-        }
+        Ok(format_ahead_behind(behind, ahead))
     } else {
         Ok("—".to_string())
     }
@@ -174,4 +186,154 @@ async fn ahead_behind(repo_path: &Path) -> Result<String> {
 pub fn last_fetch_time(repo_path: &Path) -> Option<SystemTime> {
     let fetch_head = repo_path.join(".git").join("FETCH_HEAD");
     std::fs::metadata(&fetch_head).ok()?.modified().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── parse_porcelain ──────────────────────────────────────────────
+
+    #[test]
+    fn porcelain_clean_repo() {
+        let s = parse_porcelain("");
+        assert!(!s.modified);
+        assert!(!s.staged);
+        assert!(!s.untracked);
+        assert!(!s.conflicts);
+    }
+
+    #[test]
+    fn porcelain_modified_only() {
+        let s = parse_porcelain(" M src/main.rs");
+        assert!(s.modified);
+        assert!(!s.staged);
+        assert!(!s.untracked);
+        assert!(!s.conflicts);
+    }
+
+    #[test]
+    fn porcelain_staged_modified() {
+        let s = parse_porcelain("M  Cargo.toml");
+        assert!(s.staged);
+        assert!(!s.modified);
+    }
+
+    #[test]
+    fn porcelain_added_staged() {
+        let s = parse_porcelain("A  new_file.rs");
+        assert!(s.staged);
+        assert!(!s.modified);
+    }
+
+    #[test]
+    fn porcelain_deleted_staged() {
+        let s = parse_porcelain("D  removed.rs");
+        assert!(s.staged);
+    }
+
+    #[test]
+    fn porcelain_renamed_staged() {
+        let s = parse_porcelain("R  old.rs -> new.rs");
+        assert!(s.staged);
+    }
+
+    #[test]
+    fn porcelain_deleted_working_tree() {
+        let s = parse_porcelain(" D missing.txt");
+        assert!(s.modified);
+        assert!(!s.staged);
+    }
+
+    #[test]
+    fn porcelain_untracked() {
+        let s = parse_porcelain("?? untracked.log");
+        assert!(s.untracked);
+        assert!(!s.modified);
+        assert!(!s.staged);
+    }
+
+    #[test]
+    fn porcelain_conflict_both_modified() {
+        let s = parse_porcelain("UU conflict.txt");
+        assert!(s.conflicts);
+    }
+
+    #[test]
+    fn porcelain_conflict_we_modified() {
+        let s = parse_porcelain("UD conflict.txt");
+        assert!(s.conflicts);
+    }
+
+    #[test]
+    fn porcelain_conflict_they_modified() {
+        let s = parse_porcelain("DU conflict.txt");
+        assert!(s.conflicts);
+    }
+
+    #[test]
+    fn porcelain_conflict_both_added() {
+        let s = parse_porcelain("AA conflict.txt");
+        assert!(s.conflicts);
+    }
+
+    #[test]
+    fn porcelain_conflict_both_deleted() {
+        let s = parse_porcelain("DD conflict.txt");
+        assert!(s.conflicts);
+    }
+
+    #[test]
+    fn porcelain_mixed_status() {
+        let input = "M  staged.rs\n M modified.rs\n?? untracked.txt\n";
+        let s = parse_porcelain(input);
+        assert!(s.staged);
+        assert!(s.modified);
+        assert!(s.untracked);
+        assert!(!s.conflicts);
+    }
+
+    #[test]
+    fn porcelain_all_flags() {
+        let input = "M  staged.txt\n M modified.txt\n?? new.txt\nUU conflict.txt\n";
+        let s = parse_porcelain(input);
+        assert!(s.staged);
+        assert!(s.modified);
+        assert!(s.untracked);
+        assert!(s.conflicts);
+    }
+
+    #[test]
+    fn porcelain_ignores_renamed_with_modifications() {
+        // R with a score (e.g. "R100") — only first two chars matter
+        let s = parse_porcelain("R  old -> new");
+        assert!(s.staged);
+    }
+
+    // ── format_ahead_behind ──────────────────────────────────────────
+
+    #[test]
+    fn ahead_behind_even() {
+        assert_eq!(format_ahead_behind(0, 0), "—");
+    }
+
+    #[test]
+    fn ahead_behind_only_ahead() {
+        assert_eq!(format_ahead_behind(0, 5), "↑5");
+    }
+
+    #[test]
+    fn ahead_behind_only_behind() {
+        assert_eq!(format_ahead_behind(3, 0), "↓3");
+    }
+
+    #[test]
+    fn ahead_behind_both() {
+        assert_eq!(format_ahead_behind(2, 4), "↑4 ↓2");
+    }
+
+    #[test]
+    fn ahead_behind_large_numbers() {
+        assert_eq!(format_ahead_behind(99, 150), "↑150 ↓99");
+    }
 }

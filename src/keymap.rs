@@ -212,3 +212,245 @@ pub fn build_keymap(config_bindings: &HashMap<String, KeyBindingConfig>) -> Hash
 
     keymap
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── parse_key ────────────────────────────────────────────────────
+
+    #[test]
+    fn parse_named_keys() {
+        assert_eq!(parse_key("<Enter>"), Some(KeyCode::Enter));
+        assert_eq!(parse_key("<Esc>"), Some(KeyCode::Esc));
+        assert_eq!(parse_key("<Left>"), Some(KeyCode::Left));
+        assert_eq!(parse_key("<Right>"), Some(KeyCode::Right));
+        assert_eq!(parse_key("<Up>"), Some(KeyCode::Up));
+        assert_eq!(parse_key("<Down>"), Some(KeyCode::Down));
+        assert_eq!(parse_key("<Backspace>"), Some(KeyCode::Backspace));
+        assert_eq!(parse_key("<Tab>"), Some(KeyCode::Tab));
+    }
+
+    #[test]
+    fn parse_space_key() {
+        assert_eq!(parse_key("<Space>"), Some(KeyCode::Char(' ')));
+    }
+
+    #[test]
+    fn parse_lowercase_letter() {
+        assert_eq!(parse_key("a"), Some(KeyCode::Char('a')));
+        assert_eq!(parse_key("z"), Some(KeyCode::Char('z')));
+    }
+
+    #[test]
+    fn parse_uppercase_letter() {
+        assert_eq!(parse_key("A"), Some(KeyCode::Char('A')));
+        assert_eq!(parse_key("G"), Some(KeyCode::Char('G')));
+    }
+
+    #[test]
+    fn parse_digit() {
+        assert_eq!(parse_key("0"), Some(KeyCode::Char('0')));
+        assert_eq!(parse_key("7"), Some(KeyCode::Char('7')));
+    }
+
+    #[test]
+    fn parse_punctuation() {
+        assert_eq!(parse_key("!"), Some(KeyCode::Char('!')));
+        assert_eq!(parse_key("?"), Some(KeyCode::Char('?')));
+        assert_eq!(parse_key("/"), Some(KeyCode::Char('/')));
+    }
+
+    // NOTE: <C-r>, <M-x> return None because modifier keys aren't
+    // implemented yet — not because they *shouldn't* be supported.
+    // If modifier support is added, update these assertions.
+    #[test]
+    fn parse_unknown_named_key() {
+        assert_eq!(parse_key("<F5>"), None);
+        assert_eq!(parse_key("<C-r>"), None);
+        assert_eq!(parse_key("<M-x>"), None);
+    }
+
+    #[test]
+    fn parse_multi_char_string() {
+        assert_eq!(parse_key("ab"), None);
+        assert_eq!(parse_key("jk"), None);
+    }
+
+    #[test]
+    fn parse_empty_string() {
+        assert_eq!(parse_key(""), None);
+    }
+
+    // ── parse_action ─────────────────────────────────────────────────
+
+    #[test]
+    fn parse_all_builtin_actions() {
+        let pairs = [
+            ("navigate_down", Action::NavigateDown),
+            ("navigate_up", Action::NavigateUp),
+            ("jump_top", Action::JumpTop),
+            ("jump_bottom", Action::JumpBottom),
+            ("enter_repo", Action::EnterRepo),
+            ("quit", Action::Quit),
+            ("help", Action::Help),
+            ("filter", Action::Filter),
+            ("toggle_view", Action::ToggleView),
+            ("fetch_selected", Action::FetchSelected),
+            ("fetch_all", Action::FetchAll),
+            ("pull_selected", Action::PullSelected),
+            ("pull_all", Action::PullAll),
+            ("refresh_selected", Action::RefreshSelected),
+            ("refresh_all", Action::RefreshAll),
+        ];
+        for (name, expected) in pairs {
+            let cfg = KeyBindingConfig::Action(name.into());
+            assert_eq!(parse_action(&cfg), Some(expected), "mismatch for '{}'", name);
+        }
+    }
+
+    #[test]
+    fn parse_unknown_action() {
+        let cfg = KeyBindingConfig::Action("nonexistent".into());
+        assert_eq!(parse_action(&cfg), None);
+    }
+
+    #[test]
+    fn parse_shell_action() {
+        let cfg = KeyBindingConfig::Shell {
+            shell: "lazygit".into(),
+            blocking: true,
+        };
+        assert_eq!(
+            parse_action(&cfg),
+            Some(Action::Shell {
+                command: "lazygit".into(),
+                blocking: true,
+            })
+        );
+    }
+
+    #[test]
+    fn parse_shell_non_blocking() {
+        let cfg = KeyBindingConfig::Shell {
+            shell: "code .".into(),
+            blocking: false,
+        };
+        assert_eq!(
+            parse_action(&cfg),
+            Some(Action::Shell {
+                command: "code .".into(),
+                blocking: false,
+            })
+        );
+    }
+
+    // ── key_display ──────────────────────────────────────────────────
+
+    #[test]
+    fn display_special_keys() {
+        assert_eq!(key_display(&KeyCode::Enter), "<Enter>");
+        assert_eq!(key_display(&KeyCode::Esc), "<Esc>");
+        assert_eq!(key_display(&KeyCode::Backspace), "<Backspace>");
+        assert_eq!(key_display(&KeyCode::Tab), "<Tab>");
+        assert_eq!(key_display(&KeyCode::Left), "<Left>");
+        assert_eq!(key_display(&KeyCode::Right), "<Right>");
+        assert_eq!(key_display(&KeyCode::Up), "<Up>");
+        assert_eq!(key_display(&KeyCode::Down), "<Down>");
+    }
+
+    #[test]
+    fn display_space() {
+        assert_eq!(key_display(&KeyCode::Char(' ')), "<Space>");
+    }
+
+    #[test]
+    fn display_regular_char() {
+        assert_eq!(key_display(&KeyCode::Char('j')), "j");
+        assert_eq!(key_display(&KeyCode::Char('G')), "G");
+        assert_eq!(key_display(&KeyCode::Char('/')), "/");
+    }
+
+    // ── help_entries ─────────────────────────────────────────────────
+
+    #[test]
+    fn help_entries_non_empty() {
+        let map = default_keymap();
+        let entries = help_entries(&map);
+        assert!(!entries.is_empty());
+    }
+
+    #[test]
+    fn help_entries_contains_navigation() {
+        let map = default_keymap();
+        let entries = help_entries(&map);
+        let descs: Vec<&str> = entries.iter().map(|(_, d)| d.as_str()).collect();
+        assert!(descs.contains(&"Navigate down"));
+        assert!(descs.contains(&"Navigate up"));
+        assert!(descs.contains(&"Quit (clears filter first)"));
+    }
+
+    #[test]
+    fn help_entries_sorted_case_insensitive() {
+        // f/F, p/P, r/R should be adjacent (case-insensitive sort).
+        let map = default_keymap();
+        let entries = help_entries(&map);
+        let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+
+        // Find indexes of f and F entries
+        let f_pos = keys.iter().position(|k| k.contains('f'));
+        let f_upper_pos = keys.iter().position(|k| k.contains('F'));
+        if let (Some(a), Some(b)) = (f_pos, f_upper_pos) {
+            assert!((a as isize - b as isize).abs() <= 2,
+                "f and F should be adjacent, got positions {} and {}", a, b);
+        }
+    }
+
+    // ── build_keymap ─────────────────────────────────────────────────
+
+    #[test]
+    fn build_keymap_defaults_present() {
+        let map = build_keymap(&HashMap::new());
+        assert_eq!(map.get(&KeyCode::Char('j')), Some(&Action::NavigateDown));
+        assert_eq!(map.get(&KeyCode::Char('k')), Some(&Action::NavigateUp));
+        assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
+    }
+
+    #[test]
+    fn build_keymap_user_override() {
+        let mut overrides = HashMap::new();
+        overrides.insert(
+            "x".into(),
+            KeyBindingConfig::Action("quit".into()),
+        );
+        let map = build_keymap(&overrides);
+        // User binding added
+        assert_eq!(map.get(&KeyCode::Char('x')), Some(&Action::Quit));
+        // Default still present
+        assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
+    }
+
+    #[test]
+    fn build_keymap_ignores_invalid_key() {
+        let mut overrides = HashMap::new();
+        overrides.insert(
+            "<F5>".into(),
+            KeyBindingConfig::Action("quit".into()),
+        );
+        let map = build_keymap(&overrides);
+        // Unknown key is silently skipped; defaults remain.
+        assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
+    }
+
+    #[test]
+    fn build_keymap_ignores_invalid_action() {
+        let mut overrides = HashMap::new();
+        overrides.insert(
+            "x".into(),
+            KeyBindingConfig::Action("bogus".into()),
+        );
+        let map = build_keymap(&overrides);
+        // Invalid action name is silently skipped.
+        assert_eq!(map.get(&KeyCode::Char('x')), None);
+    }
+}

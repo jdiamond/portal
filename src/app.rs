@@ -25,8 +25,12 @@ pub fn format_relative(time: SystemTime) -> String {
         Ok(d) => d,
         Err(_) => return "now".into(),
     };
+    format_duration(elapsed)
+}
 
-    let secs = elapsed.as_secs();
+/// Format a `Duration` into a relative time label ("now", "5s ago", etc.).
+fn format_duration(d: Duration) -> String {
+    let secs = d.as_secs();
     match secs {
         0..=5 => "now".into(),
         6..=59 => format!("{}s ago", secs),
@@ -524,5 +528,154 @@ impl App {
             }
         }
         self.running = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discovery::DirtyStatus;
+    use std::time::Duration;
+
+    // ── format_duration ──────────────────────────────────────────────
+
+    #[test]
+    fn duration_now() {
+        assert_eq!(format_duration(Duration::from_secs(0)), "now");
+        assert_eq!(format_duration(Duration::from_secs(3)), "now");
+        assert_eq!(format_duration(Duration::from_secs(5)), "now");
+    }
+
+    #[test]
+    fn duration_seconds() {
+        assert_eq!(format_duration(Duration::from_secs(6)), "6s ago");
+        assert_eq!(format_duration(Duration::from_secs(30)), "30s ago");
+        assert_eq!(format_duration(Duration::from_secs(59)), "59s ago");
+    }
+
+    #[test]
+    fn duration_minutes() {
+        assert_eq!(format_duration(Duration::from_secs(60)), "1m ago");
+        assert_eq!(format_duration(Duration::from_secs(90)), "1m ago");
+        assert_eq!(format_duration(Duration::from_secs(600)), "10m ago");
+        assert_eq!(format_duration(Duration::from_secs(3599)), "59m ago");
+    }
+
+    #[test]
+    fn duration_hours() {
+        assert_eq!(format_duration(Duration::from_secs(3600)), "1h ago");
+        assert_eq!(format_duration(Duration::from_secs(7200)), "2h ago");
+        assert_eq!(format_duration(Duration::from_secs(86399)), "23h ago");
+    }
+
+    #[test]
+    fn duration_days() {
+        assert_eq!(format_duration(Duration::from_secs(86400)), "1d ago");
+        assert_eq!(format_duration(Duration::from_secs(172800)), "2d ago");
+        assert_eq!(format_duration(Duration::from_secs(604800)), "7d ago");
+    }
+
+    // ── helpers ──────────────────────────────────────────────────────
+
+    /// Build an App with the given display-name/path pairs.
+    fn app_with_repos(names: &[(&str, &str)]) -> App {
+        let config = Config::default();
+        let mut app = App::new(config, None);
+        for (name, path_str) in names {
+            app.repos.push(RepoEntry {
+                display_name: name.to_string(),
+                full_path: PathBuf::from(path_str),
+                branch: None,
+                ahead_behind: None,
+                dirty: DirtyStatus::default(),
+                stash_count: None,
+                last_fetch: None,
+            });
+        }
+        app
+    }
+
+    // ── filtered_indices ─────────────────────────────────────────────
+
+    #[test]
+    fn filter_empty_returns_all() {
+        let app = app_with_repos(&[
+            ("alpha", "/home/user/code/alpha"),
+            ("beta", "/home/user/code/beta"),
+            ("gamma", "/home/user/code/gamma"),
+        ]);
+        assert_eq!(app.filtered_indices(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn filter_exact_display_name() {
+        let app = app_with_repos(&[
+            ("alpha", "/home/user/code/alpha"),
+            ("beta", "/home/user/code/beta"),
+        ]);
+        let mut app = app;
+        app.filter = "beta".into();
+        assert_eq!(app.filtered_indices(), vec![1]);
+    }
+
+    #[test]
+    fn filter_case_insensitive_display_name() {
+        let app = app_with_repos(&[
+            ("Alpha", "/home/user/code/alpha"),
+            ("BETA", "/home/user/code/beta"),
+        ]);
+        let mut app = app;
+        app.filter = "beta".into();
+        assert_eq!(app.filtered_indices(), vec![1]);
+    }
+
+    #[test]
+    fn filter_substring_display_name() {
+        let app = app_with_repos(&[
+            ("workspace-browser", "/home/user/code/workspace-browser"),
+            ("workspace-api", "/home/user/code/workspace-api"),
+            ("other-thing", "/home/user/code/other-thing"),
+        ]);
+        let mut app = app;
+        app.filter = "workspace".into();
+        assert_eq!(app.filtered_indices(), vec![0, 1]);
+    }
+
+    #[test]
+    fn filter_by_path() {
+        let app = app_with_repos(&[
+            ("foo", "/home/user/work/foo"),
+            ("bar", "/home/user/personal/bar"),
+        ]);
+        let mut app = app;
+        app.filter = "personal".into();
+        assert_eq!(app.filtered_indices(), vec![1]);
+    }
+
+    #[test]
+    fn filter_case_insensitive_path() {
+        let app = app_with_repos(&[
+            ("repo", "/home/user/GitHub/org/repo"),
+        ]);
+        let mut app = app;
+        app.filter = "github".into();
+        assert_eq!(app.filtered_indices(), vec![0]);
+    }
+
+    #[test]
+    fn filter_no_matches() {
+        let app = app_with_repos(&[
+            ("alpha", "/home/user/code/alpha"),
+            ("beta", "/home/user/code/beta"),
+        ]);
+        let mut app = app;
+        app.filter = "zzz".into();
+        assert!(app.filtered_indices().is_empty());
+    }
+
+    #[test]
+    fn filter_empty_repos() {
+        let app = app_with_repos(&[]);
+        assert!(app.filtered_indices().is_empty());
     }
 }
