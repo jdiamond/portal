@@ -15,6 +15,7 @@ pub fn help(frame: &mut Frame, _area: Rect) {
         ("Enter",      "Enter repo (cd + write outfile)"),
         ("f",          "Fetch selected repo"),
         ("F",          "Fetch all repos"),
+        ("/",          "Filter repos"),
         ("t",          "Toggle tree/flat view"),
         ("?",          "Toggle help"),
         ("Esc / q",    "Quit"),

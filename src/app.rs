@@ -45,6 +45,7 @@ pub struct App {
     pub status_rx: Option<tokio::sync::mpsc::UnboundedReceiver<StatusUpdate>>,
     pub selected_index: usize,
     pub show_help: bool,
+    pub filtering: bool,
 }
 
 impl App {
@@ -60,6 +61,7 @@ impl App {
             status_rx: None,
             selected_index: 0,
             show_help: false,
+            filtering: false,
         }
     }
 
@@ -246,9 +248,58 @@ impl App {
             return;
         }
 
+        // Filter mode: capture keystrokes; Esc clears, Enter confirms.
+        if self.filtering {
+            match key.code {
+                KeyCode::Esc => {
+                    self.filter.clear();
+                    self.filtering = false;
+                    self.clamp_selection();
+                    return;
+                }
+                KeyCode::Enter => {
+                    self.filtering = false;
+                    self.clamp_selection();
+                    return;
+                }
+                KeyCode::Backspace => {
+                    self.filter.pop();
+                    self.clamp_selection();
+                    return;
+                }
+                KeyCode::Char(c) => {
+                    self.filter.push(c);
+                    self.clamp_selection();
+                    return;
+                }
+                // Navigation still works while filtering.
+                KeyCode::Char('j') | KeyCode::Down => {
+                    self.move_selection(1);
+                    return;
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    self.move_selection(-1);
+                    return;
+                }
+                _ => {
+                    // Any other key exits filter mode and processes normally.
+                    self.filtering = false;
+                }
+            }
+        }
+
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => {
+            KeyCode::Char('q') => {
                 self.running = false;
+            }
+            KeyCode::Esc => {
+                // If a filter is active, Esc clears it. Otherwise quit.
+                if !self.filter.is_empty() {
+                    self.filter.clear();
+                    self.clamp_selection();
+                } else {
+                    self.running = false;
+                }
             }
             KeyCode::Char('j') | KeyCode::Down => {
                 self.move_selection(1);
@@ -266,7 +317,8 @@ impl App {
                 self.spawn_fetch(true);
             }
             KeyCode::Char('/') => {
-                // TODO: enter filter mode
+                self.filter.clear();
+                self.filtering = true;
             }
             KeyCode::Char('?') => {
                 self.show_help = true;
@@ -279,13 +331,48 @@ impl App {
     }
 
     fn move_selection(&mut self, delta: isize) {
-        if self.repos.is_empty() {
+        let indices = self.filtered_indices();
+        if indices.is_empty() {
             self.selected_index = 0;
             return;
         }
-        let max = self.repos.len() - 1;
-        let new = self.selected_index as isize + delta;
-        self.selected_index = new.clamp(0, max as isize) as usize;
+        let pos = indices.iter().position(|&i| i == self.selected_index);
+        let new_pos = match pos {
+            Some(p) => {
+                let n = p as isize + delta;
+                n.clamp(0, indices.len() as isize - 1) as usize
+            }
+            None => 0,
+        };
+        self.selected_index = indices[new_pos];
+    }
+
+    /// Returns indices of repos matching the current filter.
+    /// Case-insensitive substring match on display name and full path.
+    pub fn filtered_indices(&self) -> Vec<usize> {
+        if self.filter.is_empty() {
+            return (0..self.repos.len()).collect();
+        }
+        let f = self.filter.to_lowercase();
+        self.repos
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                r.display_name.to_lowercase().contains(&f)
+                    || r.full_path.display().to_string().to_lowercase().contains(&f)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Ensure selected_index points to a repo in the filtered set.
+    fn clamp_selection(&mut self) {
+        let indices = self.filtered_indices();
+        if indices.is_empty() {
+            self.selected_index = 0;
+        } else if !indices.contains(&self.selected_index) {
+            self.selected_index = indices[0];
+        }
     }
 
     /// Write the selected repo path to outfile and exit (for shell cd).

@@ -13,9 +13,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let rows: Vec<Row> = app
-        .repos
+    let indices = app.filtered_indices();
+
+    let rows: Vec<Row> = indices
         .iter()
+        .filter_map(|&i| app.repos.get(i))
         .map(|repo| {
             let branch = repo.branch.as_deref().unwrap_or("...");
             let ab = repo.ahead_behind.as_deref().unwrap_or("");
@@ -53,7 +55,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     ];
 
     let mut table_state = TableState::default();
-    table_state.select(Some(app.selected_index));
+    let selected_row = indices.iter().position(|&i| i == app.selected_index);
+    table_state.select(selected_row);
 
     let table = Table::new(rows, widths)
         .header(header)
@@ -68,12 +71,15 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn title(app: &App) -> String {
-    let filter_hint = if app.filter.is_empty() {
-        String::new()
+    let count = app.filtered_indices().len();
+    let total = app.repos.len();
+    if app.filtering {
+        format!("Workspace Browser — filter: {}▏ (press Enter to confirm, Esc to clear)", app.filter)
+    } else if app.filter.is_empty() {
+        format!("Workspace Browser — {} repos", total)
     } else {
-        format!(" [filter: {}]", app.filter)
-    };
-    format!("Workspace Browser — {} repos{}", app.repos.len(), filter_hint)
+        format!("Workspace Browser — {} / {} repos [filter: {}]", count, total, app.filter)
+    }
 }
 
 /// Compact dirty indicator: `M` for modified, `S` for staged, `U` for untracked, `!` for conflicts.
