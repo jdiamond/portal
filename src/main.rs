@@ -6,11 +6,9 @@ use clap::Parser;
 use ratatui::DefaultTerminal;
 
 mod app;
-mod cache;
 mod config;
 mod discovery;
 mod git;
-mod repo;
 mod ui;
 
 #[derive(Parser)]

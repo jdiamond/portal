@@ -336,14 +336,9 @@ impl App {
                     self.clamp_selection();
                     return;
                 }
-                // Navigation still works while filtering.
-                KeyCode::Char('j') | KeyCode::Down => {
-                    self.move_selection(1);
-                    return;
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    self.move_selection(-1);
-                    return;
+                // Any other key exits filter mode and processes normally.
+                _ => {
+                    self.filtering = false;
                 }
                 _ => {
                     // Any other key exits filter mode and processes normally.
