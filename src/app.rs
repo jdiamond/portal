@@ -164,18 +164,34 @@ impl App {
             if let Some(spawn) = self.pending_spawn.take() {
                 if spawn.blocking {
                     ratatui::restore();
-                    let _ = std::process::Command::new(&spawn.command)
+                    match std::process::Command::new(&spawn.command)
                         .current_dir(&spawn.cwd)
-                        .status();
+                        .status()
+                    {
+                        Ok(status) if !status.success() => {
+                            self.errors
+                                .push((spawn.command.clone(), format!("exited with {}", status)));
+                        }
+                        Err(e) => {
+                            self.errors.push((spawn.command.clone(), e.to_string()));
+                        }
+                        _ => {}
+                    }
                     *terminal = ratatui::init();
                     while event::poll(Duration::from_millis(0)).unwrap_or(false) {
                         let _ = event::read();
                     }
                 } else {
-                    std::process::Command::new(&spawn.command)
+                    if let Err(e) = std::process::Command::new(&spawn.command)
                         .current_dir(&spawn.cwd)
                         .spawn()
-                        .ok();
+                    {
+                        self.errors.push((spawn.command.clone(), e.to_string()));
+                    }
+                }
+                // Cap error ring buffer.
+                while self.errors.len() > 100 {
+                    self.errors.remove(0);
                 }
                 continue;
             }
