@@ -180,7 +180,7 @@ fn discover_repo_at_root() {
     let tmp = TempRepo::new();
     let cfg = config_with_root(&tmp.path.display().to_string());
 
-    let repos = discovery::discover(&cfg).unwrap();
+    let repos = discovery::discover(&cfg, None).unwrap();
     assert_eq!(repos.len(), 1);
     // Canonicalize both sides — macOS resolves /var → /private/var
     assert_eq!(
@@ -206,7 +206,7 @@ fn discover_nested_repo_within_depth() {
         ..Config::default()
     };
 
-    let repos = discovery::discover(&cfg).unwrap();
+    let repos = discovery::discover(&cfg, None).unwrap();
     assert_eq!(repos.len(), 1);
     assert_eq!(
         repos[0].full_path.canonicalize().unwrap(),
@@ -231,7 +231,7 @@ fn discover_respects_max_depth() {
         ..Config::default()
     };
 
-    let repos = discovery::discover(&cfg).unwrap();
+    let repos = discovery::discover(&cfg, None).unwrap();
     // Repo at depth 4 should not be found with max_depth=2
     assert!(repos.is_empty());
 }
@@ -252,7 +252,7 @@ fn discover_skips_excluded_dirs() {
         ..Config::default()
     };
 
-    let repos = discovery::discover(&cfg).unwrap();
+    let repos = discovery::discover(&cfg, None).unwrap();
     assert!(repos.is_empty());
 }
 
@@ -262,7 +262,7 @@ fn discover_skips_hidden_dirs() {
 
     let cfg = config_with_root(&tmp.root().display().to_string());
 
-    let repos = discovery::discover(&cfg).unwrap();
+    let repos = discovery::discover(&cfg, None).unwrap();
     assert!(repos.is_empty());
 }
 
@@ -276,7 +276,7 @@ fn discover_multiple_repos() {
     }
 
     let cfg = config_with_root(&outer_path.display().to_string());
-    let repos = discovery::discover(&cfg).unwrap();
+    let repos = discovery::discover(&cfg, None).unwrap();
     assert_eq!(repos.len(), 3);
 
     let paths: Vec<&str> = repos

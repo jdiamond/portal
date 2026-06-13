@@ -24,6 +24,16 @@ pub enum StatusUpdate {
     Remote { index: usize, ahead_behind: String },
     /// A fetch completed for a repo.
     FetchComplete { index: usize },
+    /// An async operation started on a repo (fetch, pull, refresh).
+    OperationStarted { index: usize },
+    /// An async operation finished on a repo.
+    OperationFinished { index: usize },
+    /// An operation failed on a repo.
+    OperationError { index: usize, message: String },
+    /// Discovery progress counter (sent after each repo is found).
+    DiscoveryProgress { found: usize },
+    /// Discovery encountered a non-fatal error on a path.
+    DiscoveryError { path: String, message: String },
 }
 
 impl RepoEntry {

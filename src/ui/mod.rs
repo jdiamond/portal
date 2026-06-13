@@ -5,6 +5,7 @@ pub mod theme;
 pub mod tree;
 
 use ratatui::Frame;
+use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 /// Which view mode we're in.
@@ -21,6 +22,12 @@ impl View {
             View::Tree => *self = View::Flat,
         }
     }
+}
+
+/// Draw a one-line footer / status bar.
+pub fn render_footer(frame: &mut Frame, area: Rect, text: &str) {
+    let paragraph = Paragraph::new(text.to_string()).style(theme::footer_style());
+    frame.render_widget(paragraph, area);
 }
 
 /// Draw a small centered message (for empty states, loading, errors).

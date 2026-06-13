@@ -6,6 +6,8 @@ use anyhow::Result;
 
 use crate::config::Config;
 use crate::git;
+use crate::git::StatusUpdate;
+use tokio::sync::mpsc::UnboundedSender;
 
 /// A discovered repo with metadata placeholders (filled in later by git workers).
 #[derive(Debug, Clone)]
@@ -29,7 +31,13 @@ pub struct DirtyStatus {
 }
 
 /// Discover all git repos from the configured roots.
-pub fn discover(config: &Config) -> Result<Vec<RepoEntry>> {
+///
+/// If `progress` is provided, sends `DiscoveryProgress` after each found repo
+/// and `DiscoveryError` for non-fatal filesystem errors.
+pub fn discover(
+    config: &Config,
+    progress: Option<&UnboundedSender<StatusUpdate>>,
+) -> Result<Vec<RepoEntry>> {
     let mut repos = Vec::new();
 
     for root in config.roots.iter() {
@@ -51,6 +59,9 @@ pub fn discover(config: &Config) -> Result<Vec<RepoEntry>> {
                 last_fetch: git::last_fetch_time(&root_path),
             };
             repos.push(entry);
+            if let Some(tx) = progress {
+                let _ = tx.send(StatusUpdate::DiscoveryProgress { found: repos.len() });
+            }
         } else {
             walk(
                 &root_path,
@@ -59,6 +70,7 @@ pub fn discover(config: &Config) -> Result<Vec<RepoEntry>> {
                 &config.settings.exclude,
                 &mut repos,
                 0,
+                progress,
             )?;
         }
     }
@@ -78,6 +90,7 @@ fn walk(
     excludes: &[String],
     repos: &mut Vec<RepoEntry>,
     current_depth: usize,
+    progress: Option<&UnboundedSender<StatusUpdate>>,
 ) -> Result<()> {
     if current_depth > max_depth {
         return Ok(());
@@ -85,7 +98,15 @@ fn walk(
 
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(_) => return Ok(()),
+        Err(e) => {
+            if let Some(tx) = progress {
+                let _ = tx.send(StatusUpdate::DiscoveryError {
+                    path: dir.display().to_string(),
+                    message: e.to_string(),
+                });
+            }
+            return Ok(());
+        }
     };
 
     for entry in entries.flatten() {
@@ -114,8 +135,19 @@ fn walk(
                 last_fetch: git::last_fetch_time(&path),
             };
             repos.push(entry);
+            if let Some(tx) = progress {
+                let _ = tx.send(StatusUpdate::DiscoveryProgress { found: repos.len() });
+            }
         } else {
-            walk(&path, max_depth, root, excludes, repos, current_depth + 1)?;
+            walk(
+                &path,
+                max_depth,
+                root,
+                excludes,
+                repos,
+                current_depth + 1,
+                progress,
+            )?;
         }
     }
 

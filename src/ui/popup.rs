@@ -34,6 +34,39 @@ pub fn help(frame: &mut Frame, _area: Rect, keymap: &HashMap<KeyCode, Action>) {
     frame.render_widget(paragraph, popup_area);
 }
 
+/// Show an error log popup with recent errors.
+pub fn errors(frame: &mut Frame, area: Rect, errors: &[(String, String)]) {
+    if errors.is_empty() {
+        return;
+    }
+
+    let popup_area = centered_rect(60, 70, area);
+    frame.render_widget(Clear, popup_area);
+
+    let body: String = errors
+        .iter()
+        .rev()
+        .take(30)
+        .enumerate()
+        .map(|(i, (name, msg))| {
+            let num = errors.len() - i;
+            format!("  {}. {}: {}", num, name, msg)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let paragraph = Paragraph::new(body)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Errors (press any key to dismiss) ")
+                .style(ui::theme::error_border_style()),
+        )
+        .wrap(Wrap { trim: false });
+
+    frame.render_widget(paragraph, popup_area);
+}
+
 /// Compute a centered rectangle of given percentage size within `area`.
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
     let popup_width = (area.width * percent_x / 100).min(area.width);

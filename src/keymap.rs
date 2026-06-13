@@ -22,6 +22,7 @@ pub enum Action {
     PullAll,
     RefreshSelected,
     RefreshAll,
+    ShowErrors,
     Shell { command: String, blocking: bool },
 }
 
@@ -87,6 +88,7 @@ pub fn parse_action(raw: &KeyBindingConfig) -> Option<Action> {
             "pull_all" => Some(Action::PullAll),
             "refresh_selected" => Some(Action::RefreshSelected),
             "refresh_all" => Some(Action::RefreshAll),
+            "show_errors" => Some(Action::ShowErrors),
             _ => None,
         },
         KeyBindingConfig::Shell { shell, blocking } => Some(Action::Shell {
@@ -117,6 +119,7 @@ pub fn default_keymap() -> HashMap<KeyCode, Action> {
     m.insert(KeyCode::Char('P'), Action::PullAll);
     m.insert(KeyCode::Char('r'), Action::RefreshSelected);
     m.insert(KeyCode::Char('R'), Action::RefreshAll);
+    m.insert(KeyCode::Char('e'), Action::ShowErrors);
     m.insert(
         KeyCode::Char('l'),
         Action::Shell {
@@ -163,6 +166,7 @@ impl Action {
             Action::PullAll => "Pull all repos".into(),
             Action::RefreshSelected => "Refresh selected repo".into(),
             Action::RefreshAll => "Refresh all repos".into(),
+            Action::ShowErrors => "Show error log".into(),
             Action::Shell { command, .. } => command.clone(),
         }
     }
@@ -305,6 +309,7 @@ mod tests {
             ("pull_all", Action::PullAll),
             ("refresh_selected", Action::RefreshSelected),
             ("refresh_all", Action::RefreshAll),
+            ("show_errors", Action::ShowErrors),
         ];
         for (name, expected) in pairs {
             let cfg = KeyBindingConfig::Action(name.into());

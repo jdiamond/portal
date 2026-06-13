@@ -8,11 +8,22 @@ use crate::ui;
 /// Draw the tree view.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     if app.repos.is_empty() {
-        ui::centered_message(
-            frame,
-            area,
-            "No repos found. Configure roots in ~/.config/workspace-browser/config.toml",
-        );
+        if app.discovering {
+            ui::centered_message(
+                frame,
+                area,
+                &format!(
+                    "Discovering repos... ({} found so far)",
+                    app.discovery_count
+                ),
+            );
+        } else {
+            ui::centered_message(
+                frame,
+                area,
+                "No repos found. Configure roots in ~/.config/workspace-browser/config.toml",
+            );
+        }
         return;
     }
 

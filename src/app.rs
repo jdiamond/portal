@@ -1,7 +1,7 @@
 /// Top-level App struct and event loop.
 ///
 /// Orchestrates: discovery → status → render → input.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -46,6 +46,11 @@ fn spawn_status_workers(
     tx: tokio::sync::mpsc::UnboundedSender<StatusUpdate>,
     concurrency: usize,
 ) {
+    // Signal start for each target before spawning async work.
+    for (i, _) in &targets {
+        let _ = tx.send(StatusUpdate::OperationStarted { index: *i });
+    }
+
     tokio::spawn(async move {
         let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
         let handles: Vec<_> = targets
@@ -56,7 +61,10 @@ fn spawn_status_workers(
                 tokio::spawn(async move {
                     let _permit = match sem.acquire().await {
                         Ok(permit) => permit,
-                        Err(_) => return,
+                        Err(_) => {
+                            let _ = tx.send(StatusUpdate::OperationFinished { index: i });
+                            return;
+                        }
                     };
                     if let Ok((branch, dirty, stash_count)) =
                         RepoEntry::refresh_local(&repo_path).await
@@ -74,6 +82,7 @@ fn spawn_status_workers(
                             ahead_behind,
                         });
                     }
+                    let _ = tx.send(StatusUpdate::OperationFinished { index: i });
                 })
             })
             .collect();
@@ -101,7 +110,18 @@ pub struct App {
     pub status_rx: Option<tokio::sync::mpsc::UnboundedReceiver<StatusUpdate>>,
     pub selected_index: usize,
     pub show_help: bool,
+    pub show_errors: bool,
     pub filtering: bool,
+    /// Indices of repos currently being operated on (fetch, pull, refresh).
+    pub in_flight: HashSet<usize>,
+    /// True while initial filesystem discovery is running.
+    pub discovering: bool,
+    /// Running count of repos found during discovery.
+    pub discovery_count: usize,
+    /// Ring buffer of recent errors: (repo_name, message).
+    pub errors: Vec<(String, String)>,
+    /// Timestamp when the last batch of operations finished, for footer linger.
+    operations_done_at: Option<SystemTime>,
     pending_spawn: Option<PendingSpawn>,
     keymap: HashMap<KeyCode, Action>,
 }
@@ -120,7 +140,13 @@ impl App {
             status_rx: None,
             selected_index: 0,
             show_help: false,
+            show_errors: false,
             filtering: false,
+            in_flight: HashSet::new(),
+            discovering: false,
+            discovery_count: 0,
+            errors: Vec::new(),
+            operations_done_at: None,
             pending_spawn: None,
             keymap,
         }
@@ -169,17 +195,20 @@ impl App {
 
     /// Discover repos and kick off background git status workers.
     async fn start_discovery(&mut self) -> Result<()> {
-        self.repos = discovery::discover(&self.config).unwrap_or_default();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.status_tx = Some(tx.clone());
+        self.status_rx = Some(rx);
+
+        self.discovering = true;
+        self.repos = discovery::discover(&self.config, Some(&tx)).unwrap_or_default();
+        self.discovering = false;
+        self.drain_status(); // consume DiscoveryProgress / DiscoveryError
 
         if self.repos.is_empty() {
             return Ok(());
         }
 
         let repos = self.repos.clone();
-
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        self.status_tx = Some(tx.clone());
-        self.status_rx = Some(rx);
 
         let targets: Vec<(usize, PathBuf)> = repos
             .iter()
@@ -216,6 +245,10 @@ impl App {
             return;
         }
 
+        for (i, _) in &targets {
+            let _ = tx.send(StatusUpdate::OperationStarted { index: *i });
+        }
+
         tokio::spawn(async move {
             let semaphore = Arc::new(tokio::sync::Semaphore::new(FETCH_CONCURRENCY));
 
@@ -226,19 +259,30 @@ impl App {
                 tokio::spawn(async move {
                     let _permit = match sem.acquire().await {
                         Ok(permit) => permit,
-                        Err(_) => return,
+                        Err(_) => {
+                            let _ = tx.send(StatusUpdate::OperationFinished { index: i });
+                            return;
+                        }
                     };
 
-                    // Fetch, then recheck remote ahead/behind.
-                    if RepoEntry::fetch(&repo_path).await.is_ok() {
-                        if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
-                            let _ = tx.send(StatusUpdate::Remote {
+                    match RepoEntry::fetch(&repo_path).await {
+                        Ok(_) => {
+                            if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
+                                let _ = tx.send(StatusUpdate::Remote {
+                                    index: i,
+                                    ahead_behind,
+                                });
+                            }
+                            let _ = tx.send(StatusUpdate::FetchComplete { index: i });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(StatusUpdate::OperationError {
                                 index: i,
-                                ahead_behind,
+                                message: e.to_string(),
                             });
                         }
-                        let _ = tx.send(StatusUpdate::FetchComplete { index: i });
                     }
+                    let _ = tx.send(StatusUpdate::OperationFinished { index: i });
                 });
             }
         });
@@ -268,6 +312,10 @@ impl App {
             return;
         }
 
+        for (i, _) in &targets {
+            let _ = tx.send(StatusUpdate::OperationStarted { index: *i });
+        }
+
         tokio::spawn(async move {
             let semaphore = Arc::new(tokio::sync::Semaphore::new(FETCH_CONCURRENCY));
 
@@ -278,29 +326,40 @@ impl App {
                 tokio::spawn(async move {
                     let _permit = match sem.acquire().await {
                         Ok(permit) => permit,
-                        Err(_) => return,
+                        Err(_) => {
+                            let _ = tx.send(StatusUpdate::OperationFinished { index: i });
+                            return;
+                        }
                     };
 
-                    // Pull (ff-only), then refresh local + remote status.
-                    if RepoEntry::pull(&repo_path).await.is_ok() {
-                        if let Ok((branch, dirty, stash_count)) =
-                            RepoEntry::refresh_local(&repo_path).await
-                        {
-                            let _ = tx.send(StatusUpdate::Local {
+                    match RepoEntry::pull(&repo_path).await {
+                        Ok(_) => {
+                            if let Ok((branch, dirty, stash_count)) =
+                                RepoEntry::refresh_local(&repo_path).await
+                            {
+                                let _ = tx.send(StatusUpdate::Local {
+                                    index: i,
+                                    branch,
+                                    dirty,
+                                    stash_count,
+                                });
+                            }
+                            if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
+                                let _ = tx.send(StatusUpdate::Remote {
+                                    index: i,
+                                    ahead_behind,
+                                });
+                            }
+                            let _ = tx.send(StatusUpdate::FetchComplete { index: i });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(StatusUpdate::OperationError {
                                 index: i,
-                                branch,
-                                dirty,
-                                stash_count,
+                                message: e.to_string(),
                             });
                         }
-                        if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
-                            let _ = tx.send(StatusUpdate::Remote {
-                                index: i,
-                                ahead_behind,
-                            });
-                        }
-                        let _ = tx.send(StatusUpdate::FetchComplete { index: i });
                     }
+                    let _ = tx.send(StatusUpdate::OperationFinished { index: i });
                 });
             }
         });
@@ -367,25 +426,136 @@ impl App {
                         repo.last_fetch = Some(SystemTime::now());
                     }
                 }
+                StatusUpdate::OperationStarted { index } => {
+                    self.in_flight.insert(index);
+                    self.operations_done_at = None;
+                }
+                StatusUpdate::OperationFinished { index } => {
+                    self.in_flight.remove(&index);
+                    if self.in_flight.is_empty() {
+                        self.operations_done_at = Some(SystemTime::now());
+                    }
+                }
+                StatusUpdate::OperationError { index, message } => {
+                    let name = self
+                        .repos
+                        .get(index)
+                        .map(|r| r.display_name.clone())
+                        .unwrap_or_else(|| format!("repo #{}", index));
+                    self.errors.push((name, message));
+                    if self.errors.len() > 100 {
+                        self.errors.remove(0);
+                    }
+                }
+                StatusUpdate::DiscoveryProgress { found } => {
+                    self.discovery_count = found;
+                }
+                StatusUpdate::DiscoveryError { path, message } => {
+                    self.errors.push((path, message));
+                    if self.errors.len() > 100 {
+                        self.errors.remove(0);
+                    }
+                }
             }
         }
     }
 
     fn draw(&self, frame: &mut Frame) {
         let area = frame.area();
+
+        // If there's footer text, reserve the bottom row.
+        let footer = self.footer_text();
+        let (main_area, footer_area) = if footer.is_some() {
+            let chunks = ratatui::layout::Layout::vertical([
+                ratatui::layout::Constraint::Min(0),
+                ratatui::layout::Constraint::Length(1),
+            ])
+            .split(area);
+            (chunks[0], Some(chunks[1]))
+        } else {
+            (area, None)
+        };
+
         match self.view {
-            View::Flat => ui::list::draw(frame, area, self),
-            View::Tree => ui::tree::draw(frame, area, self),
+            View::Flat => ui::list::draw(frame, main_area, self),
+            View::Tree => ui::tree::draw(frame, main_area, self),
         }
+
+        if let (Some(fa), Some(text)) = (footer_area, &footer) {
+            ui::render_footer(frame, fa, text);
+        }
+
         if self.show_help {
             ui::popup::help(frame, area, &self.keymap);
         }
+        if self.show_errors && !self.errors.is_empty() {
+            ui::popup::errors(frame, area, &self.errors);
+        }
+    }
+
+    /// Build the footer status line, if there's anything to show.
+    fn footer_text(&self) -> Option<String> {
+        let mut parts = Vec::new();
+
+        if self.discovering {
+            let spinner = self.spinner_char();
+            parts.push(format!(
+                "{} Discovering repos... ({} found)",
+                spinner, self.discovery_count
+            ));
+        } else if !self.in_flight.is_empty() {
+            let spinner = self.spinner_char();
+            let n = self.in_flight.len();
+            parts.push(format!("{} {} operation(s) in progress...", spinner, n));
+        } else if let Some(done_at) = self.operations_done_at {
+            // Linger: show confirmation briefly after the last operation finishes.
+            let elapsed = SystemTime::now()
+                .duration_since(done_at)
+                .unwrap_or_default();
+            if elapsed < Duration::from_millis(1500) {
+                parts.push("✓ Done".into());
+            }
+        }
+
+        if !self.errors.is_empty() {
+            let last = self.errors.last().unwrap();
+            let msg = if last.1.len() > 40 {
+                format!("{}…", &last.1[..39])
+            } else {
+                last.1.clone()
+            };
+            parts.push(format!(
+                "⚠ {}: {} ({} total)",
+                last.0,
+                msg,
+                self.errors.len()
+            ));
+        }
+
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" │ "))
+        }
+    }
+
+    /// Return an animated spinner character based on wall-clock time.
+    fn spinner_char(&self) -> char {
+        const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        let dur = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        SPINNER[(dur.as_millis() / 120) as usize % SPINNER.len()]
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
-        // When help is open, any key dismisses it.
+        // When help or error popup is open, any key dismisses it.
         if self.show_help {
             self.show_help = false;
+            return;
+        }
+        if self.show_errors {
+            self.show_errors = false;
             return;
         }
 
@@ -438,6 +608,11 @@ impl App {
                     Some(Action::JumpBottom) => self.jump_bottom(),
                     Some(Action::EnterRepo) => self.enter_repo(),
                     Some(Action::Help) => self.show_help = true,
+                    Some(Action::ShowErrors) => {
+                        if !self.errors.is_empty() {
+                            self.show_errors = true;
+                        }
+                    }
                     Some(Action::Filter) => {
                         self.filter.clear();
                         self.filtering = true;

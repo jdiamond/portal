@@ -17,3 +17,11 @@ pub fn selected_style() -> Style {
 pub fn popup_border_style() -> Style {
     Style::default().fg(Color::Yellow)
 }
+
+pub fn footer_style() -> Style {
+    Style::default().fg(Color::White).bg(Color::DarkGray)
+}
+
+pub fn error_border_style() -> Style {
+    Style::default().fg(Color::Red)
+}
