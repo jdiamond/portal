@@ -54,7 +54,10 @@ fn spawn_status_workers(
                 let tx = tx.clone();
                 let sem = semaphore.clone();
                 tokio::spawn(async move {
-                    let _permit = sem.acquire().await.unwrap();
+                    let _permit = match sem.acquire().await {
+                        Ok(permit) => permit,
+                        Err(_) => return,
+                    };
                     if let Ok((branch, dirty, stash_count)) =
                         RepoEntry::refresh_local(&repo_path).await
                     {
@@ -221,7 +224,10 @@ impl App {
                 let sem = semaphore.clone();
 
                 tokio::spawn(async move {
-                    let _permit = sem.acquire().await.unwrap();
+                    let _permit = match sem.acquire().await {
+                        Ok(permit) => permit,
+                        Err(_) => return,
+                    };
 
                     // Fetch, then recheck remote ahead/behind.
                     if RepoEntry::fetch(&repo_path).await.is_ok() {
@@ -270,7 +276,10 @@ impl App {
                 let sem = semaphore.clone();
 
                 tokio::spawn(async move {
-                    let _permit = sem.acquire().await.unwrap();
+                    let _permit = match sem.acquire().await {
+                        Ok(permit) => permit,
+                        Err(_) => return,
+                    };
 
                     // Pull (ff-only), then refresh local + remote status.
                     if RepoEntry::pull(&repo_path).await.is_ok() {
