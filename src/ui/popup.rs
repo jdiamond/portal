@@ -18,6 +18,8 @@ pub fn help(frame: &mut Frame, _area: Rect) {
         ("F",          "Fetch all repos"),
         ("p",          "Pull selected repo (ff-only)"),
         ("P",          "Pull all repos (ff-only)"),
+        ("r",          "Refresh selected repo"),
+        ("R",          "Refresh all repos"),
         ("/",          "Filter repos"),
         ("t",          "Toggle tree/flat view"),
         ("?",          "Toggle help"),

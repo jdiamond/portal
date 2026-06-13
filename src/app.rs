@@ -34,6 +34,46 @@ pub fn format_relative(time: SystemTime) -> String {
     }
 }
 
+/// Spawn background workers to refresh git status (local + remote) for the given repos.
+fn spawn_status_workers(
+    targets: Vec<(usize, PathBuf)>,
+    tx: tokio::sync::mpsc::UnboundedSender<StatusUpdate>,
+    concurrency: usize,
+) {
+    tokio::spawn(async move {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
+        let handles: Vec<_> = targets
+            .into_iter()
+            .map(|(i, repo_path)| {
+                let tx = tx.clone();
+                let sem = semaphore.clone();
+                tokio::spawn(async move {
+                    let _permit = sem.acquire().await.unwrap();
+                    if let Ok((branch, dirty, stash_count)) =
+                        RepoEntry::refresh_local(&repo_path).await
+                    {
+                        let _ = tx.send(StatusUpdate::Local {
+                            index: i,
+                            branch,
+                            dirty,
+                            stash_count,
+                        });
+                    }
+                    if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
+                        let _ = tx.send(StatusUpdate::Remote {
+                            index: i,
+                            ahead_behind,
+                        });
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            let _ = handle.await;
+        }
+    });
+}
+
 pub struct App {
     pub config: Config,
     pub repos: Vec<RepoEntry>,
@@ -100,43 +140,13 @@ impl App {
         self.status_tx = Some(tx.clone());
         self.status_rx = Some(rx);
 
-        tokio::spawn(async move {
-            let semaphore = Arc::new(tokio::sync::Semaphore::new(WORKER_CONCURRENCY));
-            let mut handles = Vec::with_capacity(repos.len());
+        let targets: Vec<(usize, PathBuf)> = repos
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (i, r.full_path.clone()))
+            .collect();
 
-            for (i, repo) in repos.iter().enumerate() {
-                let tx = tx.clone();
-                let repo_path = repo.full_path.clone();
-                let sem = semaphore.clone();
-
-                let handle = tokio::spawn(async move {
-                    let _permit = sem.acquire().await.unwrap();
-
-                    if let Ok((branch, dirty, stash_count)) =
-                        RepoEntry::refresh_local(&repo_path).await
-                    {
-                        let _ = tx.send(StatusUpdate::Local {
-                            index: i,
-                            branch,
-                            dirty,
-                            stash_count,
-                        });
-                    }
-
-                    if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
-                        let _ = tx.send(StatusUpdate::Remote {
-                            index: i,
-                            ahead_behind,
-                        });
-                    }
-                });
-                handles.push(handle);
-            }
-
-            for handle in handles {
-                let _ = handle.await;
-            }
-        });
+        spawn_status_workers(targets, tx, WORKER_CONCURRENCY);
 
         Ok(())
     }
@@ -255,6 +265,33 @@ impl App {
                 });
             }
         });
+    }
+
+    /// Refresh git status for selected repo or all repos (no network).
+    fn spawn_refresh(&self, all: bool) {
+        let tx = match self.status_tx.clone() {
+            Some(tx) => tx,
+            None => return,
+        };
+
+        let targets: Vec<(usize, PathBuf)> = if all {
+            self.repos
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (i, r.full_path.clone()))
+                .collect()
+        } else {
+            self.repos
+                .get(self.selected_index)
+                .map(|r| vec![(self.selected_index, r.full_path.clone())])
+                .unwrap_or_default()
+        };
+
+        if targets.is_empty() {
+            return;
+        }
+
+        spawn_status_workers(targets, tx, WORKER_CONCURRENCY);
     }
 
     /// Drain all pending status updates from the channel without blocking.
@@ -383,6 +420,12 @@ impl App {
             }
             KeyCode::Char('P') => {
                 self.spawn_pull(true);
+            }
+            KeyCode::Char('r') => {
+                self.spawn_refresh(false);
+            }
+            KeyCode::Char('R') => {
+                self.spawn_refresh(true);
             }
             KeyCode::Char('/') => {
                 self.filter.clear();
