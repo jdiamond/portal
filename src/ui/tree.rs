@@ -260,4 +260,126 @@ mod tests {
         let t = tree_title(&app, 0);
         assert!(t.contains("[filter: xyz]"), "got: {t}");
     }
+
+    // ── build_tree ────────────────────────────────────────────
+
+    use crate::discovery::RepoEntry;
+    use std::path::PathBuf;
+
+    fn repo(name: &str) -> RepoEntry {
+        RepoEntry {
+            display_name: name.into(),
+            full_path: PathBuf::from(format!("/code/{name}")),
+            branch: None,
+            ahead_behind: None,
+            dirty: Default::default(),
+            stash_count: None,
+            last_fetch: None,
+        }
+    }
+
+    fn pairs(repos: &[RepoEntry]) -> Vec<(usize, &RepoEntry)> {
+        repos.iter().enumerate().collect()
+    }
+
+    #[test]
+    fn build_tree_flat_repos() {
+        let r = vec![repo("alpha"), repo("beta")];
+        let tree = build_tree(&pairs(&r));
+        assert_eq!(tree.len(), 2);
+        for node in &tree {
+            assert!(matches!(node, TreeNode::Repo { depth: 0, .. }));
+        }
+    }
+
+    #[test]
+    fn build_tree_single_nested() {
+        let r = vec![repo("a/b/c")];
+        let tree = build_tree(&pairs(&r));
+        assert_eq!(tree.len(), 1);
+        let TreeNode::Dir {
+            name,
+            children,
+            depth,
+        } = &tree[0]
+        else {
+            panic!("expected Dir");
+        };
+        assert_eq!(name, "a");
+        assert_eq!(*depth, 0);
+        assert_eq!(children.len(), 1);
+
+        let TreeNode::Dir {
+            name,
+            children,
+            depth,
+        } = &children[0]
+        else {
+            panic!("expected Dir");
+        };
+        assert_eq!(name, "b");
+        assert_eq!(*depth, 1);
+        assert_eq!(children.len(), 1);
+
+        let TreeNode::Repo { index, depth } = children[0] else {
+            panic!("expected Repo");
+        };
+        assert_eq!(index, 0);
+        assert_eq!(depth, 2);
+    }
+
+    #[test]
+    fn build_tree_shared_prefix() {
+        let r = vec![repo("a/b/x"), repo("a/b/y")];
+        let tree = build_tree(&pairs(&r));
+        assert_eq!(tree.len(), 1);
+        let TreeNode::Dir {
+            name,
+            children,
+            depth: 0,
+        } = &tree[0]
+        else {
+            panic!("expected root Dir");
+        };
+        assert_eq!(name, "a");
+        assert_eq!(children.len(), 1);
+
+        let TreeNode::Dir {
+            name,
+            children,
+            depth: 1,
+        } = &children[0]
+        else {
+            panic!("expected nested Dir");
+        };
+        assert_eq!(name, "b");
+        assert_eq!(children.len(), 2);
+        assert!(matches!(children[0], TreeNode::Repo { index: 0, depth: 2 }));
+        assert!(matches!(children[1], TreeNode::Repo { index: 1, depth: 2 }));
+    }
+
+    #[test]
+    fn build_tree_mixed_depths() {
+        let r = vec![repo("alpha"), repo("a/b")];
+        let tree = build_tree(&pairs(&r));
+        assert_eq!(tree.len(), 2);
+        assert!(matches!(tree[0], TreeNode::Repo { index: 0, depth: 0 }));
+        let TreeNode::Dir {
+            name,
+            children,
+            depth: 0,
+        } = &tree[1]
+        else {
+            panic!("expected Dir");
+        };
+        assert_eq!(name, "a");
+        assert_eq!(children.len(), 1);
+        assert!(matches!(children[0], TreeNode::Repo { index: 1, depth: 1 }));
+    }
+
+    #[test]
+    fn build_tree_empty() {
+        let tree = build_tree(&[]);
+        assert!(tree.is_empty());
+    }
 }
