@@ -1,8 +1,11 @@
 /// Config loading from `~/.config/workspace-browser/config.toml`.
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::Result;
 use serde::Deserialize;
+
+use crate::keymap::KeyBindingConfig;
 
 #[derive(Debug, Deserialize)]
 pub struct Config {
@@ -10,6 +13,8 @@ pub struct Config {
     pub settings: Settings,
     #[serde(default)]
     pub roots: Vec<Root>,
+    #[serde(default)]
+    pub keybindings: HashMap<String, KeyBindingConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,6 +78,7 @@ impl Default for Config {
         Self {
             settings: Settings::default(),
             roots: Vec::new(),
+            keybindings: HashMap::new(),
         }
     }
 }

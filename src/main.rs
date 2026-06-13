@@ -9,6 +9,7 @@ mod app;
 mod config;
 mod discovery;
 mod git;
+mod keymap;
 mod ui;
 
 #[derive(Parser)]

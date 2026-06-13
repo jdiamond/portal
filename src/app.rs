@@ -1,6 +1,7 @@
 /// Top-level App struct and event loop.
 ///
 /// Orchestrates: discovery → status → render → input.
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -12,6 +13,7 @@ use ratatui::{DefaultTerminal, Frame};
 use crate::config::Config;
 use crate::discovery::{self, RepoEntry};
 use crate::git::StatusUpdate;
+use crate::keymap::{self, Action};
 use crate::ui::{self, View};
 
 const WORKER_CONCURRENCY: usize = 8;
@@ -94,10 +96,12 @@ pub struct App {
     pub show_help: bool,
     pub filtering: bool,
     pending_spawn: Option<PendingSpawn>,
+    keymap: HashMap<KeyCode, Action>,
 }
 
 impl App {
     pub fn new(config: Config, outfile: Option<PathBuf>) -> Self {
+        let keymap = keymap::build_keymap(&config.keybindings);
         Self {
             config,
             repos: Vec::new(),
@@ -111,6 +115,7 @@ impl App {
             show_help: false,
             filtering: false,
             pending_spawn: None,
+            keymap,
         }
     }
 
@@ -364,7 +369,7 @@ impl App {
             View::Tree => ui::tree::draw(frame, area, self),
         }
         if self.show_help {
-            ui::popup::help(frame, area);
+            ui::popup::help(frame, area, &self.keymap);
         }
     }
 
@@ -407,71 +412,46 @@ impl App {
         }
 
         match key.code {
-            KeyCode::Char('q') => {
-                self.running = false;
-            }
-            KeyCode::Esc => {
-                // If a filter is active, Esc clears it. Otherwise quit.
-                if !self.filter.is_empty() {
-                    self.filter.clear();
-                    self.clamp_selection();
-                } else {
-                    self.running = false;
+            _ => {
+                let action = self.keymap.get(&key.code).cloned();
+                match action {
+                    Some(Action::Quit) => {
+                        if !self.filter.is_empty() {
+                            self.filter.clear();
+                            self.clamp_selection();
+                        } else {
+                            self.running = false;
+                        }
+                    }
+                    Some(Action::NavigateDown) => self.move_selection(1),
+                    Some(Action::NavigateUp) => self.move_selection(-1),
+                    Some(Action::JumpTop) => self.jump_top(),
+                    Some(Action::JumpBottom) => self.jump_bottom(),
+                    Some(Action::EnterRepo) => self.enter_repo(),
+                    Some(Action::Help) => self.show_help = true,
+                    Some(Action::Filter) => {
+                        self.filter.clear();
+                        self.filtering = true;
+                    }
+                    Some(Action::ToggleView) => self.view.toggle(),
+                    Some(Action::FetchSelected) => self.spawn_fetch(false),
+                    Some(Action::FetchAll) => self.spawn_fetch(true),
+                    Some(Action::PullSelected) => self.spawn_pull(false),
+                    Some(Action::PullAll) => self.spawn_pull(true),
+                    Some(Action::RefreshSelected) => self.spawn_refresh(false),
+                    Some(Action::RefreshAll) => self.spawn_refresh(true),
+                    Some(Action::Shell { command, blocking }) => {
+                        if let Some(repo) = self.repos.get(self.selected_index) {
+                            self.pending_spawn = Some(PendingSpawn {
+                                cwd: repo.full_path.clone(),
+                                command,
+                                blocking,
+                            });
+                        }
+                    }
+                    None => {}
                 }
             }
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.move_selection(1);
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.move_selection(-1);
-            }
-            KeyCode::Char('g') => {
-                self.jump_top();
-            }
-            KeyCode::Char('G') => {
-                self.jump_bottom();
-            }
-            KeyCode::Char('l') => {
-                if let Some(repo) = self.repos.get(self.selected_index) {
-                    self.pending_spawn = Some(PendingSpawn {
-                        cwd: repo.full_path.clone(),
-                        command: "lazygit".into(),
-                        blocking: true,
-                    });
-                }
-            }
-            KeyCode::Char('t') => {
-                self.view.toggle();
-            }
-            KeyCode::Char('f') => {
-                self.spawn_fetch(false);
-            }
-            KeyCode::Char('F') => {
-                self.spawn_fetch(true);
-            }
-            KeyCode::Char('p') => {
-                self.spawn_pull(false);
-            }
-            KeyCode::Char('P') => {
-                self.spawn_pull(true);
-            }
-            KeyCode::Char('r') => {
-                self.spawn_refresh(false);
-            }
-            KeyCode::Char('R') => {
-                self.spawn_refresh(true);
-            }
-            KeyCode::Char('/') => {
-                self.filter.clear();
-                self.filtering = true;
-            }
-            KeyCode::Char('?') => {
-                self.show_help = true;
-            }
-            KeyCode::Enter => {
-                self.enter_repo();
-            }
-            _ => {}
         }
     }
 

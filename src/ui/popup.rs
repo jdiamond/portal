@@ -1,30 +1,21 @@
 /// Popup helpers: help screen, progress notifications, confirmations.
+use std::collections::HashMap;
+
+use crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
+use crate::keymap::{self, Action};
 use crate::ui;
 
-/// Show a help popup with keybindings.
-pub fn help(frame: &mut Frame, _area: Rect) {
+/// Show a help popup with keybindings from the live keymap.
+pub fn help(frame: &mut Frame, _area: Rect, keymap: &HashMap<KeyCode, Action>) {
     let popup_area = centered_rect(50, 60, frame.area());
     frame.render_widget(Clear, popup_area);
 
-    let text = [
-        ("j/k or ↓/↑", "Navigate"),
-        ("g / G",      "Jump to top / bottom"),
-        ("Enter",      "Enter repo (cd + write outfile)"),
-        ("l",          "Launch lazygit"),
-        ("f / F",      "Fetch selected / all repos"),
-        ("p / P",      "Pull selected / all repos (ff-only)"),
-        ("r / R",      "Refresh selected / all repos"),
-        ("/",          "Filter repos"),
-        ("t",          "Toggle tree/flat view"),
-        ("?",          "Toggle help"),
-        ("Esc / q",    "Quit (Esc clears filter first)"),
-    ];
-
-    let body: String = text
+    let entries = keymap::help_entries(keymap);
+    let body: String = entries
         .iter()
         .map(|(key, desc)| format!("  {:12}  {}", key, desc))
         .collect::<Vec<_>>()
