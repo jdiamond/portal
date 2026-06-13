@@ -1,0 +1,18 @@
+[package]
+name = "workspace-browser"
+version = "0.1.0"
+edition = "2024"
+description = "A TUI dashboard for local git repositories"
+
+[dependencies]
+ratatui = "0.30"
+crossterm = "0.29"
+tokio = { version = "1", features = ["full"] }
+toml = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+shellexpand = "3"
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
