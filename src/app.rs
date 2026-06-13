@@ -44,6 +44,7 @@ pub struct App {
     status_tx: Option<tokio::sync::mpsc::UnboundedSender<StatusUpdate>>,
     pub status_rx: Option<tokio::sync::mpsc::UnboundedReceiver<StatusUpdate>>,
     pub selected_index: usize,
+    pub show_help: bool,
 }
 
 impl App {
@@ -58,6 +59,7 @@ impl App {
             status_tx: None,
             status_rx: None,
             selected_index: 0,
+            show_help: false,
         }
     }
 
@@ -232,14 +234,20 @@ impl App {
             View::Flat => ui::list::draw(frame, area, self),
             View::Tree => ui::tree::draw(frame, area, self),
         }
+        if self.show_help {
+            ui::popup::help(frame, area);
+        }
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
+        // When help is open, any key dismisses it.
+        if self.show_help {
+            self.show_help = false;
+            return;
+        }
+
         match key.code {
-            KeyCode::Char('q') => {
-                self.running = false;
-            }
-            KeyCode::Esc => {
+            KeyCode::Char('q') | KeyCode::Esc => {
                 self.running = false;
             }
             KeyCode::Char('j') | KeyCode::Down => {
@@ -259,6 +267,9 @@ impl App {
             }
             KeyCode::Char('/') => {
                 // TODO: enter filter mode
+            }
+            KeyCode::Char('?') => {
+                self.show_help = true;
             }
             KeyCode::Enter => {
                 self.enter_repo();

@@ -12,21 +12,12 @@ pub fn help(frame: &mut Frame, _area: Rect) {
 
     let text = [
         ("j/k or ↓/↑", "Navigate"),
-        ("Enter", "Enter repo (cd + write outfile)"),
-        ("g", "Launch lazygit in repo"),
-        ("s", "Launch $SHELL in repo"),
-        ("p", "git pull"),
-        ("P", "git push"),
-        ("f", "git fetch (this repo)"),
-        ("F", "git fetch --all"),
-        ("r", "Refresh status (this repo)"),
-        ("R", "Refresh all"),
-        ("/", "Filter repos by name/path"),
-        ("t", "Toggle tree/flat view"),
-        ("y", "Yank path to clipboard"),
-        ("?", "This help"),
-        ("Esc", "Clear filter / close popup"),
-        ("q", "Quit"),
+        ("Enter",      "Enter repo (cd + write outfile)"),
+        ("f",          "Fetch selected repo"),
+        ("F",          "Fetch all repos"),
+        ("t",          "Toggle tree/flat view"),
+        ("?",          "Toggle help"),
+        ("Esc / q",    "Quit"),
     ];
 
     let body: String = text
