@@ -232,20 +232,72 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
-fn tree_title(app: &App) -> String {
+pub(crate) fn tree_title(app: &App) -> String {
     let visible: usize = app
         .tree_flat()
         .iter()
         .filter(|n| n.repo_index.is_some())
         .count();
     let total = app.repos.len();
-    let mark = if app.filtering { "▏" } else { "" };
-    if app.filter.is_empty() {
+    if app.filtering {
+        format!(
+            "Workspace Browser — filter: {}▏ (press Enter to confirm, Esc to clear) (tree view)",
+            app.filter
+        )
+    } else if app.filter.is_empty() {
         format!("Workspace Browser — {} repos (tree view)", total)
     } else {
         format!(
-            "Workspace Browser — {} / {} repos [filter: {}]{} (tree view)",
-            visible, total, app.filter, mark
+            "Workspace Browser — {} / {} repos [filter: {}] (tree view)",
+            visible, total, app.filter
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+    use crate::config::Config;
+
+    fn make_app(filtering: bool, filter: &str) -> App {
+        let mut app = App::new(Config::default(), None);
+        app.filtering = filtering;
+        app.filter = filter.to_string();
+        app
+    }
+
+    #[test]
+    fn filtering_true_shows_filter_prompt() {
+        let app = make_app(true, "");
+        let t = tree_title(&app);
+        assert!(
+            t.contains("filter:"),
+            "expected 'filter:' in title, got: {t}"
+        );
+        assert!(t.contains('▏'), "expected '▏' cursor in title, got: {t}");
+        assert!(t.contains("(tree view)"), "got: {t}");
+    }
+
+    #[test]
+    fn filtering_true_shows_typed_text() {
+        let app = make_app(true, "abc");
+        let t = tree_title(&app);
+        assert!(t.contains("filter: abc▏"), "got: {t}");
+    }
+
+    #[test]
+    fn not_filtering_empty_filter_shows_repo_count() {
+        let app = make_app(false, "");
+        let t = tree_title(&app);
+        assert!(!t.contains("filter:"), "got: {t}");
+        assert!(t.contains("(tree view)"), "got: {t}");
+    }
+
+    #[test]
+    fn not_filtering_active_filter_shows_bracket() {
+        let app = make_app(false, "xyz");
+        let t = tree_title(&app);
+        assert!(t.contains("[filter: xyz]"), "got: {t}");
     }
 }

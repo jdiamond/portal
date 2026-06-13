@@ -81,7 +81,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
-fn title(app: &App) -> String {
+pub(crate) fn title(app: &App) -> String {
     let count = app.filtered_indices().len();
     let total = app.repos.len();
     if app.filtering {
@@ -96,5 +96,52 @@ fn title(app: &App) -> String {
             "Workspace Browser — {} / {} repos [filter: {}]",
             count, total, app.filter
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+    use crate::config::Config;
+
+    fn make_app(filtering: bool, filter: &str) -> App {
+        let mut app = App::new(Config::default(), None);
+        app.filtering = filtering;
+        app.filter = filter.to_string();
+        app
+    }
+
+    #[test]
+    fn filtering_true_shows_filter_prompt() {
+        let app = make_app(true, "");
+        let t = title(&app);
+        assert!(
+            t.contains("filter:"),
+            "expected 'filter:' in title, got: {t}"
+        );
+        assert!(t.contains('▏'), "expected '▏' cursor in title, got: {t}");
+    }
+
+    #[test]
+    fn filtering_true_shows_typed_text() {
+        let app = make_app(true, "abc");
+        let t = title(&app);
+        assert!(t.contains("filter: abc▏"), "got: {t}");
+    }
+
+    #[test]
+    fn not_filtering_empty_filter_shows_repo_count() {
+        let app = make_app(false, "");
+        let t = title(&app);
+        assert!(!t.contains("filter:"), "got: {t}");
+        assert!(t.contains("repos"), "got: {t}");
+    }
+
+    #[test]
+    fn not_filtering_active_filter_shows_bracket() {
+        let app = make_app(false, "xyz");
+        let t = title(&app);
+        assert!(t.contains("[filter: xyz]"), "got: {t}");
     }
 }
