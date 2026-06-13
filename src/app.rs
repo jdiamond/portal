@@ -483,8 +483,8 @@ impl App {
                 }
             }
             Some(Action::Filter) => {
-                self.filter.clear();
                 self.filtering = true;
+                self.after_filter_change();
             }
             Some(Action::ToggleView) => self.toggle_view(),
             Some(Action::FetchSelected) => self.spawn_fetch(false),
@@ -979,5 +979,54 @@ mod tests {
         assert!(names.contains(&"GitHub/jdiamond/ccrpg"));
         assert!(names.contains(&"companions"));
         assert!(names.contains(&"beatgen"));
+    }
+
+    #[test]
+    fn filter_preserves_text_on_second_slash() {
+        let mut app = app_with_repos(&[
+            ("alpha", "/code/alpha"),
+            ("beta", "/code/beta"),
+            ("gamma", "/code/gamma"),
+        ]);
+        app.filter = "alpha".into();
+
+        // Press "/" — should preserve filter text, just enter filtering mode.
+        let key = KeyEvent::new(KeyCode::Char('/'), crossterm::event::KeyModifiers::NONE);
+        app.handle_key(key);
+
+        assert!(app.filtering, "should enter filtering mode");
+        assert_eq!(app.filter, "alpha", "filter text should be preserved");
+    }
+
+    #[test]
+    fn filter_pressing_slash_in_tree_view_rebuilds() {
+        let mut app = app_with_repos(&[
+            ("GitHub/jdiamond/ccrpg", "/code/GitHub/jdiamond/ccrpg"),
+            ("companions", "/code/companions"),
+            ("beatgen", "/code/beatgen"),
+        ]);
+
+        app.view = ViewState::Tree {
+            nodes: Vec::new(),
+            flat: Vec::new(),
+            selected: 0,
+            collapsed: HashSet::new(),
+        };
+        app.rebuild_tree();
+
+        // Filter to just ccrpg.
+        app.filter = "ccrpg".into();
+        app.rebuild_tree();
+        assert_eq!(app.tree_flat().len(), 3); // GitHub dir, jdiamond dir, ccrpg
+
+        // Press "/" to re-enter filtering — should rebuild tree with
+        // current filter preserved, not show stale pre-filter nodes.
+        let key = KeyEvent::new(KeyCode::Char('/'), crossterm::event::KeyModifiers::NONE);
+        app.handle_key(key);
+
+        assert!(app.filtering);
+        assert_eq!(app.filter, "ccrpg");
+        // Tree should still reflect the filter (only ccrpg visible).
+        assert_eq!(app.tree_flat().len(), 3);
     }
 }
