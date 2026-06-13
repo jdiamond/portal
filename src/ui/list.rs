@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, Borders, Row, Table, TableState};
 use crate::app::App;
 use crate::ui;
 
-/// Draw the flat repo list.
+/// Draw the repo list.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     if app.repos.is_empty() {
         if app.discovering {
@@ -70,7 +70,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     ];
 
     let mut table_state = TableState::default();
-    let selected_row = indices.iter().position(|&i| i == app.flat_selected());
+    let selected_row = indices.iter().position(|&i| i == app.list_selected());
     table_state.select(selected_row);
 
     let table = Table::new(rows, widths)

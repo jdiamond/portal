@@ -172,12 +172,12 @@ impl TreeState {
         self.flat.iter().position(|n| n.is_dir && n.path == path)
     }
 
-    /// After rebuilding, try to keep the same repo selected as was selected in flat view.
-    fn sync_from_flat_selected(&mut self, flat_selected: usize) {
+    /// After rebuilding, try to keep the same repo selected as was selected in list view.
+    fn sync_from_list_selected(&mut self, list_selected: usize) {
         if let Some(pos) = self
             .flat
             .iter()
-            .position(|n| n.repo_index == Some(flat_selected))
+            .position(|n| n.repo_index == Some(list_selected))
         {
             self.selected = pos;
         } else if !self.flat.is_empty() {
@@ -189,7 +189,7 @@ impl TreeState {
 // ── View state ────────────────────────────────────────────────────────
 
 pub(crate) enum ViewState {
-    Flat { selected: usize },
+    List { selected: usize },
     Tree(TreeState),
 }
 
@@ -227,7 +227,7 @@ impl App {
         Self {
             config,
             repos: Vec::new(),
-            view: ViewState::Flat { selected: 0 },
+            view: ViewState::List { selected: 0 },
             filter: String::new(),
             outfile,
             running: true,
@@ -250,10 +250,10 @@ impl App {
         matches!(self.view, ViewState::Tree(_))
     }
 
-    /// The selected flat-list index (only valid in flat view).
-    pub fn flat_selected(&self) -> usize {
+    /// The selected list index (only valid in list view).
+    pub fn list_selected(&self) -> usize {
         match &self.view {
-            ViewState::Flat { selected } => *selected,
+            ViewState::List { selected } => *selected,
             ViewState::Tree(_) => 0,
         }
     }
@@ -262,7 +262,7 @@ impl App {
     pub(crate) fn tree_flat(&self) -> &[FlatNode] {
         match &self.view {
             ViewState::Tree(state) => state.flat_nodes(),
-            ViewState::Flat { .. } => &[],
+            ViewState::List { .. } => &[],
         }
     }
 
@@ -270,7 +270,7 @@ impl App {
     pub(crate) fn tree_selected_idx(&self) -> usize {
         match &self.view {
             ViewState::Tree(state) => state.selected_idx(),
-            ViewState::Flat { .. } => 0,
+            ViewState::List { .. } => 0,
         }
     }
 
@@ -470,7 +470,7 @@ impl App {
         };
 
         match &self.view {
-            ViewState::Flat { .. } => ui::list::draw(frame, main_area, self),
+            ViewState::List { .. } => ui::list::draw(frame, main_area, self),
             ViewState::Tree(_) => ui::tree::draw(frame, main_area, self),
         }
 
@@ -647,19 +647,19 @@ impl App {
     }
 
     fn toggle_view(&mut self) {
-        if matches!(self.view, ViewState::Flat { .. }) {
-            let flat_selected = self.flat_selected();
+        if matches!(self.view, ViewState::List { .. }) {
+            let list_selected = self.list_selected();
             let indices = self.filtered_indices();
             let mut tree = TreeState::new();
             tree.rebuild(&self.repos, &indices);
-            tree.sync_from_flat_selected(flat_selected);
+            tree.sync_from_list_selected(list_selected);
             self.view = ViewState::Tree(tree);
         } else {
             let repo_idx = match &self.view {
                 ViewState::Tree(state) => state.selected_repo_index(),
                 _ => None,
             };
-            self.view = ViewState::Flat {
+            self.view = ViewState::List {
                 selected: repo_idx.unwrap_or(0),
             };
             self.clamp_selection();
@@ -671,7 +671,7 @@ impl App {
             state.move_selection(delta);
             return;
         }
-        let current = self.flat_selected();
+        let current = self.list_selected();
         let indices = self.filtered_indices();
         let new_selected = if indices.is_empty() {
             0
@@ -683,7 +683,7 @@ impl App {
             };
             indices[new_pos]
         };
-        if let ViewState::Flat { selected } = &mut self.view {
+        if let ViewState::List { selected } = &mut self.view {
             *selected = new_selected;
         }
     }
@@ -715,7 +715,7 @@ impl App {
             state.clamp();
             return;
         }
-        let current = self.flat_selected();
+        let current = self.list_selected();
         let indices = self.filtered_indices();
         let new_selected = if indices.is_empty() {
             0
@@ -724,7 +724,7 @@ impl App {
         } else {
             current
         };
-        if let ViewState::Flat { selected } = &mut self.view {
+        if let ViewState::List { selected } = &mut self.view {
             *selected = new_selected;
         }
     }
@@ -736,7 +736,7 @@ impl App {
         }
         let indices = self.filtered_indices();
         if let Some(&first) = indices.first() {
-            if let ViewState::Flat { selected } = &mut self.view {
+            if let ViewState::List { selected } = &mut self.view {
                 *selected = first;
             }
         }
@@ -749,7 +749,7 @@ impl App {
         }
         let indices = self.filtered_indices();
         if let Some(&last) = indices.last() {
-            if let ViewState::Flat { selected } = &mut self.view {
+            if let ViewState::List { selected } = &mut self.view {
                 *selected = last;
             }
         }
@@ -770,14 +770,14 @@ impl App {
 
     fn current_repo_index(&self) -> Option<usize> {
         match &self.view {
-            ViewState::Flat { selected } => self.repos.get(*selected).map(|_| *selected),
+            ViewState::List { selected } => self.repos.get(*selected).map(|_| *selected),
             ViewState::Tree(state) => state.selected_repo_index(),
         }
     }
 
     fn visible_repo_indices(&self) -> Vec<usize> {
         match &self.view {
-            ViewState::Flat { .. } => self.filtered_indices(),
+            ViewState::List { .. } => self.filtered_indices(),
             ViewState::Tree(state) => state.visible_repo_indices(),
         }
     }
