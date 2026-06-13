@@ -3,6 +3,7 @@
 /// All git interactions go through here: branch name, status, fetch, pull, push.
 /// Tokio tasks run these with a concurrency cap to avoid swamping the system.
 use std::path::Path;
+use std::time::SystemTime;
 
 use anyhow::Result;
 use tokio::process::Command;
@@ -179,4 +180,11 @@ async fn ahead_behind(repo_path: &Path) -> Result<String> {
     } else {
         Ok("—".to_string())
     }
+}
+
+/// Read the last fetch time from `.git/FETCH_HEAD` mtime.
+/// Returns None if the file doesn't exist (never fetched, no remote, or worktree).
+pub fn last_fetch_time(repo_path: &Path) -> Option<SystemTime> {
+    let fetch_head = repo_path.join(".git").join("FETCH_HEAD");
+    std::fs::metadata(&fetch_head).ok()?.modified().ok()
 }

@@ -3,7 +3,7 @@
 /// Orchestrates: discovery → status → render → input.
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
@@ -15,6 +15,24 @@ use crate::git::StatusUpdate;
 use crate::ui::{self, View};
 
 const WORKER_CONCURRENCY: usize = 8;
+const FETCH_CONCURRENCY: usize = 4;
+
+/// Format a `SystemTime` as a human-readable relative string.
+pub fn format_relative(time: SystemTime) -> String {
+    let elapsed = match SystemTime::now().duration_since(time) {
+        Ok(d) => d,
+        Err(_) => return "now".into(),
+    };
+
+    let secs = elapsed.as_secs();
+    match secs {
+        0..=5 => "now".into(),
+        6..=59 => format!("{}s ago", secs),
+        60..=3599 => format!("{}m ago", secs / 60),
+        3600..=86399 => format!("{}h ago", secs / 3600),
+        _ => format!("{}d ago", secs / 86400),
+    }
+}
 
 pub struct App {
     pub config: Config,
@@ -23,6 +41,7 @@ pub struct App {
     pub filter: String,
     pub outfile: Option<PathBuf>,
     pub running: bool,
+    status_tx: Option<tokio::sync::mpsc::UnboundedSender<StatusUpdate>>,
     pub status_rx: Option<tokio::sync::mpsc::UnboundedReceiver<StatusUpdate>>,
     pub selected_index: usize,
 }
@@ -36,6 +55,7 @@ impl App {
             filter: String::new(),
             outfile,
             running: true,
+            status_tx: None,
             status_rx: None,
             selected_index: 0,
         }
@@ -70,11 +90,10 @@ impl App {
             return Ok(());
         }
 
-        // Clone the list for the background task; indices match self.repos.
         let repos = self.repos.clone();
 
-        // Unbounded channel: workers push status updates, main loop drains them.
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.status_tx = Some(tx.clone());
         self.status_rx = Some(rx);
 
         tokio::spawn(async move {
@@ -89,7 +108,6 @@ impl App {
                 let handle = tokio::spawn(async move {
                     let _permit = sem.acquire().await.unwrap();
 
-                    // Local status: branch, dirty, stash.
                     if let Ok((branch, dirty, stash_count)) =
                         RepoEntry::refresh_local(&repo_path).await
                     {
@@ -101,7 +119,6 @@ impl App {
                         });
                     }
 
-                    // Remote status: ahead/behind (returns "—" if no upstream).
                     if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
                         let _ = tx.send(StatusUpdate::Remote {
                             index: i,
@@ -112,13 +129,66 @@ impl App {
                 handles.push(handle);
             }
 
-            // Wait for all workers to finish (best-effort, don't hold the runtime).
             for handle in handles {
                 let _ = handle.await;
             }
         });
 
         Ok(())
+    }
+
+    /// Fetch a single repo (selected) or all repos.
+    fn spawn_fetch(&self, all: bool) {
+        let tx = match self.status_tx.clone() {
+            Some(tx) => tx,
+            None => return,
+        };
+
+        let targets: Vec<(usize, PathBuf)> = if all {
+            self.repos
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (i, r.full_path.clone()))
+                .collect()
+        } else {
+            self.repos
+                .get(self.selected_index)
+                .map(|r| vec![(self.selected_index, r.full_path.clone())])
+                .unwrap_or_default()
+        };
+
+        if targets.is_empty() {
+            return;
+        }
+
+        tokio::spawn(async move {
+            let semaphore = Arc::new(tokio::sync::Semaphore::new(FETCH_CONCURRENCY));
+
+            for (i, repo_path) in targets {
+                let tx = tx.clone();
+                let sem = semaphore.clone();
+
+                tokio::spawn(async move {
+                    let _permit = sem.acquire().await.unwrap();
+
+                    // Fetch, then recheck remote ahead/behind.
+                    if RepoEntry::fetch(&repo_path).await.is_ok() {
+                        if let Ok(ahead_behind) =
+                            RepoEntry::refresh_remote(&repo_path).await
+                        {
+                            let _ = tx.send(StatusUpdate::Remote {
+                                index: i,
+                                ahead_behind,
+                            });
+                        }
+                        let _ = tx.send(StatusUpdate::FetchComplete {
+                            index: i,
+                            success: true,
+                        });
+                    }
+                });
+            }
+        });
     }
 
     /// Drain all pending status updates from the channel without blocking.
@@ -149,7 +219,7 @@ impl App {
                 }
                 StatusUpdate::FetchComplete { index, success: _ } => {
                     if let Some(repo) = self.repos.get_mut(index) {
-                        repo.last_fetch = Some("just now".into());
+                        repo.last_fetch = Some(SystemTime::now());
                     }
                 }
             }
@@ -181,6 +251,12 @@ impl App {
             KeyCode::Char('t') => {
                 self.view.toggle();
             }
+            KeyCode::Char('f') => {
+                self.spawn_fetch(false);
+            }
+            KeyCode::Char('F') => {
+                self.spawn_fetch(true);
+            }
             KeyCode::Char('/') => {
                 // TODO: enter filter mode
             }
@@ -205,7 +281,6 @@ impl App {
     fn enter_repo(&mut self) {
         if let Some(repo) = self.repos.get(self.selected_index) {
             if let Some(ref outfile) = self.outfile {
-                // Best effort: write path for shell wrapper to read.
                 let _ = std::fs::write(outfile, repo.full_path.display().to_string());
             }
         }

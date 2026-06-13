@@ -1,9 +1,11 @@
 /// Repo discovery: walk configured roots to find git repos.
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use anyhow::Result;
 
 use crate::config::Config;
+use crate::git;
 
 /// A discovered repo with metadata placeholders (filled in later by git workers).
 #[derive(Debug, Clone)]
@@ -16,7 +18,7 @@ pub struct RepoEntry {
     pub ahead_behind: Option<String>,
     pub dirty: DirtyStatus,
     pub stash_count: Option<usize>,
-    pub last_fetch: Option<String>,
+    pub last_fetch: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -48,13 +50,13 @@ pub fn discover(config: &Config) -> Result<Vec<RepoEntry>> {
         if root_path.join(".git").exists() {
             let entry = RepoEntry {
                 display_name: display_name_for(&root_path, &root_path),
-                full_path: root_path,
+                full_path: root_path.clone(),
                 depth: 0,
                 branch: None,
                 ahead_behind: None,
                 dirty: DirtyStatus::default(),
                 stash_count: None,
-                last_fetch: None,
+                last_fetch: git::last_fetch_time(&root_path),
             };
             repos.push(entry);
         } else {
@@ -111,7 +113,7 @@ fn walk(
                 ahead_behind: None,
                 dirty: DirtyStatus::default(),
                 stash_count: None,
-                last_fetch: None,
+                last_fetch: git::last_fetch_time(&path),
             };
             repos.push(entry);
         } else {

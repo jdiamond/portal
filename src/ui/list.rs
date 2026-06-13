@@ -24,7 +24,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                 .stash_count
                 .map(|n| if n > 0 { n.to_string() } else { String::new() })
                 .unwrap_or_default();
-            let fetch = repo.last_fetch.as_deref().unwrap_or("").to_string();
+            let fetch = repo
+                .last_fetch
+                .map(crate::app::format_relative)
+                .unwrap_or_default();
 
             Row::new(vec![
                 repo.display_name.clone(),
