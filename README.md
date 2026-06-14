@@ -1,6 +1,6 @@
-# workspace-browser
+# portal
 
-A TUI dashboard for local git repositories — think the "fleet view" yazi and lazygit don't give you.
+A TUI portal for local git repositories — think the "fleet view" yazi and lazygit don't give you.
 
 Browse repos, see status at a glance, and launch actions without manual `cd`.
 
@@ -8,10 +8,10 @@ Browse repos, see status at a glance, and launch actions without manual `cd`.
 
 ```bash
 cargo install --path .
-mkdir -p ~/.config/workspace-browser
+mkdir -p ~/.config/portal
 ```
 
-Add roots to `~/.config/workspace-browser/config.toml`:
+Add roots to `~/.config/portal/config.toml`:
 
 ```toml
 [[roots]]
@@ -23,10 +23,10 @@ max_depth = 3
 exclude = ["node_modules", ".cache", "vendor", "target"]
 ```
 
-Then launch with `wb` (see [shell integration](#shell-integration)) or directly:
+Then launch with `p` (see [shell integration](#shell-integration)) or directly:
 
 ```bash
-workspace-browser
+portal
 ```
 
 ## Columns
@@ -63,9 +63,9 @@ Shell commands use `shellexpand` for `~` and `$ENV` expansion. `blocking = true`
 Add to `~/.zshrc` or `~/.bashrc`:
 
 ```bash
-wb() {
+p() {
     local outfile="$(mktemp)"
-    workspace-browser --outfile "$outfile"
+    portal --outfile "$outfile"
     local dir
     dir="$(cat "$outfile" 2>/dev/null)"
     rm -f "$outfile"
@@ -82,7 +82,7 @@ Press `Enter` on a repo in the TUI and the shell `cd`s there, adding it to zoxid
 
 - **Rust** + **Ratatui** TUI
 - **tokio** worker pool for async git commands (concurrency cap: 8)
-- **TOML** config at `~/.config/workspace-browser/config.toml`
+- **TOML** config at `~/.config/portal/config.toml`
 - No daemon, no hidden state, no network calls except on explicit fetch/pull
 - Push and inline diffs deferred to lazygit (`l` key)
 

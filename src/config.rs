@@ -1,4 +1,4 @@
-/// Config loading from `~/.config/workspace-browser/config.toml`.
+/// Config loading from `~/.config/portal/config.toml`.
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -75,7 +75,7 @@ impl Config {
 
 fn config_path() -> Result<PathBuf> {
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("no home dir found"))?;
-    let dir = home.join(".config").join("workspace-browser");
+    let dir = home.join(".config").join("portal");
     std::fs::create_dir_all(&dir)?;
     Ok(dir.join("config.toml"))
 }

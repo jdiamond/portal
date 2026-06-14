@@ -1,13 +1,13 @@
-/// Integration tests: real git subprocess output against the workspace-browser API.
+/// Integration tests: real git subprocess output against the portal API.
 ///
 /// These create real git repos in temp directories and exercise discovery,
 /// status parsing, stash counting, fetch timestamps, and remote ahead/behind.
 use std::path::PathBuf;
 use std::process::Command;
 
-use workspace_browser::config::Config;
-use workspace_browser::discovery::{self, RepoEntry};
-use workspace_browser::git;
+use portal::config::Config;
+use portal::discovery::{self, RepoEntry};
+use portal::git;
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -165,7 +165,7 @@ fn setup_remote_pair() -> (TempRepo, TempRemote) {
 /// Build a Config for discovery from a root path string.
 fn config_with_root(root_path: &str) -> Config {
     Config {
-        roots: vec![workspace_browser::config::Root {
+        roots: vec![portal::config::Root {
             path: root_path.to_string(),
             max_depth: None,
         }],
@@ -195,11 +195,11 @@ fn discover_nested_repo_within_depth() {
     let tmp = TempRepo::new_at("a/b");
 
     let cfg = Config {
-        settings: workspace_browser::config::Settings {
+        settings: portal::config::Settings {
             max_depth: 3,
             exclude: vec![],
         },
-        roots: vec![workspace_browser::config::Root {
+        roots: vec![portal::config::Root {
             path: tmp.root().display().to_string(),
             max_depth: None,
         }],
@@ -220,11 +220,11 @@ fn discover_respects_max_depth() {
     let tmp = TempRepo::new_at("x/y/z/w");
 
     let cfg = Config {
-        settings: workspace_browser::config::Settings {
+        settings: portal::config::Settings {
             max_depth: 2,
             exclude: vec![],
         },
-        roots: vec![workspace_browser::config::Root {
+        roots: vec![portal::config::Root {
             path: tmp.root().display().to_string(),
             max_depth: None,
         }],
@@ -241,11 +241,11 @@ fn discover_skips_excluded_dirs() {
     let tmp = TempRepo::new_at("node_modules/my-repo");
 
     let cfg = Config {
-        settings: workspace_browser::config::Settings {
+        settings: portal::config::Settings {
             max_depth: 3,
             exclude: vec!["node_modules".into()],
         },
-        roots: vec![workspace_browser::config::Root {
+        roots: vec![portal::config::Root {
             path: tmp.root().display().to_string(),
             max_depth: None,
         }],

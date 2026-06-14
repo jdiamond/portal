@@ -760,11 +760,11 @@ mod tests {
     #[test]
     fn filter_substring_display_name() {
         let mut app = app_with_repos(&[
-            ("workspace-browser", "/home/user/code/workspace-browser"),
-            ("workspace-api", "/home/user/code/workspace-api"),
+            ("portal", "/home/user/code/portal"),
+            ("portal-api", "/home/user/code/portal-api"),
             ("other-thing", "/home/user/code/other-thing"),
         ]);
-        app.filter = "workspace".into();
+        app.filter = "portal".into();
         assert_eq!(app.filtered_indices(), vec![0, 1]);
     }
 

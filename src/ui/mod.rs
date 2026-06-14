@@ -44,7 +44,7 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
             centered_message(
                 frame,
                 area,
-                "No repos found. Configure roots in ~/.config/workspace-browser/config.toml",
+                "No repos found. Configure roots in ~/.config/portal/config.toml",
             );
         }
         true
@@ -62,10 +62,10 @@ pub(crate) fn title_string(
 ) -> String {
     let cursor = if filtering { "│" } else { "" };
     if filter.is_empty() && !filtering {
-        format!(" Workspace Browser — {} repos{} ", total, suffix)
+        format!(" Portal — {} repos{} ", total, suffix)
     } else {
         format!(
-            " Workspace Browser — {} / {} repos [filter: {}{}]{} ",
+            " Portal — {} / {} repos [filter: {}{}]{} ",
             count, total, filter, cursor, suffix
         )
     }
