@@ -1,8 +1,6 @@
-# portal
+# Portal
 
-A TUI portal for local git repositories — think the "fleet view" yazi and lazygit don't give you.
-
-Browse repos, see status at a glance, and launch actions without manual `cd`.
+Browse local repos, check status, update them, and jump in.
 
 ## Quick start
 
