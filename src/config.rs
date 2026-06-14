@@ -55,8 +55,8 @@ impl Default for Settings {
 }
 
 impl Config {
-    pub fn load() -> Result<Self> {
-        let path = config_path()?;
+    pub fn load(path_override: Option<PathBuf>) -> Result<Self> {
+        let path = path_override.unwrap_or(config_path()?);
         if !path.exists() {
             return Ok(Self::default());
         }
@@ -73,7 +73,7 @@ impl Config {
     }
 }
 
-fn config_path() -> Result<PathBuf> {
+pub fn config_path() -> Result<PathBuf> {
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("no home dir found"))?;
     let dir = home.join(".config").join("portal");
     std::fs::create_dir_all(&dir)?;

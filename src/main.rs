@@ -22,7 +22,7 @@ struct Args {
 fn main() -> Result<()> {
     let args = Args::parse();
 
-    let config = config::Config::load()?;
+    let config = config::Config::load(args.config)?;
     let outfile = args.outfile;
 
     // Build tokio runtime and run the TUI.
