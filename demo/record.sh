@@ -221,7 +221,7 @@ tmux new-session -d -s portal-demo
 # Launch asciinema recording portal.  The -c flag runs portal directly
 # (not inside a shell), so the recording captures only portal's TUI output.
 tmux send-keys -t portal-demo \
-    "asciinema rec --window-size '${SIZE}' '${OUTPUT}' -c '${PORTAL_BIN} --config ${CONFIG}'" \
+    "asciinema rec -q --overwrite --window-size '${SIZE}' '${OUTPUT}' -c '${PORTAL_BIN} --config ${CONFIG}'" \
     Enter
 
 # Wait for portal to render (scanning 7 repos is fast, but let it settle).
