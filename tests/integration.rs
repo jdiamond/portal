@@ -198,6 +198,7 @@ fn discover_nested_repo_within_depth() {
         settings: portal::config::Settings {
             max_depth: 3,
             exclude: vec![],
+            ..Default::default()
         },
         roots: vec![portal::config::Root {
             path: tmp.root().display().to_string(),
@@ -223,6 +224,7 @@ fn discover_respects_max_depth() {
         settings: portal::config::Settings {
             max_depth: 2,
             exclude: vec![],
+            ..Default::default()
         },
         roots: vec![portal::config::Root {
             path: tmp.root().display().to_string(),
@@ -244,6 +246,7 @@ fn discover_skips_excluded_dirs() {
         settings: portal::config::Settings {
             max_depth: 3,
             exclude: vec!["node_modules".into()],
+            ..Default::default()
         },
         roots: vec![portal::config::Root {
             path: tmp.root().display().to_string(),

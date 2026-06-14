@@ -17,12 +17,34 @@ pub struct Config {
     pub keybindings: HashMap<String, KeyBindingConfig>,
 }
 
+/// Which view to show on startup.
+#[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultView {
+    #[default]
+    List,
+    Tree,
+}
+
+/// How to sort repos on startup.
+#[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultSort {
+    #[default]
+    Alphabetical,
+    Frecency,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Settings {
     #[serde(default = "default_max_depth")]
     pub max_depth: usize,
     #[serde(default = "default_excludes")]
     pub exclude: Vec<String>,
+    #[serde(default)]
+    pub default_view: DefaultView,
+    #[serde(default)]
+    pub default_sort: DefaultSort,
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,6 +72,8 @@ impl Default for Settings {
         Self {
             max_depth: default_max_depth(),
             exclude: default_excludes(),
+            default_view: DefaultView::default(),
+            default_sort: DefaultSort::default(),
         }
     }
 }
@@ -154,6 +178,44 @@ blocking = false
             }
             _ => panic!("expected Shell"),
         }
+    }
+
+    #[test]
+    fn parse_default_view_tree() {
+        let toml = "[settings]\ndefault_view = \"tree\"\n";
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert_eq!(cfg.settings.default_view, DefaultView::Tree);
+        assert_eq!(cfg.settings.default_sort, DefaultSort::Alphabetical);
+    }
+
+    #[test]
+    fn parse_default_view_list() {
+        let toml = "[settings]\ndefault_view = \"list\"\n";
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert_eq!(cfg.settings.default_view, DefaultView::List);
+    }
+
+    #[test]
+    fn parse_default_sort_frecency() {
+        let toml = "[settings]\ndefault_sort = \"frecency\"\n";
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert_eq!(cfg.settings.default_view, DefaultView::List);
+        assert_eq!(cfg.settings.default_sort, DefaultSort::Frecency);
+    }
+
+    #[test]
+    fn parse_default_sort_alphabetical() {
+        let toml = "[settings]\ndefault_sort = \"alphabetical\"\n";
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert_eq!(cfg.settings.default_sort, DefaultSort::Alphabetical);
+    }
+
+    #[test]
+    fn parse_both_default_view_and_sort() {
+        let toml = "[settings]\ndefault_view = \"tree\"\ndefault_sort = \"frecency\"\n";
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert_eq!(cfg.settings.default_view, DefaultView::Tree);
+        assert_eq!(cfg.settings.default_sort, DefaultSort::Frecency);
     }
 
     #[test]

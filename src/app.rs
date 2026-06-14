@@ -9,7 +9,7 @@ use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::config::Config;
+use crate::config::{Config, DefaultSort, DefaultView};
 use crate::discovery::{self, RepoEntry};
 use crate::git::StatusUpdate;
 use crate::keymap::{self, Action};
@@ -100,10 +100,18 @@ pub struct App {
 impl App {
     pub fn new(config: Config, outfile: Option<PathBuf>) -> Self {
         let keymap = keymap::build_keymap(&config.keybindings);
+        let view = match config.settings.default_view {
+            DefaultView::List => ViewState::List { selected: 0 },
+            DefaultView::Tree => ViewState::Tree(TreeState::new()),
+        };
+        let sort_mode = match config.settings.default_sort {
+            DefaultSort::Alphabetical => SortMode::Alphabetical,
+            DefaultSort::Frecency => SortMode::Frecency,
+        };
         Self {
             config,
             repos: Vec::new(),
-            view: ViewState::List { selected: 0 },
+            view,
             filter: String::new(),
             outfile,
             running: true,
@@ -119,7 +127,7 @@ impl App {
             operations_done_at: None,
             pending_spawn: None,
             keymap,
-            sort_mode: SortMode::Alphabetical,
+            sort_mode,
             zoxide_scores: HashMap::new(),
         }
     }
