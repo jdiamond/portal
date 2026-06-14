@@ -22,9 +22,9 @@ fix:
     cargo clippy --fix --lib --allow-dirty
     cargo fmt
 
-# Record an asciinema demo (e.g. just demo-record speed=2.0 for 2x slower)
-demo-record speed="1.0":
-    SPEED={{speed}} ./demo/record.sh demo/portal-demo.cast
+# Record an asciinema demo (SIZE=120x34 SPEED=2.0 just demo-record)
+demo-record:
+    ./demo/record.sh demo/portal-demo.cast
 
 # Play the recorded demo back
 demo-play:

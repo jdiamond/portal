@@ -10,6 +10,7 @@
 #   PORTAL_BIN=target/debug/portal ./demo/record.sh  # override binary
 #   SPEED=1.5 ./demo/record.sh                        # 50% slower
 #   SPEED=0.5 ./demo/record.sh                        # twice as fast
+#   SIZE=120x34 ./demo/record.sh                      # override terminal size
 #
 # Dependencies: git, tmux, asciinema, zoxide, cargo
 
@@ -18,6 +19,7 @@ set -euo pipefail
 OUTPUT="${1:-demo.cast}"
 PORTAL_BIN="${PORTAL_BIN:-target/release/portal}"
 SPEED="${SPEED:-1.0}"
+SIZE="${SIZE:-100x30}"
 DEMO_DIR="$(mktemp -d)"
 ROOT="$DEMO_DIR/repos"
 CONFIG="$DEMO_DIR/config.toml"
@@ -219,7 +221,7 @@ tmux new-session -d -s portal-demo
 # Launch asciinema recording portal.  The -c flag runs portal directly
 # (not inside a shell), so the recording captures only portal's TUI output.
 tmux send-keys -t portal-demo \
-    "asciinema rec '${OUTPUT}' -c '${PORTAL_BIN} --config ${CONFIG}'" \
+    "asciinema rec --window-size '${SIZE}' '${OUTPUT}' -c '${PORTAL_BIN} --config ${CONFIG}'" \
     Enter
 
 # Wait for portal to render (scanning 7 repos is fast, but let it settle).
