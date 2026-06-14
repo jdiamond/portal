@@ -38,6 +38,12 @@ portal
 | Stash | Stash count (hidden if 0) |
 | Fetch | Time since last `git fetch` |
 
+## Views
+
+Press `t` to toggle between a flat list and a directory tree. Press `z` to sort the list by zoxide frecency — your most-`z`'d repos rise to the top (requires zoxide on PATH; degrades gracefully if missing).
+
+Press `/` to filter repos by name or path substring. Press `Esc` to clear.
+
 ## Keybindings
 
 Press `?` in the TUI to see current bindings. Customize in config:

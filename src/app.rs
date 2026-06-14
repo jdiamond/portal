@@ -17,6 +17,25 @@ use crate::ui;
 use crate::ui::tree::FlatNode;
 use crate::view_state::{TreeState, ViewState};
 use crate::workers;
+use crate::zoxide;
+
+/// How the list view is sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortMode {
+    /// Alphabetical by full path (default).
+    Alphabetical,
+    /// By zoxide frecency score descending, unscored at bottom.
+    Frecency,
+}
+
+impl SortMode {
+    fn toggle(self) -> Self {
+        match self {
+            SortMode::Alphabetical => SortMode::Frecency,
+            SortMode::Frecency => SortMode::Alphabetical,
+        }
+    }
+}
 
 /// Format a `SystemTime` as a human-readable relative string.
 pub fn format_relative(time: SystemTime) -> String {
@@ -72,6 +91,10 @@ pub struct App {
     operations_done_at: Option<SystemTime>,
     pending_spawn: Option<PendingSpawn>,
     keymap: HashMap<KeyCode, Action>,
+    /// Current list sort mode (alphabetical or zoxide frecency).
+    pub sort_mode: SortMode,
+    /// Zoxide frecency scores, populated once at startup.
+    zoxide_scores: HashMap<PathBuf, f64>,
 }
 
 impl App {
@@ -96,6 +119,8 @@ impl App {
             operations_done_at: None,
             pending_spawn: None,
             keymap,
+            sort_mode: SortMode::Alphabetical,
+            zoxide_scores: HashMap::new(),
         }
     }
 
@@ -186,6 +211,8 @@ impl App {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         self.status_tx = Some(tx.clone());
         self.status_rx = Some(rx);
+
+        self.zoxide_scores = zoxide::query_scores();
 
         self.discovering = true;
         self.repos = discovery::discover(&self.config, Some(&tx)).unwrap_or_default();
@@ -476,6 +503,7 @@ impl App {
                 self.after_filter_change();
             }
             Some(Action::ToggleView) => self.toggle_view(),
+            Some(Action::ToggleSort) => self.toggle_sort(),
             Some(Action::FetchSelected) => self.spawn_fetch(false),
             Some(Action::FetchAll) => self.spawn_fetch(true),
             Some(Action::PullSelected) => self.spawn_pull(false),
@@ -517,13 +545,28 @@ impl App {
         }
     }
 
+    fn toggle_sort(&mut self) {
+        self.sort_mode = self.sort_mode.toggle();
+        // If in tree view, switch to list view so the sort is visible.
+        if self.is_tree_view() {
+            let repo_idx = match &self.view {
+                ViewState::Tree(state) => state.selected_repo_index(),
+                _ => None,
+            };
+            self.view = ViewState::List {
+                selected: repo_idx.unwrap_or(0),
+            };
+        }
+        self.clamp_selection();
+    }
+
     fn move_selection(&mut self, delta: isize) {
         if let ViewState::Tree(state) = &mut self.view {
             state.move_selection(delta);
             return;
         }
         let current = self.list_selected();
-        let indices = self.filtered_indices();
+        let indices = self.current_indices();
         let new_selected = if indices.is_empty() {
             0
         } else {
@@ -561,13 +604,44 @@ impl App {
             .collect()
     }
 
+    /// Like `filtered_indices`, but sorted by zoxide frecency (descending).
+    /// Repos not in the zoxide database sort to the bottom, alphabetically.
+    pub fn frecency_indices(&self) -> Vec<usize> {
+        let mut indices = self.filtered_indices();
+        indices.sort_by(|&a, &b| {
+            let score_a = self.zoxide_scores.get(&self.repos[a].full_path);
+            let score_b = self.zoxide_scores.get(&self.repos[b].full_path);
+            match (score_a, score_b) {
+                (Some(sa), Some(sb)) => sb
+                    .partial_cmp(sa)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| self.repos[a].full_path.cmp(&self.repos[b].full_path)),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => self.repos[a].full_path.cmp(&self.repos[b].full_path),
+            }
+        });
+        indices
+    }
+
+    /// Visible repo indices for the current view and sort mode.
+    fn current_indices(&self) -> Vec<usize> {
+        match &self.view {
+            ViewState::List { .. } if self.sort_mode == SortMode::Frecency => {
+                self.frecency_indices()
+            }
+            ViewState::List { .. } => self.filtered_indices(),
+            ViewState::Tree(state) => state.visible_repo_indices(),
+        }
+    }
+
     fn clamp_selection(&mut self) {
         if let ViewState::Tree(state) = &mut self.view {
             state.clamp();
             return;
         }
         let current = self.list_selected();
-        let indices = self.filtered_indices();
+        let indices = self.current_indices();
         let new_selected = if indices.is_empty() {
             0
         } else if !indices.contains(&current) {
@@ -585,7 +659,7 @@ impl App {
             state.jump_top();
             return;
         }
-        let indices = self.filtered_indices();
+        let indices = self.current_indices();
         if let Some(&first) = indices.first()
             && let ViewState::List { selected } = &mut self.view
         {
@@ -598,7 +672,7 @@ impl App {
             state.jump_bottom();
             return;
         }
-        let indices = self.filtered_indices();
+        let indices = self.current_indices();
         if let Some(&last) = indices.last()
             && let ViewState::List { selected } = &mut self.view
         {

@@ -6,3 +6,4 @@ pub mod keymap;
 pub mod ui;
 pub mod view_state;
 pub mod workers;
+pub mod zoxide;

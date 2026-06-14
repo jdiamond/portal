@@ -3,7 +3,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders, Padding, Row, Table, TableState};
 
-use crate::app::App;
+use crate::app::{App, SortMode};
 use crate::ui;
 
 /// Draw the repo list.
@@ -12,7 +12,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let indices = app.filtered_indices();
+    let (indices, suffix) = if app.sort_mode == SortMode::Frecency {
+        (app.frecency_indices(), " (frecency)")
+    } else {
+        (app.filtered_indices(), "")
+    };
 
     let rows: Vec<Row> = indices
         .iter()
@@ -48,15 +52,15 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             Block::default()
                 .borders(Borders::ALL)
                 .padding(Padding::new(1, 1, 0, 0))
-                .title(title(app, indices.len())),
+                .title(title(app, indices.len(), suffix)),
         )
         .row_highlight_style(ui::theme::selected_style());
 
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
-pub(crate) fn title(app: &App, count: usize) -> String {
-    ui::title_string(count, app.repos.len(), &app.filter, app.filtering, "")
+pub(crate) fn title(app: &App, count: usize, suffix: &str) -> String {
+    ui::title_string(count, app.repos.len(), &app.filter, app.filtering, suffix)
 }
 
 #[cfg(test)]
@@ -75,7 +79,7 @@ mod tests {
     #[test]
     fn filtering_true_shows_filter_prompt() {
         let app = make_app(true, "");
-        let t = title(&app, 0);
+        let t = title(&app, 0, "");
         assert!(
             t.contains("filter:"),
             "expected 'filter:' in title, got: {t}"
@@ -86,14 +90,14 @@ mod tests {
     #[test]
     fn filtering_true_shows_typed_text() {
         let app = make_app(true, "abc");
-        let t = title(&app, 1);
+        let t = title(&app, 1, "");
         assert!(t.contains("filter: abc│"), "got: {t}");
     }
 
     #[test]
     fn not_filtering_empty_filter_shows_repo_count() {
         let app = make_app(false, "");
-        let t = title(&app, 0);
+        let t = title(&app, 0, "");
         assert!(!t.contains("filter:"), "got: {t}");
         assert!(t.contains("repos"), "got: {t}");
     }
@@ -101,7 +105,14 @@ mod tests {
     #[test]
     fn not_filtering_active_filter_shows_bracket() {
         let app = make_app(false, "xyz");
-        let t = title(&app, 1);
+        let t = title(&app, 1, "");
         assert!(t.contains("[filter: xyz]"), "got: {t}");
+    }
+
+    #[test]
+    fn frecency_title_shows_suffix() {
+        let app = make_app(false, "");
+        let t = title(&app, 0, " (frecency)");
+        assert!(t.contains("(frecency)"), "got: {t}");
     }
 }

@@ -25,6 +25,7 @@ pub enum Action {
     ShowErrors,
     TreeExpand,
     TreeCollapse,
+    ToggleSort,
     Shell { command: String, blocking: bool },
 }
 
@@ -93,6 +94,7 @@ pub fn parse_action(raw: &KeyBindingConfig) -> Option<Action> {
             "show_errors" => Some(Action::ShowErrors),
             "tree_expand" => Some(Action::TreeExpand),
             "tree_collapse" => Some(Action::TreeCollapse),
+            "toggle_sort" => Some(Action::ToggleSort),
             _ => None,
         },
         KeyBindingConfig::Shell { shell, blocking } => Some(Action::Shell {
@@ -127,6 +129,7 @@ pub fn default_keymap() -> HashMap<KeyCode, Action> {
     m.insert(KeyCode::Char('+'), Action::TreeExpand);
     m.insert(KeyCode::Char('='), Action::TreeExpand);
     m.insert(KeyCode::Char('-'), Action::TreeCollapse);
+    m.insert(KeyCode::Char('z'), Action::ToggleSort);
     m.insert(
         KeyCode::Char('l'),
         Action::Shell {
@@ -176,6 +179,7 @@ impl Action {
             Action::ShowErrors => "Show error log".into(),
             Action::TreeExpand => "Expand tree dir / select child".into(),
             Action::TreeCollapse => "Collapse tree dir / parent".into(),
+            Action::ToggleSort => "Toggle sort (alpha / frecency)".into(),
             Action::Shell { command, .. } => command.clone(),
         }
     }
@@ -204,9 +208,10 @@ fn action_help_order(action: &Action) -> (u8, u8) {
         Action::Shell { .. } => (1, 7),
 
         Action::ToggleView => (2, 0),
-        Action::Filter => (2, 1),
-        Action::TreeExpand => (2, 2),
-        Action::TreeCollapse => (2, 3),
+        Action::ToggleSort => (2, 1),
+        Action::Filter => (2, 2),
+        Action::TreeExpand => (2, 3),
+        Action::TreeCollapse => (2, 4),
 
         Action::Help => (3, 0),
         Action::ShowErrors => (3, 1),
@@ -369,6 +374,7 @@ mod tests {
             ("help", Action::Help),
             ("filter", Action::Filter),
             ("toggle_view", Action::ToggleView),
+            ("toggle_sort", Action::ToggleSort),
             ("fetch_selected", Action::FetchSelected),
             ("fetch_all", Action::FetchAll),
             ("pull_selected", Action::PullSelected),
