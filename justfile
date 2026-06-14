@@ -22,5 +22,13 @@ fix:
     cargo clippy --fix --lib --allow-dirty
     cargo fmt
 
+# Record an asciinema demo (e.g. just demo-record speed=2.0 for 2x slower)
+demo-record speed="1.0":
+    SPEED={{speed}} ./demo/record.sh demo/portal-demo.cast
+
+# Play the recorded demo back
+demo-play:
+    asciinema play demo/portal-demo.cast
+
 # Default: run full check
 default: check
