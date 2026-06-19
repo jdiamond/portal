@@ -70,7 +70,7 @@ mod tests {
     use crate::config::Config;
 
     fn make_app(filtering: bool, filter: &str) -> App {
-        let mut app = App::new(Config::default(), None);
+        let mut app = App::new(Config::default(), None, None);
         app.filtering = filtering;
         app.filter = filter.to_string();
         app

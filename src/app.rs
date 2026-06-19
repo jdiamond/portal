@@ -98,7 +98,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(config: Config, handoff_file: Option<PathBuf>) -> Self {
+    pub fn new(
+        config: Config,
+        handoff_file: Option<PathBuf>,
+        initial_filter: Option<String>,
+    ) -> Self {
         let keymap = keymap::build_keymap(&config.keybindings);
         let view = match config.settings.default_view {
             DefaultView::List => ViewState::List { selected: 0 },
@@ -112,7 +116,7 @@ impl App {
             config,
             repos: Vec::new(),
             view,
-            filter: String::new(),
+            filter: initial_filter.unwrap_or_default(),
             handoff_file,
             running: true,
             status_tx: None,
@@ -810,7 +814,7 @@ mod tests {
 
     fn app_with_repos(names: &[(&str, &str)]) -> App {
         let config = Config::default();
-        let mut app = App::new(config, None);
+        let mut app = App::new(config, None, None);
         for (name, path_str) in names {
             app.repos.push(RepoEntry {
                 display_name: name.to_string(),

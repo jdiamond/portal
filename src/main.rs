@@ -17,6 +17,9 @@ struct Args {
     /// Config file path (default: ~/.config/portal/config.toml).
     #[arg(short, long)]
     config: Option<PathBuf>,
+
+    /// Pre-filter repos by this substring on startup.
+    filter: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -32,7 +35,7 @@ fn main() -> Result<()> {
 
     rt.block_on(async {
         let mut terminal = ratatui::init();
-        let result = run_tui(&mut terminal, config, handoff_file).await;
+        let result = run_tui(&mut terminal, config, handoff_file, args.filter).await;
         ratatui::restore();
         result
     })
@@ -42,7 +45,8 @@ async fn run_tui(
     terminal: &mut DefaultTerminal,
     config: config::Config,
     handoff_file: Option<PathBuf>,
+    initial_filter: Option<String>,
 ) -> Result<()> {
-    let mut app = app::App::new(config, handoff_file);
+    let mut app = app::App::new(config, handoff_file, initial_filter);
     app.run(terminal).await
 }
