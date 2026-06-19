@@ -27,6 +27,12 @@ Then launch with `p` (see [shell integration](#shell-integration)) or directly:
 portal
 ```
 
+Optionally pass a substring to pre-filter repos on startup:
+
+```bash
+portal portal    # only repos matching "portal"
+```
+
 ## Columns
 
 | Column | Shows |
@@ -53,14 +59,19 @@ Press `?` in the TUI to see current bindings. Customize in config:
 "j" = "navigate_down"
 "<Down>" = "navigate_down"
 "q" = "quit"
-"l" = { shell = "lazygit", blocking = true }
-"e" = { shell = "nvim .", blocking = true }
-"o" = { shell = "open .", blocking = false }
+"l" = { shell = "lazygit", mode = "foreground" }
+"e" = { shell = "nvim .", mode = "foreground" }
+"o" = { shell = "open .", mode = "background" }
+"<Enter>" = { shell = 'z "$REPO"', mode = "handoff" }
 ```
 
 Key notation: single chars (`j`, `q`) or angle-bracket names (`<Enter>`, `<Esc>`, `<Down>`).
 
-Shell commands use `shellexpand` for `~` and `$ENV` expansion. `blocking = true` suspends the TUI until the command exits; `false` fires and forgets.
+### Shell modes
+
+- `"foreground"` — suspend the TUI, run the command, then return. Good for `lazygit`, `nvim`, `git log`.
+- `"background"` — fire and forget. The TUI stays active. Good for `code .`, `open .`.
+- `"handoff"` — portal writes a shell script with `REPO` and `REPO_NAME` variables plus your command, then quits. The shell wrapper `source`s the script. Default Enter binding: `z "$REPO"`.
 
 ## Shell integration
 
@@ -68,19 +79,20 @@ Add to `~/.zshrc` or `~/.bashrc`:
 
 ```bash
 p() {
-    local outfile="$(mktemp)"
-    portal --outfile "$outfile"
-    local dir
-    dir="$(cat "$outfile" 2>/dev/null)"
-    rm -f "$outfile"
-    if [ -n "$dir" ] && [ "$dir" != "$PWD" ]; then
-        command -v zoxide &>/dev/null && zoxide add "$dir"
-        cd "$dir" || return
+    local handoff_file="$(mktemp)"
+    portal --handoff "$handoff_file" "$@"
+    if [ -s "$handoff_file" ]; then
+        source "$handoff_file"
     fi
+    rm -f "$handoff_file"
 }
 ```
 
-Press `Enter` on a repo in the TUI and the shell `cd`s there, adding it to zoxide history.
+Press `Enter` on a repo and portal writes `REPO='/path/to/repo'` plus `z "$REPO"` to the handoff file, then quits. The wrapper `source`s it — the shell `z`'s there and you land in the repo. Arguments to `p` are forwarded to portal:
+
+```bash
+p proto    # launch portal pre-filtered to "proto"
+```
 
 ## Design
 
@@ -96,4 +108,4 @@ Press `Enter` on a repo in the TUI and the shell `cd`s there, adding it to zoxid
 cargo install --path .
 ```
 
-Requires `git` on PATH. Optionally `lazygit` for inline repo work.
+Requires `git` on PATH. Optionally `lazygit` for inline repo work and `zoxide` for frecency sorting.
