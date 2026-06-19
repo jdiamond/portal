@@ -10,9 +10,9 @@ use ratatui::DefaultTerminal;
 #[derive(Parser)]
 #[command(name = "portal", version, about = "TUI dashboard for local git repos")]
 struct Args {
-    /// File to write the selected repo path to on "enter" (for shell cd integration).
-    #[arg(short, long)]
-    outfile: Option<PathBuf>,
+    /// File to write a shell script to on handoff (for shell `source` integration).
+    #[arg(long)]
+    handoff: Option<PathBuf>,
 
     /// Config file path (default: ~/.config/portal/config.toml).
     #[arg(short, long)]
@@ -23,7 +23,7 @@ fn main() -> Result<()> {
     let args = Args::parse();
 
     let config = config::Config::load(args.config)?;
-    let outfile = args.outfile;
+    let handoff_file = args.handoff;
 
     // Build tokio runtime and run the TUI.
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -32,7 +32,7 @@ fn main() -> Result<()> {
 
     rt.block_on(async {
         let mut terminal = ratatui::init();
-        let result = run_tui(&mut terminal, config, outfile).await;
+        let result = run_tui(&mut terminal, config, handoff_file).await;
         ratatui::restore();
         result
     })
@@ -41,8 +41,8 @@ fn main() -> Result<()> {
 async fn run_tui(
     terminal: &mut DefaultTerminal,
     config: config::Config,
-    outfile: Option<PathBuf>,
+    handoff_file: Option<PathBuf>,
 ) -> Result<()> {
-    let mut app = app::App::new(config, outfile);
+    let mut app = app::App::new(config, handoff_file);
     app.run(terminal).await
 }

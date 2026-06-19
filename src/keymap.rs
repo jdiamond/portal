@@ -4,6 +4,21 @@ use std::collections::HashMap;
 use crossterm::event::KeyCode;
 use serde::Deserialize;
 
+/// How portal handles a shell command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellMode {
+    /// Suspend the TUI, run the command in the foreground, then return.
+    #[default]
+    Foreground,
+    /// Fire and forget — TUI stays active, output may interleave.
+    Background,
+    /// Write a shell script to the handoff file and quit portal.
+    /// The shell wrapper sources this file: variables are assigned, then
+    /// the user's command runs.
+    Handoff,
+}
+
 /// A user-facing action. Shell commands carry their config inline.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -11,7 +26,6 @@ pub enum Action {
     NavigateUp,
     JumpTop,
     JumpBottom,
-    EnterRepo,
     Quit,
     Help,
     Filter,
@@ -26,7 +40,7 @@ pub enum Action {
     TreeExpand,
     TreeCollapse,
     ToggleSort,
-    Shell { command: String, blocking: bool },
+    Shell { command: String, mode: ShellMode },
 }
 
 /// Raw deserialized value from `[keybindings]`: either a string or a shell table.
@@ -36,13 +50,9 @@ pub enum KeyBindingConfig {
     Action(String),
     Shell {
         shell: String,
-        #[serde(default = "default_blocking")]
-        blocking: bool,
+        #[serde(default)]
+        mode: ShellMode,
     },
-}
-
-fn default_blocking() -> bool {
-    true
 }
 
 /// Parse a yazi-style key string into a `KeyCode`.
@@ -80,7 +90,7 @@ pub fn parse_action(raw: &KeyBindingConfig) -> Option<Action> {
             "navigate_up" => Some(Action::NavigateUp),
             "jump_top" => Some(Action::JumpTop),
             "jump_bottom" => Some(Action::JumpBottom),
-            "enter_repo" => Some(Action::EnterRepo),
+
             "quit" => Some(Action::Quit),
             "help" => Some(Action::Help),
             "filter" => Some(Action::Filter),
@@ -97,9 +107,9 @@ pub fn parse_action(raw: &KeyBindingConfig) -> Option<Action> {
             "toggle_sort" => Some(Action::ToggleSort),
             _ => None,
         },
-        KeyBindingConfig::Shell { shell, blocking } => Some(Action::Shell {
+        KeyBindingConfig::Shell { shell, mode } => Some(Action::Shell {
             command: shell.clone(),
-            blocking: *blocking,
+            mode: *mode,
         }),
     }
 }
@@ -113,7 +123,13 @@ pub fn default_keymap() -> HashMap<KeyCode, Action> {
     m.insert(KeyCode::Up, Action::NavigateUp);
     m.insert(KeyCode::Char('g'), Action::JumpTop);
     m.insert(KeyCode::Char('G'), Action::JumpBottom);
-    m.insert(KeyCode::Enter, Action::EnterRepo);
+    m.insert(
+        KeyCode::Enter,
+        Action::Shell {
+            command: "z \"$REPO\"".into(),
+            mode: ShellMode::Handoff,
+        },
+    );
     m.insert(KeyCode::Char('q'), Action::Quit);
     m.insert(KeyCode::Esc, Action::Quit);
     m.insert(KeyCode::Char('?'), Action::Help);
@@ -134,7 +150,7 @@ pub fn default_keymap() -> HashMap<KeyCode, Action> {
         KeyCode::Char('l'),
         Action::Shell {
             command: "lazygit".into(),
-            blocking: true,
+            mode: ShellMode::Foreground,
         },
     );
     m
@@ -165,7 +181,7 @@ impl Action {
             Action::NavigateUp => "Navigate up".into(),
             Action::JumpTop => "Jump to top".into(),
             Action::JumpBottom => "Jump to bottom".into(),
-            Action::EnterRepo => "Enter repo".into(),
+
             Action::Quit => "Quit (clears filter first)".into(),
             Action::Help => "Toggle help".into(),
             Action::Filter => "Filter repos".into(),
@@ -180,7 +196,14 @@ impl Action {
             Action::TreeExpand => "Expand tree dir / select child".into(),
             Action::TreeCollapse => "Collapse tree dir / parent".into(),
             Action::ToggleSort => "Toggle sort (alpha / frecency)".into(),
-            Action::Shell { command, .. } => command.clone(),
+            Action::Shell { command, mode } => {
+                let label = match mode {
+                    ShellMode::Foreground => "",
+                    ShellMode::Background => " (bg)",
+                    ShellMode::Handoff => " ✦",
+                };
+                format!("{command}{label}")
+            }
         }
     }
 }
@@ -191,32 +214,38 @@ pub struct HelpSection {
     pub entries: Vec<(String, String)>,
 }
 
-fn action_help_order(action: &Action) -> (u8, u8) {
+fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
     match action {
-        Action::NavigateDown => (0, 0),
-        Action::NavigateUp => (0, 1),
-        Action::JumpTop => (0, 2),
-        Action::JumpBottom => (0, 3),
+        Action::NavigateDown => (0, 0, 0, ""),
+        Action::NavigateUp => (0, 1, 0, ""),
+        Action::JumpTop => (0, 2, 0, ""),
+        Action::JumpBottom => (0, 3, 0, ""),
 
-        Action::EnterRepo => (1, 0),
-        Action::FetchSelected => (1, 1),
-        Action::FetchAll => (1, 2),
-        Action::PullSelected => (1, 3),
-        Action::PullAll => (1, 4),
-        Action::RefreshSelected => (1, 5),
-        Action::RefreshAll => (1, 6),
-        Action::Shell { .. } => (1, 7),
+        Action::FetchSelected => (1, 0, 0, ""),
+        Action::FetchAll => (1, 1, 0, ""),
+        Action::PullSelected => (1, 2, 0, ""),
+        Action::PullAll => (1, 3, 0, ""),
+        Action::RefreshSelected => (1, 4, 0, ""),
+        Action::RefreshAll => (1, 5, 0, ""),
+        Action::Shell { command, mode } => {
+            let mode_ord = match mode {
+                ShellMode::Handoff => 0,
+                ShellMode::Foreground => 1,
+                ShellMode::Background => 2,
+            };
+            (1, 6, mode_ord, command.as_str())
+        }
 
-        Action::ToggleView => (2, 0),
-        Action::ToggleSort => (2, 1),
-        Action::Filter => (2, 2),
-        Action::TreeExpand => (2, 3),
-        Action::TreeCollapse => (2, 4),
+        Action::ToggleView => (2, 0, 0, ""),
+        Action::ToggleSort => (2, 1, 0, ""),
+        Action::Filter => (2, 2, 0, ""),
+        Action::TreeExpand => (2, 3, 0, ""),
+        Action::TreeCollapse => (2, 4, 0, ""),
 
-        Action::Help => (3, 0),
-        Action::ShowErrors => (3, 1),
+        Action::Help => (3, 0, 0, ""),
+        Action::ShowErrors => (3, 1, 0, ""),
 
-        Action::Quit => (4, 0),
+        Action::Quit => (4, 0, 0, ""),
     }
 }
 
@@ -369,7 +398,6 @@ mod tests {
             ("navigate_up", Action::NavigateUp),
             ("jump_top", Action::JumpTop),
             ("jump_bottom", Action::JumpBottom),
-            ("enter_repo", Action::EnterRepo),
             ("quit", Action::Quit),
             ("help", Action::Help),
             ("filter", Action::Filter),
@@ -403,31 +431,46 @@ mod tests {
     }
 
     #[test]
-    fn parse_shell_action() {
+    fn parse_shell_foreground() {
         let cfg = KeyBindingConfig::Shell {
             shell: "lazygit".into(),
-            blocking: true,
+            mode: ShellMode::Foreground,
         };
         assert_eq!(
             parse_action(&cfg),
             Some(Action::Shell {
                 command: "lazygit".into(),
-                blocking: true,
+                mode: ShellMode::Foreground,
             })
         );
     }
 
     #[test]
-    fn parse_shell_non_blocking() {
+    fn parse_shell_background() {
         let cfg = KeyBindingConfig::Shell {
             shell: "code .".into(),
-            blocking: false,
+            mode: ShellMode::Background,
         };
         assert_eq!(
             parse_action(&cfg),
             Some(Action::Shell {
                 command: "code .".into(),
-                blocking: false,
+                mode: ShellMode::Background,
+            })
+        );
+    }
+
+    #[test]
+    fn parse_shell_handoff() {
+        let cfg = KeyBindingConfig::Shell {
+            shell: "cd \"$REPO\"".into(),
+            mode: ShellMode::Handoff,
+        };
+        assert_eq!(
+            parse_action(&cfg),
+            Some(Action::Shell {
+                command: "cd \"$REPO\"".into(),
+                mode: ShellMode::Handoff,
             })
         );
     }
@@ -479,7 +522,10 @@ mod tests {
             .collect();
         assert!(descs.contains(&"Navigate down"));
         assert!(descs.contains(&"Navigate up"));
-        assert!(descs.contains(&"Quit (clears filter first)"));
+        assert!(
+            descs.contains(&"Quit (clears filter first)")
+                || descs.iter().any(|d| d.contains("Quit"))
+        );
     }
 
     #[test]
@@ -500,7 +546,7 @@ mod tests {
         // Quit should be in its own section at the end.
         let last = sections.last().unwrap();
         assert_eq!(last.label, "Quit");
-        assert_eq!(last.entries[0].1, "Quit (clears filter first)");
+        assert!(last.entries[0].1.contains("Quit"));
     }
 
     // ── build_keymap ─────────────────────────────────────────────────

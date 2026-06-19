@@ -2,7 +2,7 @@
 ///
 /// Orchestrates: discovery → status → render → input.
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
@@ -12,7 +12,7 @@ use ratatui::{DefaultTerminal, Frame};
 use crate::config::{Config, DefaultSort, DefaultView};
 use crate::discovery::{self, RepoEntry};
 use crate::git::StatusUpdate;
-use crate::keymap::{self, Action};
+use crate::keymap::{self, Action, ShellMode};
 use crate::ui;
 use crate::ui::tree::FlatNode;
 use crate::view_state::{TreeState, ViewState};
@@ -62,7 +62,7 @@ fn format_duration(d: Duration) -> String {
 struct PendingSpawn {
     cwd: PathBuf,
     command: String,
-    blocking: bool,
+    mode: ShellMode,
 }
 
 // ── App ───────────────────────────────────────────────────────────────
@@ -72,7 +72,7 @@ pub struct App {
     pub repos: Vec<RepoEntry>,
     pub(crate) view: ViewState,
     pub filter: String,
-    pub outfile: Option<PathBuf>,
+    pub handoff_file: Option<PathBuf>,
     pub running: bool,
     status_tx: Option<tokio::sync::mpsc::UnboundedSender<StatusUpdate>>,
     pub status_rx: Option<tokio::sync::mpsc::UnboundedReceiver<StatusUpdate>>,
@@ -98,7 +98,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(config: Config, outfile: Option<PathBuf>) -> Self {
+    pub fn new(config: Config, handoff_file: Option<PathBuf>) -> Self {
         let keymap = keymap::build_keymap(&config.keybindings);
         let view = match config.settings.default_view {
             DefaultView::List => ViewState::List { selected: 0 },
@@ -113,7 +113,7 @@ impl App {
             repos: Vec::new(),
             view,
             filter: String::new(),
-            outfile,
+            handoff_file,
             running: true,
             status_tx: None,
             status_rx: None,
@@ -170,33 +170,39 @@ impl App {
 
             // Suspend TUI to spawn an external command, then resume.
             if let Some(spawn) = self.pending_spawn.take() {
-                if spawn.blocking {
-                    ratatui::restore();
-                    match std::process::Command::new(&spawn.command)
-                        .current_dir(&spawn.cwd)
-                        .status()
-                    {
-                        Ok(status) if !status.success() => {
-                            self.push_error(
-                                spawn.command.clone(),
-                                format!("exited with {}", status),
-                            );
+                match spawn.mode {
+                    ShellMode::Foreground => {
+                        ratatui::restore();
+                        match std::process::Command::new(&spawn.command)
+                            .current_dir(&spawn.cwd)
+                            .status()
+                        {
+                            Ok(status) if !status.success() => {
+                                self.push_error(
+                                    spawn.command.clone(),
+                                    format!("exited with {}", status),
+                                );
+                            }
+                            Err(e) => {
+                                self.push_error(spawn.command.clone(), e.to_string());
+                            }
+                            _ => {}
                         }
-                        Err(e) => {
+                        *terminal = ratatui::init();
+                        while event::poll(Duration::from_millis(0)).unwrap_or(false) {
+                            let _ = event::read();
+                        }
+                    }
+                    ShellMode::Background => {
+                        if let Err(e) = std::process::Command::new(&spawn.command)
+                            .current_dir(&spawn.cwd)
+                            .spawn()
+                        {
                             self.push_error(spawn.command.clone(), e.to_string());
                         }
-                        _ => {}
                     }
-                    *terminal = ratatui::init();
-                    while event::poll(Duration::from_millis(0)).unwrap_or(false) {
-                        let _ = event::read();
-                    }
-                } else {
-                    if let Err(e) = std::process::Command::new(&spawn.command)
-                        .current_dir(&spawn.cwd)
-                        .spawn()
-                    {
-                        self.push_error(spawn.command.clone(), e.to_string());
+                    ShellMode::Handoff => {
+                        // Handoff is handled inline in handle_key, not via PendingSpawn.
                     }
                 }
                 continue;
@@ -492,7 +498,7 @@ impl App {
             Some(Action::NavigateUp) => self.move_selection(-1),
             Some(Action::JumpTop) => self.jump_top(),
             Some(Action::JumpBottom) => self.jump_bottom(),
-            Some(Action::EnterRepo) => self.enter_repo(),
+
             Some(Action::Help) => self.show_help = true,
             Some(Action::ShowErrors) => {
                 if !self.errors.is_empty() {
@@ -521,15 +527,21 @@ impl App {
             Some(Action::PullAll) => self.spawn_pull(true),
             Some(Action::RefreshSelected) => self.spawn_refresh(false),
             Some(Action::RefreshAll) => self.spawn_refresh(true),
-            Some(Action::Shell { command, blocking }) => {
+            Some(Action::Shell { command, mode }) => {
                 if let Some(idx) = self.current_repo_index()
                     && let Some(repo) = self.repos.get(idx)
                 {
-                    self.pending_spawn = Some(PendingSpawn {
-                        cwd: repo.full_path.clone(),
-                        command,
-                        blocking,
-                    });
+                    if mode == ShellMode::Handoff {
+                        let full_path = repo.full_path.clone();
+                        let display_name = repo.display_name.clone();
+                        self.handoff(&full_path, &display_name, &command);
+                    } else {
+                        self.pending_spawn = Some(PendingSpawn {
+                            cwd: repo.full_path.clone(),
+                            command,
+                            mode,
+                        });
+                    }
                 }
             }
             None => {}
@@ -691,12 +703,15 @@ impl App {
         }
     }
 
-    fn enter_repo(&mut self) {
-        if let Some(idx) = self.current_repo_index()
-            && let Some(repo) = self.repos.get(idx)
-            && let Some(ref outfile) = self.outfile
-        {
-            let _ = std::fs::write(outfile, repo.full_path.display().to_string());
+    fn handoff(&mut self, full_path: &Path, display_name: &str, command: &str) {
+        if let Some(ref handoff_file) = self.handoff_file {
+            let script = format!(
+                "REPO='{}'\nREPO_NAME='{}'\n{}\n",
+                full_path.display(),
+                display_name,
+                command,
+            );
+            let _ = std::fs::write(handoff_file, script);
         }
         self.running = false;
     }

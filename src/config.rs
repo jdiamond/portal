@@ -168,13 +168,13 @@ t = "toggle_view"
         let toml = r#"
 [keybindings.l]
 shell = "lazygit"
-blocking = false
+mode = "background"
 "#;
         let cfg: Config = toml::from_str(toml).unwrap();
         match &cfg.keybindings["l"] {
-            KeyBindingConfig::Shell { shell, blocking } => {
+            KeyBindingConfig::Shell { shell, mode } => {
                 assert_eq!(shell, "lazygit");
-                assert!(!blocking);
+                assert_eq!(*mode, crate::keymap::ShellMode::Background);
             }
             _ => panic!("expected Shell"),
         }
