@@ -5,7 +5,6 @@ use anyhow::Result;
 use clap::Parser;
 use portal::app;
 use portal::config;
-use ratatui::DefaultTerminal;
 
 #[derive(Parser)]
 #[command(name = "portal", version, about = "TUI dashboard for local git repos")]
@@ -34,19 +33,7 @@ fn main() -> Result<()> {
         .build()?;
 
     rt.block_on(async {
-        let mut terminal = ratatui::init();
-        let result = run_tui(&mut terminal, config, handoff_file, args.filter).await;
-        ratatui::restore();
-        result
+        let mut app = app::App::new(config, handoff_file, args.filter);
+        app.run().await
     })
-}
-
-async fn run_tui(
-    terminal: &mut DefaultTerminal,
-    config: config::Config,
-    handoff_file: Option<PathBuf>,
-    initial_filter: Option<String>,
-) -> Result<()> {
-    let mut app = app::App::new(config, handoff_file, initial_filter);
-    app.run(terminal).await
 }

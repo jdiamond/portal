@@ -164,10 +164,48 @@ impl App {
         }
     }
 
-    /// Run the main event loop.
-    pub async fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+    /// Run the main event loop. On a single match with the initial filter,
+    /// executes the Enter action directly without starting the TUI.
+    pub async fn run(&mut self) -> Result<()> {
         self.start_discovery().await?;
 
+        // Fast path: exactly one repo matches the initial filter, and Enter is
+        // bound to a shell action. Execute it without ever initializing the TUI.
+        if self.filtered_indices().len() == 1
+            && let Some(action) = self.keymap.get(&KeyCode::Enter).cloned()
+            && let Action::Shell { command, mode } = action
+            && let Some(idx) = self.filtered_indices().first().copied()
+            && let Some(repo) = self.repos.get(idx)
+        {
+            match mode {
+                ShellMode::Handoff => {
+                    let full_path = repo.full_path.clone();
+                    let display_name = repo.display_name.clone();
+                    self.handoff(&full_path, &display_name, &command);
+                }
+                ShellMode::Foreground => {
+                    std::process::Command::new(&command)
+                        .current_dir(&repo.full_path)
+                        .status()
+                        .ok();
+                }
+                ShellMode::Background => {
+                    std::process::Command::new(&command)
+                        .current_dir(&repo.full_path)
+                        .spawn()
+                        .ok();
+                }
+            }
+            return Ok(());
+        }
+
+        let mut terminal = ratatui::init();
+        let result = self.run_event_loop(&mut terminal).await;
+        ratatui::restore();
+        result
+    }
+
+    async fn run_event_loop(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         while self.running {
             terminal.draw(|frame| self.draw(frame))?;
             self.drain_status();
