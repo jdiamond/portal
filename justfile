@@ -1,6 +1,10 @@
 # Run all checks: format, lint, test
 check: fmt-check clippy test
 
+# Build and install portal to ~/.cargo/bin
+install:
+    cargo install --path .
+
 # Auto-format code
 fmt:
     cargo fmt
