@@ -898,7 +898,7 @@ mod tests {
     // ── helpers ──────────────────────────────────────────────────────
 
     fn app_with_repos(names: &[(&str, &str)]) -> App {
-        let config = Config::default();
+        let config = Config::from_str(include_str!("defaults.toml")).unwrap();
         let mut app = App::new(config, None, None);
         for (name, path_str) in names {
             app.repos.push(RepoEntry {

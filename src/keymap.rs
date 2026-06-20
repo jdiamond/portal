@@ -138,50 +138,6 @@ pub fn parse_action(
     }
 }
 
-/// Default keybindings (same as current hardcoded).
-pub fn default_keymap() -> HashMap<KeyCode, Action> {
-    let mut m = HashMap::new();
-    m.insert(KeyCode::Char('j'), Action::NavigateDown);
-    m.insert(KeyCode::Down, Action::NavigateDown);
-    m.insert(KeyCode::Char('k'), Action::NavigateUp);
-    m.insert(KeyCode::Up, Action::NavigateUp);
-    m.insert(KeyCode::Char('g'), Action::JumpTop);
-    m.insert(KeyCode::Char('G'), Action::JumpBottom);
-    m.insert(
-        KeyCode::Enter,
-        Action::Shell {
-            command: "z \"$REPO\"".into(),
-            mode: ShellMode::Handoff,
-            help: Some("Enter repo".into()),
-        },
-    );
-    m.insert(KeyCode::Char('q'), Action::Quit);
-    m.insert(KeyCode::Esc, Action::Quit);
-    m.insert(KeyCode::Char('?'), Action::Help);
-    m.insert(KeyCode::Char('/'), Action::Filter);
-    m.insert(KeyCode::Char('t'), Action::ToggleView);
-    m.insert(KeyCode::Char('f'), Action::FetchSelected);
-    m.insert(KeyCode::Char('F'), Action::FetchAll);
-    m.insert(KeyCode::Char('p'), Action::PullSelected);
-    m.insert(KeyCode::Char('P'), Action::PullAll);
-    m.insert(KeyCode::Char('r'), Action::RefreshSelected);
-    m.insert(KeyCode::Char('R'), Action::RefreshAll);
-    m.insert(KeyCode::Char('e'), Action::ShowErrors);
-    m.insert(KeyCode::Char('+'), Action::TreeExpand);
-    m.insert(KeyCode::Char('='), Action::TreeExpand);
-    m.insert(KeyCode::Char('-'), Action::TreeCollapse);
-    m.insert(KeyCode::Char('z'), Action::ToggleSort);
-    m.insert(
-        KeyCode::Char('l'),
-        Action::Shell {
-            command: "lazygit".into(),
-            mode: ShellMode::Foreground,
-            help: Some("Open Lazygit".into()),
-        },
-    );
-    m
-}
-
 /// Human-readable display string for a `KeyCode`, using config syntax.
 pub fn key_display(code: &KeyCode) -> String {
     match code {
@@ -343,7 +299,7 @@ pub fn build_keymap(
     config_bindings: &HashMap<String, KeyBindingConfig>,
     commands: &HashMap<String, CommandConfig>,
 ) -> HashMap<KeyCode, Action> {
-    let mut keymap = default_keymap();
+    let mut keymap = HashMap::new();
 
     for (key_str, binding) in config_bindings {
         if let Some(key) = parse_key(key_str)
@@ -362,6 +318,12 @@ mod tests {
 
     fn no_commands() -> HashMap<String, CommandConfig> {
         HashMap::new()
+    }
+
+    /// Build a keymap from the embedded defaults.toml (what the app actually uses).
+    fn default_keymap() -> HashMap<KeyCode, Action> {
+        let config: crate::config::Config = toml::from_str(include_str!("defaults.toml")).unwrap();
+        build_keymap(&config.keybindings, &config.commands)
     }
 
     // ── parse_key ────────────────────────────────────────────────────
@@ -618,7 +580,7 @@ mod tests {
 
     #[test]
     fn build_keymap_defaults_present() {
-        let map = build_keymap(&HashMap::new(), &no_commands());
+        let map = default_keymap();
         assert_eq!(map.get(&KeyCode::Char('j')), Some(&Action::NavigateDown));
         assert_eq!(map.get(&KeyCode::Char('k')), Some(&Action::NavigateUp));
         assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
@@ -626,30 +588,36 @@ mod tests {
 
     #[test]
     fn build_keymap_user_override() {
-        let mut overrides = HashMap::new();
-        overrides.insert("x".into(), KeyBindingConfig::Action("quit".into()));
-        let map = build_keymap(&overrides, &no_commands());
-        // User binding added
+        let mut bindings = default_config_keybindings();
+        bindings.insert("x".into(), KeyBindingConfig::Action("quit".into()));
+        let map = build_keymap(&bindings, &default_config_commands());
         assert_eq!(map.get(&KeyCode::Char('x')), Some(&Action::Quit));
-        // Default still present
         assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
     }
 
     #[test]
     fn build_keymap_ignores_invalid_key() {
-        let mut overrides = HashMap::new();
-        overrides.insert("<F5>".into(), KeyBindingConfig::Action("quit".into()));
-        let map = build_keymap(&overrides, &no_commands());
-        // Unknown key is silently skipped; defaults remain.
+        let mut bindings = default_config_keybindings();
+        bindings.insert("<F5>".into(), KeyBindingConfig::Action("quit".into()));
+        let map = build_keymap(&bindings, &default_config_commands());
         assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
     }
 
     #[test]
     fn build_keymap_ignores_invalid_action() {
-        let mut overrides = HashMap::new();
-        overrides.insert("x".into(), KeyBindingConfig::Action("bogus".into()));
-        let map = build_keymap(&overrides, &no_commands());
-        // Invalid action name is silently skipped.
+        let mut bindings = default_config_keybindings();
+        bindings.insert("x".into(), KeyBindingConfig::Action("bogus".into()));
+        let map = build_keymap(&bindings, &default_config_commands());
         assert_eq!(map.get(&KeyCode::Char('x')), None);
+    }
+
+    fn default_config_keybindings() -> HashMap<String, KeyBindingConfig> {
+        let config: crate::config::Config = toml::from_str(include_str!("defaults.toml")).unwrap();
+        config.keybindings
+    }
+
+    fn default_config_commands() -> HashMap<String, CommandConfig> {
+        let config: crate::config::Config = toml::from_str(include_str!("defaults.toml")).unwrap();
+        config.commands
     }
 }

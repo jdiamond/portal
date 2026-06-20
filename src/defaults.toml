@@ -1,0 +1,32 @@
+# Default keybindings and commands embedded in the binary.
+# Copy to ~/.config/portal/config.toml to customize.
+
+[commands]
+enter = { run = 'z "$REPO"', mode = "handoff", help = "Enter repo" }
+lazygit = { run = "lazygit", mode = "foreground", help = "Open Lazygit" }
+
+[keybindings]
+"j" = "navigate_down"
+"<Down>" = "navigate_down"
+"k" = "navigate_up"
+"<Up>" = "navigate_up"
+"g" = "jump_top"
+"G" = "jump_bottom"
+"<Enter>" = "enter"
+"q" = "quit"
+"<Esc>" = "quit"
+"?" = "help"
+"/" = "filter"
+"t" = "toggle_view"
+"z" = "toggle_sort"
+"f" = "fetch_selected"
+"F" = "fetch_all"
+"p" = "pull_selected"
+"P" = "pull_all"
+"r" = "refresh_selected"
+"R" = "refresh_all"
+"e" = "show_errors"
+"+" = "tree_expand"
+"=" = "tree_expand"
+"-" = "tree_collapse"
+"l" = "lazygit"

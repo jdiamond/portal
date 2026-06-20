@@ -82,13 +82,29 @@ impl Default for Settings {
 
 impl Config {
     pub fn load(path_override: Option<PathBuf>) -> Result<Self> {
+        let mut config = Config::from_str(include_str!("defaults.toml"))?;
+
         let path = path_override.unwrap_or(config_path()?);
-        if !path.exists() {
-            return Ok(Self::default());
+        if path.exists() {
+            let contents = std::fs::read_to_string(&path)?;
+            let user: Config = toml::from_str(&contents)?;
+            // User keybindings and commands override defaults.
+            for (k, v) in user.keybindings {
+                config.keybindings.insert(k, v);
+            }
+            for (k, v) in user.commands {
+                config.commands.insert(k, v);
+            }
+            // User settings and roots fully replace defaults.
+            config.settings = user.settings;
+            config.roots = user.roots;
         }
-        let contents = std::fs::read_to_string(&path)?;
-        let config: Config = toml::from_str(&contents)?;
+
         Ok(config)
+    }
+
+    pub(crate) fn from_str(s: &str) -> Result<Self> {
+        Ok(toml::from_str(s)?)
     }
 
     /// Resolve a path string (expand `~`, env vars) to an absolute path.
