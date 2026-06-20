@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use portal::config::Config;
+use portal::config::{Config, DirsConfig};
 use portal::discovery::{self, RepoEntry};
 use portal::git;
 
@@ -162,13 +162,12 @@ fn setup_remote_pair() -> (TempRepo, TempRemote) {
     (local, remote)
 }
 
-/// Build a Config for discovery from a root path string.
-fn config_with_root(root_path: &str) -> Config {
+/// Build a Config with the given glob include patterns.
+fn config_with_includes(includes: Vec<&str>) -> Config {
     Config {
-        roots: vec![portal::config::Root {
-            path: root_path.to_string(),
-            max_depth: None,
-        }],
+        dirs: DirsConfig {
+            includes: includes.iter().map(|s| s.to_string()).collect(),
+        },
         ..Config::default()
     }
 }
@@ -176,101 +175,28 @@ fn config_with_root(root_path: &str) -> Config {
 // ── Discovery ────────────────────────────────────────────────────────
 
 #[test]
-fn discover_repo_at_root() {
+fn discover_repo_at_exact_path() {
     let tmp = TempRepo::new();
-    let cfg = config_with_root(&tmp.path.display().to_string());
+    // A literal path (no *) is treated as a single include.
+    let cfg = config_with_includes(vec![&tmp.path.display().to_string()]);
 
     let repos = discovery::discover(&cfg, None).unwrap();
     assert_eq!(repos.len(), 1);
-    // Canonicalize both sides — macOS resolves /var → /private/var
     assert_eq!(
-        repos[0].full_path.canonicalize().unwrap(),
+        repos[0]
+            .destination
+            .work_dir()
+            .unwrap()
+            .canonicalize()
+            .unwrap(),
         tmp.path.canonicalize().unwrap(),
     );
     assert!(!repos[0].display_name.is_empty());
+    assert!(repos[0].destination.supports_git());
 }
 
 #[test]
-fn discover_nested_repo_within_depth() {
-    let tmp = TempRepo::new_at("a/b");
-
-    let cfg = Config {
-        settings: portal::config::Settings {
-            max_depth: 3,
-            exclude: vec![],
-            ..Default::default()
-        },
-        roots: vec![portal::config::Root {
-            path: tmp.root().display().to_string(),
-            max_depth: None,
-        }],
-        ..Config::default()
-    };
-
-    let repos = discovery::discover(&cfg, None).unwrap();
-    assert_eq!(repos.len(), 1);
-    assert_eq!(
-        repos[0].full_path.canonicalize().unwrap(),
-        tmp.path.canonicalize().unwrap(),
-    );
-    assert_eq!(repos[0].display_name, "a/b");
-}
-
-#[test]
-fn discover_respects_max_depth() {
-    let tmp = TempRepo::new_at("x/y/z/w");
-
-    let cfg = Config {
-        settings: portal::config::Settings {
-            max_depth: 2,
-            exclude: vec![],
-            ..Default::default()
-        },
-        roots: vec![portal::config::Root {
-            path: tmp.root().display().to_string(),
-            max_depth: None,
-        }],
-        ..Config::default()
-    };
-
-    let repos = discovery::discover(&cfg, None).unwrap();
-    // Repo at depth 4 should not be found with max_depth=2
-    assert!(repos.is_empty());
-}
-
-#[test]
-fn discover_skips_excluded_dirs() {
-    let tmp = TempRepo::new_at("node_modules/my-repo");
-
-    let cfg = Config {
-        settings: portal::config::Settings {
-            max_depth: 3,
-            exclude: vec!["node_modules".into()],
-            ..Default::default()
-        },
-        roots: vec![portal::config::Root {
-            path: tmp.root().display().to_string(),
-            max_depth: None,
-        }],
-        ..Config::default()
-    };
-
-    let repos = discovery::discover(&cfg, None).unwrap();
-    assert!(repos.is_empty());
-}
-
-#[test]
-fn discover_skips_hidden_dirs() {
-    let tmp = TempRepo::new_at(".hidden/repo");
-
-    let cfg = config_with_root(&tmp.root().display().to_string());
-
-    let repos = discovery::discover(&cfg, None).unwrap();
-    assert!(repos.is_empty());
-}
-
-#[test]
-fn discover_multiple_repos() {
+fn discover_glob_single_star() {
     let outer = tempfile::tempdir().unwrap();
     let outer_path = outer.path().to_path_buf();
 
@@ -278,17 +204,101 @@ fn discover_multiple_repos() {
         init_repo_at(&outer_path.join(name));
     }
 
-    let cfg = config_with_root(&outer_path.display().to_string());
+    let pattern = format!("{}/*", outer_path.display());
+    let cfg = config_with_includes(vec![&pattern]);
     let repos = discovery::discover(&cfg, None).unwrap();
     assert_eq!(repos.len(), 3);
 
-    let paths: Vec<&str> = repos
+    // Display names use the last path component when not under home.
+    let leaf_names: Vec<&str> = repos
         .iter()
-        .map(|r| r.full_path.file_name().unwrap().to_str().unwrap())
+        .map(|r| r.display_name.rsplit('/').next().unwrap_or(&r.display_name))
         .collect();
-    assert!(paths.contains(&"alpha"));
-    assert!(paths.contains(&"beta"));
-    assert!(paths.contains(&"gamma"));
+    assert!(leaf_names.contains(&"alpha"));
+    assert!(leaf_names.contains(&"beta"));
+    assert!(leaf_names.contains(&"gamma"));
+}
+
+#[test]
+fn discover_glob_two_stars_reaches_nested() {
+    let tmp = TempRepo::new_at("a/b");
+    let pattern = format!("{}/*/*", tmp.root().display());
+    let cfg = config_with_includes(vec![&pattern]);
+
+    let repos = discovery::discover(&cfg, None).unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(
+        repos[0]
+            .destination
+            .work_dir()
+            .unwrap()
+            .canonicalize()
+            .unwrap(),
+        tmp.path.canonicalize().unwrap(),
+    );
+    assert!(repos[0].destination.supports_git());
+}
+
+#[test]
+fn discover_glob_single_star_does_not_reach_nested() {
+    let tmp = TempRepo::new_at("x/y");
+    // One-star glob only expands one level; "x/y" is two levels deep.
+    let pattern = format!("{}/*", tmp.root().display());
+    let cfg = config_with_includes(vec![&pattern]);
+
+    let repos = discovery::discover(&cfg, None).unwrap();
+    // "x" is a non-git directory — included but supports_git() = false.
+    assert_eq!(repos.len(), 1);
+    assert!(!repos[0].destination.supports_git());
+    let leaf = repos[0]
+        .display_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(&repos[0].display_name);
+    assert_eq!(leaf, "x");
+}
+
+#[test]
+fn discover_skips_hidden_dirs() {
+    let tmp = TempRepo::new_at(".hidden/repo");
+    let pattern = format!("{}/*", tmp.root().display());
+    let cfg = config_with_includes(vec![&pattern]);
+
+    let repos = discovery::discover(&cfg, None).unwrap();
+    // The .hidden dir is skipped by glob expansion.
+    assert!(repos.is_empty());
+}
+
+#[test]
+fn discover_deduplicates_same_path() {
+    let tmp = TempRepo::new();
+    let path = tmp.path.display().to_string();
+    // Include the same literal path twice.
+    let cfg = config_with_includes(vec![&path, &path]);
+
+    let repos = discovery::discover(&cfg, None).unwrap();
+    assert_eq!(repos.len(), 1);
+}
+
+#[test]
+fn discover_includes_non_git_dir() {
+    let outer = tempfile::tempdir().unwrap();
+    let plain = outer.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+
+    let pattern = format!("{}/*", outer.path().display());
+    let cfg = config_with_includes(vec![&pattern]);
+    let repos = discovery::discover(&cfg, None).unwrap();
+
+    assert_eq!(repos.len(), 1);
+    assert!(!repos[0].destination.supports_git());
+}
+
+#[test]
+fn discover_empty_includes_returns_nothing() {
+    let cfg = config_with_includes(vec![]);
+    let repos = discovery::discover(&cfg, None).unwrap();
+    assert!(repos.is_empty());
 }
 
 // ── Local status (real git porcelain output) ─────────────────────────

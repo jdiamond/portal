@@ -196,23 +196,27 @@ impl App {
             && let Some(idx) = self.filtered_indices().first().copied()
             && let Some(repo) = self.repos.get(idx)
         {
+            let cwd = repo.destination.work_dir();
             match mode {
                 ShellMode::Handoff => {
-                    let full_path = repo.full_path.clone();
                     let display_name = repo.display_name.clone();
-                    self.handoff(&full_path, &display_name, &command);
+                    if let Some(path) = cwd {
+                        self.handoff(&path, &display_name, &command);
+                    }
                 }
                 ShellMode::Foreground => {
-                    std::process::Command::new(&command)
-                        .current_dir(&repo.full_path)
-                        .status()
-                        .ok();
+                    let mut cmd = std::process::Command::new(&command);
+                    if let Some(path) = &cwd {
+                        cmd.current_dir(path);
+                    }
+                    cmd.status().ok();
                 }
                 ShellMode::Background => {
-                    std::process::Command::new(&command)
-                        .current_dir(&repo.full_path)
-                        .spawn()
-                        .ok();
+                    let mut cmd = std::process::Command::new(&command);
+                    if let Some(path) = &cwd {
+                        cmd.current_dir(path);
+                    }
+                    cmd.spawn().ok();
                 }
             }
             return Ok(());
@@ -306,7 +310,8 @@ impl App {
             .repos
             .iter()
             .enumerate()
-            .map(|(i, r)| (i, r.full_path.clone()))
+            .filter(|(_, r)| r.destination.supports_git())
+            .filter_map(|(i, r)| r.destination.work_dir().map(|p| (i, p)))
             .collect();
 
         workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
@@ -597,17 +602,13 @@ impl App {
             }) => {
                 if let Some(idx) = self.current_repo_index()
                     && let Some(repo) = self.repos.get(idx)
+                    && let Some(cwd) = repo.destination.work_dir()
                 {
                     if mode == ShellMode::Handoff {
-                        let full_path = repo.full_path.clone();
                         let display_name = repo.display_name.clone();
-                        self.handoff(&full_path, &display_name, &command);
+                        self.handoff(&cwd, &display_name, &command);
                     } else {
-                        self.pending_spawn = Some(PendingSpawn {
-                            cwd: repo.full_path.clone(),
-                            command,
-                            mode,
-                        });
+                        self.pending_spawn = Some(PendingSpawn { cwd, command, mode });
                     }
                 }
             }
@@ -720,16 +721,18 @@ impl App {
         // Frecency: sort by (fuzzy score desc, then zoxide desc).
         scored.sort_by(|a, b| {
             b.1.cmp(&a.1).then_with(|| {
-                let score_a = self.zoxide_scores.get(&self.repos[a.0].full_path);
-                let score_b = self.zoxide_scores.get(&self.repos[b.0].full_path);
+                let path_a = self.repos[a.0].destination.work_dir();
+                let path_b = self.repos[b.0].destination.work_dir();
+                let score_a = path_a.as_ref().and_then(|p| self.zoxide_scores.get(p));
+                let score_b = path_b.as_ref().and_then(|p| self.zoxide_scores.get(p));
                 match (score_a, score_b) {
                     (Some(sa), Some(sb)) => sb
                         .partial_cmp(sa)
                         .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| self.repos[a.0].full_path.cmp(&self.repos[b.0].full_path)),
+                        .then_with(|| path_a.cmp(&path_b)),
                     (Some(_), None) => std::cmp::Ordering::Less,
                     (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => self.repos[a.0].full_path.cmp(&self.repos[b.0].full_path),
+                    (None, None) => path_a.cmp(&path_b),
                 }
             })
         });
@@ -825,11 +828,23 @@ impl App {
         if all {
             self.visible_repo_indices()
                 .into_iter()
-                .filter_map(|i| self.repos.get(i).map(|r| (i, r.full_path.clone())))
+                .filter_map(|i| {
+                    let r = self.repos.get(i)?;
+                    if !r.destination.supports_git() {
+                        return None;
+                    }
+                    r.destination.work_dir().map(|p| (i, p))
+                })
                 .collect()
         } else {
             self.current_repo_index()
-                .and_then(|i| self.repos.get(i).map(|r| vec![(i, r.full_path.clone())]))
+                .and_then(|i| {
+                    let r = self.repos.get(i)?;
+                    if !r.destination.supports_git() {
+                        return None;
+                    }
+                    r.destination.work_dir().map(|p| vec![(i, p)])
+                })
                 .unwrap_or_default()
         }
     }
@@ -854,7 +869,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discovery::DirtyStatus;
+    use crate::discovery::{Destination, DirtyStatus};
     use std::time::Duration;
 
     // ── format_duration ──────────────────────────────────────────────
@@ -901,9 +916,10 @@ mod tests {
         let config = Config::from_str(include_str!("defaults.toml")).unwrap();
         let mut app = App::new(config, None, None);
         for (name, path_str) in names {
+            let path = PathBuf::from(path_str);
             app.repos.push(RepoEntry {
                 display_name: name.to_string(),
-                full_path: PathBuf::from(path_str),
+                destination: Destination::Dir { path, is_git: true },
                 branch: None,
                 ahead_behind: None,
                 dirty: DirtyStatus::default(),

@@ -12,11 +12,17 @@ pub struct Config {
     #[serde(default)]
     pub settings: Settings,
     #[serde(default)]
-    pub roots: Vec<Root>,
+    pub dirs: DirsConfig,
     #[serde(default)]
     pub keybindings: HashMap<String, KeyBindingConfig>,
     #[serde(default)]
     pub commands: HashMap<String, CommandConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct DirsConfig {
+    #[serde(default)]
+    pub includes: Vec<String>,
 }
 
 /// Which view to show on startup.
@@ -37,47 +43,12 @@ pub enum DefaultSort {
     Frecency,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Settings {
-    #[serde(default = "default_max_depth")]
-    pub max_depth: usize,
-    #[serde(default = "default_excludes")]
-    pub exclude: Vec<String>,
     #[serde(default)]
     pub default_view: DefaultView,
     #[serde(default)]
     pub default_sort: DefaultSort,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Root {
-    pub path: String,
-    pub max_depth: Option<usize>,
-}
-
-fn default_max_depth() -> usize {
-    3
-}
-
-fn default_excludes() -> Vec<String> {
-    vec![
-        "node_modules".into(),
-        ".cache".into(),
-        "vendor".into(),
-        "target".into(),
-        ".direnv".into(),
-    ]
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            max_depth: default_max_depth(),
-            exclude: default_excludes(),
-            default_view: DefaultView::default(),
-            default_sort: DefaultSort::default(),
-        }
-    }
 }
 
 impl Config {
@@ -95,9 +66,9 @@ impl Config {
             for (k, v) in user.commands {
                 config.commands.insert(k, v);
             }
-            // User settings and roots fully replace defaults.
+            // User settings and dirs fully replace defaults.
             config.settings = user.settings;
-            config.roots = user.roots;
+            config.dirs = user.dirs;
         }
 
         Ok(config)
@@ -129,40 +100,20 @@ mod tests {
     #[test]
     fn parse_empty_config() {
         let cfg: Config = toml::from_str("").unwrap();
-        assert_eq!(cfg.settings.max_depth, 3);
-        assert!(cfg.settings.exclude.contains(&"node_modules".into()));
-        assert!(cfg.roots.is_empty());
+        assert!(cfg.dirs.includes.is_empty());
         assert!(cfg.keybindings.is_empty());
     }
 
     #[test]
-    fn parse_settings() {
+    fn parse_dirs() {
         let toml = r#"
-[settings]
-max_depth = 2
-exclude = ["target", ".cache"]
+[dirs]
+includes = ["~/code/*", "~/code/*/*"]
 "#;
         let cfg: Config = toml::from_str(toml).unwrap();
-        assert_eq!(cfg.settings.max_depth, 2);
-        assert_eq!(cfg.settings.exclude, vec!["target", ".cache"]);
-    }
-
-    #[test]
-    fn parse_roots() {
-        let toml = r#"
-[[roots]]
-path = "~/code"
-
-[[roots]]
-path = "/opt/projects"
-max_depth = 4
-"#;
-        let cfg: Config = toml::from_str(toml).unwrap();
-        assert_eq!(cfg.roots.len(), 2);
-        assert_eq!(cfg.roots[0].path, "~/code");
-        assert_eq!(cfg.roots[0].max_depth, None);
-        assert_eq!(cfg.roots[1].path, "/opt/projects");
-        assert_eq!(cfg.roots[1].max_depth, Some(4));
+        assert_eq!(cfg.dirs.includes.len(), 2);
+        assert_eq!(cfg.dirs.includes[0], "~/code/*");
+        assert_eq!(cfg.dirs.includes[1], "~/code/*/*");
     }
 
     #[test]

@@ -17,8 +17,13 @@ pub(crate) enum TreeNode {
         name: String,
         children: Vec<TreeNode>,
         depth: usize,
+        /// Some when this dir is also a directly enterable destination
+        /// (e.g. a monorepo root that is itself a git repo AND has packages
+        /// nested under it).
+        repo_index: Option<usize>,
     },
     Repo {
+        name: String,
         index: usize,
         depth: usize,
     },
@@ -50,30 +55,74 @@ fn insert(nodes: &mut Vec<TreeNode>, parts: &[&str], repo_index: usize, depth: u
     let name = parts[0].to_string();
 
     if parts.len() == 1 {
+        // Leaf insertion. If a Dir with this name already exists (a deeper entry
+        // came first and created the Dir), attach repo_index to it instead.
+        for node in nodes.iter_mut() {
+            if let TreeNode::Dir {
+                name: n,
+                repo_index: ri,
+                ..
+            } = node
+                && *n == name
+            {
+                *ri = Some(repo_index);
+                return;
+            }
+        }
         nodes.push(TreeNode::Repo {
+            name,
             index: repo_index,
             depth,
         });
     } else {
-        let dir = nodes.iter_mut().find_map(|n| {
-            if let TreeNode::Dir { name: n_name, .. } = n {
-                if n_name == &name { Some(n) } else { None }
-            } else {
-                None
-            }
-        });
+        // Interior segment. Find an existing Dir with this name.
+        let dir_idx = nodes
+            .iter()
+            .position(|n| matches!(n, TreeNode::Dir { name: n_name, .. } if n_name == &name));
 
-        if let Some(TreeNode::Dir { children, .. }) = dir {
-            insert(children, &parts[1..], repo_index, depth + 1);
-        } else {
+        if let Some(idx) = dir_idx {
+            if let TreeNode::Dir { children, .. } = &mut nodes[idx] {
+                insert(children, &parts[1..], repo_index, depth + 1);
+            }
+            return;
+        }
+
+        // A Repo leaf with this name may exist (the parent entry was inserted
+        // before its children). Promote it to a Dir with repo_index.
+        let repo_idx = nodes
+            .iter()
+            .position(|n| matches!(n, TreeNode::Repo { name: n_name, .. } if n_name == &name));
+
+        if let Some(idx) = repo_idx {
+            let old = nodes.remove(idx);
+            let TreeNode::Repo {
+                name: n,
+                index: old_index,
+                depth: old_depth,
+            } = old
+            else {
+                unreachable!()
+            };
             let mut children = Vec::new();
             insert(&mut children, &parts[1..], repo_index, depth + 1);
             nodes.push(TreeNode::Dir {
-                name,
+                name: n,
                 children,
-                depth,
+                depth: old_depth,
+                repo_index: Some(old_index),
             });
+            return;
         }
+
+        // No existing node; create a fresh Dir.
+        let mut children = Vec::new();
+        insert(&mut children, &parts[1..], repo_index, depth + 1);
+        nodes.push(TreeNode::Dir {
+            name,
+            children,
+            depth,
+            repo_index: None,
+        });
     }
 }
 
@@ -93,6 +142,7 @@ pub(crate) fn flatten(
                 name,
                 children,
                 depth,
+                repo_index,
             } => {
                 let path = if prefix.is_empty() {
                     name.clone()
@@ -106,13 +156,13 @@ pub(crate) fn flatten(
                     depth: *depth,
                     is_dir: true,
                     expanded,
-                    repo_index: None,
+                    repo_index: *repo_index,
                 });
                 if expanded {
                     result.extend(flatten(children, collapsed, &path));
                 }
             }
-            TreeNode::Repo { index, depth } => {
+            TreeNode::Repo { index, depth, .. } => {
                 result.push(FlatNode {
                     name: String::new(), // filled in during draw from repo
                     path: String::new(),
@@ -264,13 +314,16 @@ mod tests {
 
     // ── build_tree ────────────────────────────────────────────
 
-    use crate::discovery::RepoEntry;
+    use crate::discovery::{Destination, RepoEntry};
     use std::path::PathBuf;
 
     fn repo(name: &str) -> RepoEntry {
         RepoEntry {
             display_name: name.into(),
-            full_path: PathBuf::from(format!("/code/{name}")),
+            destination: Destination::Dir {
+                path: PathBuf::from(format!("/code/{name}")),
+                is_git: true,
+            },
             branch: None,
             ahead_behind: None,
             dirty: Default::default(),
@@ -302,27 +355,31 @@ mod tests {
             name,
             children,
             depth,
+            repo_index,
         } = &tree[0]
         else {
             panic!("expected Dir");
         };
         assert_eq!(name, "a");
         assert_eq!(*depth, 0);
+        assert_eq!(*repo_index, None);
         assert_eq!(children.len(), 1);
 
         let TreeNode::Dir {
             name,
             children,
             depth,
+            repo_index,
         } = &children[0]
         else {
             panic!("expected Dir");
         };
         assert_eq!(name, "b");
         assert_eq!(*depth, 1);
+        assert_eq!(*repo_index, None);
         assert_eq!(children.len(), 1);
 
-        let TreeNode::Repo { index, depth } = children[0] else {
+        let TreeNode::Repo { index, depth, .. } = children[0] else {
             panic!("expected Repo");
         };
         assert_eq!(index, 0);
@@ -338,6 +395,7 @@ mod tests {
             name,
             children,
             depth: 0,
+            ..
         } = &tree[0]
         else {
             panic!("expected root Dir");
@@ -349,14 +407,29 @@ mod tests {
             name,
             children,
             depth: 1,
+            ..
         } = &children[0]
         else {
             panic!("expected nested Dir");
         };
         assert_eq!(name, "b");
         assert_eq!(children.len(), 2);
-        assert!(matches!(children[0], TreeNode::Repo { index: 0, depth: 2 }));
-        assert!(matches!(children[1], TreeNode::Repo { index: 1, depth: 2 }));
+        assert!(matches!(
+            children[0],
+            TreeNode::Repo {
+                index: 0,
+                depth: 2,
+                ..
+            }
+        ));
+        assert!(matches!(
+            children[1],
+            TreeNode::Repo {
+                index: 1,
+                depth: 2,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -364,23 +437,157 @@ mod tests {
         let r = vec![repo("alpha"), repo("a/b")];
         let tree = build_tree(&pairs(&r));
         assert_eq!(tree.len(), 2);
-        assert!(matches!(tree[0], TreeNode::Repo { index: 0, depth: 0 }));
+        assert!(matches!(
+            tree[0],
+            TreeNode::Repo {
+                index: 0,
+                depth: 0,
+                ..
+            }
+        ));
         let TreeNode::Dir {
             name,
             children,
             depth: 0,
+            ..
         } = &tree[1]
         else {
             panic!("expected Dir");
         };
         assert_eq!(name, "a");
         assert_eq!(children.len(), 1);
-        assert!(matches!(children[0], TreeNode::Repo { index: 1, depth: 1 }));
+        assert!(matches!(
+            children[0],
+            TreeNode::Repo {
+                index: 1,
+                depth: 1,
+                ..
+            }
+        ));
     }
 
     #[test]
     fn build_tree_empty() {
         let tree = build_tree(&[]);
         assert!(tree.is_empty());
+    }
+
+    #[test]
+    fn build_tree_monorepo_root_before_packages() {
+        // Root comes first (sort order): "code/monorepo" then "code/monorepo/packages/foo"
+        let r = vec![repo("code/monorepo"), repo("code/monorepo/packages/foo")];
+        let tree = build_tree(&pairs(&r));
+        // Should be: Dir("code") -> Dir("monorepo", repo_index=Some(0)) -> Dir("packages") -> Repo(1)
+        assert_eq!(tree.len(), 1);
+        let TreeNode::Dir {
+            name,
+            children,
+            depth: 0,
+            repo_index: None,
+        } = &tree[0]
+        else {
+            panic!("expected Dir(code)");
+        };
+        assert_eq!(name, "code");
+        assert_eq!(children.len(), 1);
+
+        let TreeNode::Dir {
+            name,
+            children,
+            depth: 1,
+            repo_index: Some(0),
+        } = &children[0]
+        else {
+            panic!("expected Dir(monorepo, repo_index=0)");
+        };
+        assert_eq!(name, "monorepo");
+        assert_eq!(children.len(), 1);
+
+        let TreeNode::Dir {
+            name,
+            children,
+            depth: 2,
+            repo_index: None,
+        } = &children[0]
+        else {
+            panic!("expected Dir(packages)");
+        };
+        assert_eq!(name, "packages");
+        assert_eq!(children.len(), 1);
+        assert!(matches!(
+            children[0],
+            TreeNode::Repo {
+                index: 1,
+                depth: 3,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn build_tree_monorepo_packages_before_root() {
+        // Packages come first (reverse sort): "code/monorepo/packages/foo" then "code/monorepo"
+        let r = vec![repo("code/monorepo/packages/foo"), repo("code/monorepo")];
+        let tree = build_tree(&pairs(&r));
+        // Should be: Dir("code") -> Dir("monorepo", repo_index=Some(1)) -> Dir("packages") -> Repo(0)
+        assert_eq!(tree.len(), 1);
+        let TreeNode::Dir {
+            name,
+            children,
+            depth: 0,
+            repo_index: None,
+        } = &tree[0]
+        else {
+            panic!("expected Dir(code)");
+        };
+        assert_eq!(name, "code");
+        assert_eq!(children.len(), 1);
+
+        let TreeNode::Dir {
+            name,
+            children,
+            depth: 1,
+            repo_index: Some(1),
+        } = &children[0]
+        else {
+            panic!("expected Dir(monorepo, repo_index=1)");
+        };
+        assert_eq!(name, "monorepo");
+        assert_eq!(children.len(), 1);
+
+        let TreeNode::Dir {
+            name,
+            children,
+            depth: 2,
+            repo_index: None,
+        } = &children[0]
+        else {
+            panic!("expected Dir(packages)");
+        };
+        assert_eq!(name, "packages");
+        assert_eq!(children.len(), 1);
+        assert!(matches!(
+            children[0],
+            TreeNode::Repo {
+                index: 0,
+                depth: 3,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn flatten_dir_with_repo_index_propagates() {
+        // A Dir with repo_index should emit a FlatNode with is_dir=true and repo_index=Some(...)
+        let tree = vec![TreeNode::Dir {
+            name: "monorepo".into(),
+            children: vec![],
+            depth: 0,
+            repo_index: Some(42),
+        }];
+        let flat = flatten(&tree, &HashSet::new(), "");
+        assert_eq!(flat.len(), 1);
+        assert!(flat[0].is_dir);
+        assert_eq!(flat[0].repo_index, Some(42));
     }
 }
