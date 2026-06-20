@@ -499,7 +499,7 @@ impl App {
         if self.is_tree_view() {
             self.rebuild_tree();
         } else {
-            self.clamp_selection();
+            self.jump_top();
         }
     }
 
@@ -928,6 +928,30 @@ mod tests {
         ]);
         app.filter = "beta".into();
         app.recompute_cache();
+        assert_eq!(app.filtered_indices(), [1usize]);
+    }
+
+    #[test]
+    fn filter_single_character() {
+        let mut app = app_with_repos(&[
+            ("alpha", "/home/user/code/alpha"),
+            ("beta", "/home/user/code/beta"),
+        ]);
+        app.filter = "b".into();
+        app.recompute_cache();
+        assert_eq!(app.filtered_indices(), [1usize]);
+    }
+
+    #[test]
+    fn filter_two_characters() {
+        let mut app = app_with_repos(&[
+            ("alpha", "/home/user/code/alpha"),
+            ("beta", "/home/user/code/beta"),
+            ("bash", "/home/user/code/bash"),
+        ]);
+        app.filter = "be".into();
+        app.recompute_cache();
+        // "beta" matches b-e, "bash" does not (no 'e' after 'b')
         assert_eq!(app.filtered_indices(), [1usize]);
     }
 
