@@ -43,6 +43,14 @@ pub enum Action {
     Shell { command: String, mode: ShellMode },
 }
 
+/// A named shell command defined in `[commands]`, referenced by keybindings.
+#[derive(Debug, Deserialize)]
+pub struct CommandConfig {
+    pub run: String,
+    #[serde(default)]
+    pub mode: ShellMode,
+}
+
 /// Raw deserialized value from `[keybindings]`: either a string or a shell table.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -83,7 +91,10 @@ pub fn parse_key(raw: &str) -> Option<KeyCode> {
 }
 
 /// Convert a config keybinding value into an `Action`.
-pub fn parse_action(raw: &KeyBindingConfig) -> Option<Action> {
+pub fn parse_action(
+    raw: &KeyBindingConfig,
+    commands: &HashMap<String, CommandConfig>,
+) -> Option<Action> {
     match raw {
         KeyBindingConfig::Action(name) => match name.as_str() {
             "navigate_down" => Some(Action::NavigateDown),
@@ -105,7 +116,10 @@ pub fn parse_action(raw: &KeyBindingConfig) -> Option<Action> {
             "tree_expand" => Some(Action::TreeExpand),
             "tree_collapse" => Some(Action::TreeCollapse),
             "toggle_sort" => Some(Action::ToggleSort),
-            _ => None,
+            _ => commands.get(name).map(|c| Action::Shell {
+                command: c.run.clone(),
+                mode: c.mode,
+            }),
         },
         KeyBindingConfig::Shell { shell, mode } => Some(Action::Shell {
             command: shell.clone(),
@@ -306,12 +320,13 @@ pub fn help_entries(keymap: &HashMap<KeyCode, Action>) -> Vec<HelpSection> {
 /// Merge user config overrides into the default keymap.
 pub fn build_keymap(
     config_bindings: &HashMap<String, KeyBindingConfig>,
+    commands: &HashMap<String, CommandConfig>,
 ) -> HashMap<KeyCode, Action> {
     let mut keymap = default_keymap();
 
     for (key_str, binding) in config_bindings {
         if let Some(key) = parse_key(key_str)
-            && let Some(action) = parse_action(binding)
+            && let Some(action) = parse_action(binding, commands)
         {
             keymap.insert(key, action);
         }
@@ -323,6 +338,10 @@ pub fn build_keymap(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_commands() -> HashMap<String, CommandConfig> {
+        HashMap::new()
+    }
 
     // ── parse_key ────────────────────────────────────────────────────
 
@@ -416,7 +435,7 @@ mod tests {
         for (name, expected) in pairs {
             let cfg = KeyBindingConfig::Action(name.into());
             assert_eq!(
-                parse_action(&cfg),
+                parse_action(&cfg, &no_commands()),
                 Some(expected),
                 "mismatch for '{}'",
                 name
@@ -427,7 +446,7 @@ mod tests {
     #[test]
     fn parse_unknown_action() {
         let cfg = KeyBindingConfig::Action("nonexistent".into());
-        assert_eq!(parse_action(&cfg), None);
+        assert_eq!(parse_action(&cfg, &no_commands()), None);
     }
 
     #[test]
@@ -437,7 +456,7 @@ mod tests {
             mode: ShellMode::Foreground,
         };
         assert_eq!(
-            parse_action(&cfg),
+            parse_action(&cfg, &no_commands()),
             Some(Action::Shell {
                 command: "lazygit".into(),
                 mode: ShellMode::Foreground,
@@ -452,7 +471,7 @@ mod tests {
             mode: ShellMode::Background,
         };
         assert_eq!(
-            parse_action(&cfg),
+            parse_action(&cfg, &no_commands()),
             Some(Action::Shell {
                 command: "code .".into(),
                 mode: ShellMode::Background,
@@ -467,10 +486,30 @@ mod tests {
             mode: ShellMode::Handoff,
         };
         assert_eq!(
-            parse_action(&cfg),
+            parse_action(&cfg, &no_commands()),
             Some(Action::Shell {
                 command: "cd \"$REPO\"".into(),
                 mode: ShellMode::Handoff,
+            })
+        );
+    }
+
+    #[test]
+    fn parse_command_reference() {
+        let mut commands = HashMap::new();
+        commands.insert(
+            "lazygit".into(),
+            CommandConfig {
+                run: "lazygit".into(),
+                mode: ShellMode::Foreground,
+            },
+        );
+        let cfg = KeyBindingConfig::Action("lazygit".into());
+        assert_eq!(
+            parse_action(&cfg, &commands),
+            Some(Action::Shell {
+                command: "lazygit".into(),
+                mode: ShellMode::Foreground,
             })
         );
     }
@@ -553,7 +592,7 @@ mod tests {
 
     #[test]
     fn build_keymap_defaults_present() {
-        let map = build_keymap(&HashMap::new());
+        let map = build_keymap(&HashMap::new(), &no_commands());
         assert_eq!(map.get(&KeyCode::Char('j')), Some(&Action::NavigateDown));
         assert_eq!(map.get(&KeyCode::Char('k')), Some(&Action::NavigateUp));
         assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
@@ -563,7 +602,7 @@ mod tests {
     fn build_keymap_user_override() {
         let mut overrides = HashMap::new();
         overrides.insert("x".into(), KeyBindingConfig::Action("quit".into()));
-        let map = build_keymap(&overrides);
+        let map = build_keymap(&overrides, &no_commands());
         // User binding added
         assert_eq!(map.get(&KeyCode::Char('x')), Some(&Action::Quit));
         // Default still present
@@ -574,7 +613,7 @@ mod tests {
     fn build_keymap_ignores_invalid_key() {
         let mut overrides = HashMap::new();
         overrides.insert("<F5>".into(), KeyBindingConfig::Action("quit".into()));
-        let map = build_keymap(&overrides);
+        let map = build_keymap(&overrides, &no_commands());
         // Unknown key is silently skipped; defaults remain.
         assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
     }
@@ -583,7 +622,7 @@ mod tests {
     fn build_keymap_ignores_invalid_action() {
         let mut overrides = HashMap::new();
         overrides.insert("x".into(), KeyBindingConfig::Action("bogus".into()));
-        let map = build_keymap(&overrides);
+        let map = build_keymap(&overrides, &no_commands());
         // Invalid action name is silently skipped.
         assert_eq!(map.get(&KeyCode::Char('x')), None);
     }

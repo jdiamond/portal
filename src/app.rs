@@ -114,7 +114,7 @@ impl App {
         handoff_file: Option<PathBuf>,
         initial_filter: Option<String>,
     ) -> Self {
-        let keymap = keymap::build_keymap(&config.keybindings);
+        let keymap = keymap::build_keymap(&config.keybindings, &config.commands);
         let view = match config.settings.default_view {
             DefaultView::List => ViewState::List { selected: 0 },
             DefaultView::Tree => ViewState::Tree(TreeState::new()),

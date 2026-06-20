@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use serde::Deserialize;
 
-use crate::keymap::KeyBindingConfig;
+use crate::keymap::{CommandConfig, KeyBindingConfig};
 
 #[derive(Debug, Deserialize, Default)]
 pub struct Config {
@@ -15,6 +15,8 @@ pub struct Config {
     pub roots: Vec<Root>,
     #[serde(default)]
     pub keybindings: HashMap<String, KeyBindingConfig>,
+    #[serde(default)]
+    pub commands: HashMap<String, CommandConfig>,
 }
 
 /// Which view to show on startup.
