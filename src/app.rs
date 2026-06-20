@@ -291,8 +291,8 @@ impl App {
         self.drain_status();
 
         // Snap selection to the top of the current view/sort order.
-        self.jump_top();
         self.recompute_cache();
+        self.jump_top();
 
         if self.repos.is_empty() {
             return Ok(());
