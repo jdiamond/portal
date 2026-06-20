@@ -704,21 +704,24 @@ impl App {
             self.filtered_cache = scored.into_iter().map(|(i, _)| i).collect();
         }
 
-        // Frecency: clone the filtered indices and sort by zoxide score.
+        // Frecency: clone the filtered indices. When browsing (no filter),
+        // re-sort by zoxide score; when searching, keep fuzzy ranking.
         self.frecency_cache = self.filtered_cache.clone();
-        self.frecency_cache.sort_by(|&a, &b| {
-            let score_a = self.zoxide_scores.get(&self.repos[a].full_path);
-            let score_b = self.zoxide_scores.get(&self.repos[b].full_path);
-            match (score_a, score_b) {
-                (Some(sa), Some(sb)) => sb
-                    .partial_cmp(sa)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| self.repos[a].full_path.cmp(&self.repos[b].full_path)),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => self.repos[a].full_path.cmp(&self.repos[b].full_path),
-            }
-        });
+        if self.filter.is_empty() {
+            self.frecency_cache.sort_by(|&a, &b| {
+                let score_a = self.zoxide_scores.get(&self.repos[a].full_path);
+                let score_b = self.zoxide_scores.get(&self.repos[b].full_path);
+                match (score_a, score_b) {
+                    (Some(sa), Some(sb)) => sb
+                        .partial_cmp(sa)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| self.repos[a].full_path.cmp(&self.repos[b].full_path)),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => self.repos[a].full_path.cmp(&self.repos[b].full_path),
+                }
+            });
+        }
     }
 
     /// Visible repo indices for the current view and sort mode.
