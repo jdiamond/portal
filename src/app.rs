@@ -678,10 +678,15 @@ impl App {
 
     /// Recompute both filtered and frecency caches from the current filter.
     fn recompute_cache(&mut self) {
+        // Collect (index, fuzzy_score) for all repos. When the filter is
+        // empty every repo gets a score of zero, so frecency ranking takes
+        // over; when searching, zoxide acts as a tiebreaker within equal
+        // fuzzy scores.
+        let mut scored: Vec<(usize, u16)>;
+
         if self.filter.is_empty() {
-            self.filtered_cache = (0..self.repos.len()).collect();
+            scored = (0..self.repos.len()).map(|i| (i, 0)).collect();
         } else {
-            // Build a fuzzy Atom from the filter text.
             let atom = Atom::new(
                 &self.filter,
                 CaseMatching::Ignore,
@@ -689,9 +694,7 @@ impl App {
                 AtomKind::Fuzzy,
                 false, // multi-word
             );
-
-            // Score each repo against its display name (what the user sees).
-            let mut scored: Vec<(usize, u16)> = Vec::with_capacity(self.repos.len());
+            scored = Vec::with_capacity(self.repos.len());
             for (i, repo) in self.repos.iter().enumerate() {
                 if let Some(score) = atom.score(
                     nucleo_matcher::Utf32Str::new(&repo.display_name, &mut self.fuzzy_buf),
@@ -700,28 +703,29 @@ impl App {
                     scored.push((i, score));
                 }
             }
-            scored.sort_by_key(|b| std::cmp::Reverse(b.1));
-            self.filtered_cache = scored.into_iter().map(|(i, _)| i).collect();
         }
 
-        // Frecency: clone the filtered indices. When browsing (no filter),
-        // re-sort by zoxide score; when searching, keep fuzzy ranking.
-        self.frecency_cache = self.filtered_cache.clone();
-        if self.filter.is_empty() {
-            self.frecency_cache.sort_by(|&a, &b| {
-                let score_a = self.zoxide_scores.get(&self.repos[a].full_path);
-                let score_b = self.zoxide_scores.get(&self.repos[b].full_path);
+        // Filtered (alphabetical mode): sort by fuzzy score descending.
+        scored.sort_by_key(|b| std::cmp::Reverse(b.1));
+        self.filtered_cache = scored.iter().map(|(i, _)| *i).collect();
+
+        // Frecency: sort by (fuzzy score desc, then zoxide desc).
+        scored.sort_by(|a, b| {
+            b.1.cmp(&a.1).then_with(|| {
+                let score_a = self.zoxide_scores.get(&self.repos[a.0].full_path);
+                let score_b = self.zoxide_scores.get(&self.repos[b.0].full_path);
                 match (score_a, score_b) {
                     (Some(sa), Some(sb)) => sb
                         .partial_cmp(sa)
                         .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| self.repos[a].full_path.cmp(&self.repos[b].full_path)),
+                        .then_with(|| self.repos[a.0].full_path.cmp(&self.repos[b.0].full_path)),
                     (Some(_), None) => std::cmp::Ordering::Less,
                     (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => self.repos[a].full_path.cmp(&self.repos[b].full_path),
+                    (None, None) => self.repos[a.0].full_path.cmp(&self.repos[b.0].full_path),
                 }
-            });
-        }
+            })
+        });
+        self.frecency_cache = scored.into_iter().map(|(i, _)| i).collect();
     }
 
     /// Visible repo indices for the current view and sort mode.

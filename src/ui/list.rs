@@ -17,7 +17,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         app.filtered_indices()
     };
-    let suffix = if app.sort_mode == SortMode::Frecency {
+    let suffix = if app.sort_mode == SortMode::Frecency && app.filter.is_empty() {
         " (frecency)"
     } else {
         ""
