@@ -680,39 +680,37 @@ impl App {
     fn recompute_cache(&mut self) {
         if self.filter.is_empty() {
             self.filtered_cache = (0..self.repos.len()).collect();
-            self.frecency_cache = self.filtered_cache.clone();
-            return;
-        }
-
-        // Build a fuzzy Atom from the filter text.
-        let atom = Atom::new(
-            &self.filter,
-            CaseMatching::Ignore,
-            Normalization::Smart,
-            AtomKind::Fuzzy,
-            false, // multi-word
-        );
-
-        // Score each repo; match against both display name and full path.
-        let mut scored: Vec<(usize, u16)> = Vec::with_capacity(self.repos.len());
-        for (i, repo) in self.repos.iter().enumerate() {
-            let name_score = atom.score(
-                nucleo_matcher::Utf32Str::new(&repo.display_name, &mut self.fuzzy_buf),
-                &mut self.fuzzy_matcher,
+        } else {
+            // Build a fuzzy Atom from the filter text.
+            let atom = Atom::new(
+                &self.filter,
+                CaseMatching::Ignore,
+                Normalization::Smart,
+                AtomKind::Fuzzy,
+                false, // multi-word
             );
-            let path_score = atom.score(
-                nucleo_matcher::Utf32Str::new(
-                    &repo.full_path.display().to_string(),
-                    &mut self.fuzzy_buf,
-                ),
-                &mut self.fuzzy_matcher,
-            );
-            if let Some(score) = name_score.max(path_score) {
-                scored.push((i, score));
+
+            // Score each repo; match against both display name and full path.
+            let mut scored: Vec<(usize, u16)> = Vec::with_capacity(self.repos.len());
+            for (i, repo) in self.repos.iter().enumerate() {
+                let name_score = atom.score(
+                    nucleo_matcher::Utf32Str::new(&repo.display_name, &mut self.fuzzy_buf),
+                    &mut self.fuzzy_matcher,
+                );
+                let path_score = atom.score(
+                    nucleo_matcher::Utf32Str::new(
+                        &repo.full_path.display().to_string(),
+                        &mut self.fuzzy_buf,
+                    ),
+                    &mut self.fuzzy_matcher,
+                );
+                if let Some(score) = name_score.max(path_score) {
+                    scored.push((i, score));
+                }
             }
+            scored.sort_by_key(|b| std::cmp::Reverse(b.1));
+            self.filtered_cache = scored.into_iter().map(|(i, _)| i).collect();
         }
-        scored.sort_by_key(|b| std::cmp::Reverse(b.1));
-        self.filtered_cache = scored.into_iter().map(|(i, _)| i).collect();
 
         // Frecency: clone the filtered indices and sort by zoxide score.
         self.frecency_cache = self.filtered_cache.clone();
