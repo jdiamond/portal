@@ -40,7 +40,12 @@ pub enum Action {
     TreeExpand,
     TreeCollapse,
     ToggleSort,
-    Shell { command: String, mode: ShellMode },
+    Shell {
+        command: String,
+        mode: ShellMode,
+        /// Help text for the popup; falls back to `command` if absent.
+        help: Option<String>,
+    },
 }
 
 /// A named shell command defined in `[commands]`, referenced by keybindings.
@@ -49,6 +54,9 @@ pub struct CommandConfig {
     pub run: String,
     #[serde(default)]
     pub mode: ShellMode,
+    /// Help text shown in the help popup; falls back to `run` if absent.
+    #[serde(default)]
+    pub help: Option<String>,
 }
 
 /// Raw deserialized value from `[keybindings]`: either a string or a shell table.
@@ -119,11 +127,13 @@ pub fn parse_action(
             _ => commands.get(name).map(|c| Action::Shell {
                 command: c.run.clone(),
                 mode: c.mode,
+                help: c.help.clone(),
             }),
         },
         KeyBindingConfig::Shell { shell, mode } => Some(Action::Shell {
             command: shell.clone(),
             mode: *mode,
+            help: None,
         }),
     }
 }
@@ -142,6 +152,7 @@ pub fn default_keymap() -> HashMap<KeyCode, Action> {
         Action::Shell {
             command: "z \"$REPO\"".into(),
             mode: ShellMode::Handoff,
+            help: Some("Enter repo".into()),
         },
     );
     m.insert(KeyCode::Char('q'), Action::Quit);
@@ -165,6 +176,7 @@ pub fn default_keymap() -> HashMap<KeyCode, Action> {
         Action::Shell {
             command: "lazygit".into(),
             mode: ShellMode::Foreground,
+            help: Some("Open Lazygit".into()),
         },
     );
     m
@@ -210,13 +222,18 @@ impl Action {
             Action::TreeExpand => "Expand tree dir / select child".into(),
             Action::TreeCollapse => "Collapse tree dir / parent".into(),
             Action::ToggleSort => "Toggle sort (alpha / frecency)".into(),
-            Action::Shell { command, mode } => {
+            Action::Shell {
+                command,
+                mode,
+                help,
+            } => {
                 let label = match mode {
                     ShellMode::Foreground => "",
                     ShellMode::Background => " (bg)",
                     ShellMode::Handoff => " ✦",
                 };
-                format!("{command}{label}")
+                let text = help.as_deref().unwrap_or(command);
+                format!("{text}{label}")
             }
         }
     }
@@ -241,7 +258,11 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::PullAll => (1, 3, 0, ""),
         Action::RefreshSelected => (1, 4, 0, ""),
         Action::RefreshAll => (1, 5, 0, ""),
-        Action::Shell { command, mode } => {
+        Action::Shell {
+            command,
+            mode,
+            help: _,
+        } => {
             let mode_ord = match mode {
                 ShellMode::Handoff => 0,
                 ShellMode::Foreground => 1,
@@ -460,6 +481,7 @@ mod tests {
             Some(Action::Shell {
                 command: "lazygit".into(),
                 mode: ShellMode::Foreground,
+                help: None,
             })
         );
     }
@@ -475,6 +497,7 @@ mod tests {
             Some(Action::Shell {
                 command: "code .".into(),
                 mode: ShellMode::Background,
+                help: None,
             })
         );
     }
@@ -490,6 +513,7 @@ mod tests {
             Some(Action::Shell {
                 command: "cd \"$REPO\"".into(),
                 mode: ShellMode::Handoff,
+                help: None,
             })
         );
     }
@@ -502,6 +526,7 @@ mod tests {
             CommandConfig {
                 run: "lazygit".into(),
                 mode: ShellMode::Foreground,
+                help: None,
             },
         );
         let cfg = KeyBindingConfig::Action("lazygit".into());
@@ -510,6 +535,7 @@ mod tests {
             Some(Action::Shell {
                 command: "lazygit".into(),
                 mode: ShellMode::Foreground,
+                help: None,
             })
         );
     }

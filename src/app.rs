@@ -188,7 +188,11 @@ impl App {
         // bound to a shell action. Execute it without ever initializing the TUI.
         if self.filtered_indices().len() == 1
             && let Some(action) = self.keymap.get(&KeyCode::Enter).cloned()
-            && let Action::Shell { command, mode } = action
+            && let Action::Shell {
+                command,
+                mode,
+                help: _,
+            } = action
             && let Some(idx) = self.filtered_indices().first().copied()
             && let Some(repo) = self.repos.get(idx)
         {
@@ -586,7 +590,11 @@ impl App {
             Some(Action::PullAll) => self.spawn_pull(true),
             Some(Action::RefreshSelected) => self.spawn_refresh(false),
             Some(Action::RefreshAll) => self.spawn_refresh(true),
-            Some(Action::Shell { command, mode }) => {
+            Some(Action::Shell {
+                command,
+                mode,
+                help: _,
+            }) => {
                 if let Some(idx) = self.current_repo_index()
                     && let Some(repo) = self.repos.get(idx)
                 {
