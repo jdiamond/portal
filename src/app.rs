@@ -690,21 +690,13 @@ impl App {
                 false, // multi-word
             );
 
-            // Score each repo; match against both display name and full path.
+            // Score each repo against its display name (what the user sees).
             let mut scored: Vec<(usize, u16)> = Vec::with_capacity(self.repos.len());
             for (i, repo) in self.repos.iter().enumerate() {
-                let name_score = atom.score(
+                if let Some(score) = atom.score(
                     nucleo_matcher::Utf32Str::new(&repo.display_name, &mut self.fuzzy_buf),
                     &mut self.fuzzy_matcher,
-                );
-                let path_score = atom.score(
-                    nucleo_matcher::Utf32Str::new(
-                        &repo.full_path.display().to_string(),
-                        &mut self.fuzzy_buf,
-                    ),
-                    &mut self.fuzzy_matcher,
-                );
-                if let Some(score) = name_score.max(path_score) {
+                ) {
                     scored.push((i, score));
                 }
             }
@@ -980,22 +972,15 @@ mod tests {
     }
 
     #[test]
-    fn filter_by_path() {
+    fn filter_ignores_path() {
         let mut app = app_with_repos(&[
             ("foo", "/home/user/work/foo"),
             ("bar", "/home/user/personal/bar"),
         ]);
+        // "personal" is in the path but not the display name.
         app.filter = "personal".into();
         app.recompute_cache();
-        assert_eq!(app.filtered_indices(), [1usize]);
-    }
-
-    #[test]
-    fn filter_case_insensitive_path() {
-        let mut app = app_with_repos(&[("repo", "/home/user/GitHub/org/repo")]);
-        app.filter = "github".into();
-        app.recompute_cache();
-        assert_eq!(app.filtered_indices(), [0usize]);
+        assert!(app.filtered_indices().is_empty());
     }
 
     #[test]
@@ -1048,9 +1033,38 @@ mod tests {
     }
 
     #[test]
-    fn fuzzy_matches_path() {
-        let mut app = app_with_repos(&[("repo", "/home/user/GitHub/org/repo")]);
-        app.filter = "ghorg".into();
+    fn fuzzy_only_matches_display_name() {
+        // Portal matches against display_name only, not the hidden full path.
+        let mut app = app_with_repos(&[
+            ("portal", "/Users/jd/code/portal"),
+            ("beatgen", "/Users/jd/code/beatgen"),
+        ]);
+        // 'e' is in "Users" (path) but not in "portal" (display).
+        app.filter = "e".into();
+        app.recompute_cache();
+        // Only "beatgen" has 'e' in its display name.
+        assert_eq!(app.filtered_indices(), [1usize]);
+    }
+
+    #[test]
+    fn fuzzy_excalidraw() {
+        let mut app = app_with_repos(&[
+            ("excalidraw-diagram-skill", "/code/excalidraw-diagram-skill"),
+            ("portal", "/code/portal"),
+            ("beatgen", "/code/beatgen"),
+        ]);
+        // 'e' matches excalidraw and beatgen, but not portal.
+        app.filter = "e".into();
+        app.recompute_cache();
+        assert_eq!(app.filtered_indices(), [0usize, 2]);
+
+        // 'ed' only matches excalidraw (e then d in order).
+        app.filter = "ed".into();
+        app.recompute_cache();
+        assert_eq!(app.filtered_indices(), [0usize]);
+
+        // 'eds' still matches excalidraw.
+        app.filter = "eds".into();
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [0usize]);
     }
