@@ -19,6 +19,9 @@ use crate::view_state::{TreeState, ViewState};
 use crate::workers;
 use crate::zoxide;
 
+use nucleo_matcher::Matcher as FuzzyMatcher;
+use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
+
 /// How the list view is sorted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortMode {
@@ -95,6 +98,14 @@ pub struct App {
     pub sort_mode: SortMode,
     /// Zoxide frecency scores, populated once at startup.
     zoxide_scores: HashMap<PathBuf, f64>,
+    /// Fuzzy matching engine (from nucleo-matcher).
+    fuzzy_matcher: FuzzyMatcher,
+    /// Scratch buffer for UTF-32 encoding of matched strings.
+    fuzzy_buf: Vec<char>,
+    /// Cached filtered indices, sorted by fuzzy score (descending).
+    filtered_cache: Vec<usize>,
+    /// Cached frecency-sorted filtered indices.
+    frecency_cache: Vec<usize>,
 }
 
 impl App {
@@ -133,6 +144,10 @@ impl App {
             keymap,
             sort_mode,
             zoxide_scores: HashMap::new(),
+            fuzzy_matcher: FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths()),
+            fuzzy_buf: Vec::new(),
+            filtered_cache: Vec::new(),
+            frecency_cache: Vec::new(),
         }
     }
 
@@ -277,6 +292,7 @@ impl App {
 
         // Snap selection to the top of the current view/sort order.
         self.jump_top();
+        self.recompute_cache();
 
         if self.repos.is_empty() {
             return Ok(());
@@ -479,6 +495,7 @@ impl App {
     }
 
     fn after_filter_change(&mut self) {
+        self.recompute_cache();
         if self.is_tree_view() {
             self.rebuild_tree();
         } else {
@@ -595,7 +612,7 @@ impl App {
             let list_selected = self.list_selected();
             let indices = self.filtered_indices();
             let mut tree = TreeState::new();
-            tree.rebuild(&self.repos, &indices);
+            tree.rebuild(&self.repos, indices);
             tree.sync_from_list_selected(list_selected);
             self.view = ViewState::Tree(tree);
         } else {
@@ -647,33 +664,59 @@ impl App {
         }
     }
 
-    /// Returns indices of repos matching the current filter.
-    /// Case-insensitive substring match on display name and full path.
-    pub fn filtered_indices(&self) -> Vec<usize> {
-        if self.filter.is_empty() {
-            return (0..self.repos.len()).collect();
-        }
-        let f = self.filter.to_lowercase();
-        self.repos
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                r.display_name.to_lowercase().contains(&f)
-                    || r.full_path
-                        .display()
-                        .to_string()
-                        .to_lowercase()
-                        .contains(&f)
-            })
-            .map(|(i, _)| i)
-            .collect()
+    /// Returns indices of repos matching the current filter, sorted by fuzzy score
+    /// (descending). When the filter is empty, returns all repos in order.
+    pub fn filtered_indices(&self) -> &[usize] {
+        &self.filtered_cache
     }
 
     /// Like `filtered_indices`, but sorted by zoxide frecency (descending).
     /// Repos not in the zoxide database sort to the bottom, alphabetically.
-    pub fn frecency_indices(&self) -> Vec<usize> {
-        let mut indices = self.filtered_indices();
-        indices.sort_by(|&a, &b| {
+    pub fn frecency_indices(&self) -> &[usize] {
+        &self.frecency_cache
+    }
+
+    /// Recompute both filtered and frecency caches from the current filter.
+    fn recompute_cache(&mut self) {
+        if self.filter.is_empty() {
+            self.filtered_cache = (0..self.repos.len()).collect();
+            self.frecency_cache = self.filtered_cache.clone();
+            return;
+        }
+
+        // Build a fuzzy Atom from the filter text.
+        let atom = Atom::new(
+            &self.filter,
+            CaseMatching::Ignore,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+            false, // multi-word
+        );
+
+        // Score each repo; match against both display name and full path.
+        let mut scored: Vec<(usize, u16)> = Vec::with_capacity(self.repos.len());
+        for (i, repo) in self.repos.iter().enumerate() {
+            let name_score = atom.score(
+                nucleo_matcher::Utf32Str::new(&repo.display_name, &mut self.fuzzy_buf),
+                &mut self.fuzzy_matcher,
+            );
+            let path_score = atom.score(
+                nucleo_matcher::Utf32Str::new(
+                    &repo.full_path.display().to_string(),
+                    &mut self.fuzzy_buf,
+                ),
+                &mut self.fuzzy_matcher,
+            );
+            if let Some(score) = name_score.max(path_score) {
+                scored.push((i, score));
+            }
+        }
+        scored.sort_by_key(|b| std::cmp::Reverse(b.1));
+        self.filtered_cache = scored.into_iter().map(|(i, _)| i).collect();
+
+        // Frecency: clone the filtered indices and sort by zoxide score.
+        self.frecency_cache = self.filtered_cache.clone();
+        self.frecency_cache.sort_by(|&a, &b| {
             let score_a = self.zoxide_scores.get(&self.repos[a].full_path);
             let score_b = self.zoxide_scores.get(&self.repos[b].full_path);
             match (score_a, score_b) {
@@ -686,16 +729,15 @@ impl App {
                 (None, None) => self.repos[a].full_path.cmp(&self.repos[b].full_path),
             }
         });
-        indices
     }
 
     /// Visible repo indices for the current view and sort mode.
     fn current_indices(&self) -> Vec<usize> {
         match &self.view {
             ViewState::List { .. } if self.sort_mode == SortMode::Frecency => {
-                self.frecency_indices()
+                self.frecency_indices().to_vec()
             }
-            ViewState::List { .. } => self.filtered_indices(),
+            ViewState::List { .. } => self.filtered_indices().to_vec(),
             ViewState::Tree(state) => state.visible_repo_indices(),
         }
     }
@@ -769,7 +811,7 @@ impl App {
 
     fn visible_repo_indices(&self) -> Vec<usize> {
         match &self.view {
-            ViewState::List { .. } => self.filtered_indices(),
+            ViewState::List { .. } => self.filtered_indices().to_vec(),
             ViewState::Tree(state) => state.visible_repo_indices(),
         }
     }
@@ -797,7 +839,7 @@ impl App {
     }
 
     pub(crate) fn rebuild_tree(&mut self) {
-        let indices = self.filtered_indices();
+        let indices = self.filtered_indices().to_vec();
         if let ViewState::Tree(state) = &mut self.view {
             state.rebuild(&self.repos, &indices);
         }
@@ -864,6 +906,7 @@ mod tests {
                 last_fetch: None,
             });
         }
+        app.recompute_cache();
         app
     }
 
@@ -876,7 +919,7 @@ mod tests {
             ("beta", "/home/user/code/beta"),
             ("gamma", "/home/user/code/gamma"),
         ]);
-        assert_eq!(app.filtered_indices(), vec![0, 1, 2]);
+        assert_eq!(app.filtered_indices(), [0usize, 1, 2]);
     }
 
     #[test]
@@ -886,7 +929,8 @@ mod tests {
             ("beta", "/home/user/code/beta"),
         ]);
         app.filter = "beta".into();
-        assert_eq!(app.filtered_indices(), vec![1]);
+        app.recompute_cache();
+        assert_eq!(app.filtered_indices(), [1usize]);
     }
 
     #[test]
@@ -896,7 +940,8 @@ mod tests {
             ("BETA", "/home/user/code/beta"),
         ]);
         app.filter = "beta".into();
-        assert_eq!(app.filtered_indices(), vec![1]);
+        app.recompute_cache();
+        assert_eq!(app.filtered_indices(), [1usize]);
     }
 
     #[test]
@@ -907,7 +952,9 @@ mod tests {
             ("other-thing", "/home/user/code/other-thing"),
         ]);
         app.filter = "portal".into();
-        assert_eq!(app.filtered_indices(), vec![0, 1]);
+        app.recompute_cache();
+        // Fuzzy matching: both "portal" and "portal-api" match.
+        assert_eq!(app.filtered_indices(), [0usize, 1]);
     }
 
     #[test]
@@ -917,14 +964,16 @@ mod tests {
             ("bar", "/home/user/personal/bar"),
         ]);
         app.filter = "personal".into();
-        assert_eq!(app.filtered_indices(), vec![1]);
+        app.recompute_cache();
+        assert_eq!(app.filtered_indices(), [1usize]);
     }
 
     #[test]
     fn filter_case_insensitive_path() {
         let mut app = app_with_repos(&[("repo", "/home/user/GitHub/org/repo")]);
         app.filter = "github".into();
-        assert_eq!(app.filtered_indices(), vec![0]);
+        app.recompute_cache();
+        assert_eq!(app.filtered_indices(), [0usize]);
     }
 
     #[test]
@@ -934,8 +983,57 @@ mod tests {
             ("beta", "/home/user/code/beta"),
         ]);
         app.filter = "zzz".into();
+        app.recompute_cache();
         assert!(app.filtered_indices().is_empty());
     }
+
+    // ── fuzzy matching ──────────────────────────────────────────────
+
+    #[test]
+    fn fuzzy_characters_in_order() {
+        let mut app = app_with_repos(&[("portal", "/code/portal"), ("other", "/code/other")]);
+        app.filter = "prtl".into();
+        app.recompute_cache();
+        assert_eq!(app.filtered_indices(), [0usize]);
+    }
+
+    #[test]
+    fn fuzzy_characters_out_of_order_no_match() {
+        let mut app = app_with_repos(&[("portal", "/code/portal"), ("other", "/code/other")]);
+        app.filter = "latrop".into();
+        app.recompute_cache();
+        assert!(app.filtered_indices().is_empty());
+    }
+
+    #[test]
+    fn fuzzy_case_insensitive() {
+        let mut app = app_with_repos(&[("Portal", "/code/Portal"), ("other", "/code/other")]);
+        app.filter = "prtl".into();
+        app.recompute_cache();
+        assert_eq!(app.filtered_indices(), [0usize]);
+    }
+
+    #[test]
+    fn fuzzy_scores_higher_for_better_match() {
+        let mut app = app_with_repos(&[
+            ("portal", "/code/portal"),
+            ("p_o_r_t_a_l", "/code/p_o_r_t_a_l"),
+        ]);
+        app.filter = "portal".into();
+        app.recompute_cache();
+        // Consecutive match "portal" scores higher than gapped "p_o_r_t_a_l".
+        assert_eq!(app.filtered_indices(), [0usize, 1]);
+    }
+
+    #[test]
+    fn fuzzy_matches_path() {
+        let mut app = app_with_repos(&[("repo", "/home/user/GitHub/org/repo")]);
+        app.filter = "ghorg".into();
+        app.recompute_cache();
+        assert_eq!(app.filtered_indices(), [0usize]);
+    }
+
+    // ── tree rebuild on filter ──────────────────────────────────────
 
     #[test]
     fn tree_rebuild_on_filter_clear() {
@@ -950,10 +1048,12 @@ mod tests {
         assert_eq!(app.tree_flat().len(), 5); // GitHub dir, jdiamond dir, ccrpg, companions, beatgen
 
         app.filter = "ccrpg".into();
+        app.recompute_cache();
         app.rebuild_tree();
         assert_eq!(app.tree_flat().len(), 3); // GitHub dir, jdiamond dir, ccrpg
 
         app.filter.clear();
+        app.recompute_cache();
         app.rebuild_tree();
         assert_eq!(app.tree_flat().len(), 5);
 
@@ -975,6 +1075,7 @@ mod tests {
             ("gamma", "/code/gamma"),
         ]);
         app.filter = "alpha".into();
+        app.recompute_cache();
 
         let key = KeyEvent::new(KeyCode::Char('/'), crossterm::event::KeyModifiers::NONE);
         app.handle_key(key);
@@ -995,6 +1096,7 @@ mod tests {
         app.rebuild_tree();
 
         app.filter = "ccrpg".into();
+        app.recompute_cache();
         app.rebuild_tree();
         assert_eq!(app.tree_flat().len(), 3);
 

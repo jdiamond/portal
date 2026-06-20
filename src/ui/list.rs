@@ -12,10 +12,15 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let (indices, suffix) = if app.sort_mode == SortMode::Frecency {
-        (app.frecency_indices(), " (frecency)")
+    let indices: &[usize] = if app.sort_mode == SortMode::Frecency {
+        app.frecency_indices()
     } else {
-        (app.filtered_indices(), "")
+        app.filtered_indices()
+    };
+    let suffix = if app.sort_mode == SortMode::Frecency {
+        " (frecency)"
+    } else {
+        ""
     };
 
     let rows: Vec<Row> = indices
