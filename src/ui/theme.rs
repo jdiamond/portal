@@ -31,7 +31,3 @@ pub fn tree_dir_style() -> Style {
         .fg(Color::Gray)
         .add_modifier(Modifier::BOLD)
 }
-
-pub fn filter_bar_style() -> Style {
-    Style::default().fg(Color::White).bg(Color::DarkGray)
-}

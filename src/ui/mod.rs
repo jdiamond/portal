@@ -5,7 +5,7 @@ pub mod theme;
 pub mod tree;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::{Block, Borders, Paragraph, Row};
 
 pub(crate) const TABLE_WIDTHS: [Constraint; 6] = [
@@ -54,7 +54,7 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
 }
 
 pub(crate) fn view_title(app: &crate::app::App, count: usize, suffix: &str) -> String {
-    if !app.filtering && app.filter.is_empty() {
+    if !app.filtering && app.filter_text().is_empty() {
         format!(" Portal — {} repos{} ", app.repos.len(), suffix)
     } else {
         format!(" Portal — {} / {} repos{} ", count, app.repos.len(), suffix)
@@ -69,18 +69,20 @@ pub fn render_status_bar(
     dynamic_text: Option<&str>,
 ) {
     if app.filtering {
-        let label = " Filter: ";
-        let text = format!("{}{} ", label, app.filter);
-        let paragraph = Paragraph::new(text).style(theme::filter_bar_style());
-        frame.render_widget(paragraph, area);
-        let cursor_x = area.x + label.len() as u16 + app.filter.len() as u16;
-        frame.set_cursor_position((cursor_x, area.y));
+        let layout = Layout::horizontal([
+            Constraint::Length(" Filter: ".len() as u16),
+            Constraint::Min(1),
+        ])
+        .split(area);
+        let label = Paragraph::new(" Filter: ").style(theme::footer_style());
+        frame.render_widget(label, layout[0]);
+        frame.render_widget(&app.filter_textarea, layout[1]);
         return;
     }
 
     let mut parts = Vec::new();
-    if !app.filter.is_empty() {
-        parts.push(format!(" Filter: {}", app.filter));
+    if !app.filter_text().is_empty() {
+        parts.push(format!(" Filter: {}", app.filter_text()));
     }
     if let Some(text) = dynamic_text {
         parts.push(text.to_string());

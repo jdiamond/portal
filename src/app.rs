@@ -74,14 +74,14 @@ pub struct App {
     pub config: Config,
     pub repos: Vec<RepoEntry>,
     pub(crate) view: ViewState,
-    pub filter: String,
+    pub filter_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
     pub running: bool,
+    pub filtering: bool,
     status_tx: Option<tokio::sync::mpsc::UnboundedSender<StatusUpdate>>,
     pub status_rx: Option<tokio::sync::mpsc::UnboundedReceiver<StatusUpdate>>,
     pub show_help: bool,
     pub show_errors: bool,
-    pub filtering: bool,
     /// Indices of repos currently being operated on (fetch, pull, refresh).
     pub in_flight: HashSet<usize>,
     /// True while initial filesystem discovery is running.
@@ -123,11 +123,14 @@ impl App {
             DefaultSort::Alphabetical => SortMode::Alphabetical,
             DefaultSort::Frecency => SortMode::Frecency,
         };
+        let mut filter_textarea =
+            ratatui_textarea::TextArea::new(vec![initial_filter.unwrap_or_default()]);
+        filter_textarea.set_style(crate::ui::theme::footer_style());
         Self {
             config,
             repos: Vec::new(),
             view,
-            filter: initial_filter.unwrap_or_default(),
+            filter_textarea,
             handoff_file,
             running: true,
             status_tx: None,
@@ -153,6 +156,11 @@ impl App {
 
     pub fn is_tree_view(&self) -> bool {
         matches!(self.view, ViewState::Tree(_))
+    }
+
+    /// The current filter text.
+    pub fn filter_text(&self) -> &str {
+        self.filter_textarea.lines()[0].as_str()
     }
 
     /// The selected list index (only valid in list view).
@@ -523,7 +531,7 @@ impl App {
         if self.filtering {
             match key.code {
                 KeyCode::Esc => {
-                    self.filter.clear();
+                    self.filter_textarea = ratatui_textarea::TextArea::default();
                     self.filtering = false;
                     self.after_filter_change();
                     return;
@@ -533,19 +541,10 @@ impl App {
                     self.after_filter_change();
                     return;
                 }
-                KeyCode::Backspace => {
-                    self.filter.pop();
-                    self.after_filter_change();
-                    return;
-                }
-                KeyCode::Char(c) => {
-                    self.filter.push(c);
-                    self.after_filter_change();
-                    return;
-                }
                 _ => {
-                    self.filtering = false;
+                    self.filter_textarea.input(key);
                     self.after_filter_change();
+                    return;
                 }
             }
         }
@@ -553,8 +552,8 @@ impl App {
         let action = self.keymap.get(&key.code).cloned();
         match action {
             Some(Action::Quit) => {
-                if !self.filter.is_empty() {
-                    self.filter.clear();
+                if !self.filter_text().is_empty() {
+                    self.filter_textarea = ratatui_textarea::TextArea::default();
                     self.after_filter_change();
                 } else {
                     self.running = false;
@@ -691,11 +690,12 @@ impl App {
         // fuzzy scores.
         let mut scored: Vec<(usize, u16)>;
 
-        if self.filter.is_empty() {
+        let filter = self.filter_text();
+        if filter.is_empty() {
             scored = (0..self.repos.len()).map(|i| (i, 0)).collect();
         } else {
             let atom = Atom::new(
-                &self.filter,
+                filter,
                 CaseMatching::Ignore,
                 Normalization::Smart,
                 AtomKind::Fuzzy,
@@ -947,7 +947,7 @@ mod tests {
             ("alpha", "/home/user/code/alpha"),
             ("beta", "/home/user/code/beta"),
         ]);
-        app.filter = "beta".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["beta".into()]);
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [1usize]);
     }
@@ -958,7 +958,7 @@ mod tests {
             ("alpha", "/home/user/code/alpha"),
             ("beta", "/home/user/code/beta"),
         ]);
-        app.filter = "b".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["b".into()]);
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [1usize]);
     }
@@ -970,7 +970,7 @@ mod tests {
             ("beta", "/home/user/code/beta"),
             ("bash", "/home/user/code/bash"),
         ]);
-        app.filter = "be".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["be".into()]);
         app.recompute_cache();
         // "beta" matches b-e, "bash" does not (no 'e' after 'b')
         assert_eq!(app.filtered_indices(), [1usize]);
@@ -982,7 +982,7 @@ mod tests {
             ("Alpha", "/home/user/code/alpha"),
             ("BETA", "/home/user/code/beta"),
         ]);
-        app.filter = "beta".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["beta".into()]);
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [1usize]);
     }
@@ -994,7 +994,7 @@ mod tests {
             ("portal-api", "/home/user/code/portal-api"),
             ("other-thing", "/home/user/code/other-thing"),
         ]);
-        app.filter = "portal".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["portal".into()]);
         app.recompute_cache();
         // Fuzzy matching: both "portal" and "portal-api" match.
         assert_eq!(app.filtered_indices(), [0usize, 1]);
@@ -1007,7 +1007,7 @@ mod tests {
             ("bar", "/home/user/personal/bar"),
         ]);
         // "personal" is in the path but not the display name.
-        app.filter = "personal".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["personal".into()]);
         app.recompute_cache();
         assert!(app.filtered_indices().is_empty());
     }
@@ -1018,7 +1018,7 @@ mod tests {
             ("alpha", "/home/user/code/alpha"),
             ("beta", "/home/user/code/beta"),
         ]);
-        app.filter = "zzz".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["zzz".into()]);
         app.recompute_cache();
         assert!(app.filtered_indices().is_empty());
     }
@@ -1028,7 +1028,7 @@ mod tests {
     #[test]
     fn fuzzy_characters_in_order() {
         let mut app = app_with_repos(&[("portal", "/code/portal"), ("other", "/code/other")]);
-        app.filter = "prtl".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["prtl".into()]);
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [0usize]);
     }
@@ -1036,7 +1036,7 @@ mod tests {
     #[test]
     fn fuzzy_characters_out_of_order_no_match() {
         let mut app = app_with_repos(&[("portal", "/code/portal"), ("other", "/code/other")]);
-        app.filter = "latrop".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["latrop".into()]);
         app.recompute_cache();
         assert!(app.filtered_indices().is_empty());
     }
@@ -1044,7 +1044,7 @@ mod tests {
     #[test]
     fn fuzzy_case_insensitive() {
         let mut app = app_with_repos(&[("Portal", "/code/Portal"), ("other", "/code/other")]);
-        app.filter = "prtl".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["prtl".into()]);
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [0usize]);
     }
@@ -1055,7 +1055,7 @@ mod tests {
             ("portal", "/code/portal"),
             ("p_o_r_t_a_l", "/code/p_o_r_t_a_l"),
         ]);
-        app.filter = "portal".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["portal".into()]);
         app.recompute_cache();
         // Consecutive match "portal" scores higher than gapped "p_o_r_t_a_l".
         assert_eq!(app.filtered_indices(), [0usize, 1]);
@@ -1069,7 +1069,7 @@ mod tests {
             ("beatgen", "/Users/jd/code/beatgen"),
         ]);
         // 'e' is in "Users" (path) but not in "portal" (display).
-        app.filter = "e".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["e".into()]);
         app.recompute_cache();
         // Only "beatgen" has 'e' in its display name.
         assert_eq!(app.filtered_indices(), [1usize]);
@@ -1083,17 +1083,17 @@ mod tests {
             ("beatgen", "/code/beatgen"),
         ]);
         // 'e' matches excalidraw and beatgen, but not portal.
-        app.filter = "e".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["e".into()]);
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [0usize, 2]);
 
         // 'ed' only matches excalidraw (e then d in order).
-        app.filter = "ed".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["ed".into()]);
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [0usize]);
 
         // 'eds' still matches excalidraw.
-        app.filter = "eds".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["eds".into()]);
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [0usize]);
     }
@@ -1112,12 +1112,12 @@ mod tests {
         app.rebuild_tree();
         assert_eq!(app.tree_flat().len(), 5); // GitHub dir, jdiamond dir, ccrpg, companions, beatgen
 
-        app.filter = "ccrpg".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["ccrpg".into()]);
         app.recompute_cache();
         app.rebuild_tree();
         assert_eq!(app.tree_flat().len(), 3); // GitHub dir, jdiamond dir, ccrpg
 
-        app.filter.clear();
+        app.filter_textarea = ratatui_textarea::TextArea::default();
         app.recompute_cache();
         app.rebuild_tree();
         assert_eq!(app.tree_flat().len(), 5);
@@ -1139,14 +1139,18 @@ mod tests {
             ("beta", "/code/beta"),
             ("gamma", "/code/gamma"),
         ]);
-        app.filter = "alpha".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["alpha".into()]);
         app.recompute_cache();
 
         let key = KeyEvent::new(KeyCode::Char('/'), crossterm::event::KeyModifiers::NONE);
         app.handle_key(key);
 
         assert!(app.filtering, "should enter filtering mode");
-        assert_eq!(app.filter, "alpha", "filter text should be preserved");
+        assert_eq!(
+            app.filter_text(),
+            "alpha",
+            "filter text should be preserved"
+        );
     }
 
     #[test]
@@ -1160,7 +1164,7 @@ mod tests {
         app.view = ViewState::Tree(TreeState::new());
         app.rebuild_tree();
 
-        app.filter = "ccrpg".into();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["ccrpg".into()]);
         app.recompute_cache();
         app.rebuild_tree();
         assert_eq!(app.tree_flat().len(), 3);
@@ -1169,7 +1173,7 @@ mod tests {
         app.handle_key(key);
 
         assert!(app.filtering);
-        assert_eq!(app.filter, "ccrpg");
+        assert_eq!(app.filter_text(), "ccrpg");
         assert_eq!(app.tree_flat().len(), 3);
     }
 }

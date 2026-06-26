@@ -268,7 +268,7 @@ mod tests {
     fn make_app(filtering: bool, filter: &str) -> App {
         let mut app = App::new(Config::default(), None, None);
         app.filtering = filtering;
-        app.filter = filter.to_string();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec![filter.to_string()]);
         app
     }
 
