@@ -19,7 +19,7 @@ pub fn popup_border_style() -> Style {
 }
 
 pub fn footer_style() -> Style {
-    Style::default().fg(Color::White).bg(Color::DarkGray)
+    Style::default().fg(Color::White)
 }
 
 pub fn error_border_style() -> Style {

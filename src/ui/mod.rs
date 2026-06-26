@@ -70,11 +70,11 @@ pub fn render_status_bar(
 ) {
     if app.filtering {
         let layout = Layout::horizontal([
-            Constraint::Length(" Filter: ".len() as u16),
+            Constraint::Length("Filter: ".len() as u16),
             Constraint::Min(1),
         ])
         .split(area);
-        let label = Paragraph::new(" Filter: ").style(theme::footer_style());
+        let label = Paragraph::new("Filter: ").style(theme::footer_style());
         frame.render_widget(label, layout[0]);
         frame.render_widget(&app.filter_textarea, layout[1]);
         return;
@@ -82,7 +82,7 @@ pub fn render_status_bar(
 
     let mut parts = Vec::new();
     if !app.filter_text().is_empty() {
-        parts.push(format!(" Filter: {}", app.filter_text()));
+        parts.push(format!("Filter: {}", app.filter_text()));
     }
     if let Some(text) = dynamic_text {
         parts.push(text.to_string());
