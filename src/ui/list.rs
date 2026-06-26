@@ -65,7 +65,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 pub(crate) fn title(app: &App, count: usize, suffix: &str) -> String {
-    ui::title_string(count, app.repos.len(), &app.filter, app.filtering, suffix)
+    ui::view_title(app, count, suffix)
 }
 
 #[cfg(test)]
@@ -82,40 +82,29 @@ mod tests {
     }
 
     #[test]
-    fn filtering_true_shows_filter_prompt() {
-        let app = make_app(true, "");
-        let t = title(&app, 0, "");
-        assert!(
-            t.contains("filter:"),
-            "expected 'filter:' in title, got: {t}"
-        );
-        assert!(t.contains('│'), "expected '│' cursor in title, got: {t}");
-    }
-
-    #[test]
-    fn filtering_true_shows_typed_text() {
+    fn title_when_filtering_shows_ratio() {
         let app = make_app(true, "abc");
-        let t = title(&app, 1, "");
-        assert!(t.contains("filter: abc│"), "got: {t}");
+        let t = title(&app, 3, "");
+        assert!(t.contains("3 / 0 repos"), "got: {t}");
     }
 
     #[test]
-    fn not_filtering_empty_filter_shows_repo_count() {
+    fn title_when_idle_shows_total() {
         let app = make_app(false, "");
         let t = title(&app, 0, "");
-        assert!(!t.contains("filter:"), "got: {t}");
-        assert!(t.contains("repos"), "got: {t}");
+        assert!(t.contains("0 repos"), "got: {t}");
+        assert!(!t.contains('/'), "should not show ratio, got: {t}");
     }
 
     #[test]
-    fn not_filtering_active_filter_shows_bracket() {
+    fn title_with_active_filter_shows_ratio() {
         let app = make_app(false, "xyz");
-        let t = title(&app, 1, "");
-        assert!(t.contains("[filter: xyz]"), "got: {t}");
+        let t = title(&app, 5, "");
+        assert!(t.contains("5 / 0 repos"), "got: {t}");
     }
 
     #[test]
-    fn frecency_title_shows_suffix() {
+    fn title_includes_suffix() {
         let app = make_app(false, "");
         let t = title(&app, 0, " (frecency)");
         assert!(t.contains("(frecency)"), "got: {t}");

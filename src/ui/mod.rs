@@ -53,28 +53,43 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
     }
 }
 
-pub(crate) fn title_string(
-    count: usize,
-    total: usize,
-    filter: &str,
-    filtering: bool,
-    suffix: &str,
-) -> String {
-    let cursor = if filtering { "│" } else { "" };
-    if filter.is_empty() && !filtering {
-        format!(" Portal — {} repos{} ", total, suffix)
+pub(crate) fn view_title(app: &crate::app::App, count: usize, suffix: &str) -> String {
+    if !app.filtering && app.filter.is_empty() {
+        format!(" Portal — {} repos{} ", app.repos.len(), suffix)
     } else {
-        format!(
-            " Portal — {} / {} repos [filter: {}{}]{} ",
-            count, total, filter, cursor, suffix
-        )
+        format!(" Portal — {} / {} repos{} ", count, app.repos.len(), suffix)
     }
 }
 
-/// Draw a one-line footer / status bar.
-pub fn render_footer(frame: &mut Frame, area: Rect, text: &str) {
-    let paragraph = Paragraph::new(text.to_string()).style(theme::footer_style());
-    frame.render_widget(paragraph, area);
+/// Draw the status bar (always visible).
+pub fn render_status_bar(
+    frame: &mut Frame,
+    area: Rect,
+    app: &crate::app::App,
+    dynamic_text: Option<&str>,
+) {
+    if app.filtering {
+        let label = " Filter: ";
+        let text = format!("{}{} ", label, app.filter);
+        let paragraph = Paragraph::new(text).style(theme::filter_bar_style());
+        frame.render_widget(paragraph, area);
+        let cursor_x = area.x + label.len() as u16 + app.filter.len() as u16;
+        frame.set_cursor_position((cursor_x, area.y));
+        return;
+    }
+
+    let mut parts = Vec::new();
+    if !app.filter.is_empty() {
+        parts.push(format!(" Filter: {}", app.filter));
+    }
+    if let Some(text) = dynamic_text {
+        parts.push(text.to_string());
+    }
+    if !parts.is_empty() {
+        let text = parts.join(" │ ");
+        let paragraph = Paragraph::new(text).style(theme::footer_style());
+        frame.render_widget(paragraph, area);
+    }
 }
 
 /// Compact dirty indicator: `M` for modified, `S` for staged, `U` for untracked, `!` for conflicts.

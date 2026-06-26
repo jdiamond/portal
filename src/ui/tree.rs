@@ -256,13 +256,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 pub(crate) fn tree_title(app: &App, visible: usize) -> String {
-    ui::title_string(
-        visible,
-        app.repos.len(),
-        &app.filter,
-        app.filtering,
-        " (tree view)",
-    )
+    ui::view_title(app, visible, " (tree view)")
 }
 
 #[cfg(test)]
@@ -279,37 +273,28 @@ mod tests {
     }
 
     #[test]
-    fn filtering_true_shows_filter_prompt() {
-        let app = make_app(true, "");
-        let t = tree_title(&app, 0);
-        assert!(
-            t.contains("filter:"),
-            "expected 'filter:' in title, got: {t}"
-        );
-        assert!(t.contains('│'), "expected '│' cursor in title, got: {t}");
+    fn tree_title_when_filtering_shows_ratio() {
+        let app = make_app(true, "abc");
+        let t = tree_title(&app, 3);
+        assert!(t.contains("3 / 0 repos"), "got: {t}");
         assert!(t.contains("(tree view)"), "got: {t}");
     }
 
     #[test]
-    fn filtering_true_shows_typed_text() {
-        let app = make_app(true, "abc");
-        let t = tree_title(&app, 0);
-        assert!(t.contains("filter: abc│"), "got: {t}");
-    }
-
-    #[test]
-    fn not_filtering_empty_filter_shows_repo_count() {
+    fn tree_title_when_idle_shows_total() {
         let app = make_app(false, "");
         let t = tree_title(&app, 0);
-        assert!(!t.contains("filter:"), "got: {t}");
+        assert!(t.contains("0 repos"), "got: {t}");
         assert!(t.contains("(tree view)"), "got: {t}");
+        assert!(!t.contains('/'), "should not show ratio, got: {t}");
     }
 
     #[test]
-    fn not_filtering_active_filter_shows_bracket() {
+    fn tree_title_with_active_filter_shows_ratio() {
         let app = make_app(false, "xyz");
-        let t = tree_title(&app, 0);
-        assert!(t.contains("[filter: xyz]"), "got: {t}");
+        let t = tree_title(&app, 5);
+        assert!(t.contains("5 / 0 repos"), "got: {t}");
+        assert!(t.contains("(tree view)"), "got: {t}");
     }
 
     // ── build_tree ────────────────────────────────────────────

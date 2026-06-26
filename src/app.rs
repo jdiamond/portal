@@ -419,26 +419,24 @@ impl App {
     fn draw(&self, frame: &mut Frame) {
         let area = frame.area();
 
-        let footer = self.footer_text();
-        let (main_area, footer_area) = if footer.is_some() {
-            let chunks = ratatui::layout::Layout::vertical([
-                ratatui::layout::Constraint::Min(0),
-                ratatui::layout::Constraint::Length(1),
-            ])
-            .split(area);
-            (chunks[0], Some(chunks[1]))
-        } else {
-            (area, None)
-        };
+        let chunks = ratatui::layout::Layout::vertical([
+            ratatui::layout::Constraint::Min(0),
+            ratatui::layout::Constraint::Length(1),
+        ])
+        .split(area);
+        let (main_area, status_area) = (chunks[0], chunks[1]);
 
         match &self.view {
             ViewState::List { .. } => ui::list::draw(frame, main_area, self),
             ViewState::Tree(_) => ui::tree::draw(frame, main_area, self),
         }
 
-        if let (Some(fa), Some(text)) = (footer_area, &footer) {
-            ui::render_footer(frame, fa, text);
-        }
+        let dynamic_text = if self.filtering {
+            None
+        } else {
+            self.footer_text()
+        };
+        ui::render_status_bar(frame, status_area, self, dynamic_text.as_deref());
 
         if self.show_help {
             ui::popup::help(frame, area, &self.keymap);
