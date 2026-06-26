@@ -75,7 +75,12 @@ pub fn discover(
             if !path.is_dir() {
                 continue;
             }
-            if !seen.insert(path.clone()) {
+            // Dedup by canonicalized path so the same dir reached via
+            // different includes (or through symlinks) collapses to one
+            // entry. The original expanded path is kept for the destination
+            // and display name so home-relative naming stays intact.
+            let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !seen.insert(key) {
                 continue;
             }
 

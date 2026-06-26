@@ -77,13 +77,6 @@ impl Config {
     pub(crate) fn from_str(s: &str) -> Result<Self> {
         Ok(toml::from_str(s)?)
     }
-
-    /// Resolve a path string (expand `~`, env vars) to an absolute path.
-    pub fn resolve_path(raw: &str) -> Result<PathBuf> {
-        let expanded = shellexpand::tilde(raw);
-        let path = PathBuf::from(expanded.as_ref());
-        Ok(path.canonicalize().unwrap_or(path))
-    }
 }
 
 pub fn config_path() -> Result<PathBuf> {

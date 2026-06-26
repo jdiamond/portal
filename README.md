@@ -1,6 +1,6 @@
 # Portal
 
-Browse local repos, check status, update them, and jump in.
+Browse local directories, check git status, update them, and jump in.
 
 ## Quick start
 
@@ -9,17 +9,21 @@ cargo install --path .
 mkdir -p ~/.config/portal
 ```
 
-Add roots to `~/.config/portal/config.toml`:
+Add includes to `~/.config/portal/config.toml`:
 
 ```toml
-[[roots]]
-path = "~/code"
-
-# optional: override max scan depth, exclude patterns
-[settings]
-max_depth = 3
-exclude = ["node_modules", ".cache", "vendor", "target"]
+[dirs]
+includes = [
+    "~/code/*",        # top-level projects and monorepo roots
+    "~/code/*/*",      # org/repo pairs
+    "~/notes/current/*",
+]
 ```
+
+Each include is a glob where single-segment `*` expands one path level.
+Non-git directories are included too — they're enterable but show empty
+git columns. Multiple includes can surface the same directory; duplicates
+are deduplicated.
 
 Then launch with `p` (see [shell integration](#shell-integration)) or directly:
 
