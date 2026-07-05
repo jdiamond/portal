@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use anyhow::Result;
 
-use crate::config::Config;
+use crate::config::{Config, DirsConfig};
 use crate::git;
 use crate::git::StatusUpdate;
 use tokio::sync::mpsc::UnboundedSender;
@@ -173,6 +173,72 @@ fn expand_from(base: PathBuf, parts: &[Component]) -> Vec<PathBuf> {
     }
 }
 
+// ── Prefix stripping ─────────────────────────────────────────────────
+
+/// Extract home-relative base prefixes from include patterns.
+///
+/// For each pattern containing a `*`, extracts everything before the first `*`
+/// (tilde-expanded), converts it to a home-relative path with trailing `/`,
+/// and collects it. Patterns without `*` yield no prefix. Prefixes are sorted
+/// longest-first so `strip_display_prefix` can match the longest prefix.
+pub fn base_prefixes(dirs: &DirsConfig) -> Vec<String> {
+    let home = match dirs::home_dir() {
+        Some(h) => h,
+        None => return Vec::new(),
+    };
+    base_prefixes_for(&home, &dirs.includes)
+}
+
+/// Core logic for `base_prefixes`, taking an explicit home path for testing.
+fn base_prefixes_for(home: &std::path::Path, includes: &[String]) -> Vec<String> {
+    let home_str = home.to_string_lossy();
+    let mut prefixes = Vec::new();
+
+    for pattern in includes {
+        // Manual tilde expansion using the provided home so tests can inject
+        // an arbitrary home path without relying on the OS home directory.
+        let expanded = if let Some(rest) = pattern.strip_prefix("~/") {
+            format!("{}/{}", home_str, rest)
+        } else {
+            pattern.clone()
+        };
+
+        if let Some(star_pos) = expanded.find('*') {
+            let base = &expanded[..star_pos];
+            // Ensure trailing `/` so we only match whole path segments.
+            let base_dir = if base.ends_with('/') {
+                base.to_string()
+            } else {
+                format!("{}/", base)
+            };
+            // Convert to home-relative.
+            if let Some(rest) = base_dir.strip_prefix(home_str.as_ref()) {
+                let rel = rest.trim_start_matches('/');
+                if !rel.is_empty() {
+                    prefixes.push(rel.to_string());
+                }
+            }
+        }
+    }
+
+    // Sort longest first so we match the longest prefix.
+    prefixes.sort_by_key(|b| std::cmp::Reverse(b.len()));
+    prefixes.dedup();
+    prefixes
+}
+
+/// Strip the longest matching base prefix from a display name.
+///
+/// Falls back to the original name if no prefix matches.
+pub fn strip_display_prefix(name: &str, prefixes: &[String]) -> String {
+    for prefix in prefixes {
+        if name.starts_with(prefix.as_str()) {
+            return name[prefix.len()..].to_string();
+        }
+    }
+    name.to_string()
+}
+
 // ── Display names ─────────────────────────────────────────────────────
 
 /// Derive a human-readable name: home-relative if under home, else file_name.
@@ -235,5 +301,110 @@ mod tests {
     fn expand_glob_no_star_returns_literal() {
         let results = expand_glob("/no/star/here");
         assert_eq!(results, vec![PathBuf::from("/no/star/here")]);
+    }
+
+    // ── base_prefixes ───────────────────────────────────────────────────
+
+    #[test]
+    fn base_prefixes_simple() {
+        let home = Path::new("/home/user");
+        let includes = vec!["~/code/*".to_string()];
+        assert_eq!(base_prefixes_for(home, &includes), vec!["code/"]);
+    }
+
+    #[test]
+    fn base_prefixes_multi_segment() {
+        let home = Path::new("/home/user");
+        let includes = vec!["~/code/oss/*".to_string()];
+        assert_eq!(base_prefixes_for(home, &includes), vec!["code/oss/"]);
+    }
+
+    #[test]
+    fn base_prefixes_multiple_patterns() {
+        let home = Path::new("/home/user");
+        let includes = vec!["~/code/*".to_string(), "~/work/*".to_string()];
+        let mut prefixes = base_prefixes_for(home, &includes);
+        prefixes.sort();
+        assert_eq!(prefixes, vec!["code/", "work/"]);
+    }
+
+    #[test]
+    fn base_prefixes_no_star_yields_nothing() {
+        let home = Path::new("/home/user");
+        let includes = vec!["~/code".to_string()];
+        assert!(base_prefixes_for(home, &includes).is_empty());
+    }
+
+    #[test]
+    fn base_prefixes_star_as_first_component_yields_nothing() {
+        let home = Path::new("/home/user");
+        let includes = vec!["~/*".to_string()];
+        assert!(base_prefixes_for(home, &includes).is_empty());
+    }
+
+    #[test]
+    fn base_prefixes_glob_in_middle() {
+        let home = Path::new("/home/user");
+        let includes = vec!["~/code/*/nested/*".to_string()];
+        assert_eq!(base_prefixes_for(home, &includes), vec!["code/"]);
+    }
+
+    #[test]
+    fn base_prefixes_star_adjacent_to_segment() {
+        let home = Path::new("/home/user");
+        let includes = vec!["~/code*".to_string()];
+        assert_eq!(base_prefixes_for(home, &includes), vec!["code/"]);
+    }
+
+    #[test]
+    fn base_prefixes_empty_includes() {
+        let home = Path::new("/home/user");
+        let includes: Vec<String> = vec![];
+        assert!(base_prefixes_for(home, &includes).is_empty());
+    }
+
+    // ── strip_display_prefix ────────────────────────────────────────────
+
+    #[test]
+    fn strip_prefix_matches() {
+        let prefixes = vec!["code/".to_string()];
+        assert_eq!(strip_display_prefix("code/org/repo", &prefixes), "org/repo");
+    }
+
+    #[test]
+    fn strip_prefix_no_match() {
+        let prefixes = vec!["code/".to_string()];
+        assert_eq!(strip_display_prefix("other/repo", &prefixes), "other/repo");
+    }
+
+    #[test]
+    fn strip_prefix_longest_match() {
+        // Prefixes must be sorted longest-first (as base_prefixes returns them).
+        let prefixes = vec!["code/oss/".to_string(), "code/".to_string()];
+        assert_eq!(strip_display_prefix("code/oss/myrepo", &prefixes), "myrepo");
+    }
+
+    #[test]
+    fn strip_prefix_short_prefix_when_longer_not_matching() {
+        let prefixes = vec!["code/".to_string(), "code/oss/".to_string()];
+        assert_eq!(
+            strip_display_prefix("code/other/repo", &prefixes),
+            "other/repo"
+        );
+    }
+
+    #[test]
+    fn strip_prefix_empty_prefixes_no_change() {
+        let prefixes: Vec<String> = vec![];
+        assert_eq!(strip_display_prefix("code/repo", &prefixes), "code/repo");
+    }
+
+    #[test]
+    fn strip_prefix_does_not_match_partial_segment() {
+        let prefixes = vec!["code/".to_string()];
+        assert_eq!(
+            strip_display_prefix("codebase/foo", &prefixes),
+            "codebase/foo"
+        );
     }
 }

@@ -1,7 +1,6 @@
 /// View state: which view is active and per-view selection/tree state.
 use std::collections::HashSet;
 
-use crate::discovery::RepoEntry;
 use crate::ui::tree::{self as tree_mod, FlatNode, TreeNode};
 
 // ── Tree view state ───────────────────────────────────────────────────
@@ -39,10 +38,8 @@ impl TreeState {
         self.flat.iter().filter_map(|n| n.repo_index).collect()
     }
 
-    pub(crate) fn rebuild(&mut self, repos: &[RepoEntry], filtered_indices: &[usize]) {
-        let repo_pairs: Vec<(usize, &RepoEntry)> =
-            filtered_indices.iter().map(|&i| (i, &repos[i])).collect();
-        self.nodes = tree_mod::build_tree(&repo_pairs);
+    pub(crate) fn rebuild(&mut self, pairs: &[(usize, &str)]) {
+        self.nodes = tree_mod::build_tree(pairs);
         self.rebuild_flat();
         self.clamp();
     }

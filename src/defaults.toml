@@ -29,4 +29,5 @@ lazygit = { run = "lazygit", mode = "foreground", help = "Open Lazygit" }
 "+" = "tree_expand"
 "=" = "tree_expand"
 "-" = "tree_collapse"
+"s" = "toggle_prefix"
 "l" = "lazygit"

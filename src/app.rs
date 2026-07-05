@@ -94,6 +94,10 @@ pub struct App {
     operations_done_at: Option<SystemTime>,
     pending_spawn: Option<PendingSpawn>,
     keymap: HashMap<KeyCode, Action>,
+    /// Whether to strip base prefixes from display names.
+    pub(crate) strip_prefix: bool,
+    /// Home-relative base prefixes extracted from include patterns.
+    pub(crate) base_prefixes: Vec<String>,
     /// Current list sort mode (alphabetical or zoxide frecency).
     pub sort_mode: SortMode,
     /// Zoxide frecency scores, populated once at startup.
@@ -126,6 +130,8 @@ impl App {
         let mut filter_textarea =
             ratatui_textarea::TextArea::new(vec![initial_filter.unwrap_or_default()]);
         filter_textarea.set_style(crate::ui::theme::footer_style());
+        let strip_prefix = config.dirs.strip_prefix;
+        let base_prefixes = discovery::base_prefixes(&config.dirs);
         Self {
             config,
             repos: Vec::new(),
@@ -145,6 +151,8 @@ impl App {
             operations_done_at: None,
             pending_spawn: None,
             keymap,
+            strip_prefix,
+            base_prefixes,
             sort_mode,
             zoxide_scores: HashMap::new(),
             fuzzy_matcher: FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths()),
@@ -585,6 +593,7 @@ impl App {
                 self.after_filter_change();
             }
             Some(Action::ToggleView) => self.toggle_view(),
+            Some(Action::TogglePrefix) => self.toggle_prefix(),
             Some(Action::ToggleSort) => self.toggle_sort(),
             Some(Action::FetchSelected) => self.spawn_fetch(false),
             Some(Action::FetchAll) => self.spawn_fetch(true),
@@ -618,7 +627,29 @@ impl App {
             let list_selected = self.list_selected();
             let indices = self.filtered_indices();
             let mut tree = TreeState::new();
-            tree.rebuild(&self.repos, indices);
+            let stripped;
+            let pairs: Vec<(usize, &str)> = if self.strip_prefix {
+                stripped = indices
+                    .iter()
+                    .map(|&i| {
+                        discovery::strip_display_prefix(
+                            &self.repos[i].display_name,
+                            &self.base_prefixes,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                indices
+                    .iter()
+                    .copied()
+                    .zip(stripped.iter().map(|s| s.as_str()))
+                    .collect()
+            } else {
+                indices
+                    .iter()
+                    .map(|&i| (i, self.repos[i].display_name.as_str()))
+                    .collect()
+            };
+            tree.rebuild(&pairs);
             tree.sync_from_list_selected(list_selected);
             self.view = ViewState::Tree(tree);
         } else {
@@ -630,6 +661,13 @@ impl App {
                 selected: repo_idx.unwrap_or(0),
             };
             self.clamp_selection();
+        }
+    }
+
+    fn toggle_prefix(&mut self) {
+        self.strip_prefix = !self.strip_prefix;
+        if self.is_tree_view() {
+            self.rebuild_tree();
         }
     }
 
@@ -859,7 +897,29 @@ impl App {
     pub(crate) fn rebuild_tree(&mut self) {
         let indices = self.filtered_indices().to_vec();
         if let ViewState::Tree(state) = &mut self.view {
-            state.rebuild(&self.repos, &indices);
+            let stripped;
+            let pairs: Vec<(usize, &str)> = if self.strip_prefix {
+                stripped = indices
+                    .iter()
+                    .map(|&i| {
+                        discovery::strip_display_prefix(
+                            &self.repos[i].display_name,
+                            &self.base_prefixes,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                indices
+                    .iter()
+                    .copied()
+                    .zip(stripped.iter().map(|s| s.as_str()))
+                    .collect()
+            } else {
+                indices
+                    .iter()
+                    .map(|&i| (i, self.repos[i].display_name.as_str()))
+                    .collect()
+            };
+            state.rebuild(&pairs);
         }
     }
 }

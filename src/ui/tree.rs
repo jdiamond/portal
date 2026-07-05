@@ -6,7 +6,6 @@ use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders, Padding, Row, Table, TableState};
 
 use crate::app::{self, App};
-use crate::discovery::RepoEntry;
 use crate::ui;
 
 // ── Tree data structures ──────────────────────────────────────────
@@ -41,11 +40,11 @@ pub(crate) struct FlatNode {
 
 // ── Tree building ──────────────────────────────────────────────────
 
-/// Build a tree from repo display names. Assumes repos are sorted by path.
-pub(crate) fn build_tree(repos: &[(usize, &RepoEntry)]) -> Vec<TreeNode> {
+/// Build a tree from display name strings. Assumes names are sorted by path.
+pub(crate) fn build_tree(repos: &[(usize, &str)]) -> Vec<TreeNode> {
     let mut roots = Vec::new();
-    for (index, repo) in repos {
-        let parts: Vec<&str> = repo.display_name.split('/').collect();
+    for (index, name) in repos {
+        let parts: Vec<&str> = name.split('/').collect();
         insert(&mut roots, &parts, *index, 0);
     }
     roots
@@ -317,8 +316,12 @@ mod tests {
         }
     }
 
-    fn pairs(repos: &[RepoEntry]) -> Vec<(usize, &RepoEntry)> {
-        repos.iter().enumerate().collect()
+    fn pairs(repos: &[RepoEntry]) -> Vec<(usize, &str)> {
+        repos
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (i, r.display_name.as_str()))
+            .collect()
     }
 
     #[test]

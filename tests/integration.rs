@@ -167,6 +167,7 @@ fn config_with_includes(includes: Vec<&str>) -> Config {
     Config {
         dirs: DirsConfig {
             includes: includes.iter().map(|s| s.to_string()).collect(),
+            ..DirsConfig::default()
         },
         ..Config::default()
     }

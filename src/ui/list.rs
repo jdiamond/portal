@@ -4,6 +4,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders, Padding, Row, Table, TableState};
 
 use crate::app::{App, SortMode};
+use crate::discovery;
 use crate::ui;
 
 /// Draw the repo list.
@@ -36,8 +37,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                 .map(crate::app::format_relative)
                 .unwrap_or_default();
 
+            let display_name = if app.strip_prefix {
+                discovery::strip_display_prefix(&repo.display_name, &app.base_prefixes)
+            } else {
+                repo.display_name.clone()
+            };
+
             Row::new(vec![
-                repo.display_name.clone(),
+                display_name,
                 branch.to_string(),
                 ab.to_string(),
                 dirty_str,

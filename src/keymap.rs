@@ -40,6 +40,7 @@ pub enum Action {
     TreeExpand,
     TreeCollapse,
     ToggleSort,
+    TogglePrefix,
     Shell {
         command: String,
         mode: ShellMode,
@@ -123,6 +124,7 @@ pub fn parse_action(
             "show_errors" => Some(Action::ShowErrors),
             "tree_expand" => Some(Action::TreeExpand),
             "tree_collapse" => Some(Action::TreeCollapse),
+            "toggle_prefix" => Some(Action::TogglePrefix),
             "toggle_sort" => Some(Action::ToggleSort),
             _ => commands.get(name).map(|c| Action::Shell {
                 command: c.run.clone(),
@@ -178,6 +180,7 @@ impl Action {
             Action::TreeExpand => "Expand tree dir / select child".into(),
             Action::TreeCollapse => "Collapse tree dir / parent".into(),
             Action::ToggleSort => "Toggle sort (alpha / frecency)".into(),
+            Action::TogglePrefix => "Toggle prefix stripping".into(),
             Action::Shell {
                 command,
                 mode,
@@ -229,9 +232,10 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
 
         Action::ToggleView => (2, 0, 0, ""),
         Action::ToggleSort => (2, 1, 0, ""),
-        Action::Filter => (2, 2, 0, ""),
-        Action::TreeExpand => (2, 3, 0, ""),
-        Action::TreeCollapse => (2, 4, 0, ""),
+        Action::TogglePrefix => (2, 2, 0, ""),
+        Action::Filter => (2, 3, 0, ""),
+        Action::TreeExpand => (2, 4, 0, ""),
+        Action::TreeCollapse => (2, 5, 0, ""),
 
         Action::Help => (3, 0, 0, ""),
         Action::ShowErrors => (3, 1, 0, ""),

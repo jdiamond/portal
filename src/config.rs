@@ -19,10 +19,25 @@ pub struct Config {
     pub commands: HashMap<String, CommandConfig>,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize)]
 pub struct DirsConfig {
     #[serde(default)]
     pub includes: Vec<String>,
+    #[serde(default = "default_strip_prefix")]
+    pub strip_prefix: bool,
+}
+
+fn default_strip_prefix() -> bool {
+    true
+}
+
+impl Default for DirsConfig {
+    fn default() -> Self {
+        Self {
+            includes: Vec::new(),
+            strip_prefix: true,
+        }
+    }
 }
 
 /// Which view to show on startup.
@@ -107,6 +122,29 @@ includes = ["~/code/*", "~/code/*/*"]
         assert_eq!(cfg.dirs.includes.len(), 2);
         assert_eq!(cfg.dirs.includes[0], "~/code/*");
         assert_eq!(cfg.dirs.includes[1], "~/code/*/*");
+        assert!(cfg.dirs.strip_prefix, "strip_prefix should default to true");
+    }
+
+    #[test]
+    fn parse_dirs_strip_prefix_false() {
+        let toml = r#"
+[dirs]
+includes = ["~/code/*"]
+strip_prefix = false
+"#;
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert!(!cfg.dirs.strip_prefix);
+    }
+
+    #[test]
+    fn parse_dirs_strip_prefix_true() {
+        let toml = r#"
+[dirs]
+includes = ["~/code/*"]
+strip_prefix = true
+"#;
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert!(cfg.dirs.strip_prefix);
     }
 
     #[test]
