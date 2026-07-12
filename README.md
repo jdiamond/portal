@@ -79,18 +79,16 @@ Key notation: single chars (`j`, `q`) or angle-bracket names (`<Enter>`, `<Esc>`
 
 ## Shell integration
 
-Add to `~/.zshrc` or `~/.bashrc`:
+Add to `~/.zshrc`:
 
-```bash
-p() {
-    local handoff_file="$(mktemp)"
-    portal --handoff "$handoff_file" "$@"
-    if [ -s "$handoff_file" ]; then
-        source "$handoff_file"
-    fi
-    rm -f "$handoff_file"
-}
+```zsh
+eval "$(portal --init zsh)"
 ```
+
+This defines a `p()` wrapper function and sets up fuzzy tab completions for
+both `p` and `portal`. Completions dynamically discover repo names from your
+config and use nucleo fuzzy matching, so `p po<TAB>` can complete to
+`p code/portal`.
 
 Press `Enter` on a repo and portal writes `REPO='/path/to/repo'` plus `z "$REPO"` to the handoff file, then quits. The wrapper `source`s it — the shell `z`'s there and you land in the repo. Arguments to `p` are forwarded to portal:
 
