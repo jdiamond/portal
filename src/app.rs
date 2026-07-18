@@ -40,27 +40,6 @@ impl SortMode {
     }
 }
 
-/// Format a `SystemTime` as a human-readable relative string.
-pub fn format_relative(time: SystemTime) -> String {
-    let elapsed = match SystemTime::now().duration_since(time) {
-        Ok(d) => d,
-        Err(_) => return "now".into(),
-    };
-    format_duration(elapsed)
-}
-
-/// Format a `Duration` into a relative time label ("now", "5s ago", etc.).
-fn format_duration(d: Duration) -> String {
-    let secs = d.as_secs();
-    match secs {
-        0..=5 => "now".into(),
-        6..=59 => format!("{}s ago", secs),
-        60..=3599 => format!("{}m ago", secs / 60),
-        3600..=86399 => format!("{}h ago", secs / 3600),
-        _ => format!("{}d ago", secs / 86400),
-    }
-}
-
 /// A command to spawn in a repo directory, suspending the TUI.
 struct PendingSpawn {
     cwd: PathBuf,
@@ -391,11 +370,6 @@ impl App {
                 } => {
                     if let Some(repo) = self.repos.get_mut(index) {
                         repo.ahead_behind = Some(ahead_behind);
-                    }
-                }
-                StatusUpdate::FetchComplete { index } => {
-                    if let Some(repo) = self.repos.get_mut(index) {
-                        repo.last_fetch = Some(SystemTime::now());
                     }
                 }
                 StatusUpdate::OperationStarted { index } => {
@@ -928,45 +902,6 @@ impl App {
 mod tests {
     use super::*;
     use crate::discovery::{Destination, DirtyStatus};
-    use std::time::Duration;
-
-    // ── format_duration ──────────────────────────────────────────────
-
-    #[test]
-    fn duration_now() {
-        assert_eq!(format_duration(Duration::from_secs(0)), "now");
-        assert_eq!(format_duration(Duration::from_secs(3)), "now");
-        assert_eq!(format_duration(Duration::from_secs(5)), "now");
-    }
-
-    #[test]
-    fn duration_seconds() {
-        assert_eq!(format_duration(Duration::from_secs(6)), "6s ago");
-        assert_eq!(format_duration(Duration::from_secs(30)), "30s ago");
-        assert_eq!(format_duration(Duration::from_secs(59)), "59s ago");
-    }
-
-    #[test]
-    fn duration_minutes() {
-        assert_eq!(format_duration(Duration::from_secs(60)), "1m ago");
-        assert_eq!(format_duration(Duration::from_secs(90)), "1m ago");
-        assert_eq!(format_duration(Duration::from_secs(600)), "10m ago");
-        assert_eq!(format_duration(Duration::from_secs(3599)), "59m ago");
-    }
-
-    #[test]
-    fn duration_hours() {
-        assert_eq!(format_duration(Duration::from_secs(3600)), "1h ago");
-        assert_eq!(format_duration(Duration::from_secs(7200)), "2h ago");
-        assert_eq!(format_duration(Duration::from_secs(86399)), "23h ago");
-    }
-
-    #[test]
-    fn duration_days() {
-        assert_eq!(format_duration(Duration::from_secs(86400)), "1d ago");
-        assert_eq!(format_duration(Duration::from_secs(172800)), "2d ago");
-        assert_eq!(format_duration(Duration::from_secs(604800)), "7d ago");
-    }
 
     // ── helpers ──────────────────────────────────────────────────────
 
@@ -982,7 +917,6 @@ mod tests {
                 ahead_behind: None,
                 dirty: DirtyStatus::default(),
                 stash_count: None,
-                last_fetch: None,
             });
         }
         app.recompute_cache();

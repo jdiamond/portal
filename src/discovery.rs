@@ -1,11 +1,9 @@
 /// Repo discovery: expand glob includes to find directories.
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
 
 use anyhow::Result;
 
 use crate::config::{Config, DirsConfig};
-use crate::git;
 use crate::git::StatusUpdate;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -42,7 +40,6 @@ pub struct RepoEntry {
     pub ahead_behind: Option<String>,
     pub dirty: DirtyStatus,
     pub stash_count: Option<usize>,
-    pub last_fetch: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -85,12 +82,6 @@ pub fn discover(
             }
 
             let is_git = path.join(".git").exists();
-            let last_fetch = if is_git {
-                git::last_fetch_time(&path)
-            } else {
-                None
-            };
-
             let entry = RepoEntry {
                 display_name: display_name_for(&path, home.as_deref()),
                 destination: Destination::Dir {
@@ -101,7 +92,6 @@ pub fn discover(
                 ahead_behind: None,
                 dirty: DirtyStatus::default(),
                 stash_count: None,
-                last_fetch,
             };
             repos.push(entry);
             if let Some(tx) = progress {

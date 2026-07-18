@@ -8,18 +8,16 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::{Block, Borders, Paragraph, Row};
 
-pub(crate) const TABLE_WIDTHS: [Constraint; 6] = [
-    Constraint::Percentage(35),
+pub(crate) const TABLE_WIDTHS: [Constraint; 5] = [
+    Constraint::Percentage(52),
     Constraint::Percentage(20),
     Constraint::Percentage(12),
     Constraint::Percentage(8),
     Constraint::Percentage(8),
-    Constraint::Percentage(17),
 ];
 
 pub(crate) fn table_header() -> Row<'static> {
-    Row::new(["Name", "Branch", "Ahead/Behind", "Dirty", "Stash", "Fetch"])
-        .style(theme::header_style())
+    Row::new(["Name", "Branch", "Ahead/Behind", "Dirty", "Stash"]).style(theme::header_style())
 }
 
 pub(crate) fn stash_display(count: Option<usize>) -> String {

@@ -5,7 +5,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders, Padding, Row, Table, TableState};
 
-use crate::app::{self, App};
+use crate::app::App;
 use crate::ui;
 
 // ── Tree data structures ──────────────────────────────────────────
@@ -198,7 +198,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                     String::new(),
                     String::new(),
                     String::new(),
-                    String::new(),
                 ])
                 .style(ui::theme::tree_dir_style())
             } else if let Some(index) = node.repo_index {
@@ -216,17 +215,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                 let ab = repo.ahead_behind.as_deref().unwrap_or("");
                 let dirty_str = ui::dirty_indicator(&repo.dirty);
                 let stash = ui::stash_display(repo.stash_count);
-                let fetch = repo
-                    .last_fetch
-                    .map(app::format_relative)
-                    .unwrap_or_default();
                 Row::new(vec![
                     name,
                     branch.to_string(),
                     ab.to_string(),
                     dirty_str,
                     stash,
-                    fetch,
                 ])
             } else {
                 Row::default()
@@ -312,7 +306,6 @@ mod tests {
             ahead_behind: None,
             dirty: Default::default(),
             stash_count: None,
-            last_fetch: None,
         }
     }
 

@@ -46,7 +46,6 @@ portal portal    # only repos matching "portal"
 | Ahead/Behind | Commits ahead/behind upstream (↑↓) |
 | Dirty | M=modified, S=staged, U=untracked, !=conflicts, ·=clean |
 | Stash | Stash count (hidden if 0) |
-| Fetch | Time since last `git fetch` |
 
 ## Views
 

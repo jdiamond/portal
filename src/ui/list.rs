@@ -32,10 +32,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             let ab = repo.ahead_behind.as_deref().unwrap_or("");
             let dirty_str = ui::dirty_indicator(&repo.dirty);
             let stash = ui::stash_display(repo.stash_count);
-            let fetch = repo
-                .last_fetch
-                .map(crate::app::format_relative)
-                .unwrap_or_default();
 
             let display_name = if app.strip_prefix {
                 discovery::strip_display_prefix(&repo.display_name, &app.base_prefixes)
@@ -49,7 +45,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                 ab.to_string(),
                 dirty_str,
                 stash,
-                fetch,
             ])
         })
         .collect();

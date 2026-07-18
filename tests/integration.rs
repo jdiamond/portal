@@ -1,13 +1,12 @@
 /// Integration tests: real git subprocess output against the portal API.
 ///
 /// These create real git repos in temp directories and exercise discovery,
-/// status parsing, stash counting, fetch timestamps, and remote ahead/behind.
+/// status parsing, stash counting, and remote ahead/behind.
 use std::path::PathBuf;
 use std::process::Command;
 
 use portal::config::{Config, DirsConfig};
 use portal::discovery::{self, RepoEntry};
-use portal::git;
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -402,29 +401,6 @@ async fn stash_count_many() {
 
     let (_, _, count) = RepoEntry::refresh_local(&repo.path).await.unwrap();
     assert_eq!(count, 2);
-}
-
-// ── Last-fetch time ──────────────────────────────────────────────────
-
-#[test]
-fn last_fetch_time_none_when_no_fetch_head() {
-    let repo = TempRepo::new();
-    repo.commit("f.txt");
-
-    let result = git::last_fetch_time(&repo.path);
-    assert!(result.is_none());
-}
-
-#[tokio::test]
-async fn last_fetch_time_after_fetch() {
-    let (local, _remote) = setup_remote_pair();
-
-    // Fetch should create/update .git/FETCH_HEAD.
-    let result = RepoEntry::fetch(&local.path).await;
-    assert!(result.is_ok());
-
-    let timestamp = git::last_fetch_time(&local.path);
-    assert!(timestamp.is_some());
 }
 
 // ── Ahead / behind ───────────────────────────────────────────────────

@@ -84,7 +84,7 @@ summary counts, and configurable columns all need the raw numbers.
 
 ## Deletions
 
-### kill-fetch-column — Delete the fetch / "last sync" column
+### [done] kill-fetch-column — Delete the fetch / "last sync" column
 
 **Task**: remove the column and its whole evidence-gathering subsystem.
 

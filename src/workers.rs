@@ -97,7 +97,6 @@ pub(crate) fn spawn_fetch_workers(
                                 ahead_behind,
                             });
                         }
-                        let _ = tx.send(StatusUpdate::FetchComplete { index: i });
                     }
                     Err(e) => {
                         let _ = tx.send(StatusUpdate::OperationError {
@@ -156,7 +155,6 @@ pub(crate) fn spawn_pull_workers(
                                 ahead_behind,
                             });
                         }
-                        let _ = tx.send(StatusUpdate::FetchComplete { index: i });
                     }
                     Err(e) => {
                         let _ = tx.send(StatusUpdate::OperationError {
