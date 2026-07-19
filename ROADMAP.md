@@ -107,7 +107,7 @@ resolution, staleness thresholds, and three theme keys — the biggest deletion
 on this roadmap. Companion change: `--no-write-fetch-head`
 (in `fetch-pull-errors`).
 
-### kill-tree-view — Delete tree view
+### [done] kill-tree-view — Delete tree view
 
 **Task**: remove the tree view; `ViewState` collapses to a plain selected index.
 

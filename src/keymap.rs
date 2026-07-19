@@ -29,7 +29,6 @@ pub enum Action {
     Quit,
     Help,
     Filter,
-    ToggleView,
     FetchSelected,
     FetchAll,
     PullSelected,
@@ -37,8 +36,6 @@ pub enum Action {
     RefreshSelected,
     RefreshAll,
     ShowErrors,
-    TreeExpand,
-    TreeCollapse,
     ToggleSort,
     TogglePrefix,
     Shell {
@@ -114,7 +111,6 @@ pub fn parse_action(
             "quit" => Some(Action::Quit),
             "help" => Some(Action::Help),
             "filter" => Some(Action::Filter),
-            "toggle_view" => Some(Action::ToggleView),
             "fetch_selected" => Some(Action::FetchSelected),
             "fetch_all" => Some(Action::FetchAll),
             "pull_selected" => Some(Action::PullSelected),
@@ -122,8 +118,6 @@ pub fn parse_action(
             "refresh_selected" => Some(Action::RefreshSelected),
             "refresh_all" => Some(Action::RefreshAll),
             "show_errors" => Some(Action::ShowErrors),
-            "tree_expand" => Some(Action::TreeExpand),
-            "tree_collapse" => Some(Action::TreeCollapse),
             "toggle_prefix" => Some(Action::TogglePrefix),
             "toggle_sort" => Some(Action::ToggleSort),
             _ => commands.get(name).map(|c| Action::Shell {
@@ -169,7 +163,6 @@ impl Action {
             Action::Quit => "Quit (clears filter first)".into(),
             Action::Help => "Toggle help".into(),
             Action::Filter => "Filter repos".into(),
-            Action::ToggleView => "Toggle tree/list view".into(),
             Action::FetchSelected => "Fetch selected repo".into(),
             Action::FetchAll => "Fetch all repos".into(),
             Action::PullSelected => "Pull selected repo".into(),
@@ -177,8 +170,6 @@ impl Action {
             Action::RefreshSelected => "Refresh selected repo".into(),
             Action::RefreshAll => "Refresh all repos".into(),
             Action::ShowErrors => "Show error log".into(),
-            Action::TreeExpand => "Expand tree dir / select child".into(),
-            Action::TreeCollapse => "Collapse tree dir / parent".into(),
             Action::ToggleSort => "Toggle sort (alpha / frecency)".into(),
             Action::TogglePrefix => "Toggle prefix stripping".into(),
             Action::Shell {
@@ -230,12 +221,9 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
             (1, 6, mode_ord, command.as_str())
         }
 
-        Action::ToggleView => (2, 0, 0, ""),
-        Action::ToggleSort => (2, 1, 0, ""),
-        Action::TogglePrefix => (2, 2, 0, ""),
-        Action::Filter => (2, 3, 0, ""),
-        Action::TreeExpand => (2, 4, 0, ""),
-        Action::TreeCollapse => (2, 5, 0, ""),
+        Action::ToggleSort => (2, 0, 0, ""),
+        Action::TogglePrefix => (2, 1, 0, ""),
+        Action::Filter => (2, 2, 0, ""),
 
         Action::Help => (3, 0, 0, ""),
         Action::ShowErrors => (3, 1, 0, ""),
@@ -407,7 +395,6 @@ mod tests {
             ("quit", Action::Quit),
             ("help", Action::Help),
             ("filter", Action::Filter),
-            ("toggle_view", Action::ToggleView),
             ("toggle_sort", Action::ToggleSort),
             ("fetch_selected", Action::FetchSelected),
             ("fetch_all", Action::FetchAll),
@@ -416,8 +403,6 @@ mod tests {
             ("refresh_selected", Action::RefreshSelected),
             ("refresh_all", Action::RefreshAll),
             ("show_errors", Action::ShowErrors),
-            ("tree_expand", Action::TreeExpand),
-            ("tree_collapse", Action::TreeCollapse),
         ];
         for (name, expected) in pairs {
             let cfg = KeyBindingConfig::Action(name.into());

@@ -9,13 +9,11 @@ use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::config::{Config, DefaultSort, DefaultView};
+use crate::config::{Config, DefaultSort};
 use crate::discovery::{self, RepoEntry};
 use crate::git::StatusUpdate;
 use crate::keymap::{self, Action, ShellMode};
 use crate::ui;
-use crate::ui::tree::FlatNode;
-use crate::view_state::{TreeState, ViewState};
 use crate::workers;
 use crate::zoxide;
 
@@ -52,7 +50,7 @@ struct PendingSpawn {
 pub struct App {
     pub config: Config,
     pub repos: Vec<RepoEntry>,
-    pub(crate) view: ViewState,
+    pub(crate) selected: usize,
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
     pub running: bool,
@@ -98,10 +96,6 @@ impl App {
         initial_filter: Option<String>,
     ) -> Self {
         let keymap = keymap::build_keymap(&config.keybindings, &config.commands);
-        let view = match config.settings.default_view {
-            DefaultView::List => ViewState::List { selected: 0 },
-            DefaultView::Tree => ViewState::Tree(TreeState::new()),
-        };
         let sort_mode = match config.settings.default_sort {
             DefaultSort::Alphabetical => SortMode::Alphabetical,
             DefaultSort::Frecency => SortMode::Frecency,
@@ -114,7 +108,7 @@ impl App {
         Self {
             config,
             repos: Vec::new(),
-            view,
+            selected: 0,
             filter_textarea,
             handoff_file,
             running: true,
@@ -141,37 +135,14 @@ impl App {
         }
     }
 
-    pub fn is_tree_view(&self) -> bool {
-        matches!(self.view, ViewState::Tree(_))
-    }
-
     /// The current filter text.
     pub fn filter_text(&self) -> &str {
         self.filter_textarea.lines()[0].as_str()
     }
 
-    /// The selected list index (only valid in list view).
+    /// The selected list index.
     pub fn list_selected(&self) -> usize {
-        match &self.view {
-            ViewState::List { selected } => *selected,
-            ViewState::Tree(_) => 0,
-        }
-    }
-
-    /// The flattened tree nodes (only valid in tree view).
-    pub(crate) fn tree_flat(&self) -> &[FlatNode] {
-        match &self.view {
-            ViewState::Tree(state) => state.flat_nodes(),
-            ViewState::List { .. } => &[],
-        }
-    }
-
-    /// The selected tree row index (only valid in tree view).
-    pub(crate) fn tree_selected_idx(&self) -> usize {
-        match &self.view {
-            ViewState::Tree(state) => state.selected_idx(),
-            ViewState::List { .. } => 0,
-        }
+        self.selected
     }
 
     /// Run the main event loop. On a single match with the initial filter,
@@ -416,10 +387,7 @@ impl App {
         .split(area);
         let (main_area, status_area) = (chunks[0], chunks[1]);
 
-        match &self.view {
-            ViewState::List { .. } => ui::list::draw(frame, main_area, self),
-            ViewState::Tree(_) => ui::tree::draw(frame, main_area, self),
-        }
+        ui::list::draw(frame, main_area, self);
 
         let dynamic_text = if self.filtering {
             None
@@ -493,11 +461,7 @@ impl App {
 
     fn after_filter_change(&mut self) {
         self.recompute_cache();
-        if self.is_tree_view() {
-            self.rebuild_tree();
-        } else {
-            self.jump_top();
-        }
+        self.jump_top();
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
@@ -552,21 +516,10 @@ impl App {
                     self.show_errors = true;
                 }
             }
-            Some(Action::TreeExpand) => {
-                if let ViewState::Tree(state) = &mut self.view {
-                    state.expand();
-                }
-            }
-            Some(Action::TreeCollapse) => {
-                if let ViewState::Tree(state) = &mut self.view {
-                    state.collapse();
-                }
-            }
             Some(Action::Filter) => {
                 self.filtering = true;
                 self.after_filter_change();
             }
-            Some(Action::ToggleView) => self.toggle_view(),
             Some(Action::TogglePrefix) => self.toggle_prefix(),
             Some(Action::ToggleSort) => self.toggle_sort(),
             Some(Action::FetchSelected) => self.spawn_fetch(false),
@@ -596,75 +549,16 @@ impl App {
         }
     }
 
-    fn toggle_view(&mut self) {
-        if matches!(self.view, ViewState::List { .. }) {
-            let list_selected = self.list_selected();
-            let indices = self.filtered_indices();
-            let mut tree = TreeState::new();
-            let stripped;
-            let pairs: Vec<(usize, &str)> = if self.strip_prefix {
-                stripped = indices
-                    .iter()
-                    .map(|&i| {
-                        discovery::strip_display_prefix(
-                            &self.repos[i].display_name,
-                            &self.base_prefixes,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                indices
-                    .iter()
-                    .copied()
-                    .zip(stripped.iter().map(|s| s.as_str()))
-                    .collect()
-            } else {
-                indices
-                    .iter()
-                    .map(|&i| (i, self.repos[i].display_name.as_str()))
-                    .collect()
-            };
-            tree.rebuild(&pairs);
-            tree.sync_from_list_selected(list_selected);
-            self.view = ViewState::Tree(tree);
-        } else {
-            let repo_idx = match &self.view {
-                ViewState::Tree(state) => state.selected_repo_index(),
-                _ => None,
-            };
-            self.view = ViewState::List {
-                selected: repo_idx.unwrap_or(0),
-            };
-            self.clamp_selection();
-        }
-    }
-
     fn toggle_prefix(&mut self) {
         self.strip_prefix = !self.strip_prefix;
-        if self.is_tree_view() {
-            self.rebuild_tree();
-        }
     }
 
     fn toggle_sort(&mut self) {
         self.sort_mode = self.sort_mode.toggle();
-        // If in tree view, switch to list view so the sort is visible.
-        if self.is_tree_view() {
-            let repo_idx = match &self.view {
-                ViewState::Tree(state) => state.selected_repo_index(),
-                _ => None,
-            };
-            self.view = ViewState::List {
-                selected: repo_idx.unwrap_or(0),
-            };
-        }
         self.clamp_selection();
     }
 
     fn move_selection(&mut self, delta: isize) {
-        if let ViewState::Tree(state) = &mut self.view {
-            state.move_selection(delta);
-            return;
-        }
         let current = self.list_selected();
         let indices = self.current_indices();
         let new_selected = if indices.is_empty() {
@@ -677,9 +571,7 @@ impl App {
             };
             indices[new_pos]
         };
-        if let ViewState::List { selected } = &mut self.view {
-            *selected = new_selected;
-        }
+        self.selected = new_selected;
     }
 
     /// Returns indices of repos matching the current filter, sorted by fuzzy score
@@ -749,22 +641,16 @@ impl App {
         self.frecency_cache = scored.into_iter().map(|(i, _)| i).collect();
     }
 
-    /// Visible repo indices for the current view and sort mode.
+    /// Visible repo indices for the current sort mode.
     fn current_indices(&self) -> Vec<usize> {
-        match &self.view {
-            ViewState::List { .. } if self.sort_mode == SortMode::Frecency => {
-                self.frecency_indices().to_vec()
-            }
-            ViewState::List { .. } => self.filtered_indices().to_vec(),
-            ViewState::Tree(state) => state.visible_repo_indices(),
+        if self.sort_mode == SortMode::Frecency {
+            self.frecency_indices().to_vec()
+        } else {
+            self.filtered_indices().to_vec()
         }
     }
 
     fn clamp_selection(&mut self) {
-        if let ViewState::Tree(state) = &mut self.view {
-            state.clamp();
-            return;
-        }
         let current = self.list_selected();
         let indices = self.current_indices();
         let new_selected = if indices.is_empty() {
@@ -774,34 +660,20 @@ impl App {
         } else {
             current
         };
-        if let ViewState::List { selected } = &mut self.view {
-            *selected = new_selected;
-        }
+        self.selected = new_selected;
     }
 
     fn jump_top(&mut self) {
-        if let ViewState::Tree(state) = &mut self.view {
-            state.jump_top();
-            return;
-        }
         let indices = self.current_indices();
-        if let Some(&first) = indices.first()
-            && let ViewState::List { selected } = &mut self.view
-        {
-            *selected = first;
+        if let Some(&first) = indices.first() {
+            self.selected = first;
         }
     }
 
     fn jump_bottom(&mut self) {
-        if let ViewState::Tree(state) = &mut self.view {
-            state.jump_bottom();
-            return;
-        }
         let indices = self.current_indices();
-        if let Some(&last) = indices.last()
-            && let ViewState::List { selected } = &mut self.view
-        {
-            *selected = last;
+        if let Some(&last) = indices.last() {
+            self.selected = last;
         }
     }
 
@@ -821,17 +693,11 @@ impl App {
     // ── View-aware repo lookup ───────────────────────────────────
 
     fn current_repo_index(&self) -> Option<usize> {
-        match &self.view {
-            ViewState::List { selected } => self.repos.get(*selected).map(|_| *selected),
-            ViewState::Tree(state) => state.selected_repo_index(),
-        }
+        self.repos.get(self.selected).map(|_| self.selected)
     }
 
     fn visible_repo_indices(&self) -> Vec<usize> {
-        match &self.view {
-            ViewState::List { .. } => self.filtered_indices().to_vec(),
-            ViewState::Tree(state) => state.visible_repo_indices(),
-        }
+        self.filtered_indices().to_vec()
     }
 
     fn build_targets(&self, all: bool) -> Vec<(usize, PathBuf)> {
@@ -859,41 +725,10 @@ impl App {
         }
     }
 
-    // ── Tree view ────────────────────────────────────────────────
-
     fn push_error(&mut self, name: String, message: String) {
         self.errors.push_back((name, message));
         if self.errors.len() > 100 {
             self.errors.pop_front();
-        }
-    }
-
-    pub(crate) fn rebuild_tree(&mut self) {
-        let indices = self.filtered_indices().to_vec();
-        if let ViewState::Tree(state) = &mut self.view {
-            let stripped;
-            let pairs: Vec<(usize, &str)> = if self.strip_prefix {
-                stripped = indices
-                    .iter()
-                    .map(|&i| {
-                        discovery::strip_display_prefix(
-                            &self.repos[i].display_name,
-                            &self.base_prefixes,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                indices
-                    .iter()
-                    .copied()
-                    .zip(stripped.iter().map(|s| s.as_str()))
-                    .collect()
-            } else {
-                indices
-                    .iter()
-                    .map(|&i| (i, self.repos[i].display_name.as_str()))
-                    .collect()
-            };
-            state.rebuild(&pairs);
         }
     }
 }
@@ -1092,40 +927,6 @@ mod tests {
         assert_eq!(app.filtered_indices(), [0usize]);
     }
 
-    // ── tree rebuild on filter ──────────────────────────────────────
-
-    #[test]
-    fn tree_rebuild_on_filter_clear() {
-        let mut app = app_with_repos(&[
-            ("GitHub/jdiamond/ccrpg", "/home/code/GitHub/jdiamond/ccrpg"),
-            ("companions", "/home/code/companions"),
-            ("beatgen", "/home/code/beatgen"),
-        ]);
-
-        app.view = ViewState::Tree(TreeState::new());
-        app.rebuild_tree();
-        assert_eq!(app.tree_flat().len(), 5); // GitHub dir, jdiamond dir, ccrpg, companions, beatgen
-
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["ccrpg".into()]);
-        app.recompute_cache();
-        app.rebuild_tree();
-        assert_eq!(app.tree_flat().len(), 3); // GitHub dir, jdiamond dir, ccrpg
-
-        app.filter_textarea = ratatui_textarea::TextArea::default();
-        app.recompute_cache();
-        app.rebuild_tree();
-        assert_eq!(app.tree_flat().len(), 5);
-
-        let names: Vec<&str> = app
-            .tree_flat()
-            .iter()
-            .filter_map(|n| n.repo_index.map(|i| app.repos[i].display_name.as_str()))
-            .collect();
-        assert!(names.contains(&"GitHub/jdiamond/ccrpg"));
-        assert!(names.contains(&"companions"));
-        assert!(names.contains(&"beatgen"));
-    }
-
     #[test]
     fn filter_preserves_text_on_second_slash() {
         let mut app = app_with_repos(&[
@@ -1145,29 +946,5 @@ mod tests {
             "alpha",
             "filter text should be preserved"
         );
-    }
-
-    #[test]
-    fn filter_pressing_slash_in_tree_view_rebuilds() {
-        let mut app = app_with_repos(&[
-            ("GitHub/jdiamond/ccrpg", "/code/GitHub/jdiamond/ccrpg"),
-            ("companions", "/code/companions"),
-            ("beatgen", "/code/beatgen"),
-        ]);
-
-        app.view = ViewState::Tree(TreeState::new());
-        app.rebuild_tree();
-
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["ccrpg".into()]);
-        app.recompute_cache();
-        app.rebuild_tree();
-        assert_eq!(app.tree_flat().len(), 3);
-
-        let key = KeyEvent::new(KeyCode::Char('/'), crossterm::event::KeyModifiers::NONE);
-        app.handle_key(key);
-
-        assert!(app.filtering);
-        assert_eq!(app.filter_text(), "ccrpg");
-        assert_eq!(app.tree_flat().len(), 3);
     }
 }

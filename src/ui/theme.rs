@@ -25,9 +25,3 @@ pub fn footer_style() -> Style {
 pub fn error_border_style() -> Style {
     Style::default().fg(Color::Red)
 }
-
-pub fn tree_dir_style() -> Style {
-    Style::default()
-        .fg(Color::Gray)
-        .add_modifier(Modifier::BOLD)
-}

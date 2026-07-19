@@ -2,7 +2,6 @@
 pub mod list;
 pub mod popup;
 pub mod theme;
-pub mod tree;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};

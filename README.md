@@ -49,7 +49,7 @@ portal portal    # only repos matching "portal"
 
 ## Views
 
-Press `t` to toggle between a flat list and a directory tree. Press `z` to sort the list by zoxide frecency — your most-`z`'d repos rise to the top (requires zoxide on PATH; degrades gracefully if missing).
+Press `z` to sort the list by zoxide frecency — your most-`z`'d repos rise to the top (requires zoxide on PATH; degrades gracefully if missing).
 
 Press `/` to filter repos by name or path substring. Press `Esc` to clear.
 
