@@ -47,11 +47,11 @@ pub(crate) fn spawn_status_workers(
                             stash_count,
                         });
                     }
-                    if let Ok((behind, ahead)) = RepoEntry::refresh_remote(&repo_path).await {
+                    if let Ok(ab) = RepoEntry::refresh_remote(&repo_path).await {
                         let _ = tx.send(StatusUpdate::Remote {
                             index: i,
-                            behind,
-                            ahead,
+                            behind: ab.behind,
+                            ahead: ab.ahead,
                         });
                     }
                     let _ = tx.send(StatusUpdate::OperationFinished { index: i });
@@ -92,11 +92,11 @@ pub(crate) fn spawn_fetch_workers(
 
                 match RepoEntry::fetch(&repo_path).await {
                     Ok(_) => {
-                        if let Ok((behind, ahead)) = RepoEntry::refresh_remote(&repo_path).await {
+                        if let Ok(ab) = RepoEntry::refresh_remote(&repo_path).await {
                             let _ = tx.send(StatusUpdate::Remote {
                                 index: i,
-                                behind,
-                                ahead,
+                                behind: ab.behind,
+                                ahead: ab.ahead,
                             });
                         }
                     }
@@ -151,11 +151,11 @@ pub(crate) fn spawn_pull_workers(
                                 stash_count,
                             });
                         }
-                        if let Ok((behind, ahead)) = RepoEntry::refresh_remote(&repo_path).await {
+                        if let Ok(ab) = RepoEntry::refresh_remote(&repo_path).await {
                             let _ = tx.send(StatusUpdate::Remote {
                                 index: i,
-                                behind,
-                                ahead,
+                                behind: ab.behind,
+                                ahead: ab.ahead,
                             });
                         }
                     }

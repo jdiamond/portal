@@ -9,7 +9,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::config::ColumnDef;
-use crate::discovery::{self, RepoEntry};
+use crate::discovery::{self, AheadBehind, RepoEntry};
 
 /// Map an element ID to its text content for a given repo.
 /// Returns empty string for unknown elements or empty state.
@@ -111,15 +111,18 @@ fn line_width(line: &Line) -> usize {
     line.spans.iter().map(|s| s.width()).sum()
 }
 
-/// Format an `Option<(behind, ahead)>` count pair into a human-readable string.
-/// Returns `"—"` for even/no-upstream, arrows with counts otherwise.
-pub fn format_ahead_behind(counts: Option<(i32, i32)>) -> String {
+/// Format an `Option<AheadBehind>` into a human-readable string.
+/// Returns `"—"` for even with upstream, arrows with counts otherwise.
+pub fn format_ahead_behind(counts: Option<AheadBehind>) -> String {
     match counts {
         None => String::new(),
-        Some((0, 0)) => "—".into(),
-        Some((behind, 0)) => format!("↓{}", behind),
-        Some((0, ahead)) => format!("↑{}", ahead),
-        Some((behind, ahead)) => format!("↓{} ↑{}", behind, ahead),
+        Some(AheadBehind {
+            ahead: 0,
+            behind: 0,
+        }) => "—".into(),
+        Some(AheadBehind { ahead, behind: 0 }) => format!("↑{}", ahead),
+        Some(AheadBehind { ahead: 0, behind }) => format!("↓{}", behind),
+        Some(AheadBehind { ahead, behind }) => format!("↑{} ↓{}", ahead, behind),
     }
 }
 

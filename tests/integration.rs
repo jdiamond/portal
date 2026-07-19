@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use portal::config::{Config, DirsConfig};
-use portal::discovery::{self, RepoEntry};
+use portal::discovery::{self, AheadBehind, RepoEntry};
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -411,7 +411,13 @@ async fn ahead_behind_no_upstream() {
     repo.commit("f.txt");
 
     let result = RepoEntry::refresh_remote(&repo.path).await.unwrap();
-    assert_eq!(result, (0, 0));
+    assert_eq!(
+        result,
+        AheadBehind {
+            ahead: 0,
+            behind: 0
+        }
+    );
 }
 
 #[tokio::test]
@@ -419,7 +425,13 @@ async fn ahead_behind_even_after_push() {
     let (local, _remote) = setup_remote_pair();
 
     let result = RepoEntry::refresh_remote(&local.path).await.unwrap();
-    assert_eq!(result, (0, 0));
+    assert_eq!(
+        result,
+        AheadBehind {
+            ahead: 0,
+            behind: 0
+        }
+    );
 }
 
 #[tokio::test]
@@ -430,7 +442,13 @@ async fn ahead_behind_ahead_by_local_commits() {
     local.commit("extra.rs");
 
     let result = RepoEntry::refresh_remote(&local.path).await.unwrap();
-    assert_eq!(result, (0, 1));
+    assert_eq!(
+        result,
+        AheadBehind {
+            ahead: 1,
+            behind: 0
+        }
+    );
 }
 
 #[tokio::test]
@@ -458,7 +476,13 @@ async fn ahead_behind_behind_after_remote_advances() {
     assert!(fetch_ok.is_ok());
 
     let result = RepoEntry::refresh_remote(&local.path).await.unwrap();
-    assert_eq!(result, (1, 0));
+    assert_eq!(
+        result,
+        AheadBehind {
+            ahead: 0,
+            behind: 1
+        }
+    );
 }
 
 // ── Pull ─────────────────────────────────────────────────────────────
@@ -489,7 +513,13 @@ async fn pull_fast_forward() {
 
     // Local should now be even with remote.
     let result = RepoEntry::refresh_remote(&local.path).await.unwrap();
-    assert_eq!(result, (0, 0));
+    assert_eq!(
+        result,
+        AheadBehind {
+            ahead: 0,
+            behind: 0
+        }
+    );
 }
 
 // ── Fetch ────────────────────────────────────────────────────────────

@@ -10,7 +10,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::config::{Config, DefaultSort};
-use crate::discovery::{self, RepoEntry};
+use crate::discovery::{self, AheadBehind, RepoEntry};
 use crate::git::StatusUpdate;
 use crate::keymap::{self, Action, ShellMode};
 use crate::ui;
@@ -341,7 +341,7 @@ impl App {
                     ahead,
                 } => {
                     if let Some(repo) = self.repos.get_mut(index) {
-                        repo.ahead_behind = Some((behind, ahead));
+                        repo.ahead_behind = Some(AheadBehind { ahead, behind });
                     }
                 }
                 StatusUpdate::OperationStarted { index } => {

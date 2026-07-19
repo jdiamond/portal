@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::Result;
 use tokio::process::Command;
 
-use crate::discovery::{DirtyStatus, RepoEntry};
+use crate::discovery::{AheadBehind, DirtyStatus, RepoEntry};
 
 /// Status updates streamed from background git workers.
 #[derive(Debug, Clone)]
@@ -47,7 +47,7 @@ impl RepoEntry {
     }
 
     /// Run remote status: ahead/behind counts.
-    pub async fn refresh_remote(repo_path: &Path) -> Result<(i32, i32)> {
+    pub async fn refresh_remote(repo_path: &Path) -> Result<AheadBehind> {
         ahead_behind(repo_path).await
     }
 
@@ -153,7 +153,7 @@ async fn stash_count(repo_path: &Path) -> Result<usize> {
     Ok(stdout.lines().filter(|l| !l.is_empty()).count())
 }
 
-async fn ahead_behind(repo_path: &Path) -> Result<(i32, i32)> {
+async fn ahead_behind(repo_path: &Path) -> Result<AheadBehind> {
     // First check if there's an upstream.
     let upstream = Command::new("git")
         .args(["-C"])
@@ -163,7 +163,10 @@ async fn ahead_behind(repo_path: &Path) -> Result<(i32, i32)> {
         .await?;
 
     if !upstream.status.success() {
-        return Ok((0, 0));
+        return Ok(AheadBehind {
+            ahead: 0,
+            behind: 0,
+        });
     }
 
     let output = Command::new("git")
@@ -178,9 +181,12 @@ async fn ahead_behind(repo_path: &Path) -> Result<(i32, i32)> {
     if parts.len() == 2 {
         let behind: i32 = parts[0].parse().unwrap_or(0);
         let ahead: i32 = parts[1].parse().unwrap_or(0);
-        Ok((behind, ahead))
+        Ok(AheadBehind { ahead, behind })
     } else {
-        Ok((0, 0))
+        Ok(AheadBehind {
+            ahead: 0,
+            behind: 0,
+        })
     }
 }
 

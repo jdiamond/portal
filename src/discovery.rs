@@ -30,6 +30,13 @@ impl Destination {
 
 // ── RepoEntry ─────────────────────────────────────────────────────────
 
+/// Ahead/behind counts from remote-tracking refs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AheadBehind {
+    pub ahead: i32,
+    pub behind: i32,
+}
+
 /// A discovered directory entry with optional git metadata.
 #[derive(Debug, Clone)]
 pub struct RepoEntry {
@@ -37,8 +44,8 @@ pub struct RepoEntry {
     pub destination: Destination,
     // git status fields — empty/unknown until background tasks populate them
     pub branch: Option<String>,
-    /// (behind, ahead) counts from remote-tracking refs. `None` = not yet computed.
-    pub ahead_behind: Option<(i32, i32)>,
+    /// Ahead/behind counts from remote-tracking refs. `None` = not yet computed.
+    pub ahead_behind: Option<AheadBehind>,
     pub dirty: DirtyStatus,
     pub stash_count: Option<usize>,
 }
