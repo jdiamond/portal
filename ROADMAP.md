@@ -201,6 +201,142 @@ stash       = "blue"
 - Current hardcoded styles live in src/ui/theme.rs — they become the default theme.
 - Later: named preset themes (`theme = "..."`) that pre-fill the same table.
 
+### flat-elements — Split compound elements into tri-state single-value elements
+
+Every element renders exactly one value (or nothing). Compound elements split
+into their constituents; all glyphs, theme-key wiring, and state handling move
+to config — nothing presentational hardcoded in the renderer.
+
+**Extractors are functions.** The registry maps a selector to
+`fn(&RepoContext) -> TriState` (`RepoContext` = repo entry + strip_prefix +
+base_prefixes):
+
+```rust
+enum TriState { Loading, Empty, Value(String) }
+```
+
+- `Loading` = worker hasn't reported; `Empty` = known-absent (no upstream,
+  clean, non-git); `Value` = the natural value (branch name, count, upstream
+  name).
+- Worker-sourced selectors are `Loading` until the first status update: add
+  `status_loaded: bool` to `RepoEntry`, flipped by the existing `StatusUpdate`
+  handler (branch/upstream/dirty/stash all arrive in one message). Ahead/behind
+  arrives via the remote-check worker — own bit, or shares the status bit and
+  lags slightly. Discovery-known selectors (name, path) are never `Loading`.
+  This kills the startup-flash: `empty_value` can never render before data
+  exists.
+- Bars reuse the same pipeline over `fn(&AppContext)` — one registry shape,
+  two contexts. Extending = add a function, register it.
+
+**Element config**: shorthand (plain string = selector; kept as the common
+case, not a compat shim) or full inline table. All fields optional except
+`selector`:
+
+- `style` — theme key lookup only (never inline style strings); defaults to
+  the selector name. Applies to the whole span (prefix + value + suffix).
+- `prefix` / `suffix` — wrap the value. "↑4 commits" = `prefix = "↑"` +
+  `suffix = " commits"` — no format strings needed.
+- `value` — literal replacement for the natural value (default: the natural
+  value). Boolean selectors use it for their glyph; `value = ""` suppresses
+  the present state.
+- `empty_value` — render this when Empty (default: nothing).
+- `loading_value` — render this when Loading (default: nothing). The hardcoded
+  `"..."` in branch dies → `loading_value = "..."` in defaults.toml.
+
+**Column config**: add `joiner` (default `" "`) — the dirty cluster needs
+`joiner = ""` or `SMU!` becomes `S M U`. `title` becomes required when
+`header = true` (auto-derived titles die; a hard config error beats silent
+empty header cells). Compaction checks final rendered text, not extractor
+presence — `value = ""` must compact away or joiners leave stray spaces.
+
+**The splits** — `ahead_behind_spans`' 4-arm match and `dirty_spans` both die:
+
+- `ahead_behind` → `ahead`, `behind`, `even`. Requires a small git-layer fix
+  first: today `git::ahead_behind` returns `(0,0)` for no-upstream and app.rs
+  stores it unconditionally, so `Some((0,0))` conflates even with no-upstream
+  (the `glyphs` complaint is literal). The fix is ~free: `ahead_behind`
+  already runs `git rev-parse --abbrev-ref @{u}` and discards stdout — that
+  stdout IS the upstream name. Return it; the worker message gains
+  `upstream: Option<String>` → `RepoEntry.upstream`. Then `even`'s extractor
+  is `upstream.is_some() && ahead_behind == Some((0,0))`. The `even` theme
+  key does NOT die — it becomes config-driven like everything else.
+  (`RepoEntry.upstream` also unblocks `count_no_upstream` in
+  `count-elements`, which has no data source today.)
+- `dirty` → `staged`, `modified`, `untracked`, `conflict` booleans; defaults
+  carry `value = "S" / "M" / "U" / "!"`.
+- New selector `upstream`: natural value = `RepoEntry.upstream` (captured
+  above). Boolean use: `value = ""`, `empty_value = "no upstream"`.
+
+```toml
+[[table.columns]]
+title  = "Repo"
+joiner = " "
+elements = [
+  "name",                                                  # shorthand
+  { selector = "branch",   loading_value = "..." },
+  { selector = "ahead",    prefix = "↑" },                 # style defaults to
+  { selector = "behind",   prefix = "↓" },                 # the selector name
+  { selector = "even",     value = "—" },
+  { selector = "upstream", value = "", empty_value = "no upstream" },
+  "stash",
+]
+```
+
+Every hardcoded glyph in the current renderer (`—`, `...`, `S`, `M`, `U`,
+`!`, `↑`, `↓`) becomes defaults.toml content.
+
+**Deferred / never** (settled):
+
+- `empty_style` / `loading_style` — legitimate (states may want their own
+  styles; they mirror the state family, falling back to `style`), but add only
+  when a styled selector's placeholder actually needs dimming.
+- `prefix_style` / `suffix_style` — additive, deferred.
+  The pipeline already handles multi-span elements; these emit
+  [prefix, value, suffix] as separate spans with per-part theme keys falling
+  back to `style`. Safe because prefix/suffix are config literals — config
+  never addresses positions *inside* the extractor's computed value (that door
+  stays closed). Add when a dim `↑` next to a bright `4` is actually wanted.
+- Conditional per-element styles (`style_if_behind = ...`) — never; styling by
+  repo state is a row concern → `row-styles`.
+
+### row-styles — Conditional row base styles (deferred)
+
+Table-level rules: if the repo is in state X, set the row's base style to
+theme key Y. Colors unstyled surfaces (name, branch) by repo state without
+touching styled elements — the answer to "make the name red when behind",
+which per-element conditional styles would do badly (M elements × N conditions
+= ternaries in TOML).
+
+```toml
+[[table.row_styles]]
+when  = "conflict"    # bounded enum: conflict | behind | ahead | dirty | no_upstream
+style = "conflict"    # theme key
+
+[[table.row_styles]]
+when  = "behind"
+style = "behind"
+```
+
+- Mechanism is plain ratatui: `Row::style(...)` when a rule matches. First
+  match wins; config order = priority (`conflict` above `behind` — a
+  conflicted repo is usually also behind).
+- Inheritance is per-attribute (ratatui patch semantics): spans that set fg
+  keep it; spans that set nothing show the row color; a span setting only bold
+  shows the row fg too. Stacking, top wins: selected highlight → element spans
+  → row base → default. The renderer never thinks about row styles.
+- Loading is correct for free: before workers report, no rule matches → plain
+  row. Never paints a color that might be a lie.
+- Tunable selection: `selected = "on cyan"` (bg only) preserves element colors
+  on the selected row — patch semantics, not a new feature.
+- **Deferred**: try composite-column adjacency first
+  (`elements = ["name", "behind"]` puts a red `↓2` next to the name — zero
+  machinery). Build this only if adjacency proves insufficient.
+- Upgrade path if the enum proves limiting: `when = "{ ahead > 5 }"`
+  expressions. Predicate position is the ONLY sanctioned expression slot —
+  booleans need no tri-state, spans, or compaction semantics.
+- Never: `override = true` punching through styled spans — conditional
+  overrides are the ternary swamp.
+
 ### bars — Configurable bars (top/bottom status bars)
 
 Bars are just `top` and `bottom` — what they show is entirely configured.
@@ -280,11 +416,13 @@ Each count can borrow its semantic theme key (`theme`): `count_behind` in
 
 ### glyphs — Glyph cleanup
 
-Today `...` (branch) conflates "still loading" with "not a git repo" (permanent
-for plain dirs matched by includes), and `—` (ahead/behind) conflates "even with
-upstream" with "no upstream / never pushed". Give each state its own marker:
+Mostly absorbed by `flat-elements`: the tri-state distinguishes
+loading/absent/present, and `loading_value` / `empty_value` make every marker
+config — `...` becomes branch's `loading_value`, "not a repo" becomes branch's
+`empty_value` (plain dirs never load, so Empty is permanent for them), and
+no-upstream becomes `upstream`'s `empty_value`. What remains is choosing the
+default texts and dim styling:
 
-- `...` = loading only
 - non-git dir: dim `(not a repo)` or blank
 - no upstream: distinct glyph (e.g. `⌀` or `local`) — also feeds
   `count_no_upstream` (`count-elements`)
@@ -407,10 +545,29 @@ muscle memory where `/` = find-in-place. **Decided**: `/` becomes search;
 filter moves to `t` (freed by `kill-tree-view`).
 
 - `/` opens a search prompt in the `input_bar` (`bars`; reuse the filter
-  textarea UI); Enter commits, Esc cancels.
+  textarea UI). Incremental: matches highlight and the selection jumps *while
+  typing* (vim incsearch); Enter commits, Esc cancels and restores the
+  pre-search selection.
 - List does NOT narrow — all rows stay; matching name chars are highlighted
-  (nucleo `Atom::indices`; prefer `AtomKind::Substring` + smart case for
-  vim-like semantics — fuzzy highlights scattered chars, noisy for search).
+  (`AtomKind::Substring` + smart-case semantics — fuzzy highlights scattered
+  chars, noisy for search. Substring matches are contiguous, so plain
+  `str::find` + a smart-case check suffices; nucleo optional.)
+
+Highlighting mechanism (settled — an overlay on the `flat-elements` pipeline):
+
+- Render-time overlay, not an extractor concern — extractors stay pure:
+  extract → pick state text → segment value text on the match range → wrap
+  prefix/suffix → apply style. Indices only ever address the value text, so
+  prefix/suffix spans are never split.
+- Contiguous match ⇒ value span splits into ≤3 spans (before / match /
+  after). Match span = element style patched with a new `search_match` theme
+  key (e.g. `"black on yellow"`; optional `search_current` for the match
+  under the cursor — vim's Search vs IncSearch).
+- Match against the *rendered* name text (post-strip_prefix) so indices map
+  1:1 to the screen. Search target = the `name` selector.
+- Compute in the render path per visible row — ~40 rows × substring find per
+  frame is nothing; no cache, no invalidation. Pattern changes only on
+  keystroke.
 - Selection jumps to the first match at/after cursor; `n` next, `N` previous,
   wrap-around. Optional: "match 3 of 17" in the status bar.
 - Highlights persist while the search is active; Esc clears an active search
@@ -472,6 +629,11 @@ Trigger for doing it: a native `.jj` repo appears in the includes, or the
   slot arrays are enough; format strings only if slots prove limiting.
   Same for composite columns: space-joined elements, no `{name} ({branch})`
   templates.
+- **CEL / expression fields in element config** — selectors stay static (the
+  tri-state and startup validation depend on it); span composition is the
+  element list's job; a `format` field just rebuilds the joiner worse, with
+  ternaries. If expressions are ever wanted, `row-styles`' `when` predicate is
+  the only sanctioned slot.
 
 ## Suggested order
 
@@ -479,7 +641,7 @@ Trigger for doing it: a native `.jj` repo appears in the includes, or the
 2. `fetch-pull-errors` (includes `--no-write-fetch-head`)
 3. `kill-fetch-column`, `kill-tree-view` — anytime; doing them early
    simplifies `columns` and `bars`
-4. `columns` → `theme` → `bars` + `count-elements`
+4. `columns` → `theme` → `flat-elements` → `bars` + `count-elements`
 5. `hints` + `labels`
 6. `refresh-on-exit` + `periodic-refresh` (`auto-fetch` only if the idea sticks)
 7. `glyphs`, `worktrees`, `search` whenever
