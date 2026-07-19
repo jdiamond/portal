@@ -130,7 +130,7 @@ has the implementation if grouping is ever missed.
 
 ## UI / rendering
 
-### columns — Configurable columns (row elements)
+### [done] columns — Configurable columns (row elements)
 
 Columns are containers of **row elements** — the same element concept as the
 bars (`bars`), evaluated per repo instead of app-wide. One element registry,

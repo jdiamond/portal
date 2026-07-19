@@ -5,18 +5,110 @@ pub mod theme;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::widgets::{Block, Borders, Paragraph, Row};
+use ratatui::text::Line;
+use ratatui::widgets::{Block, Borders, Paragraph};
 
-pub(crate) const TABLE_WIDTHS: [Constraint; 5] = [
-    Constraint::Percentage(52),
-    Constraint::Percentage(20),
-    Constraint::Percentage(12),
-    Constraint::Percentage(8),
-    Constraint::Percentage(8),
-];
+use crate::config::ColumnDef;
+use crate::discovery::{self, RepoEntry};
 
-pub(crate) fn table_header() -> Row<'static> {
-    Row::new(["Name", "Branch", "Ahead/Behind", "Dirty", "Stash"]).style(theme::header_style())
+/// Map an element ID to its text content for a given repo.
+/// Returns empty string for unknown elements or empty state.
+pub(crate) fn element_text(
+    element: &str,
+    repo: &RepoEntry,
+    strip_prefix: bool,
+    base_prefixes: &[String],
+) -> String {
+    match element {
+        "name" => {
+            if strip_prefix {
+                discovery::strip_display_prefix(&repo.display_name, base_prefixes)
+            } else {
+                repo.display_name.clone()
+            }
+        }
+        "branch" => repo.branch.as_deref().unwrap_or("...").to_string(),
+        "ahead_behind" => format_ahead_behind(repo.ahead_behind),
+        "dirty" => dirty_indicator(&repo.dirty),
+        "stash" => stash_display(repo.stash_count),
+        _ => String::new(),
+    }
+}
+
+/// Render a column: join all non-empty elements with a space, wrapped in a [`Line`]
+/// that carries the column's alignment.
+pub(crate) fn render_column(
+    column: &ColumnDef,
+    repo: &RepoEntry,
+    strip_prefix: bool,
+    base_prefixes: &[String],
+) -> Line<'static> {
+    let text = column
+        .elements
+        .iter()
+        .map(|e| element_text(e, repo, strip_prefix, base_prefixes))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Line::from(text).alignment(column.align.to_alignment())
+}
+
+/// Return the human-readable title for a column as a [`Line`] with alignment.
+pub(crate) fn column_title(column: &ColumnDef) -> Line<'static> {
+    let title = if let Some(ref title) = column.title {
+        title.clone()
+    } else {
+        column
+            .elements
+            .iter()
+            .map(|e| element_label(e))
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    Line::from(title).alignment(column.align.to_alignment())
+}
+
+fn element_label(element: &str) -> &str {
+    match element {
+        "name" => "Name",
+        "branch" => "Branch",
+        "ahead_behind" => "Ahead/Behind",
+        "dirty" => "Dirty",
+        "stash" => "Stash",
+        _ => element,
+    }
+}
+
+/// Resolve final column widths, computing auto-sized columns from the widest
+/// rendered content across all visible rows (including headers).
+/// Columns without `auto` width pass through their config constraint unchanged.
+pub(crate) fn resolve_widths(
+    columns: &[ColumnDef],
+    header_lines: &[Line],
+    cell_lines: &[Vec<Line>],
+) -> Vec<Constraint> {
+    columns
+        .iter()
+        .enumerate()
+        .map(|(ci, col)| {
+            if col.width.is_auto() {
+                let header_w = header_lines.get(ci).map(line_width).unwrap_or(0);
+                let max_cell_w = cell_lines
+                    .iter()
+                    .filter_map(|row| row.get(ci))
+                    .map(line_width)
+                    .max()
+                    .unwrap_or(0);
+                Constraint::Length((header_w.max(max_cell_w) as u16).max(3))
+            } else {
+                col.width.to_constraint()
+            }
+        })
+        .collect()
+}
+
+fn line_width(line: &Line) -> usize {
+    line.spans.iter().map(|s| s.width()).sum()
 }
 
 /// Format an `Option<(behind, ahead)>` count pair into a human-readable string.
@@ -25,9 +117,9 @@ pub fn format_ahead_behind(counts: Option<(i32, i32)>) -> String {
     match counts {
         None => String::new(),
         Some((0, 0)) => "—".into(),
-        Some((0, b)) => format!("↓{}", b),
-        Some((a, 0)) => format!("↑{}", a),
-        Some((a, b)) => format!("↑{} ↓{}", a, b),
+        Some((behind, 0)) => format!("↓{}", behind),
+        Some((0, ahead)) => format!("↑{}", ahead),
+        Some((behind, ahead)) => format!("↓{} ↑{}", behind, ahead),
     }
 }
 
@@ -104,6 +196,7 @@ pub fn render_status_bar(
 }
 
 /// Compact dirty indicator: `M` for modified, `S` for staged, `U` for untracked, `!` for conflicts.
+/// Empty string for a clean repo (no more `·` placeholder — clean = empty).
 pub(crate) fn dirty_indicator(d: &crate::discovery::DirtyStatus) -> String {
     let mut s = String::new();
     if d.staged {
@@ -117,9 +210,6 @@ pub(crate) fn dirty_indicator(d: &crate::discovery::DirtyStatus) -> String {
     }
     if d.conflicts {
         s.push('!');
-    }
-    if s.is_empty() {
-        s.push('·');
     }
     s
 }

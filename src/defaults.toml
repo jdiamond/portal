@@ -1,5 +1,28 @@
-# Default keybindings and commands embedded in the binary.
+# Default keybindings, commands, and table layout embedded in the binary.
 # Copy to ~/.config/portal/config.toml to customize.
+
+[table]
+header = true
+
+[[table.columns]]
+elements = ["name"]
+width = "auto"
+
+[[table.columns]]
+elements = ["branch"]
+width = "pct:20"
+
+[[table.columns]]
+elements = ["ahead_behind"]
+width = "pct:12"
+
+[[table.columns]]
+elements = ["dirty"]
+width = "pct:8"
+
+[[table.columns]]
+elements = ["stash"]
+width = "pct:8"
 
 [commands]
 enter = { run = 'z "$REPO"', mode = "handoff", help = "Enter repo" }

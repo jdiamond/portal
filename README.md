@@ -39,13 +39,41 @@ portal portal    # only repos matching "portal"
 
 ## Columns
 
-| Column | Shows |
+Columns are configurable — reorder, rename, or compose them in `~/.config/portal/config.toml`.
+
+| Element | Shows |
 |---|---|
-| Name | Shortest unambiguous path suffix |
-| Branch | Current branch or detached HEAD hash |
-| Ahead/Behind | Commits ahead/behind upstream (↑↓) |
-| Dirty | M=modified, S=staged, U=untracked, !=conflicts, ·=clean |
-| Stash | Stash count (hidden if 0) |
+| `name` | Shortest unambiguous path suffix |
+| `branch` | Current branch or detached HEAD hash |
+| `ahead_behind` | Commits behind/ahead of upstream (↓↑) |
+| `dirty` | M=modified, S=staged, U=untracked, !=conflicts (clean = empty) |
+| `stash` | Stash count (hidden if 0) |
+
+Widths: `"auto"` (size to content), `"fill"` (remaining space), `"pct:N"`,
+`"min:N"`, `"max:N"`, or an exact integer. Multiple elements per column are
+joined with a space; empty elements disappear. Example:
+
+```toml
+[table]
+header = true
+
+[[table.columns]]
+elements = ["name"]
+width = "auto"
+
+[[table.columns]]
+elements = ["branch"]
+width = "max:25"
+
+[[table.columns]]
+elements = ["ahead_behind"]
+title = "↑↓"
+width = 10
+
+[[table.columns]]
+elements = ["dirty", "stash"]
+width = "fill"
+```
 
 ## Views
 

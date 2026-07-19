@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use anyhow::Result;
 use serde::Deserialize;
 
+use ratatui::layout::Constraint;
+
 use crate::keymap::{CommandConfig, KeyBindingConfig};
 
 #[derive(Debug, Deserialize, Default)]
@@ -13,6 +15,8 @@ pub struct Config {
     pub settings: Settings,
     #[serde(default)]
     pub dirs: DirsConfig,
+    #[serde(default)]
+    pub table: TableConfig,
     #[serde(default)]
     pub keybindings: HashMap<String, KeyBindingConfig>,
     #[serde(default)]
@@ -49,6 +53,114 @@ pub enum DefaultSort {
     Frecency,
 }
 
+// ── Table / column config ────────────────────────────────────────────
+
+/// Configurable table layout: header visibility + ordered column definitions.
+#[derive(Debug, Deserialize, Clone)]
+pub struct TableConfig {
+    #[serde(default = "default_header")]
+    pub header: bool,
+    #[serde(default)]
+    pub columns: Vec<ColumnDef>,
+}
+
+fn default_header() -> bool {
+    true
+}
+
+impl Default for TableConfig {
+    fn default() -> Self {
+        #[derive(Deserialize)]
+        struct Wrapper {
+            table: TableConfig,
+        }
+        toml::from_str::<Wrapper>(include_str!("defaults.toml"))
+            .map(|w| w.table)
+            .unwrap_or_else(|_| TableConfig {
+                header: true,
+                columns: Vec::new(),
+            })
+    }
+}
+
+/// A single column definition in the repo table.
+#[derive(Debug, Deserialize, Clone)]
+pub struct ColumnDef {
+    /// Element IDs to render in this column, joined with a space.
+    #[serde(default)]
+    pub elements: Vec<String>,
+    /// Optional override title; auto-derived from element names if absent.
+    pub title: Option<String>,
+    /// Column width specifier.
+    pub width: WidthDef,
+    /// Text alignment within the column.
+    #[serde(default)]
+    pub align: ColumnAlign,
+}
+
+/// Column width definition, parsed from TOML string or integer.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(untagged)]
+pub enum WidthDef {
+    /// Parsed from a string like "fill", "min:25", "max:30", "pct:52"
+    Dynamic(String),
+    /// Exact character width
+    Exact(u16),
+}
+
+impl WidthDef {
+    /// Whether this is an auto-sizing column (content-measured at render time).
+    pub fn is_auto(&self) -> bool {
+        matches!(self, WidthDef::Dynamic(s) if s == "auto")
+    }
+
+    /// Convert to a ratatui layout [`Constraint`].
+    /// For `"auto"` columns this returns a zero-length placeholder —
+    /// real widths are resolved by [`crate::ui::resolve_widths`].
+    pub fn to_constraint(&self) -> Constraint {
+        match self {
+            WidthDef::Dynamic(s) => match s.as_str() {
+                "fill" => Constraint::Fill(1),
+                "auto" => Constraint::Length(0),
+                s if s.starts_with("min:") => {
+                    let n: u16 = s[4..].parse().unwrap_or(10);
+                    Constraint::Min(n)
+                }
+                s if s.starts_with("max:") => {
+                    let n: u16 = s[4..].parse().unwrap_or(20);
+                    Constraint::Max(n)
+                }
+                s if s.starts_with("pct:") => {
+                    let n: u16 = s[4..].parse().unwrap_or(10);
+                    Constraint::Percentage(n)
+                }
+                _ => Constraint::Min(10),
+            },
+            WidthDef::Exact(n) => Constraint::Length(*n),
+        }
+    }
+}
+
+/// Text alignment for a column.
+#[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+impl ColumnAlign {
+    pub fn to_alignment(self) -> ratatui::layout::Alignment {
+        match self {
+            ColumnAlign::Left => ratatui::layout::Alignment::Left,
+            ColumnAlign::Center => ratatui::layout::Alignment::Center,
+            ColumnAlign::Right => ratatui::layout::Alignment::Right,
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -70,9 +182,12 @@ impl Config {
             for (k, v) in user.commands {
                 config.commands.insert(k, v);
             }
-            // User settings and dirs fully replace defaults.
+            // User settings, dirs, and table fully replace defaults.
             config.settings = user.settings;
             config.dirs = user.dirs;
+            if !user.table.columns.is_empty() {
+                config.table = user.table;
+            }
         }
 
         Ok(config)

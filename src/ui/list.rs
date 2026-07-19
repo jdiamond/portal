@@ -1,10 +1,9 @@
 /// Flat list view: all repos in a single filterable/sortable list.
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::widgets::{Block, Borders, Padding, Row, Table, TableState};
+use ratatui::widgets::{Block, Borders, Cell, Padding, Row, Table, TableState};
 
 use crate::app::{App, SortMode};
-use crate::discovery;
 use crate::ui;
 
 /// Draw the repo list.
@@ -24,37 +23,38 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         ""
     };
 
-    let rows: Vec<Row> = indices
+    let columns = &app.config.table.columns;
+
+    // Phase 1: pre-compute cell lines for visible rows.
+    let cell_lines: Vec<Vec<ratatui::text::Line>> = indices
         .iter()
         .filter_map(|&i| app.repos.get(i))
         .map(|repo| {
-            let branch = repo.branch.as_deref().unwrap_or("...");
-            let ab = ui::format_ahead_behind(repo.ahead_behind);
-            let dirty_str = ui::dirty_indicator(&repo.dirty);
-            let stash = ui::stash_display(repo.stash_count);
-
-            let display_name = if app.strip_prefix {
-                discovery::strip_display_prefix(&repo.display_name, &app.base_prefixes)
-            } else {
-                repo.display_name.clone()
-            };
-
-            Row::new(vec![
-                display_name,
-                branch.to_string(),
-                ab.to_string(),
-                dirty_str,
-                stash,
-            ])
+            columns
+                .iter()
+                .map(|col| ui::render_column(col, repo, app.strip_prefix, &app.base_prefixes))
+                .collect()
         })
+        .collect();
+
+    // Phase 2: pre-compute header lines.
+    let header_lines: Vec<ratatui::text::Line> =
+        columns.iter().map(|col| ui::column_title(col)).collect();
+
+    // Phase 3: resolve widths (auto columns use max content width).
+    let widths = ui::resolve_widths(columns, &header_lines, &cell_lines);
+
+    // Phase 4: build rows from pre-computed lines.
+    let rows: Vec<Row> = cell_lines
+        .into_iter()
+        .map(|cells| Row::new(cells.into_iter().map(Cell::from)))
         .collect();
 
     let selected_row = indices.iter().position(|&i| i == app.list_selected());
     let mut table_state = TableState::default();
     table_state.select(selected_row);
 
-    let table = Table::new(rows, ui::TABLE_WIDTHS)
-        .header(ui::table_header())
+    let mut table = Table::new(rows, widths)
         .block(
             Block::default()
                 .borders(Borders::ALL)
@@ -62,6 +62,13 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                 .title(title(app, indices.len(), suffix)),
         )
         .row_highlight_style(ui::theme::selected_style());
+
+    if app.config.table.header {
+        table = table.header(
+            Row::new(header_lines.into_iter().map(Cell::from).collect::<Vec<_>>())
+                .style(ui::theme::header_style()),
+        );
+    }
 
     frame.render_stateful_widget(table, area, &mut table_state);
 }
