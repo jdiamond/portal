@@ -337,10 +337,11 @@ impl App {
                 }
                 StatusUpdate::Remote {
                     index,
-                    ahead_behind,
+                    behind,
+                    ahead,
                 } => {
                     if let Some(repo) = self.repos.get_mut(index) {
-                        repo.ahead_behind = Some(ahead_behind);
+                        repo.ahead_behind = Some((behind, ahead));
                     }
                 }
                 StatusUpdate::OperationStarted { index } => {

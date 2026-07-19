@@ -37,7 +37,8 @@ pub struct RepoEntry {
     pub destination: Destination,
     // git status fields — empty/unknown until background tasks populate them
     pub branch: Option<String>,
-    pub ahead_behind: Option<String>,
+    /// (behind, ahead) counts from remote-tracking refs. `None` = not yet computed.
+    pub ahead_behind: Option<(i32, i32)>,
     pub dirty: DirtyStatus,
     pub stash_count: Option<usize>,
 }

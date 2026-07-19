@@ -71,7 +71,7 @@ once the fetch column is dead (see `kill-fetch-column`).
 
 ## Refactor (enabler)
 
-### structured-ahead-behind — Structured ahead/behind counts
+### [done] structured-ahead-behind — Structured ahead/behind counts
 
 `RepoEntry.ahead_behind` stores a pre-formatted string (`"↑4 ↓2"`). Coloring,
 summary counts, and configurable columns all need the raw numbers.

@@ -29,7 +29,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .filter_map(|&i| app.repos.get(i))
         .map(|repo| {
             let branch = repo.branch.as_deref().unwrap_or("...");
-            let ab = repo.ahead_behind.as_deref().unwrap_or("");
+            let ab = ui::format_ahead_behind(repo.ahead_behind);
             let dirty_str = ui::dirty_indicator(&repo.dirty);
             let stash = ui::stash_display(repo.stash_count);
 

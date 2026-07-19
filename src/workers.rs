@@ -47,10 +47,11 @@ pub(crate) fn spawn_status_workers(
                             stash_count,
                         });
                     }
-                    if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
+                    if let Ok((behind, ahead)) = RepoEntry::refresh_remote(&repo_path).await {
                         let _ = tx.send(StatusUpdate::Remote {
                             index: i,
-                            ahead_behind,
+                            behind,
+                            ahead,
                         });
                     }
                     let _ = tx.send(StatusUpdate::OperationFinished { index: i });
@@ -91,10 +92,11 @@ pub(crate) fn spawn_fetch_workers(
 
                 match RepoEntry::fetch(&repo_path).await {
                     Ok(_) => {
-                        if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
+                        if let Ok((behind, ahead)) = RepoEntry::refresh_remote(&repo_path).await {
                             let _ = tx.send(StatusUpdate::Remote {
                                 index: i,
-                                ahead_behind,
+                                behind,
+                                ahead,
                             });
                         }
                     }
@@ -149,10 +151,11 @@ pub(crate) fn spawn_pull_workers(
                                 stash_count,
                             });
                         }
-                        if let Ok(ahead_behind) = RepoEntry::refresh_remote(&repo_path).await {
+                        if let Ok((behind, ahead)) = RepoEntry::refresh_remote(&repo_path).await {
                             let _ = tx.send(StatusUpdate::Remote {
                                 index: i,
-                                ahead_behind,
+                                behind,
+                                ahead,
                             });
                         }
                     }

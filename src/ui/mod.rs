@@ -19,6 +19,18 @@ pub(crate) fn table_header() -> Row<'static> {
     Row::new(["Name", "Branch", "Ahead/Behind", "Dirty", "Stash"]).style(theme::header_style())
 }
 
+/// Format an `Option<(behind, ahead)>` count pair into a human-readable string.
+/// Returns `"—"` for even/no-upstream, arrows with counts otherwise.
+pub fn format_ahead_behind(counts: Option<(i32, i32)>) -> String {
+    match counts {
+        None => String::new(),
+        Some((0, 0)) => "—".into(),
+        Some((0, b)) => format!("↓{}", b),
+        Some((a, 0)) => format!("↑{}", a),
+        Some((a, b)) => format!("↑{} ↓{}", a, b),
+    }
+}
+
 pub(crate) fn stash_display(count: Option<usize>) -> String {
     count
         .filter(|&n| n > 0)

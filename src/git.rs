@@ -20,7 +20,11 @@ pub enum StatusUpdate {
         stash_count: usize,
     },
     /// Remote ahead/behind resolved for a repo.
-    Remote { index: usize, ahead_behind: String },
+    Remote {
+        index: usize,
+        behind: i32,
+        ahead: i32,
+    },
     /// An async operation started on a repo (fetch, pull, refresh).
     OperationStarted { index: usize },
     /// An async operation finished on a repo.
@@ -43,7 +47,7 @@ impl RepoEntry {
     }
 
     /// Run remote status: ahead/behind counts.
-    pub async fn refresh_remote(repo_path: &Path) -> Result<String> {
+    pub async fn refresh_remote(repo_path: &Path) -> Result<(i32, i32)> {
         ahead_behind(repo_path).await
     }
 
@@ -149,17 +153,7 @@ async fn stash_count(repo_path: &Path) -> Result<usize> {
     Ok(stdout.lines().filter(|l| !l.is_empty()).count())
 }
 
-/// Format a "<behind> <ahead>" rev-list count pair into a human-readable string.
-pub fn format_ahead_behind(behind: i32, ahead: i32) -> String {
-    match (ahead, behind) {
-        (0, 0) => "—".into(),
-        (0, b) => format!("↓{}", b),
-        (a, 0) => format!("↑{}", a),
-        (a, b) => format!("↑{} ↓{}", a, b),
-    }
-}
-
-async fn ahead_behind(repo_path: &Path) -> Result<String> {
+async fn ahead_behind(repo_path: &Path) -> Result<(i32, i32)> {
     // First check if there's an upstream.
     let upstream = Command::new("git")
         .args(["-C"])
@@ -169,7 +163,7 @@ async fn ahead_behind(repo_path: &Path) -> Result<String> {
         .await?;
 
     if !upstream.status.success() {
-        return Ok("—".to_string());
+        return Ok((0, 0));
     }
 
     let output = Command::new("git")
@@ -184,9 +178,9 @@ async fn ahead_behind(repo_path: &Path) -> Result<String> {
     if parts.len() == 2 {
         let behind: i32 = parts[0].parse().unwrap_or(0);
         let ahead: i32 = parts[1].parse().unwrap_or(0);
-        Ok(format_ahead_behind(behind, ahead))
+        Ok((behind, ahead))
     } else {
-        Ok("—".to_string())
+        Ok((0, 0))
     }
 }
 
@@ -310,32 +304,5 @@ mod tests {
         // R with a score (e.g. "R100") — only first two chars matter
         let s = parse_porcelain("R  old -> new");
         assert!(s.staged);
-    }
-
-    // ── format_ahead_behind ──────────────────────────────────────────
-
-    #[test]
-    fn ahead_behind_even() {
-        assert_eq!(format_ahead_behind(0, 0), "—");
-    }
-
-    #[test]
-    fn ahead_behind_only_ahead() {
-        assert_eq!(format_ahead_behind(0, 5), "↑5");
-    }
-
-    #[test]
-    fn ahead_behind_only_behind() {
-        assert_eq!(format_ahead_behind(3, 0), "↓3");
-    }
-
-    #[test]
-    fn ahead_behind_both() {
-        assert_eq!(format_ahead_behind(2, 4), "↑4 ↓2");
-    }
-
-    #[test]
-    fn ahead_behind_large_numbers() {
-        assert_eq!(format_ahead_behind(99, 150), "↑150 ↓99");
     }
 }
