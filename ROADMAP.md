@@ -50,7 +50,7 @@ re-verify before starting.
 
 ## Bugs
 
-### fetch-pull-errors — Honest fetch/pull errors + stop writing FETCH_HEAD
+### [done] fetch-pull-errors — Honest fetch/pull errors + stop writing FETCH_HEAD
 
 `RepoEntry::fetch` (src/git.rs) returns `Ok(output.status.success())`, but
 `spawn_fetch_workers` (src/workers.rs) matches `Ok(_)` and ignores the bool —

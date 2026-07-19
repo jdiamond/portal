@@ -47,27 +47,34 @@ impl RepoEntry {
         ahead_behind(repo_path).await
     }
 
-    /// Fetch from the default remote.
-    pub async fn fetch(repo_path: &Path) -> Result<bool> {
+    /// Fetch from the default remote (display sync, not user merge intent).
+    pub async fn fetch(repo_path: &Path) -> Result<()> {
         let output = Command::new("git")
             .args(["-C"])
             .arg(repo_path)
-            .args(["fetch", "--quiet"])
+            .args(["fetch", "--no-write-fetch-head", "--quiet"])
             .output()
             .await?;
-        Ok(output.status.success())
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            anyhow::bail!("fetch failed: {}", stderr);
+        }
+        Ok(())
     }
 
     /// Pull from the default remote (fast-forward only).
-    pub async fn pull(repo_path: &Path) -> Result<String> {
+    pub async fn pull(repo_path: &Path) -> Result<()> {
         let output = Command::new("git")
             .args(["-C"])
             .arg(repo_path)
             .args(["pull", "--ff-only", "--quiet"])
             .output()
             .await?;
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        Ok(stdout)
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            anyhow::bail!("pull failed: {}", stderr);
+        }
+        Ok(())
     }
 }
 
