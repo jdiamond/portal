@@ -20,6 +20,8 @@ pub struct Config {
     #[serde(default)]
     pub keybindings: HashMap<String, KeyBindingConfig>,
     #[serde(default)]
+    pub theme: HashMap<String, String>,
+    #[serde(default)]
     pub commands: HashMap<String, CommandConfig>,
 }
 
@@ -175,12 +177,15 @@ impl Config {
         if path.exists() {
             let contents = std::fs::read_to_string(&path)?;
             let user: Config = toml::from_str(&contents)?;
-            // User keybindings and commands override defaults.
+            // User keybindings, commands, and theme override defaults.
             for (k, v) in user.keybindings {
                 config.keybindings.insert(k, v);
             }
             for (k, v) in user.commands {
                 config.commands.insert(k, v);
+            }
+            for (k, v) in user.theme {
+                config.theme.insert(k, v);
             }
             // User settings, dirs, and table fully replace defaults.
             config.settings = user.settings;

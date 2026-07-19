@@ -14,6 +14,7 @@ use crate::discovery::{self, AheadBehind, RepoEntry};
 use crate::git::StatusUpdate;
 use crate::keymap::{self, Action, ShellMode};
 use crate::ui;
+use crate::ui::theme::Theme;
 use crate::workers;
 use crate::zoxide;
 
@@ -49,6 +50,7 @@ struct PendingSpawn {
 
 pub struct App {
     pub config: Config,
+    pub(crate) theme: Theme,
     pub repos: Vec<RepoEntry>,
     pub(crate) selected: usize,
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
@@ -100,13 +102,15 @@ impl App {
             DefaultSort::Alphabetical => SortMode::Alphabetical,
             DefaultSort::Frecency => SortMode::Frecency,
         };
+        let theme = Theme::from_config(&config.theme);
         let mut filter_textarea =
             ratatui_textarea::TextArea::new(vec![initial_filter.unwrap_or_default()]);
-        filter_textarea.set_style(crate::ui::theme::footer_style());
+        filter_textarea.set_style(theme.style("footer"));
         let strip_prefix = config.dirs.strip_prefix;
         let base_prefixes = discovery::base_prefixes(&config.dirs);
         Self {
             config,
+            theme,
             repos: Vec::new(),
             selected: 0,
             filter_textarea,
@@ -143,6 +147,11 @@ impl App {
     /// The selected list index.
     pub fn list_selected(&self) -> usize {
         self.selected
+    }
+
+    /// Access the resolved theme.
+    pub fn theme(&self) -> &Theme {
+        &self.theme
     }
 
     /// Run the main event loop. On a single match with the initial filter,

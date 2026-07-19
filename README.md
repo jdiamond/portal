@@ -75,6 +75,29 @@ elements = ["dirty", "stash"]
 width = "fill"
 ```
 
+## Theme
+
+Semantic colors make the table scannable at a glance: behind = red,
+ahead = yellow, even = dim, conflicts = red bold, stash = blue.
+Customize any key in `~/.config/portal/config.toml`:
+
+```toml
+[theme]
+selected = "black on cyan bold"
+header = "cyan bold"
+border = "darkgray"
+footer = "white"
+behind = "red"
+ahead = "yellow"
+even = "darkgray"
+conflict = "red bold"
+stash = "blue"
+```
+
+Values are `"fg [on bg] [modifiers]"` — colors from ratatui's named,
+hex, or indexed set; modifiers: `bold`, `dim`, `italic`, `underline`,
+`reversed`, `crossed_out`. Omitted keys keep the built-in default.
+
 ## Views
 
 Press `z` to sort the list by zoxide frecency — your most-`z`'d repos rise to the top (requires zoxide on PATH; degrades gracefully if missing).

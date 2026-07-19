@@ -1,6 +1,17 @@
 # Default keybindings, commands, and table layout embedded in the binary.
 # Copy to ~/.config/portal/config.toml to customize.
 
+[theme]
+selected = "black on cyan bold"
+header = "cyan bold"
+border = "darkgray"
+footer = "white"
+behind = "red"
+ahead = "yellow"
+even = "darkgray"
+conflict = "red bold"
+stash = "blue"
+
 [table]
 header = true
 

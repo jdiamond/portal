@@ -5,52 +5,63 @@ pub mod theme;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::config::ColumnDef;
 use crate::discovery::{self, AheadBehind, RepoEntry};
+use crate::ui::theme::Theme;
 
-/// Map an element ID to its text content for a given repo.
-/// Returns empty string for unknown elements or empty state.
-pub(crate) fn element_text(
-    element: &str,
-    repo: &RepoEntry,
-    strip_prefix: bool,
-    base_prefixes: &[String],
-) -> String {
-    match element {
-        "name" => {
-            if strip_prefix {
-                discovery::strip_display_prefix(&repo.display_name, base_prefixes)
-            } else {
-                repo.display_name.clone()
-            }
-        }
-        "branch" => repo.branch.as_deref().unwrap_or("...").to_string(),
-        "ahead_behind" => format_ahead_behind(repo.ahead_behind),
-        "dirty" => dirty_indicator(&repo.dirty),
-        "stash" => stash_display(repo.stash_count),
-        _ => String::new(),
-    }
-}
-
-/// Render a column: join all non-empty elements with a space, wrapped in a [`Line`]
-/// that carries the column's alignment.
+/// Render a column: join all non-empty elements with a space, wrapping each
+/// in styled [`Span`]s per the theme, and return a [`Line`] with the column's alignment.
 pub(crate) fn render_column(
     column: &ColumnDef,
     repo: &RepoEntry,
     strip_prefix: bool,
     base_prefixes: &[String],
+    theme: &Theme,
 ) -> Line<'static> {
-    let text = column
-        .elements
-        .iter()
-        .map(|e| element_text(e, repo, strip_prefix, base_prefixes))
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    Line::from(text).alignment(column.align.to_alignment())
+    let mut spans: Vec<Span> = Vec::new();
+    for element in &column.elements {
+        let element_spans = render_element(element, repo, strip_prefix, base_prefixes, theme);
+        if element_spans.is_empty() {
+            continue;
+        }
+        if !spans.is_empty() {
+            spans.push(Span::from(" "));
+        }
+        spans.extend(element_spans);
+    }
+    Line::from(spans).alignment(column.align.to_alignment())
+}
+
+/// Render a single element to styled [`Span`]s. Returns empty vec for unknown
+/// element IDs or empty state.
+fn render_element(
+    element: &str,
+    repo: &RepoEntry,
+    strip_prefix: bool,
+    base_prefixes: &[String],
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    match element {
+        "name" => {
+            let text = if strip_prefix {
+                discovery::strip_display_prefix(&repo.display_name, base_prefixes)
+            } else {
+                repo.display_name.clone()
+            };
+            vec![Span::from(text)]
+        }
+        "branch" => {
+            let text = repo.branch.as_deref().unwrap_or("...").to_string();
+            vec![Span::from(text)]
+        }
+        "ahead_behind" => ahead_behind_spans(repo.ahead_behind, theme),
+        "dirty" => dirty_spans(&repo.dirty, theme),
+        "stash" => stash_spans(repo.stash_count, theme),
+        _ => Vec::new(),
+    }
 }
 
 /// Return the human-readable title for a column as a [`Line`] with alignment.
@@ -111,26 +122,34 @@ fn line_width(line: &Line) -> usize {
     line.spans.iter().map(|s| s.width()).sum()
 }
 
-/// Format an `Option<AheadBehind>` into a human-readable string.
-/// Returns `"—"` for even with upstream, arrows with counts otherwise.
-pub fn format_ahead_behind(counts: Option<AheadBehind>) -> String {
+/// Format ahead/behind counts as styled spans: `behind` for ↓, `ahead` for ↑,
+/// `even` for the dash.
+fn ahead_behind_spans(counts: Option<AheadBehind>, theme: &Theme) -> Vec<Span<'static>> {
     match counts {
-        None => String::new(),
+        None => Vec::new(),
         Some(AheadBehind {
             ahead: 0,
             behind: 0,
-        }) => "—".into(),
-        Some(AheadBehind { ahead, behind: 0 }) => format!("↑{}", ahead),
-        Some(AheadBehind { ahead: 0, behind }) => format!("↓{}", behind),
-        Some(AheadBehind { ahead, behind }) => format!("↑{} ↓{}", ahead, behind),
+        }) => vec![Span::styled("—", theme.style("even"))],
+        Some(AheadBehind { ahead, behind: 0 }) => {
+            vec![Span::styled(format!("↑{}", ahead), theme.style("ahead"))]
+        }
+        Some(AheadBehind { ahead: 0, behind }) => {
+            vec![Span::styled(format!("↓{}", behind), theme.style("behind"))]
+        }
+        Some(AheadBehind { ahead, behind }) => vec![
+            Span::styled(format!("↑{}", ahead), theme.style("ahead")),
+            Span::from(" "),
+            Span::styled(format!("↓{}", behind), theme.style("behind")),
+        ],
     }
 }
 
-pub(crate) fn stash_display(count: Option<usize>) -> String {
-    count
-        .filter(|&n| n > 0)
-        .map(|n| n.to_string())
-        .unwrap_or_default()
+fn stash_spans(count: Option<usize>, theme: &Theme) -> Vec<Span<'static>> {
+    match count {
+        Some(n) if n > 0 => vec![Span::styled(n.to_string(), theme.style("stash"))],
+        _ => Vec::new(),
+    }
 }
 
 pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) -> bool {
@@ -178,7 +197,7 @@ pub fn render_status_bar(
             Constraint::Min(1),
         ])
         .split(area);
-        let label = Paragraph::new("Filter: ").style(theme::footer_style());
+        let label = Paragraph::new("Filter: ").style(app.theme.style("footer"));
         frame.render_widget(label, layout[0]);
         frame.render_widget(&app.filter_textarea, layout[1]);
         return;
@@ -193,28 +212,29 @@ pub fn render_status_bar(
     }
     if !parts.is_empty() {
         let text = parts.join(" │ ");
-        let paragraph = Paragraph::new(text).style(theme::footer_style());
+        let paragraph = Paragraph::new(text).style(app.theme.style("footer"));
         frame.render_widget(paragraph, area);
     }
 }
 
-/// Compact dirty indicator: `M` for modified, `S` for staged, `U` for untracked, `!` for conflicts.
-/// Empty string for a clean repo (no more `·` placeholder — clean = empty).
-pub(crate) fn dirty_indicator(d: &crate::discovery::DirtyStatus) -> String {
-    let mut s = String::new();
+/// Compact dirty indicator as styled spans.
+/// `M` for modified, `S` for staged, `U` for untracked, `!` for conflicts
+/// (styled with `conflict`). Clean repo = empty.
+pub(crate) fn dirty_spans(d: &crate::discovery::DirtyStatus, theme: &Theme) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
     if d.staged {
-        s.push('S');
+        spans.push(Span::from("S"));
     }
     if d.modified {
-        s.push('M');
+        spans.push(Span::from("M"));
     }
     if d.untracked {
-        s.push('U');
+        spans.push(Span::from("U"));
     }
     if d.conflicts {
-        s.push('!');
+        spans.push(Span::styled("!", theme.style("conflict")));
     }
-    s
+    spans
 }
 
 /// Draw a small centered message (for empty states, loading, errors).

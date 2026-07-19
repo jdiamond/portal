@@ -177,7 +177,7 @@ width = "fill"
 - Defaults in `defaults.toml` preserve the current look (header on, 5
   single-element columns with fixed/max widths).
 
-### theme — Colors + theme support
+### [done] theme — Colors + theme support
 
 Semantic color classes so the table is scannable ("spot the red"):
 
@@ -201,7 +201,7 @@ stash       = "blue"
 - Current hardcoded styles live in src/ui/theme.rs — they become the default theme.
 - Later: named preset themes (`theme = "..."`) that pre-fill the same table.
 
-### bars — Border + configurable bars
+### bars — Configurable bars (top/bottom status bars)
 
 Bars are just `top` and `bottom` — what they show is entirely configured.
 Named **elements** (starship-style modules) in left/right slots:

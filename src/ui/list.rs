@@ -32,7 +32,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .map(|repo| {
             columns
                 .iter()
-                .map(|col| ui::render_column(col, repo, app.strip_prefix, &app.base_prefixes))
+                .map(|col| {
+                    ui::render_column(col, repo, app.strip_prefix, &app.base_prefixes, app.theme())
+                })
                 .collect()
         })
         .collect();
@@ -54,19 +56,21 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let mut table_state = TableState::default();
     table_state.select(selected_row);
 
+    let theme = app.theme();
     let mut table = Table::new(rows, widths)
         .block(
             Block::default()
                 .borders(Borders::ALL)
+                .border_style(theme.style("border"))
                 .padding(Padding::new(1, 1, 0, 0))
                 .title(title(app, indices.len(), suffix)),
         )
-        .row_highlight_style(ui::theme::selected_style());
+        .row_highlight_style(theme.style("selected"));
 
     if app.config.table.header {
         table = table.header(
             Row::new(header_lines.into_iter().map(Cell::from).collect::<Vec<_>>())
-                .style(ui::theme::header_style()),
+                .style(theme.style("header")),
         );
     }
 
