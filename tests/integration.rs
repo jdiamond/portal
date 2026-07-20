@@ -410,9 +410,10 @@ async fn ahead_behind_no_upstream() {
     let repo = TempRepo::new();
     repo.commit("f.txt");
 
-    let result = RepoEntry::refresh_remote(&repo.path).await.unwrap();
+    let (upstream, counts) = RepoEntry::refresh_remote(&repo.path).await.unwrap();
+    assert_eq!(upstream, None);
     assert_eq!(
-        result,
+        counts,
         AheadBehind {
             ahead: 0,
             behind: 0
@@ -424,9 +425,10 @@ async fn ahead_behind_no_upstream() {
 async fn ahead_behind_even_after_push() {
     let (local, _remote) = setup_remote_pair();
 
-    let result = RepoEntry::refresh_remote(&local.path).await.unwrap();
+    let (upstream, counts) = RepoEntry::refresh_remote(&local.path).await.unwrap();
+    assert_eq!(upstream.as_deref(), Some("origin/main"));
     assert_eq!(
-        result,
+        counts,
         AheadBehind {
             ahead: 0,
             behind: 0
@@ -441,9 +443,9 @@ async fn ahead_behind_ahead_by_local_commits() {
     // Make a new commit locally without pushing.
     local.commit("extra.rs");
 
-    let result = RepoEntry::refresh_remote(&local.path).await.unwrap();
+    let (_, counts) = RepoEntry::refresh_remote(&local.path).await.unwrap();
     assert_eq!(
-        result,
+        counts,
         AheadBehind {
             ahead: 1,
             behind: 0
@@ -475,9 +477,9 @@ async fn ahead_behind_behind_after_remote_advances() {
     let fetch_ok = RepoEntry::fetch(&local.path).await;
     assert!(fetch_ok.is_ok());
 
-    let result = RepoEntry::refresh_remote(&local.path).await.unwrap();
+    let (_, counts) = RepoEntry::refresh_remote(&local.path).await.unwrap();
     assert_eq!(
-        result,
+        counts,
         AheadBehind {
             ahead: 0,
             behind: 1
@@ -512,9 +514,9 @@ async fn pull_fast_forward() {
     assert!(pull_result.is_ok());
 
     // Local should now be even with remote.
-    let result = RepoEntry::refresh_remote(&local.path).await.unwrap();
+    let (_, counts) = RepoEntry::refresh_remote(&local.path).await.unwrap();
     assert_eq!(
-        result,
+        counts,
         AheadBehind {
             ahead: 0,
             behind: 0

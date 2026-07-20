@@ -13,25 +13,40 @@ conflict = "red bold"
 stash = "blue"
 
 [table]
-header = true
+show_header = true
 
 [[table.columns]]
+header = "Name"
 elements = ["name"]
 width = "auto"
 
 [[table.columns]]
-elements = ["branch"]
+header = "Branch"
+elements = [{ selector = "branch", loading_value = "..." }]
 width = "pct:20"
 
 [[table.columns]]
-elements = ["ahead_behind"]
+header = "Ahead/Behind"
+elements = [
+  { selector = "ahead",  prefix = "↑" },
+  { selector = "behind", prefix = "↓" },
+  { selector = "even",   value = "—" },
+]
 width = "pct:12"
 
 [[table.columns]]
-elements = ["dirty"]
+header = "Dirty"
+joiner = ""
+elements = [
+  { selector = "staged",    value = "S" },
+  { selector = "modified",  value = "M" },
+  { selector = "untracked", value = "U" },
+  { selector = "conflict",  value = "!" },
+]
 width = "pct:8"
 
 [[table.columns]]
+header = "Stash"
 elements = ["stash"]
 width = "pct:8"
 

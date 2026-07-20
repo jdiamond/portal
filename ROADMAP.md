@@ -141,7 +141,7 @@ makes name/status association structurally unbreakable.)
 
 ```toml
 [table]
-header = true           # false hides the header row (nice with one column)
+show_header = true      # false hides the header row (nice with one column)
 
 # classic multi-column (the default; status clustered near the name):
 [[columns]]
@@ -154,7 +154,7 @@ width = "max:25"
 
 [[columns]]
 elements = ["ahead_behind"]
-title = "↑↓"            # optional; default = element name(s)
+header = "↑↓"           # optional; default = element name(s)
 width = 10
 
 # ultra-simple alternative: ONE composite column, header off:
@@ -167,7 +167,7 @@ width = "fill"
   elements compact away (same rule as bar slots). Clean repo renders
   `portal main ↑2` — no gaps. (`dirty`'s `·` clean-placeholder dies;
   clean = empty.)
-- One alignment per column; `title` applies to the column regardless of
+- One alignment per column; `header` applies to the column regardless of
   element count.
 - Config order = display order; omit an element → its data never renders.
 - Cells upgrade from String to styled spans (Line) — required anyway by
@@ -201,7 +201,7 @@ stash       = "blue"
 - Current hardcoded styles live in src/ui/theme.rs — they become the default theme.
 - Later: named preset themes (`theme = "..."`) that pre-fill the same table.
 
-### flat-elements — Split compound elements into tri-state single-value elements
+### [done] flat-elements — Split compound elements into tri-state single-value elements
 
 Every element renders exactly one value (or nothing). Compound elements split
 into their constituents; all glyphs, theme-key wiring, and state handling move
@@ -244,8 +244,8 @@ case, not a compat shim) or full inline table. All fields optional except
   `"..."` in branch dies → `loading_value = "..."` in defaults.toml.
 
 **Column config**: add `joiner` (default `" "`) — the dirty cluster needs
-`joiner = ""` or `SMU!` becomes `S M U`. `title` becomes required when
-`header = true` (auto-derived titles die; a hard config error beats silent
+`joiner = ""` or `SMU!` becomes `S M U`. `header` becomes required when
+`show_header = true` (auto-derived headers die; a hard config error beats silent
 empty header cells). Compaction checks final rendered text, not extractor
 presence — `value = ""` must compact away or joiners leave stray spaces.
 
@@ -269,7 +269,7 @@ presence — `value = ""` must compact away or joiners leave stray spaces.
 
 ```toml
 [[table.columns]]
-title  = "Repo"
+header = "Repo"
 joiner = " "
 elements = [
   "name",                                                  # shorthand

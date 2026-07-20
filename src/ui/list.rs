@@ -41,7 +41,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     // Phase 2: pre-compute header lines.
     let header_lines: Vec<ratatui::text::Line> =
-        columns.iter().map(|col| ui::column_title(col)).collect();
+        columns.iter().map(|col| ui::column_header(col)).collect();
 
     // Phase 3: resolve widths (auto columns use max content width).
     let widths = ui::resolve_widths(columns, &header_lines, &cell_lines);
@@ -67,7 +67,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         )
         .row_highlight_style(theme.style("selected"));
 
-    if app.config.table.header {
+    if app.config.table.show_header {
         table = table.header(
             Row::new(header_lines.into_iter().map(Cell::from).collect::<Vec<_>>())
                 .style(theme.style("header")),

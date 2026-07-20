@@ -22,6 +22,8 @@ pub enum StatusUpdate {
     /// Remote ahead/behind resolved for a repo.
     Remote {
         index: usize,
+        /// Upstream ref name (e.g. "origin/main"), `None` = no upstream.
+        upstream: Option<String>,
         behind: i32,
         ahead: i32,
     },
@@ -46,8 +48,9 @@ impl RepoEntry {
         Ok((branch, dirty, stash_count))
     }
 
-    /// Run remote status: ahead/behind counts.
-    pub async fn refresh_remote(repo_path: &Path) -> Result<AheadBehind> {
+    /// Run remote status: upstream name + ahead/behind counts.
+    /// Upstream is `None` when the branch has none configured.
+    pub async fn refresh_remote(repo_path: &Path) -> Result<(Option<String>, AheadBehind)> {
         ahead_behind(repo_path).await
     }
 
@@ -153,8 +156,8 @@ async fn stash_count(repo_path: &Path) -> Result<usize> {
     Ok(stdout.lines().filter(|l| !l.is_empty()).count())
 }
 
-async fn ahead_behind(repo_path: &Path) -> Result<AheadBehind> {
-    // First check if there's an upstream.
+async fn ahead_behind(repo_path: &Path) -> Result<(Option<String>, AheadBehind)> {
+    // First check if there's an upstream — its stdout IS the upstream name.
     let upstream = Command::new("git")
         .args(["-C"])
         .arg(repo_path)
@@ -163,11 +166,15 @@ async fn ahead_behind(repo_path: &Path) -> Result<AheadBehind> {
         .await?;
 
     if !upstream.status.success() {
-        return Ok(AheadBehind {
-            ahead: 0,
-            behind: 0,
-        });
+        return Ok((
+            None,
+            AheadBehind {
+                ahead: 0,
+                behind: 0,
+            },
+        ));
     }
+    let upstream_name = String::from_utf8_lossy(&upstream.stdout).trim().to_string();
 
     let output = Command::new("git")
         .args(["-C"])
@@ -178,16 +185,17 @@ async fn ahead_behind(repo_path: &Path) -> Result<AheadBehind> {
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let parts: Vec<&str> = stdout.split_whitespace().collect();
-    if parts.len() == 2 {
+    let counts = if parts.len() == 2 {
         let behind: i32 = parts[0].parse().unwrap_or(0);
         let ahead: i32 = parts[1].parse().unwrap_or(0);
-        Ok(AheadBehind { ahead, behind })
+        AheadBehind { ahead, behind }
     } else {
-        Ok(AheadBehind {
+        AheadBehind {
             ahead: 0,
             behind: 0,
-        })
-    }
+        }
+    };
+    Ok((Some(upstream_name), counts))
 }
 
 #[cfg(test)]

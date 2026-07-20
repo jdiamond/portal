@@ -60,13 +60,13 @@ pub enum DefaultSort {
 /// Configurable table layout: header visibility + ordered column definitions.
 #[derive(Debug, Deserialize, Clone)]
 pub struct TableConfig {
-    #[serde(default = "default_header")]
-    pub header: bool,
+    #[serde(default = "default_show_header")]
+    pub show_header: bool,
     #[serde(default)]
     pub columns: Vec<ColumnDef>,
 }
 
-fn default_header() -> bool {
+fn default_show_header() -> bool {
     true
 }
 
@@ -79,7 +79,7 @@ impl Default for TableConfig {
         toml::from_str::<Wrapper>(include_str!("defaults.toml"))
             .map(|w| w.table)
             .unwrap_or_else(|_| TableConfig {
-                header: true,
+                show_header: true,
                 columns: Vec::new(),
             })
     }
@@ -88,16 +88,90 @@ impl Default for TableConfig {
 /// A single column definition in the repo table.
 #[derive(Debug, Deserialize, Clone)]
 pub struct ColumnDef {
-    /// Element IDs to render in this column, joined with a space.
+    /// Elements to render in this column, joined with `joiner`.
     #[serde(default)]
-    pub elements: Vec<String>,
-    /// Optional override title; auto-derived from element names if absent.
-    pub title: Option<String>,
+    pub elements: Vec<ElementDef>,
+    /// Column header text. Required when `table.show_header` is true.
+    pub header: Option<String>,
     /// Column width specifier.
     pub width: WidthDef,
     /// Text alignment within the column.
     #[serde(default)]
     pub align: ColumnAlign,
+    /// String joining adjacent elements (default: a single space).
+    pub joiner: Option<String>,
+}
+
+/// A row element: shorthand (plain selector name) or a full inline table.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(untagged)]
+pub enum ElementDef {
+    /// Plain selector name, e.g. `"branch"`.
+    Shorthand(String),
+    /// Full element config.
+    Full(Box<ElementConfig>),
+}
+
+/// Full element configuration. All fields optional except `selector`.
+#[derive(Debug, Deserialize, Clone)]
+pub struct ElementConfig {
+    /// Selector name, resolved against the element registry.
+    pub selector: String,
+    /// Theme key for the whole span (default: the selector name).
+    pub style: Option<String>,
+    /// Text prepended to the value.
+    pub prefix: Option<String>,
+    /// Text appended to the value.
+    pub suffix: Option<String>,
+    /// Literal replacement for the natural value (`""` suppresses it).
+    pub value: Option<String>,
+    /// Rendered when the selector is known-absent (default: nothing).
+    pub empty_value: Option<String>,
+    /// Rendered while the worker hasn't reported (default: nothing).
+    pub loading_value: Option<String>,
+}
+
+impl ElementDef {
+    pub fn selector(&self) -> &str {
+        match self {
+            ElementDef::Shorthand(s) => s,
+            ElementDef::Full(c) => &c.selector,
+        }
+    }
+
+    fn full(&self) -> Option<&ElementConfig> {
+        match self {
+            ElementDef::Shorthand(_) => None,
+            ElementDef::Full(c) => Some(c),
+        }
+    }
+
+    /// Theme key for this element: explicit `style`, else the selector name.
+    pub fn style_key(&self) -> &str {
+        self.full()
+            .and_then(|c| c.style.as_deref())
+            .unwrap_or_else(|| self.selector())
+    }
+
+    pub fn prefix(&self) -> Option<&str> {
+        self.full().and_then(|c| c.prefix.as_deref())
+    }
+
+    pub fn suffix(&self) -> Option<&str> {
+        self.full().and_then(|c| c.suffix.as_deref())
+    }
+
+    pub fn value(&self) -> Option<&str> {
+        self.full().and_then(|c| c.value.as_deref())
+    }
+
+    pub fn empty_value(&self) -> Option<&str> {
+        self.full().and_then(|c| c.empty_value.as_deref())
+    }
+
+    pub fn loading_value(&self) -> Option<&str> {
+        self.full().and_then(|c| c.loading_value.as_deref())
+    }
 }
 
 /// Column width definition, parsed from TOML string or integer.
@@ -193,13 +267,30 @@ impl Config {
             if !user.table.columns.is_empty() {
                 config.table = user.table;
             }
+            config.validate()?;
         }
 
         Ok(config)
     }
 
     pub(crate) fn from_str(s: &str) -> Result<Self> {
-        Ok(toml::from_str(s)?)
+        let config: Config = toml::from_str(s)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Hard config errors: fail at startup rather than render lies.
+    fn validate(&self) -> Result<()> {
+        if self.table.show_header {
+            for column in &self.table.columns {
+                if column.header.as_deref().unwrap_or("").is_empty() {
+                    anyhow::bail!(
+                        "table.show_header is true: every [[table.columns]] entry needs a `header`"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -306,5 +397,71 @@ mode = "background"
     fn parse_invalid_toml() {
         let result: Result<Config, _> = toml::from_str("[settings\nmax_depth = 1");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn parse_element_shorthand_and_full() {
+        let toml = r#"
+[[table.columns]]
+header = "Repo"
+joiner = ""
+elements = [
+  "name",
+  { selector = "branch", loading_value = "..." },
+  { selector = "ahead", prefix = "↑", suffix = " commits", style = "ahead", value = "x", empty_value = "none" },
+]
+width = "fill"
+"#;
+        let cfg: Config = toml::from_str(toml).unwrap();
+        let col = &cfg.table.columns[0];
+        assert_eq!(col.joiner.as_deref(), Some(""));
+        assert_eq!(col.elements.len(), 3);
+
+        let short = &col.elements[0];
+        assert_eq!(short.selector(), "name");
+        assert_eq!(short.style_key(), "name");
+        assert_eq!(short.loading_value(), None);
+
+        let branch = &col.elements[1];
+        assert_eq!(branch.selector(), "branch");
+        assert_eq!(branch.loading_value(), Some("..."));
+
+        let ahead = &col.elements[2];
+        assert_eq!(ahead.selector(), "ahead");
+        assert_eq!(ahead.prefix(), Some("↑"));
+        assert_eq!(ahead.suffix(), Some(" commits"));
+        assert_eq!(ahead.style_key(), "ahead");
+        assert_eq!(ahead.value(), Some("x"));
+        assert_eq!(ahead.empty_value(), Some("none"));
+    }
+
+    #[test]
+    fn validate_requires_header_when_show_header_on() {
+        let toml = r#"
+[[table.columns]]
+elements = ["name"]
+width = "fill"
+"#;
+        let result = Config::from_str(toml);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("header"));
+    }
+
+    #[test]
+    fn validate_allows_missing_header_when_show_header_off() {
+        let toml = r#"
+[table]
+show_header = false
+
+[[table.columns]]
+elements = ["name"]
+width = "fill"
+"#;
+        assert!(Config::from_str(toml).is_ok());
+    }
+
+    #[test]
+    fn defaults_toml_passes_validation() {
+        assert!(Config::from_str(include_str!("defaults.toml")).is_ok());
     }
 }

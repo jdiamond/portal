@@ -342,15 +342,19 @@ impl App {
                         repo.branch = Some(branch);
                         repo.dirty = dirty;
                         repo.stash_count = (stash_count > 0).then_some(stash_count);
+                        repo.status_loaded = true;
                     }
                 }
                 StatusUpdate::Remote {
                     index,
+                    upstream,
                     behind,
                     ahead,
                 } => {
                     if let Some(repo) = self.repos.get_mut(index) {
+                        repo.upstream = upstream;
                         repo.ahead_behind = Some(AheadBehind { ahead, behind });
+                        repo.remote_loaded = true;
                     }
                 }
                 StatusUpdate::OperationStarted { index } => {
@@ -759,9 +763,12 @@ mod tests {
                 display_name: name.to_string(),
                 destination: Destination::Dir { path, is_git: true },
                 branch: None,
+                upstream: None,
                 ahead_behind: None,
                 dirty: DirtyStatus::default(),
                 stash_count: None,
+                status_loaded: false,
+                remote_loaded: false,
             });
         }
         app.recompute_cache();

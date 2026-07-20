@@ -40,38 +40,69 @@ portal portal    # only repos matching "portal"
 ## Columns
 
 Columns are configurable — reorder, rename, or compose them in `~/.config/portal/config.toml`.
+Each column holds a list of **elements**; every element renders one value (or
+nothing — empty elements compact away and the joiner skips them).
 
-| Element | Shows |
+| Selector | Natural value |
 |---|---|
-| `name` | Shortest unambiguous path suffix |
+| `name` | Display name (prefix-stripped) |
+| `path` | Full path |
 | `branch` | Current branch or detached HEAD hash |
-| `ahead_behind` | Commits behind/ahead of upstream (↓↑) |
-| `dirty` | M=modified, S=staged, U=untracked, !=conflicts (clean = empty) |
+| `upstream` | Upstream ref (e.g. `origin/main`) |
+| `ahead` / `behind` | Commit count vs upstream (empty when 0 or no upstream) |
+| `even` | Boolean: upstream exists and counts are 0/0 |
+| `staged` / `modified` / `untracked` / `conflict` | Booleans from `git status` |
 | `stash` | Stash count (hidden if 0) |
 
-Widths: `"auto"` (size to content), `"fill"` (remaining space), `"pct:N"`,
-`"min:N"`, `"max:N"`, or an exact integer. Multiple elements per column are
-joined with a space; empty elements disappear. Example:
+Elements are a plain selector string or a full table:
+
+```toml
+{ selector = "branch",       # required
+  style = "branch",          # theme key (default: the selector name)
+  prefix = "", suffix = "",  # wrap the value
+  value = "",                # literal replacement (booleans' glyph; "" = hide)
+  empty_value = "",          # shown when known-absent (default: nothing)
+  loading_value = "..." }    # shown until the worker reports (default: nothing)
+```
+
+Boolean selectors (`even`, `staged`, ...) have no natural value — give them a
+`value` glyph or they render nothing. Column options: `header` (required when
+`show_header = true`), `joiner` (default `" "`; the dirty cluster needs `""`),
+`width`, `align`. Widths: `"auto"` (size to content), `"fill"` (remaining
+space), `"pct:N"`, `"min:N"`, `"max:N"`, or an exact integer. Example:
 
 ```toml
 [table]
-header = true
+show_header = true
 
 [[table.columns]]
+header = "Name"
 elements = ["name"]
 width = "auto"
 
 [[table.columns]]
-elements = ["branch"]
+header = "Branch"
+elements = [{ selector = "branch", loading_value = "..." }]
 width = "max:25"
 
 [[table.columns]]
-elements = ["ahead_behind"]
-title = "↑↓"
+header = "↑↓"
+elements = [
+  { selector = "ahead",  prefix = "↑" },
+  { selector = "behind", prefix = "↓" },
+  { selector = "even",   value = "—" },
+]
 width = 10
 
 [[table.columns]]
-elements = ["dirty", "stash"]
+header = "Dirty"
+joiner = ""
+elements = [
+  { selector = "staged",    value = "S" },
+  { selector = "modified",  value = "M" },
+  { selector = "untracked", value = "U" },
+  { selector = "conflict",  value = "!" },
+]
 width = "fill"
 ```
 

@@ -44,10 +44,16 @@ pub struct RepoEntry {
     pub destination: Destination,
     // git status fields — empty/unknown until background tasks populate them
     pub branch: Option<String>,
+    /// Upstream ref name (e.g. "origin/main"). `None` = no upstream configured.
+    pub upstream: Option<String>,
     /// Ahead/behind counts from remote-tracking refs. `None` = not yet computed.
     pub ahead_behind: Option<AheadBehind>,
     pub dirty: DirtyStatus,
     pub stash_count: Option<usize>,
+    /// True once the first local status update has arrived from a worker.
+    pub status_loaded: bool,
+    /// True once the first remote (upstream/ahead/behind) update has arrived.
+    pub remote_loaded: bool,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -97,9 +103,12 @@ pub fn discover(
                     is_git,
                 },
                 branch: None,
+                upstream: None,
                 ahead_behind: None,
                 dirty: DirtyStatus::default(),
                 stash_count: None,
+                status_loaded: false,
+                remote_loaded: false,
             };
             repos.push(entry);
             if let Some(tx) = progress {
