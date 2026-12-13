@@ -23,12 +23,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         ""
     };
 
-    let columns = &app.config.table.columns;
+    let columns = &app.view.table.columns;
 
     // Phase 1: pre-compute cell lines for visible rows.
     let cell_lines: Vec<Vec<ratatui::text::Line>> = indices
         .iter()
-        .filter_map(|&i| app.items.get(i))
+        .filter_map(|&i| app.view.items.get(i))
         .map(|item| {
             columns
                 .iter()
@@ -65,7 +65,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         )
         .row_highlight_style(theme.style("selected"));
 
-    if app.config.table.show_header {
+    if app.view.table.show_header {
         table = table.header(
             Row::new(header_lines.into_iter().map(Cell::from).collect::<Vec<_>>())
                 .style(theme.style("header")),

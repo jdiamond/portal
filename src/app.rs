@@ -16,6 +16,7 @@ use crate::item::Item;
 use crate::keymap::{self, Action, ShellMode};
 use crate::ui;
 use crate::ui::theme::Theme;
+use crate::view::View;
 use crate::workers;
 use crate::zoxide;
 
@@ -52,7 +53,7 @@ struct PendingSpawn {
 pub struct App {
     pub config: Config,
     pub(crate) theme: Theme,
-    pub items: Vec<Item>,
+    pub view: View,
     pub(crate) selected: usize,
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
@@ -104,6 +105,7 @@ impl App {
             DefaultSort::Frecency => SortMode::Frecency,
         };
         let theme = Theme::from_config(&config.theme);
+        let view = View::repositories(config.table.clone());
         let mut filter_textarea =
             ratatui_textarea::TextArea::new(vec![initial_filter.unwrap_or_default()]);
         filter_textarea.set_style(theme.style("footer"));
@@ -112,7 +114,7 @@ impl App {
         Self {
             config,
             theme,
-            items: Vec::new(),
+            view,
             selected: 0,
             filter_textarea,
             handoff_file,
@@ -170,7 +172,7 @@ impl App {
                 help: _,
             } = action
             && let Some(idx) = self.filtered_indices().first().copied()
-            && let Some(item) = self.items.get(idx)
+            && let Some(item) = self.view.items.get(idx)
         {
             let cwd = item_path(item);
             let display_name = item.text("search_name").unwrap_or(&item.id).to_string();
@@ -270,11 +272,10 @@ impl App {
         self.zoxide_scores = zoxide::query_scores();
 
         self.discovering = true;
-        let repos = discovery::discover(&self.config, Some(&tx)).unwrap_or_default();
-        self.items = repos
-            .into_iter()
-            .map(|repo| repo.into_item(self.strip_prefix, &self.base_prefixes))
-            .collect();
+        self.view.items = self
+            .view
+            .discover(&self.config, Some(&tx))
+            .unwrap_or_default();
         self.discovering = false;
         self.drain_status();
 
@@ -282,11 +283,12 @@ impl App {
         self.recompute_cache();
         self.jump_top();
 
-        if self.items.is_empty() {
+        if self.view.items.is_empty() {
             return Ok(());
         }
 
         let targets: Vec<(usize, PathBuf)> = self
+            .view
             .items
             .iter()
             .enumerate()
@@ -343,7 +345,7 @@ impl App {
                     dirty,
                     stash_count,
                 } => {
-                    if let Some(item) = self.items.get_mut(index) {
+                    if let Some(item) = self.view.items.get_mut(index) {
                         item.set_value("branch", serde_json::Value::String(branch));
                         set_flag(item, "staged", dirty.staged);
                         set_flag(item, "modified", dirty.modified);
@@ -362,7 +364,7 @@ impl App {
                     behind,
                     ahead,
                 } => {
-                    if let Some(item) = self.items.get_mut(index) {
+                    if let Some(item) = self.view.items.get_mut(index) {
                         if let Some(upstream) = upstream {
                             item.set_value("upstream", serde_json::Value::String(upstream));
                             if ahead > 0 {
@@ -399,6 +401,7 @@ impl App {
                 }
                 StatusUpdate::OperationError { index, message } => {
                     let name = self
+                        .view
                         .items
                         .get(index)
                         .and_then(|item| item.text("search_name"))
@@ -579,7 +582,7 @@ impl App {
                 help: _,
             }) => {
                 if let Some(idx) = self.current_repo_index()
-                    && let Some(item) = self.items.get(idx)
+                    && let Some(item) = self.view.items.get(idx)
                     && let Some(cwd) = item_path(item)
                 {
                     if mode == ShellMode::Handoff {
@@ -596,7 +599,7 @@ impl App {
 
     fn toggle_prefix(&mut self) {
         self.strip_prefix = !self.strip_prefix;
-        for item in &mut self.items {
+        for item in &mut self.view.items {
             if let Some(name) = item.text("search_name") {
                 let display_name = if self.strip_prefix {
                     discovery::strip_display_prefix(name, &self.base_prefixes)
@@ -651,7 +654,7 @@ impl App {
 
         let filter = self.filter_text();
         if filter.is_empty() {
-            scored = (0..self.items.len()).map(|i| (i, 0)).collect();
+            scored = (0..self.view.items.len()).map(|i| (i, 0)).collect();
         } else {
             let atom = Atom::new(
                 filter,
@@ -660,8 +663,8 @@ impl App {
                 AtomKind::Fuzzy,
                 false, // multi-word
             );
-            scored = Vec::with_capacity(self.items.len());
-            for (i, item) in self.items.iter().enumerate() {
+            scored = Vec::with_capacity(self.view.items.len());
+            for (i, item) in self.view.items.iter().enumerate() {
                 let Some(search_name) = item.text("search_name").or_else(|| item.text("name"))
                 else {
                     continue;
@@ -682,8 +685,8 @@ impl App {
         // Frecency: sort by (fuzzy score desc, then zoxide desc).
         scored.sort_by(|a, b| {
             b.1.cmp(&a.1).then_with(|| {
-                let path_a = self.items.get(a.0).and_then(item_path);
-                let path_b = self.items.get(b.0).and_then(item_path);
+                let path_a = self.view.items.get(a.0).and_then(item_path);
+                let path_b = self.view.items.get(b.0).and_then(item_path);
                 let score_a = path_a.as_ref().and_then(|p| self.zoxide_scores.get(p));
                 let score_b = path_b.as_ref().and_then(|p| self.zoxide_scores.get(p));
                 match (score_a, score_b) {
@@ -752,7 +755,7 @@ impl App {
     // ── Current item lookup ──────────────────────────────────────
 
     fn current_repo_index(&self) -> Option<usize> {
-        self.items.get(self.selected).map(|_| self.selected)
+        self.view.items.get(self.selected).map(|_| self.selected)
     }
 
     fn visible_repo_indices(&self) -> Vec<usize> {
@@ -764,7 +767,7 @@ impl App {
             self.visible_repo_indices()
                 .into_iter()
                 .filter_map(|i| {
-                    let item = self.items.get(i)?;
+                    let item = self.view.items.get(i)?;
                     if !item_is_git(item) {
                         return None;
                     }
@@ -774,7 +777,7 @@ impl App {
         } else {
             self.current_repo_index()
                 .and_then(|i| {
-                    let item = self.items.get(i)?;
+                    let item = self.view.items.get(i)?;
                     if !item_is_git(item) {
                         return None;
                     }
@@ -823,7 +826,7 @@ mod tests {
             item.set_value("search_name", serde_json::Value::String((*name).into()));
             item.set_value("path", serde_json::Value::String((*path_str).into()));
             item.set_value("is_git", serde_json::Value::Bool(true));
-            app.items.push(item);
+            app.view.items.push(item);
         }
         app.recompute_cache();
         app
@@ -833,17 +836,17 @@ mod tests {
     fn prefix_toggle_updates_item_field_without_changing_search_name() {
         let mut app = app_with_repos(&[("portal", "/home/user/code/portal")]);
         app.base_prefixes = vec!["code/".into()];
-        app.items[0].set_value(
+        app.view.items[0].set_value(
             "search_name",
             serde_json::Value::String("code/portal".into()),
         );
 
         app.toggle_prefix();
-        assert_eq!(app.items[0].text("name"), Some("code/portal"));
-        assert_eq!(app.items[0].text("search_name"), Some("code/portal"));
+        assert_eq!(app.view.items[0].text("name"), Some("code/portal"));
+        assert_eq!(app.view.items[0].text("search_name"), Some("code/portal"));
 
         app.toggle_prefix();
-        assert_eq!(app.items[0].text("name"), Some("portal"));
+        assert_eq!(app.view.items[0].text("name"), Some("portal"));
     }
 
     // ── filtered_indices ─────────────────────────────────────────────

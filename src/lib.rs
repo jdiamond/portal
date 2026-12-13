@@ -6,5 +6,6 @@ pub mod item;
 pub mod keymap;
 pub mod ui;
 
+pub mod view;
 pub mod workers;
 pub mod zoxide;

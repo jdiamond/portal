@@ -70,7 +70,7 @@ fn line_width(line: &Line) -> usize {
 }
 
 pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) -> bool {
-    if app.items.is_empty() {
+    if app.view.items.is_empty() {
         if app.discovering {
             centered_message(
                 frame,
@@ -95,9 +95,20 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
 
 pub(crate) fn view_title(app: &crate::app::App, count: usize, suffix: &str) -> String {
     if !app.filtering && app.filter_text().is_empty() {
-        format!(" Portal — {} repos{} ", app.items.len(), suffix)
+        format!(
+            " Portal — {} {}{} ",
+            app.view.items.len(),
+            app.view.name,
+            suffix
+        )
     } else {
-        format!(" Portal — {} / {} repos{} ", count, app.items.len(), suffix)
+        format!(
+            " Portal — {} / {} {}{} ",
+            count,
+            app.view.items.len(),
+            app.view.name,
+            suffix
+        )
     }
 }
 
