@@ -581,6 +581,199 @@ Highlighting mechanism (settled — an overlay on the `flat-elements` pipeline):
 
 ---
 
+## Views (generalized sources)
+
+### views — Everything is a source; a view = source + presentation + actions
+
+Born from frustration with television; the realization that the existing
+column/keybinding config already IS view config — only `RepoEntry` and its
+field producers (discovery.rs, git.rs, workers.rs) are hardcoded. This is
+portal's architectural north star. Not a television replacement; the
+differentiators to hold onto: structured fields + columnar layout (the
+element system), the upsert stream (tv can't revisit a printed line), and
+action modes (handoff). Skip preview panes entirely.
+
+**Core model**: portal has exactly one kind of thing — a command that emits
+a stream of item updates. Loading, refreshing, acting, fan-out are just
+*when* and *why* such a command gets spawned.
+
+**Items are field maps.** `RepoEntry` dies → `Map<String, Value>`
+(string/number/bool/null). Column `selector`s become arbitrary field
+lookups; the whole element/column/theme/width/joiner machinery works
+unchanged. `key_field` names the id field per view.
+
+**The line protocol** (the entire contract — keep it this tiny): stdout
+of any spawned command is interpreted line by line; the first grammar that
+claims a line wins:
+
+1. **JSON object** → partial *field patch*: merges into the item with the
+   matching id (unknown id creates it); `null` clears a field. For blind
+   patches — the author knows one field changed, not the whole row (an
+   action emitting `{"id": ..., "fetching": true}` without clobbering
+   branch/dirty).
+2. **Delimited fields** (only when the view declares `fields = [...]`,
+   `delimiter` default tab) → split, zip with names, **complete-row
+   upsert**: replaces all declared fields; absent/empty = cleared. The id
+   column is whichever position `key_field` names — no new config. For
+   row-at-a-time authors: bash `printf` with tabs, no escaping discipline,
+   no jq. Sources accumulate row state and re-emit the full line per pass.
+3. **Plain line** → `{ "id": line, "name": line }`. fzf/tv parity: zero
+   protocol awareness; a single-column view (`elements = ["name"]`) needs
+   nothing else — the simplest repos view is pre-formatted strings.
+
+Each rung = the granularity of what the author knows: item, row, field.
+All three produce an object that merges by id — ONE merge path — and the
+rungs compose in a single stream (portal-repos: plain path lines at
+discovery, TSV rows as enrichment completes). Rows appear on first line,
+fields fill in as later lines arrive: the loading UX is a wire property,
+not portal-side state.
+
+- concurrent writers are safe: one `printf` per line, lines < PIPE_BUF
+  (4096) are atomic pipe writes
+- stderr → error ring on non-zero exit, ALWAYS. Git chatters progress on
+  stderr during success — never route stderr anywhere user-facing
+- refresh = re-run the load command: clear + re-stream (no generation
+  diffing)
+- TSV/plain values are untyped strings: booleans travel as glyphs (empty
+  compacts away via existing element rules); `sort_by` coerces
+  numeric-looking strings so "10" doesn't sort before "9"
+
+**View config shape** (names not fully settled):
+
+```toml
+[[views]]
+name = "repos"
+key_field = "path"
+sort_by = "frecency"     # generic; zoxide becomes a field the source emits
+
+[views.source]
+command = "portal-repos"                    # load / refresh-everything
+refresh_command = "portal-repos --one $id"  # single-item refresh
+
+[[views.table.columns]]   # exactly as today
+elements = ["name", { selector = "branch", loading_value = "..." }]
+
+[views.actions]
+fetch   = { shell = "git -C $path fetch -q && portal-repos --one $path" }
+upgrade = { shell = "npm install $name@latest", refresh = true }
+
+[views.keybindings]        # per-view overrides over global keymap
+"F"     = { action = "fetch" }                 # selected item
+"<C-F>" = { action = "fetch", scope = "all" } # fan-out
+```
+
+**Action shape — three orthogonal flags, no implicit interactions:**
+
+| key | question it answers |
+|---|---|
+| `mode` | tty ownership: foreground / background / handoff |
+| `stdout` | `"ignore"` (default) / `"parse"` (JSONL updates) / `"show"` (popup) |
+| `refresh` | run a refresh command afterward |
+
+- `mode = "foreground"` does NOT imply no-parse — legal, just unusual
+  (portal pipes stdout; stdin/stderr stay on the tty). No asterisks.
+- `stdout = "parse"` is the unification: actions self-refresh by emitting
+  updates (fetch-then-report is what portal does internally today, moved
+  into the action where it's visible). `refresh = true` remains the lazy
+  path — e.g. lazygit mutates but can't emit.
+- `stdout = "show"`: capture stdout, open scrollable popup on completion
+  (popup.rs exists). `git log`, `npm view $name`. No live streaming
+  initially.
+
+**Scope lives on the invocation (binding), not the action** — fetch is one
+command; only the fan-out differs:
+
+- `selected` (default) — run once, interpolate from selected item
+- `all` — portal fans out, one spawn per *visible* (filtered) item,
+  concurrency-capped. What you see is what you act on.
+- `view` — run once, no item context (`npm update` — genuinely one process;
+  explicit key, never inferred from "command has no $fields")
+- one global concurrency cap covers action fan-out + refresh fan-out
+- in-flight spinners stay portal-side: pure bookkeeping on children portal
+  itself spawned. Source-initiated async reports via the stream instead
+- refresh resolution after an action: per-item completion triggers
+  `refresh_command` if it exists; else load command once at end; else
+  nothing
+- guardrail: actions grow no features beyond `shell`/`mode`/`stdout`/
+  `refresh`/`confirm` — `shell` can already invoke any script
+
+**No builtin sources — repos is an external script.** The criteria for
+builtin status (portal-managed per-item concurrency, streaming upserts,
+fs walking/dedup) admit only repos — so repos gets externalized too, as
+`sources/portal-repos` shipped in-repo (television's `cable/` model),
+referenced as `command = "portal-repos"`. **Pure bash first:**
+
+- `wait -n` semaphore loop for the concurrency cap (bash 4.3+)
+- associative array + `realpath` for canonical-path dedup
+- unquoted `$pat` in a for-loop: glob expands, matches with spaces survive;
+  tildes expanded manually (`${pat/#\~/$HOME}`)
+- whole-row TSV via `printf`: an assoc array accumulates each repo's row,
+  re-emitted per enrichment pass — **no JSON, no escaping, no jq**
+  (JSON is reserved for blind partial patches, which repos never needs)
+- bottleneck was always git itself, never portal's code
+- VCS detection per dir (git / jj-colocated / jj-native) lives in the
+  script — `jj-support` folds into this
+
+If bash hurts (escaping, testability), rewrite that one file in Rust — the
+interface doesn't change; portal can't tell the difference. That
+indistinguishability is the proof the abstraction is honest.
+
+**What dies in portal core**: git.rs, workers.rs, discovery.rs, the
+`StatusUpdate` enum, zoxide.rs. Core shrinks to: spawn → read stdout →
+merge by id → render. Fetch/pull/fetch-all become configured actions in the
+repos view, not builtins.
+
+**Existing items that change meaning:**
+
+- `refresh-on-exit` — already matches: `refresh = true` on a foreground
+  action
+- `periodic-refresh` — becomes view-level re-run of the load command on an
+  interval
+- `bars` / `hints` / `labels` / `search` — still apply; keybindings become
+  per-view overrides over a global keymap
+- `jj-support` — detection moves into the portal-repos script
+- No back-compat: unreleased; `[dirs]` is replaced by `[[views]]`
+
+**Cookbook**: `examples/` porting popular television channels (docker, k8s
+contexts, env vars) — validates the protocol and hands users configs to
+steal. Flagship external view: npm outdated (current / latest /
+age-of-latest columns; upgrade / upgrade-all actions). If a popular channel
+can't be expressed, that's signal about the protocol. No JSON transformation
+in portal — jq belongs in source commands; ship recipes instead.
+
+**Rejected / deferred (this design):**
+
+- **Separate source registry + view↔source mapping** — columns and actions
+  are semantically coupled to the source's fields; a mapping layer is the
+  view config wearing a trench coat. One source per view.
+- **`merge` builtin / cross-source aggregation** — composition happens in
+  shell wrapper commands, not in portal.
+- **Bidirectional control channel** (portal writes "refresh id=X" to a
+  long-lived source's stdin) — stateless commands + `refresh_command`
+  achieve the same.
+- **Generation diffing on refresh** — clear + re-stream until it hurts.
+- **Deep config validation** — unknown fields render empty; forgiving beats
+  safe when the config is already a small program.
+- **Live-streaming `stdout = "show"` popups** — capture-then-show first.
+- **In-portal JSON shaping** (`transform`, `items_path`) — rebuilds a worse
+  jq.
+- **Preview panes** — television's complexity; action modes cover the need.
+
+**Sequencing** (each step keeps the abstraction honest):
+
+1. Items become field maps internally; the repos view is expressed in the
+   `[[views]]` config shape with an in-process source — pure refactor, zero
+   user-visible change. If the repos view can't be expressed in the general
+   config, the abstraction is lying; find out here.
+2. View cycling key + view name in the border/bar.
+3. Extract the repos source to `sources/portal-repos` (bash); delete
+   git/workers/discovery from core.
+4. First external view: npm outdated — exercises jq recipes,
+   `refresh_command`, scopes, `stdout = "show"`.
+5. Cookbook.
+
+---
+
 ## Future ideas
 
 ### jj-support — jj (Jujutsu) support
