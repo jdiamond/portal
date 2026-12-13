@@ -143,6 +143,9 @@ hex, or indexed set; modifiers: `bold`, `dim`, `italic`, `underline`,
 
 Press `z` to sort the list by zoxide frecency — your most-`z`'d repos rise to the top (requires zoxide on PATH; degrades gracefully if missing).
 
+If you define more than one view, press `Tab` to cycle between them. For now,
+each view uses the in-process repository source.
+
 Press `/` to filter repos by name or path substring. Press `Esc` to clear.
 
 ## Keybindings

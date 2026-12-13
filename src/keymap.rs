@@ -38,6 +38,7 @@ pub enum Action {
     ShowErrors,
     ToggleSort,
     TogglePrefix,
+    NextView,
     Shell {
         command: String,
         mode: ShellMode,
@@ -120,6 +121,7 @@ pub fn parse_action(
             "show_errors" => Some(Action::ShowErrors),
             "toggle_prefix" => Some(Action::TogglePrefix),
             "toggle_sort" => Some(Action::ToggleSort),
+            "next_view" => Some(Action::NextView),
             _ => commands.get(name).map(|c| Action::Shell {
                 command: c.run.clone(),
                 mode: c.mode,
@@ -172,6 +174,7 @@ impl Action {
             Action::ShowErrors => "Show error log".into(),
             Action::ToggleSort => "Toggle sort (alpha / frecency)".into(),
             Action::TogglePrefix => "Toggle prefix stripping".into(),
+            Action::NextView => "Next view".into(),
             Action::Shell {
                 command,
                 mode,
@@ -224,6 +227,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::ToggleSort => (2, 0, 0, ""),
         Action::TogglePrefix => (2, 1, 0, ""),
         Action::Filter => (2, 2, 0, ""),
+        Action::NextView => (2, 3, 0, ""),
 
         Action::Help => (3, 0, 0, ""),
         Action::ShowErrors => (3, 1, 0, ""),
@@ -396,6 +400,7 @@ mod tests {
             ("help", Action::Help),
             ("filter", Action::Filter),
             ("toggle_sort", Action::ToggleSort),
+            ("next_view", Action::NextView),
             ("fetch_selected", Action::FetchSelected),
             ("fetch_all", Action::FetchAll),
             ("pull_selected", Action::PullSelected),
@@ -573,6 +578,7 @@ mod tests {
         assert_eq!(map.get(&KeyCode::Char('j')), Some(&Action::NavigateDown));
         assert_eq!(map.get(&KeyCode::Char('k')), Some(&Action::NavigateUp));
         assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
+        assert_eq!(map.get(&KeyCode::Tab), Some(&Action::NextView));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 /// Config loading from `~/.config/portal/config.toml`.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -299,6 +299,14 @@ impl Config {
         })
     }
 
+    pub fn view_configs(&self) -> Vec<ViewConfig> {
+        if self.views.is_empty() {
+            vec![self.active_view()]
+        } else {
+            self.views.clone()
+        }
+    }
+
     pub fn load(path_override: Option<PathBuf>) -> Result<Self> {
         let mut config = Config::from_str(include_str!("defaults.toml"))?;
 
@@ -340,12 +348,13 @@ impl Config {
 
     /// Hard config errors: fail at startup rather than render lies.
     fn validate(&self) -> Result<()> {
-        if self.views.len() > 1 {
-            anyhow::bail!("only one view is supported until view switching is implemented");
-        }
+        let mut names = HashSet::new();
         for view in &self.views {
             if view.name.trim().is_empty() {
                 anyhow::bail!("every [[views]] entry needs a non-empty `name`");
+            }
+            if !names.insert(&view.name) {
+                anyhow::bail!("view names must be unique: `{}`", view.name);
             }
             validate_table(&view.table, &format!("views.{}.table", view.name))?;
         }
@@ -598,7 +607,7 @@ width = "auto"
     }
 
     #[test]
-    fn multiple_views_are_rejected_until_switching_exists() {
+    fn multiple_views_are_preserved_in_config_order() {
         let toml = r#"
 [[views]]
 name = "repos"
@@ -606,12 +615,11 @@ name = "repos"
 [[views]]
 name = "other"
 "#;
-        assert!(
-            Config::from_str(toml)
-                .unwrap_err()
-                .to_string()
-                .contains("only one view")
-        );
+        let config = Config::from_str(toml).unwrap();
+        let views = config.view_configs();
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[0].name, "repos");
+        assert_eq!(views[1].name, "other");
     }
 
     #[test]

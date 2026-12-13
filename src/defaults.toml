@@ -71,6 +71,7 @@ lazygit = { run = "lazygit", mode = "foreground", help = "Open Lazygit" }
 "q" = "quit"
 "<Esc>" = "quit"
 "?" = "help"
+"<Tab>" = "next_view"
 "/" = "filter"
 "z" = "toggle_sort"
 "f" = "fetch_selected"

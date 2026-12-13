@@ -54,6 +54,7 @@ pub struct App {
     pub config: Config,
     pub(crate) theme: Theme,
     pub view: View,
+    other_views: Vec<View>,
     pub(crate) selected: usize,
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
@@ -105,7 +106,11 @@ impl App {
             DefaultSort::Frecency => SortMode::Frecency,
         };
         let theme = Theme::from_config(&config.theme);
-        let view = View::from_config(config.active_view());
+        let mut view_configs = config.view_configs().into_iter().map(View::from_config);
+        let view = view_configs
+            .next()
+            .expect("config always resolves to at least one view");
+        let other_views = view_configs.collect();
         let mut filter_textarea =
             ratatui_textarea::TextArea::new(vec![initial_filter.unwrap_or_default()]);
         filter_textarea.set_style(theme.style("footer"));
@@ -115,6 +120,7 @@ impl App {
             config,
             theme,
             view,
+            other_views,
             selected: 0,
             filter_textarea,
             handoff_file,
@@ -272,10 +278,14 @@ impl App {
         self.zoxide_scores = zoxide::query_scores();
 
         self.discovering = true;
-        self.view.items = self
+        let items = self
             .view
             .discover(&self.config, Some(&tx))
             .unwrap_or_default();
+        self.view.items = items.clone();
+        for view in &mut self.other_views {
+            view.items.clone_from(&items);
+        }
         self.discovering = false;
         self.drain_status();
 
@@ -333,11 +343,11 @@ impl App {
 
     /// Drain all pending status updates from the channel without blocking.
     fn drain_status(&mut self) {
-        let Some(rx) = self.status_rx.as_mut() else {
-            return;
-        };
-
-        while let Ok(update) = rx.try_recv() {
+        loop {
+            let update = self.status_rx.as_mut().and_then(|rx| rx.try_recv().ok());
+            let Some(update) = update else {
+                break;
+            };
             match update {
                 StatusUpdate::Local {
                     index,
@@ -345,8 +355,8 @@ impl App {
                     dirty,
                     stash_count,
                 } => {
-                    if let Some(item) = self.view.items.get_mut(index) {
-                        item.set_value("branch", serde_json::Value::String(branch));
+                    self.for_each_item_mut(index, |item| {
+                        item.set_value("branch", serde_json::Value::String(branch.clone()));
                         set_flag(item, "staged", dirty.staged);
                         set_flag(item, "modified", dirty.modified);
                         set_flag(item, "untracked", dirty.untracked);
@@ -356,7 +366,7 @@ impl App {
                         } else {
                             item.set_empty("stash");
                         }
-                    }
+                    });
                 }
                 StatusUpdate::Remote {
                     index,
@@ -364,9 +374,9 @@ impl App {
                     behind,
                     ahead,
                 } => {
-                    if let Some(item) = self.view.items.get_mut(index) {
-                        if let Some(upstream) = upstream {
-                            item.set_value("upstream", serde_json::Value::String(upstream));
+                    self.for_each_item_mut(index, |item| {
+                        if let Some(upstream) = &upstream {
+                            item.set_value("upstream", serde_json::Value::String(upstream.clone()));
                             if ahead > 0 {
                                 item.set_value("ahead", serde_json::Value::from(ahead));
                             } else {
@@ -387,7 +397,7 @@ impl App {
                                 item.set_empty(field);
                             }
                         }
-                    }
+                    });
                 }
                 StatusUpdate::OperationStarted { index } => {
                     self.in_flight.insert(index);
@@ -570,6 +580,7 @@ impl App {
             }
             Some(Action::TogglePrefix) => self.toggle_prefix(),
             Some(Action::ToggleSort) => self.toggle_sort(),
+            Some(Action::NextView) => self.next_view(),
             Some(Action::FetchSelected) => self.spawn_fetch(false),
             Some(Action::FetchAll) => self.spawn_fetch(true),
             Some(Action::PullSelected) => self.spawn_pull(false),
@@ -599,16 +610,27 @@ impl App {
 
     fn toggle_prefix(&mut self) {
         self.strip_prefix = !self.strip_prefix;
-        for item in &mut self.view.items {
-            if let Some(name) = item.text("search_name") {
-                let display_name = if self.strip_prefix {
-                    discovery::strip_display_prefix(name, &self.base_prefixes)
-                } else {
-                    name.to_string()
-                };
-                item.set_value("name", serde_json::Value::String(display_name));
+        for view in std::iter::once(&mut self.view).chain(&mut self.other_views) {
+            for item in &mut view.items {
+                if let Some(name) = item.text("search_name") {
+                    let display_name = if self.strip_prefix {
+                        discovery::strip_display_prefix(name, &self.base_prefixes)
+                    } else {
+                        name.to_string()
+                    };
+                    item.set_value("name", serde_json::Value::String(display_name));
+                }
             }
         }
+    }
+
+    fn next_view(&mut self) {
+        if self.other_views.is_empty() {
+            return;
+        }
+        let next = self.other_views.remove(0);
+        let current = std::mem::replace(&mut self.view, next);
+        self.other_views.push(current);
     }
 
     fn toggle_sort(&mut self) {
@@ -793,6 +815,17 @@ impl App {
             self.errors.pop_front();
         }
     }
+
+    fn for_each_item_mut(&mut self, index: usize, mut update: impl FnMut(&mut Item)) {
+        if let Some(item) = self.view.items.get_mut(index) {
+            update(item);
+        }
+        for view in &mut self.other_views {
+            if let Some(item) = view.items.get_mut(index) {
+                update(item);
+            }
+        }
+    }
 }
 
 fn item_path(item: &Item) -> Option<PathBuf> {
@@ -847,6 +880,78 @@ mod tests {
 
         app.toggle_prefix();
         assert_eq!(app.view.items[0].text("name"), Some("portal"));
+    }
+
+    #[test]
+    fn tab_cycles_views_and_keeps_repository_items() {
+        let config = Config::from_str(
+            r#"
+[[views]]
+name = "repos"
+[views.source]
+kind = "repos"
+[views.table]
+show_header = false
+
+[[views]]
+name = "compact"
+[views.source]
+kind = "repos"
+[views.table]
+show_header = false
+
+[keybindings]
+"<Tab>" = "next_view"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        let mut item = Item::new("/home/user/repo");
+        item.set_value("name", serde_json::Value::String("repo".into()));
+        item.set_value("search_name", serde_json::Value::String("repo".into()));
+        item.set_value("path", serde_json::Value::String("/home/user/repo".into()));
+        app.view.items.push(item.clone());
+        app.other_views[0].items.push(item);
+
+        let tab = KeyEvent::new(KeyCode::Tab, crossterm::event::KeyModifiers::NONE);
+        app.handle_key(tab);
+        assert_eq!(app.view.name, "compact");
+        assert_eq!(app.view.items.len(), 1);
+        app.handle_key(tab);
+        assert_eq!(app.view.name, "repos");
+        assert_eq!(app.view.items.len(), 1);
+    }
+
+    #[test]
+    fn worker_updates_are_shared_across_repo_views() {
+        let config = Config::from_str(
+            r#"
+[[views]]
+name = "repos"
+[views.source]
+kind = "repos"
+
+[[views]]
+name = "branches"
+[views.source]
+kind = "repos"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        let mut item = Item::new("/home/user/repo");
+        item.set_value("name", serde_json::Value::String("repo".into()));
+        item.set_value("search_name", serde_json::Value::String("repo".into()));
+        item.set_value("path", serde_json::Value::String("/home/user/repo".into()));
+        app.view.items.push(item.clone());
+        app.other_views[0].items.push(item);
+
+        app.for_each_item_mut(0, |item| {
+            item.set_value("branch", serde_json::Value::String("main".into()))
+        });
+
+        assert_eq!(app.view.items[0].text("branch"), Some("main"));
+        assert_eq!(app.other_views[0].items[0].text("branch"), Some("main"));
     }
 
     // ── filtered_indices ─────────────────────────────────────────────
