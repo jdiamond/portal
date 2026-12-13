@@ -105,7 +105,7 @@ impl App {
             DefaultSort::Frecency => SortMode::Frecency,
         };
         let theme = Theme::from_config(&config.theme);
-        let view = View::repositories(config.table.clone());
+        let view = View::from_config(config.active_view());
         let mut filter_textarea =
             ratatui_textarea::TextArea::new(vec![initial_filter.unwrap_or_default()]);
         filter_textarea.set_style(theme.style("footer"));

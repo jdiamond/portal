@@ -2,30 +2,25 @@
 use anyhow::Result;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::config::{Config, TableConfig};
+use crate::config::{Config, TableConfig, ViewConfig, ViewSourceKind};
 use crate::discovery;
 use crate::git::StatusUpdate;
 use crate::item::Item;
-
-#[derive(Debug, Clone, Copy)]
-enum InProcessSource {
-    Repositories,
-}
 
 pub struct View {
     pub name: String,
     pub table: TableConfig,
     pub items: Vec<Item>,
-    source: InProcessSource,
+    source: ViewSourceKind,
 }
 
 impl View {
-    pub fn repositories(table: TableConfig) -> Self {
+    pub fn from_config(config: ViewConfig) -> Self {
         Self {
-            name: "repos".into(),
-            table,
+            name: config.name,
+            table: config.table,
             items: Vec::new(),
-            source: InProcessSource::Repositories,
+            source: config.source.kind,
         }
     }
 
@@ -35,7 +30,7 @@ impl View {
         progress: Option<&UnboundedSender<StatusUpdate>>,
     ) -> Result<Vec<Item>> {
         match self.source {
-            InProcessSource::Repositories => {
+            ViewSourceKind::Repos => {
                 let prefixes = discovery::base_prefixes(&config.dirs);
                 Ok(discovery::discover(config, progress)?
                     .into_iter()
@@ -58,7 +53,7 @@ mod tests {
 
         let mut config = Config::default();
         config.dirs.includes = vec![repo.to_string_lossy().into_owned()];
-        let view = View::repositories(config.table.clone());
+        let view = View::from_config(config.active_view());
 
         let items = view.discover(&config, None).unwrap();
         assert_eq!(items.len(), 1);

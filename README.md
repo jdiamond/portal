@@ -72,20 +72,26 @@ Boolean selectors (`even`, `staged`, ...) have no natural value — give them a
 space), `"pct:N"`, `"min:N"`, `"max:N"`, or an exact integer. Example:
 
 ```toml
-[table]
+[[views]]
+name = "repos"
+
+[views.source]
+kind = "repos"
+
+[views.table]
 show_header = true
 
-[[table.columns]]
+[[views.table.columns]]
 header = "Name"
 elements = ["name"]
 width = "auto"
 
-[[table.columns]]
+[[views.table.columns]]
 header = "Branch"
 elements = [{ selector = "branch", loading_value = "..." }]
 width = "max:25"
 
-[[table.columns]]
+[[views.table.columns]]
 header = "↑↓"
 elements = [
   { selector = "ahead",  prefix = "↑" },
@@ -94,7 +100,7 @@ elements = [
 ]
 width = 10
 
-[[table.columns]]
+[[views.table.columns]]
 header = "Dirty"
 joiner = ""
 elements = [
@@ -105,6 +111,10 @@ elements = [
 ]
 width = "fill"
 ```
+
+For now, `kind = "repos"` selects Portal's in-process repository source, and
+only one view is supported. Command-backed sources and view switching are
+later steps.
 
 ## Theme
 

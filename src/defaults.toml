@@ -12,20 +12,26 @@ even = "darkgray"
 conflict = "red bold"
 stash = "blue"
 
-[table]
+[[views]]
+name = "repos"
+
+[views.source]
+kind = "repos"
+
+[views.table]
 show_header = true
 
-[[table.columns]]
+[[views.table.columns]]
 header = "Name"
 elements = ["name"]
 width = "auto"
 
-[[table.columns]]
+[[views.table.columns]]
 header = "Branch"
 elements = [{ selector = "branch", loading_value = "..." }]
 width = "pct:20"
 
-[[table.columns]]
+[[views.table.columns]]
 header = "Ahead/Behind"
 elements = [
   { selector = "ahead",  prefix = "↑" },
@@ -34,7 +40,7 @@ elements = [
 ]
 width = "pct:12"
 
-[[table.columns]]
+[[views.table.columns]]
 header = "Dirty"
 joiner = ""
 elements = [
@@ -45,7 +51,7 @@ elements = [
 ]
 width = "pct:8"
 
-[[table.columns]]
+[[views.table.columns]]
 header = "Stash"
 elements = ["stash"]
 width = "pct:8"

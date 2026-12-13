@@ -16,7 +16,10 @@ pub struct Config {
     #[serde(default)]
     pub dirs: DirsConfig,
     #[serde(default)]
-    pub table: TableConfig,
+    pub views: Vec<ViewConfig>,
+    /// Legacy top-level `[table]`, retained while configs migrate to views.
+    #[serde(default)]
+    pub table: Option<TableConfig>,
     #[serde(default)]
     pub keybindings: HashMap<String, KeyBindingConfig>,
     #[serde(default)]
@@ -55,6 +58,41 @@ pub enum DefaultSort {
     Frecency,
 }
 
+/// One named presentation backed by a single source.
+#[derive(Debug, Deserialize, Clone)]
+pub struct ViewConfig {
+    pub name: String,
+    #[serde(default)]
+    pub source: ViewSourceConfig,
+    #[serde(default = "default_table")]
+    pub table: TableConfig,
+}
+
+impl Default for ViewConfig {
+    fn default() -> Self {
+        Self {
+            name: "repos".into(),
+            source: ViewSourceConfig::default(),
+            table: TableConfig::default(),
+        }
+    }
+}
+
+/// The current view's data producer. The repo source is still in-process;
+/// command-backed sources can be added as another source form later.
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct ViewSourceConfig {
+    #[serde(default)]
+    pub kind: ViewSourceKind,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewSourceKind {
+    #[default]
+    Repos,
+}
+
 // ── Table / column config ────────────────────────────────────────────
 
 /// Configurable table layout: header visibility + ordered column definitions.
@@ -72,17 +110,22 @@ fn default_show_header() -> bool {
 
 impl Default for TableConfig {
     fn default() -> Self {
-        #[derive(Deserialize)]
-        struct Wrapper {
-            table: TableConfig,
-        }
-        toml::from_str::<Wrapper>(include_str!("defaults.toml"))
-            .map(|w| w.table)
-            .unwrap_or_else(|_| TableConfig {
-                show_header: true,
-                columns: Vec::new(),
-            })
+        default_table()
     }
+}
+
+fn default_table() -> TableConfig {
+    #[derive(Deserialize)]
+    struct Wrapper {
+        views: Vec<ViewConfig>,
+    }
+    toml::from_str::<Wrapper>(include_str!("defaults.toml"))
+        .ok()
+        .and_then(|wrapper| wrapper.views.into_iter().next().map(|view| view.table))
+        .unwrap_or_else(|| TableConfig {
+            show_header: true,
+            columns: Vec::new(),
+        })
 }
 
 /// A single column definition in the repo table.
@@ -244,6 +287,18 @@ pub struct Settings {
 }
 
 impl Config {
+    /// The current runtime uses one view; absent view config falls back to the
+    /// embedded repo view (and still honors a legacy top-level table).
+    pub fn active_view(&self) -> ViewConfig {
+        self.views.first().cloned().unwrap_or_else(|| {
+            let mut view = ViewConfig::default();
+            if let Some(table) = &self.table {
+                view.table = table.clone();
+            }
+            view
+        })
+    }
+
     pub fn load(path_override: Option<PathBuf>) -> Result<Self> {
         let mut config = Config::from_str(include_str!("defaults.toml"))?;
 
@@ -261,11 +316,15 @@ impl Config {
             for (k, v) in user.theme {
                 config.theme.insert(k, v);
             }
-            // User settings, dirs, and table fully replace defaults.
+            // User settings and dirs fully replace defaults.
             config.settings = user.settings;
             config.dirs = user.dirs;
-            if !user.table.columns.is_empty() {
-                config.table = user.table;
+            if !user.views.is_empty() {
+                config.views = user.views;
+            } else if let Some(table) = user.table.filter(|table| !table.columns.is_empty())
+                && let Some(view) = config.views.first_mut()
+            {
+                view.table = table;
             }
             config.validate()?;
         }
@@ -281,17 +340,33 @@ impl Config {
 
     /// Hard config errors: fail at startup rather than render lies.
     fn validate(&self) -> Result<()> {
-        if self.table.show_header {
-            for column in &self.table.columns {
-                if column.header.as_deref().unwrap_or("").is_empty() {
-                    anyhow::bail!(
-                        "table.show_header is true: every [[table.columns]] entry needs a `header`"
-                    );
-                }
+        if self.views.len() > 1 {
+            anyhow::bail!("only one view is supported until view switching is implemented");
+        }
+        for view in &self.views {
+            if view.name.trim().is_empty() {
+                anyhow::bail!("every [[views]] entry needs a non-empty `name`");
             }
+            validate_table(&view.table, &format!("views.{}.table", view.name))?;
+        }
+        if self.views.is_empty()
+            && let Some(table) = &self.table
+        {
+            validate_table(table, "table")?;
         }
         Ok(())
     }
+}
+
+fn validate_table(table: &TableConfig, name: &str) -> Result<()> {
+    if table.show_header {
+        for column in &table.columns {
+            if column.header.as_deref().unwrap_or("").is_empty() {
+                anyhow::bail!("{name}.show_header is true: every column entry needs a `header`");
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn config_path() -> Result<PathBuf> {
@@ -402,7 +477,13 @@ mode = "background"
     #[test]
     fn parse_element_shorthand_and_full() {
         let toml = r#"
-[[table.columns]]
+[[views]]
+name = "repos"
+
+[views.source]
+kind = "repos"
+
+[[views.table.columns]]
 header = "Repo"
 joiner = ""
 elements = [
@@ -413,7 +494,7 @@ elements = [
 width = "fill"
 "#;
         let cfg: Config = toml::from_str(toml).unwrap();
-        let col = &cfg.table.columns[0];
+        let col = &cfg.views[0].table.columns[0];
         assert_eq!(col.joiner.as_deref(), Some(""));
         assert_eq!(col.elements.len(), 3);
 
@@ -438,7 +519,13 @@ width = "fill"
     #[test]
     fn validate_requires_header_when_show_header_on() {
         let toml = r#"
-[[table.columns]]
+[[views]]
+name = "repos"
+
+[views.source]
+kind = "repos"
+
+[[views.table.columns]]
 elements = ["name"]
 width = "fill"
 "#;
@@ -450,14 +537,81 @@ width = "fill"
     #[test]
     fn validate_allows_missing_header_when_show_header_off() {
         let toml = r#"
-[table]
+[[views]]
+name = "repos"
+
+[views.source]
+kind = "repos"
+
+[views.table]
 show_header = false
 
-[[table.columns]]
+[[views.table.columns]]
 elements = ["name"]
 width = "fill"
 "#;
         assert!(Config::from_str(toml).is_ok());
+    }
+
+    #[test]
+    fn legacy_table_config_maps_to_default_view() {
+        let toml = r#"
+[table]
+show_header = false
+"#;
+        let config = Config::from_str(toml).unwrap();
+        assert!(!config.active_view().table.show_header);
+    }
+
+    #[test]
+    fn loading_legacy_config_preserves_dirs_and_default_repo_view() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+[settings]
+default_sort = "frecency"
+
+[dirs]
+includes = ["~/dotfiles"]
+
+[table]
+show_header = false
+
+[[table.columns]]
+header = "Name"
+elements = ["name"]
+width = "auto"
+"#,
+        )
+        .unwrap();
+
+        let config = Config::load(Some(path)).unwrap();
+        let view = config.active_view();
+        assert_eq!(config.dirs.includes, ["~/dotfiles"]);
+        assert_eq!(config.settings.default_sort, DefaultSort::Frecency);
+        assert_eq!(view.name, "repos");
+        assert_eq!(view.source.kind, ViewSourceKind::Repos);
+        assert!(!view.table.show_header);
+        assert_eq!(view.table.columns.len(), 1);
+    }
+
+    #[test]
+    fn multiple_views_are_rejected_until_switching_exists() {
+        let toml = r#"
+[[views]]
+name = "repos"
+
+[[views]]
+name = "other"
+"#;
+        assert!(
+            Config::from_str(toml)
+                .unwrap_err()
+                .to_string()
+                .contains("only one view")
+        );
     }
 
     #[test]
