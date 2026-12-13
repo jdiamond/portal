@@ -112,9 +112,9 @@ elements = [
 width = "fill"
 ```
 
-For now, `kind = "repos"` selects Portal's in-process repository source, and
-only one view is supported. Command-backed sources and view switching are
-later steps.
+For now, `kind = "repos"` selects Portal's in-process repository source. You
+can define multiple repository views with different tables and press `Tab` to
+cycle between them. Command-backed sources are a later step.
 
 ## Theme
 

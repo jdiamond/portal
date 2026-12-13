@@ -287,8 +287,8 @@ pub struct Settings {
 }
 
 impl Config {
-    /// The current runtime uses one view; absent view config falls back to the
-    /// embedded repo view (and still honors a legacy top-level table).
+    /// Resolve the first view, falling back to the embedded repo view and
+    /// honoring a legacy top-level table when no views are configured.
     pub fn active_view(&self) -> ViewConfig {
         self.views.first().cloned().unwrap_or_else(|| {
             let mut view = ViewConfig::default();
