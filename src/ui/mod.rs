@@ -10,27 +10,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::config::ColumnDef;
-use crate::discovery::RepoEntry;
+use crate::item::Item;
 use crate::ui::theme::Theme;
 
 /// Render a column: join all non-empty elements with the column's `joiner`
 /// (default: a space) and return a [`Line`] with the column's alignment.
-pub(crate) fn render_column(
-    column: &ColumnDef,
-    repo: &RepoEntry,
-    strip_prefix: bool,
-    base_prefixes: &[String],
-    theme: &Theme,
-) -> Line<'static> {
-    let ctx = elements::RepoContext {
-        repo,
-        strip_prefix,
-        base_prefixes,
-    };
+pub(crate) fn render_column(column: &ColumnDef, item: &Item, theme: &Theme) -> Line<'static> {
     let joiner = column.joiner.as_deref().unwrap_or(" ");
     let mut spans: Vec<Span> = Vec::new();
     for element in &column.elements {
-        let element_spans = elements::render_element(element, &ctx, theme);
+        let element_spans = elements::render_element(element, item, theme);
         if element_spans.is_empty() {
             continue;
         }
@@ -81,7 +70,7 @@ fn line_width(line: &Line) -> usize {
 }
 
 pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) -> bool {
-    if app.repos.is_empty() {
+    if app.items.is_empty() {
         if app.discovering {
             centered_message(
                 frame,
@@ -106,9 +95,9 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
 
 pub(crate) fn view_title(app: &crate::app::App, count: usize, suffix: &str) -> String {
     if !app.filtering && app.filter_text().is_empty() {
-        format!(" Portal — {} repos{} ", app.repos.len(), suffix)
+        format!(" Portal — {} repos{} ", app.items.len(), suffix)
     } else {
-        format!(" Portal — {} / {} repos{} ", count, app.repos.len(), suffix)
+        format!(" Portal — {} / {} repos{} ", count, app.items.len(), suffix)
     }
 }
 

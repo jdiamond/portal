@@ -10,8 +10,9 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::config::{Config, DefaultSort};
-use crate::discovery::{self, AheadBehind, RepoEntry};
+use crate::discovery;
 use crate::git::StatusUpdate;
+use crate::item::Item;
 use crate::keymap::{self, Action, ShellMode};
 use crate::ui;
 use crate::ui::theme::Theme;
@@ -51,7 +52,7 @@ struct PendingSpawn {
 pub struct App {
     pub config: Config,
     pub(crate) theme: Theme,
-    pub repos: Vec<RepoEntry>,
+    pub items: Vec<Item>,
     pub(crate) selected: usize,
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
@@ -111,7 +112,7 @@ impl App {
         Self {
             config,
             theme,
-            repos: Vec::new(),
+            items: Vec::new(),
             selected: 0,
             filter_textarea,
             handoff_file,
@@ -169,12 +170,12 @@ impl App {
                 help: _,
             } = action
             && let Some(idx) = self.filtered_indices().first().copied()
-            && let Some(repo) = self.repos.get(idx)
+            && let Some(item) = self.items.get(idx)
         {
-            let cwd = repo.destination.work_dir();
+            let cwd = item_path(item);
+            let display_name = item.text("search_name").unwrap_or(&item.id).to_string();
             match mode {
                 ShellMode::Handoff => {
-                    let display_name = repo.display_name.clone();
                     if let Some(path) = cwd {
                         self.handoff(&path, &display_name, &command);
                     }
@@ -269,7 +270,11 @@ impl App {
         self.zoxide_scores = zoxide::query_scores();
 
         self.discovering = true;
-        self.repos = discovery::discover(&self.config, Some(&tx)).unwrap_or_default();
+        let repos = discovery::discover(&self.config, Some(&tx)).unwrap_or_default();
+        self.items = repos
+            .into_iter()
+            .map(|repo| repo.into_item(self.strip_prefix, &self.base_prefixes))
+            .collect();
         self.discovering = false;
         self.drain_status();
 
@@ -277,16 +282,16 @@ impl App {
         self.recompute_cache();
         self.jump_top();
 
-        if self.repos.is_empty() {
+        if self.items.is_empty() {
             return Ok(());
         }
 
         let targets: Vec<(usize, PathBuf)> = self
-            .repos
+            .items
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.destination.supports_git())
-            .filter_map(|(i, r)| r.destination.work_dir().map(|p| (i, p)))
+            .filter(|(_, item)| item_is_git(item))
+            .filter_map(|(i, item)| item_path(item).map(|path| (i, path)))
             .collect();
 
         workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
@@ -338,11 +343,17 @@ impl App {
                     dirty,
                     stash_count,
                 } => {
-                    if let Some(repo) = self.repos.get_mut(index) {
-                        repo.branch = Some(branch);
-                        repo.dirty = dirty;
-                        repo.stash_count = (stash_count > 0).then_some(stash_count);
-                        repo.status_loaded = true;
+                    if let Some(item) = self.items.get_mut(index) {
+                        item.set_value("branch", serde_json::Value::String(branch));
+                        set_flag(item, "staged", dirty.staged);
+                        set_flag(item, "modified", dirty.modified);
+                        set_flag(item, "untracked", dirty.untracked);
+                        set_flag(item, "conflict", dirty.conflicts);
+                        if stash_count > 0 {
+                            item.set_value("stash", serde_json::Value::from(stash_count));
+                        } else {
+                            item.set_empty("stash");
+                        }
                     }
                 }
                 StatusUpdate::Remote {
@@ -351,10 +362,29 @@ impl App {
                     behind,
                     ahead,
                 } => {
-                    if let Some(repo) = self.repos.get_mut(index) {
-                        repo.upstream = upstream;
-                        repo.ahead_behind = Some(AheadBehind { ahead, behind });
-                        repo.remote_loaded = true;
+                    if let Some(item) = self.items.get_mut(index) {
+                        if let Some(upstream) = upstream {
+                            item.set_value("upstream", serde_json::Value::String(upstream));
+                            if ahead > 0 {
+                                item.set_value("ahead", serde_json::Value::from(ahead));
+                            } else {
+                                item.set_empty("ahead");
+                            }
+                            if behind > 0 {
+                                item.set_value("behind", serde_json::Value::from(behind));
+                            } else {
+                                item.set_empty("behind");
+                            }
+                            if ahead == 0 && behind == 0 {
+                                item.set_value("even", serde_json::Value::Bool(true));
+                            } else {
+                                item.set_empty("even");
+                            }
+                        } else {
+                            for field in ["upstream", "ahead", "behind", "even"] {
+                                item.set_empty(field);
+                            }
+                        }
                     }
                 }
                 StatusUpdate::OperationStarted { index } => {
@@ -369,9 +399,10 @@ impl App {
                 }
                 StatusUpdate::OperationError { index, message } => {
                     let name = self
-                        .repos
+                        .items
                         .get(index)
-                        .map(|r| r.display_name.clone())
+                        .and_then(|item| item.text("search_name"))
+                        .map(str::to_string)
                         .unwrap_or_else(|| format!("repo #{}", index));
                     self.errors.push_back((name, message));
                     if self.errors.len() > 100 {
@@ -548,11 +579,11 @@ impl App {
                 help: _,
             }) => {
                 if let Some(idx) = self.current_repo_index()
-                    && let Some(repo) = self.repos.get(idx)
-                    && let Some(cwd) = repo.destination.work_dir()
+                    && let Some(item) = self.items.get(idx)
+                    && let Some(cwd) = item_path(item)
                 {
                     if mode == ShellMode::Handoff {
-                        let display_name = repo.display_name.clone();
+                        let display_name = item.text("search_name").unwrap_or(&item.id).to_string();
                         self.handoff(&cwd, &display_name, &command);
                     } else {
                         self.pending_spawn = Some(PendingSpawn { cwd, command, mode });
@@ -565,6 +596,16 @@ impl App {
 
     fn toggle_prefix(&mut self) {
         self.strip_prefix = !self.strip_prefix;
+        for item in &mut self.items {
+            if let Some(name) = item.text("search_name") {
+                let display_name = if self.strip_prefix {
+                    discovery::strip_display_prefix(name, &self.base_prefixes)
+                } else {
+                    name.to_string()
+                };
+                item.set_value("name", serde_json::Value::String(display_name));
+            }
+        }
     }
 
     fn toggle_sort(&mut self) {
@@ -610,7 +651,7 @@ impl App {
 
         let filter = self.filter_text();
         if filter.is_empty() {
-            scored = (0..self.repos.len()).map(|i| (i, 0)).collect();
+            scored = (0..self.items.len()).map(|i| (i, 0)).collect();
         } else {
             let atom = Atom::new(
                 filter,
@@ -619,10 +660,14 @@ impl App {
                 AtomKind::Fuzzy,
                 false, // multi-word
             );
-            scored = Vec::with_capacity(self.repos.len());
-            for (i, repo) in self.repos.iter().enumerate() {
+            scored = Vec::with_capacity(self.items.len());
+            for (i, item) in self.items.iter().enumerate() {
+                let Some(search_name) = item.text("search_name").or_else(|| item.text("name"))
+                else {
+                    continue;
+                };
                 if let Some(score) = atom.score(
-                    nucleo_matcher::Utf32Str::new(&repo.display_name, &mut self.fuzzy_buf),
+                    nucleo_matcher::Utf32Str::new(search_name, &mut self.fuzzy_buf),
                     &mut self.fuzzy_matcher,
                 ) {
                     scored.push((i, score));
@@ -637,8 +682,8 @@ impl App {
         // Frecency: sort by (fuzzy score desc, then zoxide desc).
         scored.sort_by(|a, b| {
             b.1.cmp(&a.1).then_with(|| {
-                let path_a = self.repos[a.0].destination.work_dir();
-                let path_b = self.repos[b.0].destination.work_dir();
+                let path_a = self.items.get(a.0).and_then(item_path);
+                let path_b = self.items.get(b.0).and_then(item_path);
                 let score_a = path_a.as_ref().and_then(|p| self.zoxide_scores.get(p));
                 let score_b = path_b.as_ref().and_then(|p| self.zoxide_scores.get(p));
                 match (score_a, score_b) {
@@ -704,10 +749,10 @@ impl App {
         self.running = false;
     }
 
-    // ── View-aware repo lookup ───────────────────────────────────
+    // ── Current item lookup ──────────────────────────────────────
 
     fn current_repo_index(&self) -> Option<usize> {
-        self.repos.get(self.selected).map(|_| self.selected)
+        self.items.get(self.selected).map(|_| self.selected)
     }
 
     fn visible_repo_indices(&self) -> Vec<usize> {
@@ -719,21 +764,21 @@ impl App {
             self.visible_repo_indices()
                 .into_iter()
                 .filter_map(|i| {
-                    let r = self.repos.get(i)?;
-                    if !r.destination.supports_git() {
+                    let item = self.items.get(i)?;
+                    if !item_is_git(item) {
                         return None;
                     }
-                    r.destination.work_dir().map(|p| (i, p))
+                    item_path(item).map(|path| (i, path))
                 })
                 .collect()
         } else {
             self.current_repo_index()
                 .and_then(|i| {
-                    let r = self.repos.get(i)?;
-                    if !r.destination.supports_git() {
+                    let item = self.items.get(i)?;
+                    if !item_is_git(item) {
                         return None;
                     }
-                    r.destination.work_dir().map(|p| vec![(i, p)])
+                    item_path(item).map(|path| vec![(i, path)])
                 })
                 .unwrap_or_default()
         }
@@ -747,10 +792,25 @@ impl App {
     }
 }
 
+fn item_path(item: &Item) -> Option<PathBuf> {
+    item.text("path").map(PathBuf::from)
+}
+
+fn item_is_git(item: &Item) -> bool {
+    item.boolean("is_git").unwrap_or(false)
+}
+
+fn set_flag(item: &mut Item, name: &str, present: bool) {
+    if present {
+        item.set_value(name, serde_json::Value::Bool(true));
+    } else {
+        item.set_empty(name);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discovery::{Destination, DirtyStatus};
 
     // ── helpers ──────────────────────────────────────────────────────
 
@@ -758,21 +818,32 @@ mod tests {
         let config = Config::from_str(include_str!("defaults.toml")).unwrap();
         let mut app = App::new(config, None, None);
         for (name, path_str) in names {
-            let path = PathBuf::from(path_str);
-            app.repos.push(RepoEntry {
-                display_name: name.to_string(),
-                destination: Destination::Dir { path, is_git: true },
-                branch: None,
-                upstream: None,
-                ahead_behind: None,
-                dirty: DirtyStatus::default(),
-                stash_count: None,
-                status_loaded: false,
-                remote_loaded: false,
-            });
+            let mut item = Item::new(*path_str);
+            item.set_value("name", serde_json::Value::String((*name).into()));
+            item.set_value("search_name", serde_json::Value::String((*name).into()));
+            item.set_value("path", serde_json::Value::String((*path_str).into()));
+            item.set_value("is_git", serde_json::Value::Bool(true));
+            app.items.push(item);
         }
         app.recompute_cache();
         app
+    }
+
+    #[test]
+    fn prefix_toggle_updates_item_field_without_changing_search_name() {
+        let mut app = app_with_repos(&[("portal", "/home/user/code/portal")]);
+        app.base_prefixes = vec!["code/".into()];
+        app.items[0].set_value(
+            "search_name",
+            serde_json::Value::String("code/portal".into()),
+        );
+
+        app.toggle_prefix();
+        assert_eq!(app.items[0].text("name"), Some("code/portal"));
+        assert_eq!(app.items[0].text("search_name"), Some("code/portal"));
+
+        app.toggle_prefix();
+        assert_eq!(app.items[0].text("name"), Some("portal"));
     }
 
     // ── filtered_indices ─────────────────────────────────────────────

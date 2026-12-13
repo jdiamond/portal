@@ -1,4 +1,4 @@
-/// Flat list view: all repos in a single filterable/sortable list.
+/// Flat list view: all items in a single filterable/sortable list.
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders, Cell, Padding, Row, Table, TableState};
@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, Borders, Cell, Padding, Row, Table, TableState};
 use crate::app::{App, SortMode};
 use crate::ui;
 
-/// Draw the repo list.
+/// Draw the item list.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     if ui::draw_empty_state(frame, area, app) {
         return;
@@ -28,13 +28,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     // Phase 1: pre-compute cell lines for visible rows.
     let cell_lines: Vec<Vec<ratatui::text::Line>> = indices
         .iter()
-        .filter_map(|&i| app.repos.get(i))
-        .map(|repo| {
+        .filter_map(|&i| app.items.get(i))
+        .map(|item| {
             columns
                 .iter()
-                .map(|col| {
-                    ui::render_column(col, repo, app.strip_prefix, &app.base_prefixes, app.theme())
-                })
+                .map(|col| ui::render_column(col, item, app.theme()))
                 .collect()
         })
         .collect();

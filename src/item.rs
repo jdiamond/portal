@@ -1,0 +1,62 @@
+/// Generic in-memory items and their field values.
+use std::collections::HashMap;
+
+use serde_json::Value;
+
+/// A field can be waiting on a source, known to be absent, or present.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FieldValue {
+    Loading,
+    Empty,
+    Value(Value),
+}
+
+/// A selectable item, identified independently of its displayed fields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub id: String,
+    fields: HashMap<String, FieldValue>,
+}
+
+impl Item {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            fields: HashMap::new(),
+        }
+    }
+
+    pub fn field(&self, name: &str) -> Option<&FieldValue> {
+        self.fields.get(name)
+    }
+
+    pub fn set_field(&mut self, name: impl Into<String>, value: FieldValue) {
+        self.fields.insert(name.into(), value);
+    }
+
+    pub fn set_value(&mut self, name: impl Into<String>, value: Value) {
+        self.set_field(name, FieldValue::Value(value));
+    }
+
+    pub fn set_empty(&mut self, name: impl Into<String>) {
+        self.set_field(name, FieldValue::Empty);
+    }
+
+    pub fn set_loading(&mut self, name: impl Into<String>) {
+        self.set_field(name, FieldValue::Loading);
+    }
+
+    pub fn text(&self, name: &str) -> Option<&str> {
+        match self.field(name)? {
+            FieldValue::Value(Value::String(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn boolean(&self, name: &str) -> Option<bool> {
+        match self.field(name)? {
+            FieldValue::Value(Value::Bool(value)) => Some(*value),
+            _ => None,
+        }
+    }
+}

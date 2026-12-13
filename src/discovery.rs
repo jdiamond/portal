@@ -5,6 +5,7 @@ use anyhow::Result;
 
 use crate::config::{Config, DirsConfig};
 use crate::git::StatusUpdate;
+use crate::item::Item;
 use tokio::sync::mpsc::UnboundedSender;
 
 // ── Destination ───────────────────────────────────────────────────────
@@ -54,6 +55,119 @@ pub struct RepoEntry {
     pub status_loaded: bool,
     /// True once the first remote (upstream/ahead/behind) update has arrived.
     pub remote_loaded: bool,
+}
+
+impl RepoEntry {
+    /// Convert the repo source's record into the generic item used by the app
+    /// and renderer.
+    pub fn into_item(self, strip_prefix: bool, base_prefixes: &[String]) -> Item {
+        let path = self
+            .destination
+            .work_dir()
+            .expect("directory entries always have a working directory");
+        let is_git = self.destination.supports_git();
+        let raw_name = self.display_name;
+        let display_name = if strip_prefix {
+            strip_display_prefix(&raw_name, base_prefixes)
+        } else {
+            raw_name.clone()
+        };
+        let mut item = Item::new(path.display().to_string());
+
+        item.set_value("name", serde_json::Value::String(display_name));
+        item.set_value("search_name", serde_json::Value::String(raw_name));
+        item.set_value(
+            "path",
+            serde_json::Value::String(path.display().to_string()),
+        );
+        item.set_value("is_git", serde_json::Value::Bool(is_git));
+
+        if !is_git {
+            for field in [
+                "branch",
+                "upstream",
+                "ahead",
+                "behind",
+                "even",
+                "staged",
+                "modified",
+                "untracked",
+                "conflict",
+                "stash",
+            ] {
+                item.set_empty(field);
+            }
+        } else {
+            if self.status_loaded {
+                if let Some(branch) = &self.branch {
+                    item.set_value("branch", serde_json::Value::String(branch.clone()));
+                } else {
+                    item.set_empty("branch");
+                }
+                set_flag(&mut item, "staged", self.dirty.staged);
+                set_flag(&mut item, "modified", self.dirty.modified);
+                set_flag(&mut item, "untracked", self.dirty.untracked);
+                set_flag(&mut item, "conflict", self.dirty.conflicts);
+                if let Some(count) = self.stash_count.filter(|count| *count > 0) {
+                    item.set_value("stash", serde_json::Value::from(count));
+                } else {
+                    item.set_empty("stash");
+                }
+            } else {
+                for field in [
+                    "branch",
+                    "staged",
+                    "modified",
+                    "untracked",
+                    "conflict",
+                    "stash",
+                ] {
+                    item.set_loading(field);
+                }
+            }
+
+            if self.remote_loaded {
+                if let Some(upstream) = &self.upstream {
+                    item.set_value("upstream", serde_json::Value::String(upstream.clone()));
+                    let ahead = self.ahead_behind.map(|counts| counts.ahead).unwrap_or(0);
+                    let behind = self.ahead_behind.map(|counts| counts.behind).unwrap_or(0);
+                    if ahead > 0 {
+                        item.set_value("ahead", serde_json::Value::from(ahead));
+                    } else {
+                        item.set_empty("ahead");
+                    }
+                    if behind > 0 {
+                        item.set_value("behind", serde_json::Value::from(behind));
+                    } else {
+                        item.set_empty("behind");
+                    }
+                    if ahead == 0 && behind == 0 {
+                        item.set_value("even", serde_json::Value::Bool(true));
+                    } else {
+                        item.set_empty("even");
+                    }
+                } else {
+                    for field in ["upstream", "ahead", "behind", "even"] {
+                        item.set_empty(field);
+                    }
+                }
+            } else {
+                for field in ["upstream", "ahead", "behind", "even"] {
+                    item.set_loading(field);
+                }
+            }
+        }
+
+        item
+    }
+}
+
+fn set_flag(item: &mut Item, name: &str, present: bool) {
+    if present {
+        item.set_value(name, serde_json::Value::Bool(true));
+    } else {
+        item.set_empty(name);
+    }
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -267,6 +381,146 @@ fn display_name_for(path: &Path, home: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::item::FieldValue;
+    use serde_json::Value;
+
+    fn sample_repo(is_git: bool) -> RepoEntry {
+        RepoEntry {
+            display_name: "code/portal".into(),
+            destination: Destination::Dir {
+                path: PathBuf::from("/home/user/code/portal"),
+                is_git,
+            },
+            branch: None,
+            upstream: None,
+            ahead_behind: None,
+            dirty: DirtyStatus::default(),
+            stash_count: None,
+            status_loaded: false,
+            remote_loaded: false,
+        }
+    }
+
+    #[test]
+    fn repo_item_has_generic_identity_and_display_fields() {
+        let item = sample_repo(true).into_item(true, &["code/".into()]);
+
+        assert_eq!(item.id, "/home/user/code/portal");
+        assert_eq!(item.text("name"), Some("portal"));
+        assert_eq!(item.text("search_name"), Some("code/portal"));
+        assert_eq!(item.text("path"), Some("/home/user/code/portal"));
+        assert_eq!(item.boolean("is_git"), Some(true));
+        assert_eq!(item.field("branch"), Some(&FieldValue::Loading));
+        assert_eq!(item.field("upstream"), Some(&FieldValue::Loading));
+        assert_eq!(item.field("ahead"), Some(&FieldValue::Loading));
+        assert_eq!(item.field("staged"), Some(&FieldValue::Loading));
+        assert_eq!(item.field("stash"), Some(&FieldValue::Loading));
+    }
+
+    #[test]
+    fn repo_item_maps_loaded_git_fields() {
+        let mut repo = sample_repo(true);
+        repo.branch = Some("main".into());
+        repo.upstream = Some("origin/main".into());
+        repo.ahead_behind = Some(AheadBehind {
+            ahead: 2,
+            behind: 1,
+        });
+        repo.dirty.staged = true;
+        repo.stash_count = Some(3);
+        repo.status_loaded = true;
+        repo.remote_loaded = true;
+
+        let item = repo.into_item(false, &[]);
+
+        assert_eq!(item.text("branch"), Some("main"));
+        assert_eq!(item.text("upstream"), Some("origin/main"));
+        assert_eq!(
+            item.field("ahead"),
+            Some(&FieldValue::Value(Value::from(2)))
+        );
+        assert_eq!(
+            item.field("behind"),
+            Some(&FieldValue::Value(Value::from(1)))
+        );
+        assert_eq!(
+            item.field("even"),
+            Some(&FieldValue::Empty),
+            "a repo with nonzero counts is not even"
+        );
+        assert_eq!(
+            item.field("staged"),
+            Some(&FieldValue::Value(Value::Bool(true)))
+        );
+        assert_eq!(item.field("modified"), Some(&FieldValue::Empty));
+        assert_eq!(item.field("untracked"), Some(&FieldValue::Empty));
+        assert_eq!(item.field("conflict"), Some(&FieldValue::Empty));
+        assert_eq!(
+            item.field("stash"),
+            Some(&FieldValue::Value(Value::from(3)))
+        );
+    }
+
+    #[test]
+    fn repo_item_marks_even_and_non_git_fields_correctly() {
+        let mut repo = sample_repo(true);
+        repo.upstream = Some("origin/main".into());
+        repo.ahead_behind = Some(AheadBehind {
+            ahead: 0,
+            behind: 0,
+        });
+        repo.remote_loaded = true;
+        let item = repo.into_item(false, &[]);
+        assert_eq!(
+            item.field("even"),
+            Some(&FieldValue::Value(Value::Bool(true)))
+        );
+
+        let non_git = sample_repo(false).into_item(false, &[]);
+        assert_eq!(non_git.boolean("is_git"), Some(false));
+        assert_eq!(non_git.field("branch"), Some(&FieldValue::Empty));
+        assert_eq!(non_git.field("upstream"), Some(&FieldValue::Empty));
+        assert_eq!(non_git.field("staged"), Some(&FieldValue::Empty));
+        assert_eq!(non_git.field("stash"), Some(&FieldValue::Empty));
+    }
+
+    #[test]
+    fn repo_item_hides_counts_when_upstream_is_absent() {
+        let mut repo = sample_repo(true);
+        repo.ahead_behind = Some(AheadBehind {
+            ahead: 0,
+            behind: 0,
+        });
+        repo.status_loaded = true;
+        repo.remote_loaded = true;
+
+        let item = repo.into_item(false, &[]);
+
+        for field in ["upstream", "ahead", "behind", "even"] {
+            assert_eq!(item.field(field), Some(&FieldValue::Empty), "{field}");
+        }
+    }
+
+    #[test]
+    fn repo_item_preserves_untracked_and_conflict_flags() {
+        let mut repo = sample_repo(true);
+        repo.status_loaded = true;
+        repo.dirty.untracked = true;
+        repo.dirty.conflicts = true;
+
+        let item = repo.into_item(false, &[]);
+
+        assert_eq!(
+            item.field("untracked"),
+            Some(&FieldValue::Value(Value::Bool(true)))
+        );
+        assert_eq!(
+            item.field("conflict"),
+            Some(&FieldValue::Value(Value::Bool(true)))
+        );
+        assert_eq!(item.field("staged"), Some(&FieldValue::Empty));
+        assert_eq!(item.field("modified"), Some(&FieldValue::Empty));
+    }
 
     #[test]
     fn display_name_home_relative() {
