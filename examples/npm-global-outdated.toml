@@ -1,4 +1,4 @@
-# Add this view to ~/.config/portal/config.toml.
+# Try with: portal --view-file examples/npm-global-outdated.toml
 # Requires npm and jq on PATH.
 [[views]]
 name = "npm-global"

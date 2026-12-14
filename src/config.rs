@@ -2,7 +2,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use ratatui::layout::Constraint;
@@ -374,20 +374,59 @@ impl Config {
             {
                 view.table = table;
             }
-            for user_view in user.views {
-                if let Some(view) = config
-                    .views
-                    .iter_mut()
-                    .find(|view| view.name == user_view.name)
-                {
-                    *view = user_view;
-                } else {
-                    config.views.push(user_view);
-                }
-            }
+            merge_views(&mut config.views, user.views);
             config.validate()?;
         }
 
+        Ok(config)
+    }
+
+    /// Load the regular config, then overlay additional files containing views.
+    /// View files can also contribute keybindings, commands, and theme values,
+    /// but do not replace global settings such as repository roots.
+    pub fn load_with_view_files(
+        path_override: Option<PathBuf>,
+        view_files: &[PathBuf],
+        initial_view: Option<&str>,
+    ) -> Result<Self> {
+        let mut config = Self::load(path_override)?;
+        let mut first_view_from_files = None;
+
+        for path in view_files {
+            let contents = std::fs::read_to_string(path)
+                .with_context(|| format!("reading view config {}", path.display()))?;
+            let view_config: Config = toml::from_str(&contents)
+                .with_context(|| format!("parsing view config {}", path.display()))?;
+            view_config
+                .validate()
+                .with_context(|| format!("validating view config {}", path.display()))?;
+            if view_config.views.is_empty() {
+                anyhow::bail!(
+                    "view config {} must define at least one [[views]] entry",
+                    path.display()
+                );
+            }
+
+            first_view_from_files.get_or_insert_with(|| view_config.views[0].name.clone());
+            for (key, binding) in view_config.keybindings {
+                config.keybindings.insert(key, binding);
+            }
+            for (name, command) in view_config.commands {
+                config.commands.insert(name, command);
+            }
+            for (key, value) in view_config.theme {
+                config.theme.insert(key, value);
+            }
+            merge_views(&mut config.views, view_config.views);
+        }
+
+        config.validate()?;
+        if let Some(name) = initial_view.or(first_view_from_files.as_deref()) {
+            let Some(index) = config.views.iter().position(|view| view.name == name) else {
+                anyhow::bail!("no view named `{name}` is configured");
+            };
+            config.views.rotate_left(index);
+        }
         Ok(config)
     }
 
@@ -454,6 +493,19 @@ impl Config {
             validate_table(table, "table")?;
         }
         Ok(())
+    }
+}
+
+fn merge_views(views: &mut Vec<ViewConfig>, incoming: Vec<ViewConfig>) {
+    for incoming_view in incoming {
+        if let Some(view) = views
+            .iter_mut()
+            .find(|view| view.name == incoming_view.name)
+        {
+            *view = incoming_view;
+        } else {
+            views.push(incoming_view);
+        }
     }
 }
 
@@ -787,6 +839,33 @@ command = "printf /tmp/repo"
         assert_eq!(views[0].name, "repos");
         assert_eq!(views[1].name, "home-repos");
         assert_eq!(views[1].source.command.as_deref(), Some("printf /tmp/repo"));
+    }
+
+    #[test]
+    fn view_file_adds_view_without_replacing_personal_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let base_config = temp.path().join("config.toml");
+        let view_file = temp.path().join("npm-global.toml");
+        std::fs::write(
+            &base_config,
+            r#"
+[dirs]
+includes = ["~/code/*"]
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &view_file,
+            include_str!("../examples/npm-global-outdated.toml"),
+        )
+        .unwrap();
+
+        let config = Config::load_with_view_files(Some(base_config), &[view_file], None).unwrap();
+
+        assert_eq!(config.dirs.includes, ["~/code/*"]);
+        assert_eq!(config.views[0].name, "npm-global");
+        assert_eq!(config.views[1].name, "repos");
+        assert!(config.keybindings.contains_key("u"));
     }
 
     #[test]

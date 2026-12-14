@@ -20,6 +20,14 @@ struct Args {
     #[arg(short, long)]
     config: Option<PathBuf>,
 
+    /// Add views from a TOML file for this run; repeatable.
+    #[arg(long = "view-file", value_name = "FILE")]
+    view_files: Vec<PathBuf>,
+
+    /// Start on this configured view (defaults to the first view-file view).
+    #[arg(long, value_name = "NAME")]
+    view: Option<String>,
+
     /// Pre-filter repos by this substring on startup.
     filter: Option<String>,
 
@@ -55,7 +63,8 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let config = config::Config::load(args.config)?;
+    let config =
+        config::Config::load_with_view_files(args.config, &args.view_files, args.view.as_deref())?;
     let handoff_file = args.handoff;
 
     // Build tokio runtime and run the TUI.

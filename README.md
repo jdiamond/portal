@@ -37,6 +37,30 @@ Optionally pass a substring to pre-filter repos on startup:
 portal portal    # only repos matching "portal"
 ```
 
+## Temporary views
+
+Try a view without editing your personal config by passing a TOML file:
+
+```bash
+portal --view-file examples/npm-global-outdated.toml
+```
+
+Portal loads your normal `~/.config/portal/config.toml`, adds the views from
+that file for this run, and starts on its first view. Repeat `--view-file` to
+add more files, or use `--view NAME` to choose the starting view. These views
+are temporary: they won't appear when you launch Portal normally.
+
+This also works well for rarely used views stored separately:
+
+```bash
+mkdir -p ~/.config/portal/views
+# Save a view definition as ~/.config/portal/views/npm-global.toml
+alias npm-outdated='portal --view-file "$HOME/.config/portal/views/npm-global.toml"'
+```
+
+Directory auto-discovery is not implemented yet; for now, the file must be
+passed with `--view-file`.
+
 ## Columns
 
 Columns are configurable — reorder, rename, or compose them in `~/.config/portal/config.toml`.
@@ -190,9 +214,9 @@ Foreground actions can set `refresh = true` to rerun their view's source when
 they finish.
 
 For example, [`examples/npm-global-outdated.toml`](examples/npm-global-outdated.toml)
-adds a view of outdated global npm packages. It parses `npm outdated --global
---json` with `jq`; press `u` on a package to install its latest version and
-refresh the list.
+shows outdated global npm packages. It parses `npm outdated --global --json`
+with `jq`; its `u` action installs the selected package's latest version and
+refreshes the list.
 
 User `[[views]]` entries merge with embedded defaults by name: a new name adds
 a view, while `name = "repos"` replaces the default repo view.
