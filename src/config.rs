@@ -52,8 +52,11 @@ const DEFAULT_VIEW_FILES: [&str; 2] = ["builtin:repos", "views/*.toml"];
 
 /// Views that ship with Portal, loaded only when `view_files` names them.
 const BUILTIN_VIEWS: [(&str, &str); 2] = [
-    ("repos", include_str!("../views/repos.toml")),
-    ("npm-global", include_str!("../views/npm-global.toml")),
+    ("repos", include_str!("../config/views/repos.toml")),
+    (
+        "npm-global",
+        include_str!("../config/views/npm-global.toml"),
+    ),
 ];
 
 /// One named presentation backed by a single source.
@@ -375,7 +378,7 @@ impl Config {
         view_files: &[PathBuf],
         initial_view: Option<&str>,
     ) -> Result<Self> {
-        let mut config = Config::from_str(include_str!("defaults.toml"))?;
+        let mut config = Config::from_str(include_str!("../config/defaults.toml"))?;
 
         let explicit = path_override.is_some();
         let path = match path_override {
@@ -1383,7 +1386,7 @@ includes = ["~/code/*"]
 "#,
         )
         .unwrap();
-        std::fs::write(&view_file, include_str!("../views/npm-global.toml")).unwrap();
+        std::fs::write(&view_file, include_str!("../config/views/npm-global.toml")).unwrap();
 
         let config = Config::load_with_view_files(Some(base_config), &[view_file], None).unwrap();
 
@@ -1475,7 +1478,7 @@ format = "jsonl"
 
     #[test]
     fn defaults_toml_passes_validation() {
-        assert!(Config::from_str(include_str!("defaults.toml")).is_ok());
+        assert!(Config::from_str(include_str!("../config/defaults.toml")).is_ok());
     }
 
     #[test]

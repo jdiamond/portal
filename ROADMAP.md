@@ -825,7 +825,7 @@ Cancel, and refreshes the parent view.
 ### retire-git-core — Remove the built-in Git code
 
 **Status: done.** The `repos` view is an ordinary command view in
-`views/repos.toml`; there is no built-in repository source. Dropped along the
+`config/views/repos.toml`; there is no built-in repository source. Dropped along the
 way: the `[dirs]` config (scan roots now live in the source command), the `s`
 prefix toggle, and de-duplication of directories reached through symlinks.
 Earlier entries here that describe git workers or discovery are historical.

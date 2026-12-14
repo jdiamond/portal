@@ -1149,8 +1149,8 @@ mod tests {
 
     fn app_with_repos(names: &[(&str, &str)]) -> App {
         let config = Config::from_str(concat!(
-            include_str!("defaults.toml"),
-            include_str!("../views/repos.toml")
+            include_str!("../config/defaults.toml"),
+            include_str!("../config/views/repos.toml")
         ))
         .unwrap();
         let mut app = App::new(config, None, None);

@@ -5,7 +5,7 @@ Jump into local directories, with their git status at a glance.
 Everything Portal lists comes from a **view**: shell commands that say what the
 items are, what to show about them, and what you can do with them. The built-in
 `repos` view is an ordinary one, defined in
-[`views/repos.toml`](views/repos.toml).
+[`config/views/repos.toml`](config/views/repos.toml).
 
 ## Quick start
 
@@ -58,9 +58,12 @@ sorted by name. Without `view_files`, Portal loads `builtin:repos` and
 `views/*.toml`, so you can add a view by dropping a file into
 `~/.config/portal/views/`. Setting `view_files` replaces that list.
 
-The built-ins are [`repos`](views/repos.toml) and
-[`npm-global`](views/npm-global.toml), which shows outdated global npm packages
+The built-ins are [`repos`](config/views/repos.toml) and
+[`npm-global`](config/views/npm-global.toml), which shows outdated global npm packages
 and upgrades the selected one with `u`.
+The global keys and theme they sit on are in
+[`config/defaults.toml`](config/defaults.toml). All of these are embedded in the
+binary, so editing them takes effect after `just install`.
 
 A view file holds one or more `[views.NAME]` tables and nothing else. You can
 also write them in `config.toml`. Quote a name that has spaces:
@@ -252,7 +255,7 @@ run in the `path` directory when an item has one.
 | `refresh = "details"` | Rerun details for the items it ran on |
 | `help` | Label in the action menu and `?` popup |
 
-See [`views/npm-global.toml`](views/npm-global.toml) for a complete view.
+See [`config/views/npm-global.toml`](config/views/npm-global.toml) for a complete view.
 
 ### Default action
 
