@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::task::AbortHandle;
 
 use crate::config::{
     DetailsLoad, SortConfig, SourceFormat, TableConfig, ViewConfig, ViewSourceConfig,
@@ -65,6 +66,10 @@ pub struct View {
     pub(crate) active_sort: Option<usize>,
     /// What each sort's command last reported, by item ID.
     pub(crate) scores: HashMap<usize, HashMap<String, f64>>,
+    /// Sorts whose scores are from the current load.
+    pub(crate) scored: HashSet<usize>,
+    /// The score command running, which is only ever the sort in effect's.
+    pub(crate) scoring: Option<(usize, AbortHandle)>,
     /// Keys that apply only while this view is on screen.
     pub keybindings: HashMap<String, KeyBindingConfig>,
     /// Per-item command template that fills in fields the source didn't list.
@@ -147,6 +152,8 @@ impl View {
             active_sort,
             sorts: config.sorts.into_iter().collect(),
             scores: HashMap::new(),
+            scored: HashSet::new(),
+            scoring: None,
             env,
             name: config.name,
             table: config.table,
@@ -193,26 +200,53 @@ impl View {
         }
     }
 
-    /// Run every sort's score command, so that changing sorts is immediate.
-    pub fn start_scores(&self, tx: &UnboundedSender<StatusUpdate>) {
-        for (index, (_, config)) in self.sorts.iter().enumerate() {
-            let Some(command) = config.command.clone() else {
-                continue;
-            };
-            let env = self.env.clone();
-            let tx = tx.clone();
-            tokio::spawn(async move {
-                let result = tokio::select! {
-                    _ = tx.closed() => return,
-                    result = run_scores(&command, env) => result,
-                };
-                let result = result.map_err(|error| format!("{error:#}"));
-                let _ = tx.send(StatusUpdate::Scores {
-                    sort: index,
-                    result,
-                });
-            });
+    /// Run the score command of the sort in effect, unless its scores are
+    /// already current. Any other sort's command is cancelled.
+    pub(crate) fn score_active_sort(&mut self) {
+        if let Some((sort, task)) = &self.scoring {
+            if Some(*sort) == self.active_sort {
+                return;
+            }
+            task.abort();
+            self.scoring = None;
         }
+        let Some(active) = self.active_sort else {
+            return;
+        };
+        if self.scored.contains(&active) {
+            return;
+        }
+        let (Some(command), Some(tx)) = (&self.sorts[active].1.command, &self.status_tx) else {
+            return;
+        };
+        let (command, env, tx) = (command.clone(), self.env.clone(), tx.clone());
+        let task = tokio::spawn(async move {
+            let result = tokio::select! {
+                _ = tx.closed() => return,
+                result = run_scores(&command, env) => result,
+            };
+            let result = result.map_err(|error| format!("{error:#}"));
+            let _ = tx.send(StatusUpdate::Scores {
+                sort: active,
+                result,
+            });
+        });
+        self.scoring = Some((active, task.abort_handle()));
+    }
+
+    /// Forget which scores are current. They still order the list until the
+    /// next run replaces them.
+    pub(crate) fn expire_scores(&mut self) {
+        if let Some((_, task)) = self.scoring.take() {
+            task.abort();
+        }
+        self.scored.clear();
+    }
+
+    /// The name of the sort whose command is running.
+    pub(crate) fn scoring_name(&self) -> Option<&str> {
+        let (sort, _) = self.scoring.as_ref()?;
+        Some(&self.sorts[*sort].0)
     }
 
     pub fn start_source(&self, tx: UnboundedSender<StatusUpdate>) -> Result<()> {

@@ -449,16 +449,23 @@ impl App {
                     break;
                 };
                 match update {
-                    StatusUpdate::Scores { sort, result } => match result {
-                        Ok(scores) => {
-                            view.scores.insert(sort, scores);
-                            active_items_changed |= active;
+                    StatusUpdate::Scores { sort, result } => {
+                        if view.scoring.as_ref().is_some_and(|(run, _)| *run == sort) {
+                            view.scoring = None;
                         }
-                        Err(message) => {
-                            let name = &view.sorts[sort].0;
-                            errors.push((view.name.clone(), format!("sort `{name}`: {message}")));
+                        match result {
+                            Ok(scores) => {
+                                view.scores.insert(sort, scores);
+                                view.scored.insert(sort);
+                                active_items_changed |= active;
+                            }
+                            Err(message) => {
+                                let name = &view.sorts[sort].0;
+                                errors
+                                    .push((view.name.clone(), format!("sort `{name}`: {message}")));
+                            }
                         }
-                    },
+                    }
                     StatusUpdate::DetailsFinished { id, result } => {
                         view.details_running.remove(&id);
                         view.fetched.insert(id.clone());
@@ -636,6 +643,13 @@ impl App {
             if elapsed < Duration::from_millis(1500) {
                 parts.push("✓ Done".into());
             }
+        }
+
+        if !self.view.loading
+            && let Some(name) = self.view.scoring_name()
+        {
+            let spinner = self.spinner_char();
+            parts.push(format!("{spinner} Sorting by {name}..."));
         }
 
         if let Some((message, since)) = &self.notice
@@ -992,6 +1006,7 @@ impl App {
             return;
         };
         self.view.active_sort = Some((active + 1) % self.view.sorts.len());
+        self.view.score_active_sort();
         self.recompute_cache();
         if self.selection_moved {
             self.clamp_selection();
@@ -1197,6 +1212,7 @@ fn start_view_source(view: &mut View) -> Result<()> {
     view.loading = true;
     view.source_complete = false;
     view.stale.clear();
+    view.expire_scores();
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     view.status_tx = Some(tx.clone());
@@ -1207,9 +1223,7 @@ fn start_view_source(view: &mut View) -> Result<()> {
         view.source_complete = true;
         return Err(error);
     }
-    if let Some(tx) = &view.status_tx {
-        view.start_scores(tx);
-    }
+    view.score_active_sort();
     Ok(())
 }
 
@@ -1418,6 +1432,59 @@ order = "desc"
 
         app.handle_key(KeyEvent::from(KeyCode::Char('s')));
         assert_eq!(app.view.sort_name(), Some("used"));
+    }
+
+    fn press_s(app: &mut App) {
+        app.handle_key(KeyEvent::from(KeyCode::Char('s')));
+    }
+
+    #[tokio::test]
+    async fn a_score_command_waits_until_its_sort_is_chosen() {
+        let mut app = sorted_app("");
+        finish_source(&mut app).await;
+        assert_eq!(app.view.scoring_name(), None);
+        assert!(app.view.scores.is_empty());
+
+        press_s(&mut app);
+        assert_eq!(app.view.scoring_name(), Some("used"));
+        drain_until(&mut app, |app| app.view.scoring.is_none()).await;
+        assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
+
+        press_s(&mut app);
+        press_s(&mut app);
+        assert_eq!(app.view.scoring_name(), None, "the scores are current");
+    }
+
+    #[tokio::test]
+    async fn leaving_a_sort_cancels_its_command() {
+        let mut app = sorted_app("");
+        finish_source(&mut app).await;
+
+        press_s(&mut app);
+        press_s(&mut app);
+
+        assert_eq!(app.view.sort_name(), Some("name"));
+        assert_eq!(app.view.scoring_name(), None);
+    }
+
+    #[tokio::test]
+    async fn a_reload_expires_scores_without_running_unused_commands() {
+        let mut app = sorted_app(r#"default_sort = "used""#);
+        finish_source(&mut app).await;
+        drain_until(&mut app, |app| app.view.scoring.is_none()).await;
+
+        app.load_view();
+        assert_eq!(app.view.scoring_name(), Some("used"));
+        finish_source(&mut app).await;
+        drain_until(&mut app, |app| app.view.scoring.is_none()).await;
+
+        press_s(&mut app);
+        app.load_view();
+        finish_source(&mut app).await;
+        assert_eq!(app.view.scoring_name(), None);
+
+        press_s(&mut app);
+        assert_eq!(app.view.scoring_name(), Some("used"));
     }
 
     #[tokio::test]

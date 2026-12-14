@@ -325,8 +325,9 @@ order = "desc"              # the default is "asc"
 ```
 
 A score command prints a number, whitespace, and an item ID on each line, which
-is the shape `zoxide query --list --score` and `du -sk` print. It runs when the
-view lists its items. Items with no score or field value go last, in the order
+is the shape `zoxide query --list --score` and `du -sk` print. It runs only
+while its sort is in effect: when you first switch to it, and again when the
+view reloads. Switching away cancels it. Items with no score or field value go last, in the order
 the source listed them. A view without sorts keeps the source's order.
 
 While filtering, the best matches come first and the sort settles ties.

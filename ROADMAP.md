@@ -804,8 +804,9 @@ a directory or that zoxide exists.
 ### view-sorts — Orderings declared by the view
 
 **Status: done.** `[views.NAME.sorts.SORT]` orders by a `field` or by a score
-`command`; `s` cycles them. The repos view gets frecency from a zoxide command,
-so no zoxide code remains in Portal.
+`command`; `s` cycles them. A score command runs only while its sort is in
+effect. The repos view gets frecency from a zoxide command, so no zoxide code
+remains in Portal.
 
 ### subviews — Nested pickers launched from an item action
 
