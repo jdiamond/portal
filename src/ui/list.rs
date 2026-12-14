@@ -3,7 +3,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders, Cell, Padding, Row, Table, TableState};
 
-use crate::app::{App, SortMode};
+use crate::app::App;
 use crate::ui;
 
 /// Draw the item list.
@@ -12,16 +12,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let indices: &[usize] = if app.sort_mode == SortMode::Frecency {
-        app.frecency_indices()
-    } else {
-        app.filtered_indices()
-    };
-    let suffix = if app.sort_mode == SortMode::Frecency {
-        " (frecency)"
-    } else {
-        ""
-    };
+    let indices = app.filtered_indices();
+    let suffix = app
+        .view
+        .sort_name()
+        .map(|name| format!(" ({name})"))
+        .unwrap_or_default();
 
     let columns = &app.view.table.columns;
 
@@ -61,7 +57,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                 .borders(Borders::ALL)
                 .border_style(theme.style("border"))
                 .padding(Padding::new(1, 1, 0, 0))
-                .title(title(app, indices.len(), suffix)),
+                .title(title(app, indices.len(), &suffix)),
         )
         .row_highlight_style(theme.style("selected"));
 
@@ -118,7 +114,7 @@ mod tests {
     #[test]
     fn title_includes_suffix() {
         let app = make_app(false, "");
-        let t = title(&app, 0, " (frecency)");
-        assert!(t.contains("(frecency)"), "got: {t}");
+        let t = title(&app, 0, " (name)");
+        assert!(t.contains("(name)"), "got: {t}");
     }
 }

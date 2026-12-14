@@ -10,9 +10,10 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::config::{SourceFormat, TableConfig, ViewConfig, ViewSourceConfig};
+use crate::config::{SortConfig, SourceFormat, TableConfig, ViewConfig, ViewSourceConfig};
 use crate::item::Item;
 use crate::keymap::{CommandConfig, KeyBindingConfig};
+use crate::sort;
 
 /// Something a view's background work reports.
 #[derive(Debug, Clone)]
@@ -29,6 +30,11 @@ pub enum StatusUpdate {
     OperationError { index: usize, message: String },
     /// An action changed an item, so its details are out of date.
     ItemStale { index: usize },
+    /// A sort's score command finished.
+    Scores {
+        sort: usize,
+        result: Result<HashMap<String, f64>, String>,
+    },
 }
 
 pub struct View {
@@ -39,6 +45,11 @@ pub struct View {
     pub env: Vec<(String, String)>,
     pub actions: IndexMap<String, CommandConfig>,
     pub default_action: Option<String>,
+    /// Orderings by name, and which one is in effect.
+    pub sorts: Vec<(String, SortConfig)>,
+    pub(crate) active_sort: Option<usize>,
+    /// What each sort's command last reported, by item ID.
+    pub(crate) scores: HashMap<usize, HashMap<String, f64>>,
     /// Keys that apply only while this view is on screen.
     pub keybindings: HashMap<String, KeyBindingConfig>,
     /// Per-item command template that fills in fields the source didn't list.
@@ -58,6 +69,22 @@ pub struct View {
     source: ViewSourceConfig,
 }
 
+async fn run_scores(command: &str, env: Vec<(String, String)>) -> Result<HashMap<String, f64>> {
+    let output = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(command)
+        .envs(env)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        bail!("command exited with {}: {stderr}", output.status);
+    }
+    sort::parse_scores(&String::from_utf8_lossy(&output.stdout))
+}
+
 impl View {
     pub fn from_config(config: ViewConfig) -> Self {
         let env = config.env().expect("vars are validated when loaded");
@@ -66,7 +93,14 @@ impl View {
         } else {
             config.search_fields
         };
+        let active_sort = match &config.default_sort {
+            Some(name) => config.sorts.get_index_of(name),
+            None => (!config.sorts.is_empty()).then_some(0),
+        };
         Self {
+            active_sort,
+            sorts: config.sorts.into_iter().collect(),
+            scores: HashMap::new(),
             env,
             name: config.name,
             table: config.table,
@@ -86,6 +120,47 @@ impl View {
             source_complete: false,
             operations_done_at: None,
             source: config.source,
+        }
+    }
+
+    /// The name of the sort in effect.
+    pub fn sort_name(&self) -> Option<&str> {
+        let (name, _) = self.sorts.get(self.active_sort?)?;
+        Some(name)
+    }
+
+    /// Order two items under the sort in effect, if there is one.
+    pub(crate) fn compare(&self, a: usize, b: usize) -> std::cmp::Ordering {
+        match self.active_sort {
+            Some(active) => sort::compare(
+                &self.sorts[active].1,
+                self.scores.get(&active),
+                &self.items[a],
+                &self.items[b],
+            ),
+            None => std::cmp::Ordering::Equal,
+        }
+    }
+
+    /// Run every sort's score command, so that changing sorts is immediate.
+    pub fn start_scores(&self, tx: &UnboundedSender<StatusUpdate>) {
+        for (index, (_, config)) in self.sorts.iter().enumerate() {
+            let Some(command) = config.command.clone() else {
+                continue;
+            };
+            let env = self.env.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let result = tokio::select! {
+                    _ = tx.closed() => return,
+                    result = run_scores(&command, env) => result,
+                };
+                let result = result.map_err(|error| format!("{error:#}"));
+                let _ = tx.send(StatusUpdate::Scores {
+                    sort: index,
+                    result,
+                });
+            });
         }
     }
 

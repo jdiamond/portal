@@ -202,10 +202,7 @@ for _ in $(seq 5); do zoxide add "$ROOT/frontend-app"; done
 
 # ── Config ────────────────────────────────────────────────────────────
 
-cat > "$CONFIG" <<TOML
-[settings]
-default_sort = "frecency"
-TOML
+: > "$CONFIG"    # the built-in repos view needs no settings
 
 echo "==> Repo listing:"
 find "$ROOT" -name ".git" -maxdepth 4 | sed 's|/\.git||' | sed "s|$ROOT/|  |" | sort
@@ -263,10 +260,10 @@ tmux send-keys -t portal-demo j; pace 0.35
 tmux send-keys -t portal-demo j; pace 0.7
 
 # --- Zoxide frecency sort ---
-tmux send-keys -t portal-demo z; pace 1.2
+tmux send-keys -t portal-demo s; pace 1.2
 
 # --- Back to alpha ---
-tmux send-keys -t portal-demo z; pace 0.7
+tmux send-keys -t portal-demo s; pace 0.7
 
 # --- Switch back to tree ---
 tmux send-keys -t portal-demo t; pace 0.8

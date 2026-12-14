@@ -66,7 +66,7 @@ pub enum Action {
     RefreshSelected,
     RefreshAll,
     ShowErrors,
-    ToggleSort,
+    NextSort,
     NextView,
     SelectView,
     /// Run whatever the view names as its default.
@@ -199,7 +199,7 @@ pub fn parse_action(
             "refresh_selected" => Some(Action::RefreshSelected),
             "refresh_all" => Some(Action::RefreshAll),
             "show_errors" => Some(Action::ShowErrors),
-            "toggle_sort" => Some(Action::ToggleSort),
+            "next_sort" => Some(Action::NextSort),
             "next_view" => Some(Action::NextView),
             "select_view" => Some(Action::SelectView),
             "default_action" => Some(Action::DefaultAction),
@@ -262,7 +262,7 @@ impl Action {
             Action::RefreshSelected => "Refresh selected item".into(),
             Action::RefreshAll => "Refresh all items".into(),
             Action::ShowErrors => "Show error log".into(),
-            Action::ToggleSort => "Toggle sort (alpha / frecency)".into(),
+            Action::NextSort => "Next sort".into(),
             Action::NextView => "Next view".into(),
             Action::SelectView => "Choose view".into(),
             Action::DefaultAction => "Run the default action".into(),
@@ -318,7 +318,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
             (1, 6, mode_ord * 2 + u8::from(*all), command.as_str())
         }
 
-        Action::ToggleSort => (2, 0, 0, ""),
+        Action::NextSort => (2, 0, 0, ""),
         Action::Filter => (2, 2, 0, ""),
         Action::NextView => (2, 3, 0, ""),
         Action::SelectView => (2, 4, 0, ""),
@@ -528,7 +528,7 @@ mod tests {
             ("quit", Action::Quit),
             ("help", Action::Help),
             ("filter", Action::Filter),
-            ("toggle_sort", Action::ToggleSort),
+            ("next_sort", Action::NextSort),
             ("next_view", Action::NextView),
             ("select_view", Action::SelectView),
             ("refresh_selected", Action::RefreshSelected),
@@ -807,7 +807,7 @@ mod tests {
         };
         let global: HashMap<Key, Action> = bindings(&[
             (KeyCode::Char('q'), Action::Quit),
-            (KeyCode::Char('z'), Action::ToggleSort),
+            (KeyCode::Char('z'), Action::NextSort),
         ]);
         let view: HashMap<Key, Action> = bindings(&[(KeyCode::Char('z'), Action::Help)]);
 
@@ -818,7 +818,7 @@ mod tests {
             sections[0].entries,
             [(
                 "z".to_string(),
-                "Toggle help (overrides: Toggle sort (alpha / frecency))".to_string()
+                "Toggle help (overrides: Next sort)".to_string()
             )]
         );
         let rest: Vec<_> = sections[1..].iter().flat_map(|s| &s.entries).collect();

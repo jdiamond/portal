@@ -798,6 +798,12 @@ merging the way keybindings do.
 every action for the selected item. Nothing in Portal itself assumes an item is
 a directory or that zoxide exists.
 
+### view-sorts — Orderings declared by the view
+
+**Status: done.** `[views.NAME.sorts.SORT]` orders by a `field` or by a score
+`command`; `s` cycles them. The repos view gets frecency from a zoxide command,
+so no zoxide code remains in Portal.
+
 ### subviews — Nested pickers launched from an item action
 
 **Status: far-future idea; intentionally not part of the current view model.**

@@ -12,7 +12,7 @@ use crossterm::event::{
 };
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::config::{Config, DefaultSort};
+use crate::config::Config;
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, CommandConfig, Key, Refresh, ShellMode};
 use crate::menu::{ActionMenu, MenuEntry, MenuOutcome};
@@ -20,28 +20,9 @@ use crate::ui;
 use crate::ui::theme::Theme;
 use crate::view::{StatusUpdate, View};
 use crate::workers;
-use crate::zoxide;
 
 use nucleo_matcher::Matcher as FuzzyMatcher;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
-
-/// How the list view is sorted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortMode {
-    /// Alphabetical by full path (default).
-    Alphabetical,
-    /// By zoxide frecency score descending, unscored at bottom.
-    Frecency,
-}
-
-impl SortMode {
-    fn toggle(self) -> Self {
-        match self {
-            SortMode::Alphabetical => SortMode::Frecency,
-            SortMode::Frecency => SortMode::Alphabetical,
-        }
-    }
-}
 
 /// A command to spawn in a repo directory, suspending the TUI.
 struct PendingSpawn {
@@ -78,18 +59,12 @@ pub struct App {
     /// Set once the user moves the cursor; until then it stays on the top row
     /// while source items stream in.
     selection_moved: bool,
-    /// Current list sort mode (alphabetical or zoxide frecency).
-    pub sort_mode: SortMode,
-    /// Zoxide frecency scores, populated once at startup.
-    zoxide_scores: HashMap<PathBuf, f64>,
     /// Fuzzy matching engine (from nucleo-matcher).
     fuzzy_matcher: FuzzyMatcher,
     /// Scratch buffer for UTF-32 encoding of matched strings.
     fuzzy_buf: Vec<char>,
-    /// Cached filtered indices, sorted by fuzzy score (descending).
+    /// Cached indices of the items to show, in order.
     filtered_cache: Vec<usize>,
-    /// Cached frecency-sorted filtered indices.
-    frecency_cache: Vec<usize>,
 }
 
 impl App {
@@ -98,10 +73,6 @@ impl App {
         handoff_file: Option<PathBuf>,
         initial_filter: Option<String>,
     ) -> Self {
-        let sort_mode = match config.settings.default_sort {
-            DefaultSort::Alphabetical => SortMode::Alphabetical,
-            DefaultSort::Frecency => SortMode::Frecency,
-        };
         let theme = Theme::from_config(&config.theme);
         let view_configs = config.view_configs();
         let view_names = view_configs.iter().map(|view| view.name.clone()).collect();
@@ -134,12 +105,9 @@ impl App {
             view_names,
             view_picker_selected: 0,
             selection_moved: false,
-            sort_mode,
-            zoxide_scores: HashMap::new(),
             fuzzy_matcher: FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths()),
             fuzzy_buf: Vec::new(),
             filtered_cache: Vec::new(),
-            frecency_cache: Vec::new(),
         }
     }
 
@@ -253,8 +221,6 @@ impl App {
 
     /// Start every view's source.
     async fn start_sources(&mut self) -> Result<()> {
-        self.zoxide_scores = zoxide::query_scores();
-
         let mut source_errors = Vec::new();
         for view in std::iter::once(&mut self.view).chain(&mut self.other_views) {
             if let Err(error) = start_view_source(view) {
@@ -387,6 +353,16 @@ impl App {
                 };
                 match update {
                     StatusUpdate::ItemStale { index } => stale.push(index),
+                    StatusUpdate::Scores { sort, result } => match result {
+                        Ok(scores) => {
+                            view.scores.insert(sort, scores);
+                            active_items_changed |= view_index == 0;
+                        }
+                        Err(message) => {
+                            let name = &view.sorts[sort].0;
+                            errors.push((view.name.clone(), format!("sort `{name}`: {message}")));
+                        }
+                    },
                     StatusUpdate::OperationStarted { index } => {
                         *view.in_flight.entry(index).or_default() += 1;
                         view.operations_done_at = None;
@@ -639,7 +615,7 @@ impl App {
                 self.filtering = true;
                 self.after_filter_change();
             }
-            Some(Action::ToggleSort) => self.toggle_sort(),
+            Some(Action::NextSort) => self.next_sort(),
             Some(Action::NextView) => self.next_view(),
             Some(Action::SelectView) => self.open_view_picker(),
             Some(Action::RefreshSelected) => self.spawn_refresh(false),
@@ -848,9 +824,17 @@ impl App {
         self.jump_top();
     }
 
-    fn toggle_sort(&mut self) {
-        self.sort_mode = self.sort_mode.toggle();
-        self.clamp_selection();
+    fn next_sort(&mut self) {
+        let Some(active) = self.view.active_sort else {
+            return;
+        };
+        self.view.active_sort = Some((active + 1) % self.view.sorts.len());
+        self.recompute_cache();
+        if self.selection_moved {
+            self.clamp_selection();
+        } else {
+            self.jump_top();
+        }
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -870,24 +854,15 @@ impl App {
         self.selection_moved = true;
     }
 
-    /// Returns indices of repos matching the current filter, sorted by fuzzy score
-    /// (descending). When the filter is empty, returns all repos in order.
+    /// The items matching the current filter, best matches first and otherwise
+    /// in the view's sort order.
     pub fn filtered_indices(&self) -> &[usize] {
         &self.filtered_cache
     }
 
-    /// Like `filtered_indices`, but sorted by zoxide frecency (descending).
-    /// Repos not in the zoxide database sort to the bottom, alphabetically.
-    pub fn frecency_indices(&self) -> &[usize] {
-        &self.frecency_cache
-    }
-
-    /// Recompute both filtered and frecency caches from the current filter.
     fn recompute_cache(&mut self) {
-        // Collect (index, fuzzy_score) for all repos. When the filter is
-        // empty every repo gets a score of zero, so frecency ranking takes
-        // over; when searching, zoxide acts as a tiebreaker within equal
-        // fuzzy scores.
+        // Collect (index, fuzzy_score) for all items. When the filter is empty
+        // every item scores zero, so the view's sort decides the whole order.
         let mut scored: Vec<(usize, u16)>;
 
         let filter = self.filter_text();
@@ -920,38 +895,14 @@ impl App {
             }
         }
 
-        // Filtered (alphabetical mode): sort by fuzzy score descending.
-        scored.sort_by_key(|b| std::cmp::Reverse(b.1));
-        self.filtered_cache = scored.iter().map(|(i, _)| *i).collect();
-
-        // Frecency: sort by (fuzzy score desc, then zoxide desc).
-        scored.sort_by(|a, b| {
-            b.1.cmp(&a.1).then_with(|| {
-                let path_a = self.view.items.get(a.0).and_then(item_path);
-                let path_b = self.view.items.get(b.0).and_then(item_path);
-                let score_a = path_a.as_ref().and_then(|p| self.zoxide_scores.get(p));
-                let score_b = path_b.as_ref().and_then(|p| self.zoxide_scores.get(p));
-                match (score_a, score_b) {
-                    (Some(sa), Some(sb)) => sb
-                        .partial_cmp(sa)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| path_a.cmp(&path_b)),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => path_a.cmp(&path_b),
-                }
-            })
-        });
-        self.frecency_cache = scored.into_iter().map(|(i, _)| i).collect();
+        // Stable, so ties that the sort leaves stay in source order.
+        let view = &self.view;
+        scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| view.compare(a.0, b.0)));
+        self.filtered_cache = scored.into_iter().map(|(i, _)| i).collect();
     }
 
-    /// Visible repo indices for the current sort mode.
     fn current_indices(&self) -> Vec<usize> {
-        if self.sort_mode == SortMode::Frecency {
-            self.frecency_indices().to_vec()
-        } else {
-            self.filtered_indices().to_vec()
-        }
+        self.filtered_cache.clone()
     }
 
     fn clamp_selection(&mut self) {
@@ -1072,6 +1023,9 @@ fn start_view_source(view: &mut View) -> Result<()> {
         view.loading = false;
         view.source_complete = true;
         return Err(error);
+    }
+    if let Some(tx) = &view.status_tx {
+        view.start_scores(tx);
     }
     Ok(())
 }
@@ -1223,10 +1177,92 @@ mod tests {
         .unwrap();
     }
 
+    /// A view with a sort by a field and one by a command's scores.
+    fn sorted_app(extra: &str) -> App {
+        let config = Config::from_str(&format!(
+            r#"
+[views.v]
+{extra}
+
+[views.v.source]
+command = """printf 'beta\\ncharlie\\nalpha\\n'"""
+
+[views.v.sorts.name]
+field = "name"
+
+[views.v.sorts.used]
+command = "printf '1 beta\\n9 alpha\\n'"
+order = "desc"
+
+[keybindings]
+"s" = "next_sort"
+"#
+        ))
+        .unwrap();
+        App::new(config, None, None)
+    }
+
+    fn shown(app: &App) -> Vec<&str> {
+        app.filtered_indices()
+            .iter()
+            .map(|&index| app.view.items[index].id.as_str())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn sorts_cycle_between_a_field_and_command_scores() {
+        let mut app = sorted_app(r#"default_sort = "used""#);
+        finish_source(&mut app).await;
+        drain_until(&mut app, |app| !app.view.scores.is_empty()).await;
+
+        assert_eq!(app.view.sort_name(), Some("used"));
+        assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
+        assert_eq!(app.list_selected(), 2, "the cursor follows the top row");
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('s')));
+        assert_eq!(app.view.sort_name(), Some("name"));
+        assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('s')));
+        assert_eq!(app.view.sort_name(), Some("used"));
+    }
+
+    #[tokio::test]
+    async fn a_view_starts_on_its_first_sort_unless_it_names_one() {
+        let app = sorted_app("");
+
+        assert_eq!(app.view.sort_name(), Some("name"));
+    }
+
+    #[tokio::test]
+    async fn a_failing_score_command_is_reported_and_keeps_source_order() {
+        let config = Config::from_str(
+            r#"
+[views.v.source]
+command = """printf 'beta\nalpha\n'"""
+
+[views.v.sorts.used]
+command = "echo broken >&2; exit 3"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+        drain_until(&mut app, |app| !app.errors.is_empty()).await;
+
+        assert_eq!(shown(&app), ["beta", "alpha"]);
+        assert!(app.errors[0].1.starts_with("sort `used`:"));
+        assert!(app.errors[0].1.ends_with("broken"));
+    }
+
     #[test]
     fn selection_stays_on_top_while_items_stream_in_until_moved() {
         let mut app = app_with_repos(&[]);
-        app.sort_mode = SortMode::Frecency;
+        // The built-in view starts on frecency; score them in reverse path order.
+        app.view.scores.insert(
+            1,
+            HashMap::from([("/c".into(), 1.0), ("/b".into(), 2.0), ("/a".into(), 0.5)]),
+        );
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         app.view.status_rx = Some(rx);
         let arrive = |app: &mut App, path: &str| {

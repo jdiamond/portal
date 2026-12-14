@@ -3,6 +3,7 @@
 [views.repos]
 search_fields = ["search_name"]
 default_action = "open"
+default_sort = "frecency"
 
 # The directories to list. `~` and `*` are expanded; hidden directories need a
 # pattern starting with `.`. To change them, set this in your config.toml.
@@ -37,6 +38,15 @@ done | LC_ALL=C sort -u | jq -Rc '
   | {id: .[0], path: .[0], name: .[1], search_name: .[2], is_git: (.[3] == "true")}
 '
 '''
+
+# `s` cycles through these. `frecency` puts the directories you use most first.
+[views.repos.sorts.name]
+field = "name"
+
+# Without zoxide nothing is scored, and the list keeps its order.
+[views.repos.sorts.frecency]
+command = 'command -v zoxide >/dev/null || exit 0; zoxide query --list --score'
+order = "desc"
 
 # Runs once per listed directory, several at a time, while the list is on screen.
 [views.repos.details]

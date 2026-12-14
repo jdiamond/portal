@@ -26,6 +26,7 @@ repositories or not. It needs `git` and `jq`.
 | `p` / `P` | Pull (fast-forward only) the selected repo / all visible repos |
 | `r` / `R` | Refresh status for the selected / all visible repos |
 | `l` | Open Lazygit |
+| `s` | Sort by frecency or by name |
 
 To list different directories, set them in
 `~/.config/portal/config.toml`:
@@ -104,8 +105,8 @@ help = "Fast-forward"       # change one setting of an action
 
 - Tables merge key by key. Other values, including lists (such as
   `table.columns`) and scripts, are replaced whole.
-- `false` removes an action, a key (global keys too), `default_action`, or
-  `details`.
+- `false` removes an action, a sort, a key (global keys too), `default_action`,
+  `default_sort`, or `details`.
 - A name that matches no loaded view defines a new one, which needs a
   `source.command`.
 
@@ -272,6 +273,30 @@ When a startup query matches a single item and the default action is a
 `handoff`, Portal runs it straight away, without opening the list or running any
 details. Other modes always show the list first.
 
+## Sorting
+
+A view can declare sorts, which `s` cycles through. Each orders by an item
+field, or by scores from a command:
+
+```toml
+[views.repos]
+default_sort = "frecency"   # the first sort if unset
+
+[views.repos.sorts.name]
+field = "name"
+
+[views.repos.sorts.frecency]
+command = "command -v zoxide >/dev/null || exit 0; zoxide query --list --score"
+order = "desc"              # the default is "asc"
+```
+
+A score command prints a number, whitespace, and an item ID on each line, which
+is the shape `zoxide query --list --score` and `du -sk` print. It runs when the
+view lists its items. Items with no score or field value go last, in the order
+the source listed them. A view without sorts keeps the source's order.
+
+While filtering, the best matches come first and the sort settles ties.
+
 ## Columns
 
 Each column holds a list of **elements**; every element renders one field of the
@@ -333,9 +358,6 @@ hex, or indexed set; modifiers: `bold`, `dim`, `italic`, `underline`,
 
 ## Views
 
-Press `z` to sort the list by zoxide frecency — your most-`z`'d directories rise
-to the top (requires zoxide on PATH; degrades gracefully if missing).
-
 If you define more than one view, press `Tab` to cycle between them or `v` to
 open the view picker. In the picker, use `j`/`k` or the arrow keys, then press
 `Enter` to switch or `Esc` to cancel.
@@ -359,6 +381,7 @@ Global keys:
 "j" = "navigate_down"
 "<Down>" = "navigate_down"
 "v" = "select_view"
+"s" = "next_sort"
 "q" = "quit"
 "<Enter>" = "default_action"
 "a" = "action_menu"
@@ -399,7 +422,8 @@ p proto    # launch portal pre-filtered to "proto"
 
 - **Rust** + **Ratatui** TUI, with **tokio** running the view commands (each batch runs
   up to 8 details or 4 actions at once)
-- No built-in data sources: listing, status, and actions are shell commands
+- No built-in data sources: listing, status, sorting scores, and actions are
+  shell commands
 - **TOML** config at `~/.config/portal/config.toml`
 - No daemon, no hidden state, no network calls except on explicit fetch/pull
 - Push and inline diffs deferred to lazygit (`l` key)
@@ -411,4 +435,4 @@ cargo install --path .
 ```
 
 The `repos` view requires `git` and `jq` on PATH. Optionally `lazygit` for inline
-repo work and `zoxide` for frecency sorting.
+repo work, and `zoxide` for frecency sorting and jumping with `z`.

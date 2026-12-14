@@ -15,7 +15,6 @@ use crate::keymap::{CommandConfig, KeyBindingConfig, Refresh, ShellMode, parse_a
 
 #[derive(Debug, Default)]
 pub struct Config {
-    pub settings: Settings,
     pub views: Vec<ViewConfig>,
     pub keybindings: HashMap<String, KeyBindingConfig>,
     pub theme: HashMap<String, String>,
@@ -25,8 +24,6 @@ pub struct Config {
 /// `config.toml` as written.
 #[derive(Deserialize, Default)]
 struct ConfigFile {
-    #[serde(default)]
-    settings: Settings,
     /// Which view files to load, in order: `builtin:NAME`, or a path or glob
     /// relative to the config file. `None` means [`DEFAULT_VIEW_FILES`].
     #[serde(default)]
@@ -48,15 +45,6 @@ struct ConfigFile {
 enum BindingOrUnbound {
     Unbound(bool),
     Binding(KeyBindingConfig),
-}
-
-/// How to sort items on startup.
-#[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum DefaultSort {
-    #[default]
-    Alphabetical,
-    Frecency,
 }
 
 /// What loads when the config doesn't list `view_files`.
@@ -89,12 +77,40 @@ pub struct ViewConfig {
     /// The action that `<Enter>` and a single-match query run.
     #[serde(default)]
     pub default_action: Option<String>,
+    /// Orderings to cycle through, in the order written. Without any, items
+    /// keep the source's order.
+    #[serde(default)]
+    pub sorts: IndexMap<String, SortConfig>,
+    /// The sort to start on; the first one if unset.
+    #[serde(default)]
+    pub default_sort: Option<String>,
     /// Keys that apply only while this view is on screen.
     #[serde(default)]
     pub keybindings: HashMap<String, KeyBindingConfig>,
     /// Optional per-item command run after a command source has listed its items.
     #[serde(default)]
     pub details: Option<ViewDetailsConfig>,
+}
+
+/// One ordering of a view's items: by a field, or by a command's scores.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SortConfig {
+    #[serde(default)]
+    pub field: Option<String>,
+    /// Prints a score and an item ID per line.
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub order: SortOrder,
+}
+
+#[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SortOrder {
+    #[default]
+    Asc,
+    Desc,
 }
 
 /// Inline shell command that prints one JSON object of extra fields for an item.
@@ -334,12 +350,6 @@ impl ColumnAlign {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub struct Settings {
-    #[serde(default)]
-    pub default_sort: DefaultSort,
-}
-
 impl Config {
     /// The view Portal starts on. Loading guarantees there is one.
     pub fn active_view(&self) -> ViewConfig {
@@ -434,7 +444,6 @@ impl Config {
         }
         self.commands.extend(file.commands);
         self.theme.extend(file.theme);
-        self.settings = file.settings;
     }
 
     /// A config on its own, without the embedded defaults or view files.
@@ -492,6 +501,23 @@ impl Config {
                 anyhow::bail!("views need non-empty names");
             }
             view.env()?;
+            for (name, sort) in &view.sorts {
+                let command = sort.command.as_deref().map(str::trim);
+                if sort.field.is_some() == command.is_some() || command == Some("") {
+                    anyhow::bail!(
+                        "views.{}.sorts.{name}: needs either a `field` or a `command`",
+                        view.name
+                    );
+                }
+            }
+            if let Some(name) = &view.default_sort
+                && !view.sorts.contains_key(name)
+            {
+                anyhow::bail!(
+                    "views.{}.default_sort: there is no sort named `{name}`",
+                    view.name
+                );
+            }
             validate_source(&view.source, &view.name)?;
             if let Some(details) = &view.details
                 && details.command.trim().is_empty()
@@ -675,26 +701,21 @@ fn merge_tables(base: &mut toml::Table, patch: toml::Table) {
     }
 }
 
-/// Drop whatever a later layer switched off with `false`.
+/// Drop whatever a later layer switched off with `false`, along with anything
+/// that referred to it.
 fn remove_disabled(view: &mut toml::Table) {
     let disabled = toml::Value::Boolean(false);
-    let mut removed = Vec::new();
-    if let Some(toml::Value::Table(actions)) = view.get_mut("actions") {
-        removed.extend(
-            actions
-                .iter()
-                .filter(|(_, action)| **action == disabled)
-                .map(|(name, _)| name.clone()),
-        );
-        actions.retain(|_, action| *action != disabled);
-    }
-    let default_is_gone = match view.get("default_action") {
-        Some(toml::Value::String(name)) => removed.contains(name),
-        Some(value) => *value == disabled,
-        None => false,
-    };
-    if default_is_gone {
-        view.remove("default_action");
+    let actions = remove_entries(view, "actions");
+    let sorts = remove_entries(view, "sorts");
+    for (key, removed) in [("default_action", &actions), ("default_sort", &sorts)] {
+        let gone = match view.get(key) {
+            Some(toml::Value::String(name)) => removed.contains(name),
+            Some(value) => *value == disabled,
+            None => false,
+        };
+        if gone {
+            view.remove(key);
+        }
     }
     // A removed action takes its keys with it.
     if let Some(toml::Value::Table(keys)) = view.get_mut("keybindings") {
@@ -702,12 +723,27 @@ fn remove_disabled(view: &mut toml::Table) {
             *target != disabled
                 && !target
                     .as_str()
-                    .is_some_and(|name| removed.iter().any(|action| action == name))
+                    .is_some_and(|name| actions.iter().any(|action| action == name))
         });
     }
     if view.get("details") == Some(&disabled) {
         view.remove("details");
     }
+}
+
+/// Remove a section's `false` entries, returning their names.
+fn remove_entries(view: &mut toml::Table, section: &str) -> Vec<String> {
+    let disabled = toml::Value::Boolean(false);
+    let Some(toml::Value::Table(entries)) = view.get_mut(section) else {
+        return Vec::new();
+    };
+    let removed = entries
+        .iter()
+        .filter(|(_, entry)| **entry == disabled)
+        .map(|(name, _)| name.clone())
+        .collect();
+    entries.retain(|_, entry| *entry != disabled);
+    removed
 }
 
 impl ViewConfig {
@@ -943,20 +979,6 @@ mode = "background"
     }
 
     #[test]
-    fn parse_default_sort_frecency() {
-        let toml = "[settings]\ndefault_sort = \"frecency\"\n";
-        let cfg = Config::from_str(toml).unwrap();
-        assert_eq!(cfg.settings.default_sort, DefaultSort::Frecency);
-    }
-
-    #[test]
-    fn parse_default_sort_alphabetical() {
-        let toml = "[settings]\ndefault_sort = \"alphabetical\"\n";
-        let cfg = Config::from_str(toml).unwrap();
-        assert_eq!(cfg.settings.default_sort, DefaultSort::Alphabetical);
-    }
-
-    #[test]
     fn parse_invalid_toml() {
         let result = Config::from_str("[settings\nmax_depth = 1");
         assert!(result.is_err());
@@ -1184,6 +1206,34 @@ drop = false
     }
 
     #[test]
+    fn a_sort_needs_one_source_of_order_and_can_be_removed() {
+        let base = format!(
+            "{BASE}[views.base]\ndefault_sort = \"used\"\n\
+             [views.base.sorts.used]\ncommand = \"scores\"\norder = \"desc\"\n\
+             [views.base.sorts.name]\nfield = \"name\"\n"
+        );
+        let load = |patch: &str| {
+            let (_temp, path) = config_with(
+                &format!("view_files = [\"base.toml\"]\n{patch}"),
+                &[("base.toml", base.clone())],
+            );
+            Config::load(Some(path))
+        };
+        let error = |patch: &str| format!("{:#}", load(patch).unwrap_err());
+
+        let config = load("[views.base.sorts]\nused = false\n").unwrap();
+        assert_eq!(config.views[0].sorts.keys().collect::<Vec<_>>(), ["name"]);
+        assert_eq!(config.views[0].default_sort, None);
+
+        let both = error("[views.base.sorts.name]\ncommand = \"x\"\n");
+        assert!(both.contains("sorts.name"), "{both}");
+        let neither = error("[views.base.sorts.size]\norder = \"desc\"\n");
+        assert!(neither.contains("sorts.size"), "{neither}");
+        let unknown = error("[views.base]\ndefault_sort = \"nope\"\n");
+        assert!(unknown.contains("default_sort"), "{unknown}");
+    }
+
+    #[test]
     fn local_files_apply_after_the_files_they_tweak() {
         let patch = |run: &str| format!("[views.base.actions.pull]\nrun = \"{run}\"\n");
         let (temp, path) = config_with(
@@ -1239,14 +1289,14 @@ drop = false
 
     #[test]
     fn a_config_without_view_files_loads_the_repo_view_and_views_directory() {
-        let (temp, path) = config_dir("[settings]\ndefault_sort = \"frecency\"\n");
+        let (temp, path) = config_dir("[theme]\nheader = \"red\"\n");
         std::fs::create_dir(temp.path().join("views")).unwrap();
         std::fs::write(temp.path().join("views/mine.toml"), view_toml("mine")).unwrap();
 
         let config = Config::load(Some(path)).unwrap();
 
         assert_eq!(names(&config), ["repos", "mine"]);
-        assert_eq!(config.settings.default_sort, DefaultSort::Frecency);
+        assert_eq!(config.theme["header"], "red");
     }
 
     #[test]

@@ -215,6 +215,22 @@ fn open_uses_z_when_the_shell_has_it_and_cd_otherwise() {
 }
 
 #[test]
+fn frecency_scores_are_zoxide_output_or_nothing() {
+    let home = Home::new();
+    let command = view().sorts["frecency"].command.clone().unwrap();
+
+    let without = home.run(&format!("PATH=/nowhere\n{command}"));
+    let with = home.run(&format!(
+        "mkdir bin; printf '#!/bin/sh\\necho \"  12.5 /a dir\"\\n' >bin/zoxide; chmod +x bin/zoxide\n\
+         PATH=$PWD/bin:/usr/bin:/bin\n{command}"
+    ));
+
+    assert!(without.is_empty(), "got: {without}");
+    let scores = portal::sort::parse_scores(&with).unwrap();
+    assert_eq!(scores["/a dir"], 12.5);
+}
+
+#[test]
 fn details_of_a_clean_repo_without_an_upstream() {
     let home = Home::new();
     let repo = home.repo("code/clean");
