@@ -1,0 +1,157 @@
+# Experimental command-backed replacement candidate for the built-in repo view.
+# Try it without replacing the default: portal --view-file this-file.toml
+# Requires jq. The scan roots are hard-coded below; [dirs] is not consulted.
+# The per-repository script is single-quoted, so it cannot contain apostrophes.
+[[views]]
+name = "repos-prototype"
+search_fields = ["search_name"]
+
+[views.source]
+format = "jsonl"
+key_field = "id"
+command = '''
+{
+  for repo in "$HOME"/code/* "$HOME"/code/GitHub/*/* "$HOME"/dotfiles; do
+    [ -d "$repo" ] && printf '%s\000' "$repo"
+  done
+} | xargs -0 -n 1 -P 4 sh -c '
+  repo=$1
+  [ -d "$repo" ] || exit 0
+
+  home_relative=${repo#"$HOME"/}
+  case "$home_relative" in
+    code/GitHub/*) name=${home_relative#code/GitHub/} ;;
+    code/*) name=${home_relative#code/} ;;
+    *) name=$home_relative ;;
+  esac
+
+  is_git=false
+  branch=""
+  upstream=""
+  ahead=null
+  behind=null
+  even=false
+  staged=false
+  modified=false
+  untracked=false
+  conflict=false
+  stash=null
+
+  if [ -e "$repo/.git" ]; then
+    is_git=true
+
+    branch=$(git -C "$repo" branch --show-current 2>/dev/null || true)
+    if [ -z "$branch" ]; then
+      head=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null || true)
+      [ -n "$head" ] && branch="(HEAD detached at $head)"
+    fi
+
+    status=$(git -C "$repo" status --porcelain=v1 --untracked-files=normal 2>/dev/null || true)
+    while IFS= read -r line; do
+      case $line in
+        "??"*) untracked=true ;;
+        DD*|AA*|U*|?U*) conflict=true ;;
+        " "??*) modified=true ;;
+        ?" "*) staged=true ;;
+        ??*) staged=true; modified=true ;;
+      esac
+    done <<END_STATUS
+$status
+END_STATUS
+
+    stash_count=$(git -C "$repo" stash list 2>/dev/null | wc -l | tr -d " ")
+    if [ "${stash_count:-0}" -gt 0 ]; then
+      stash=$stash_count
+    fi
+
+    upstream=$(git -C "$repo" rev-parse --abbrev-ref --symbolic-full-name "@{upstream}" 2>/dev/null || true)
+    if [ -n "$upstream" ]; then
+      counts=$(git -C "$repo" rev-list --left-right --count "@{upstream}...HEAD" 2>/dev/null || true)
+      set -- $counts
+      if [ "$#" -eq 2 ]; then
+        behind=$1
+        ahead=$2
+        if [ "$ahead" -eq 0 ] && [ "$behind" -eq 0 ]; then
+          even=true
+        fi
+        [ "$ahead" -eq 0 ] && ahead=null
+        [ "$behind" -eq 0 ] && behind=null
+      else
+        upstream=""
+      fi
+    fi
+  fi
+
+  jq -cn \
+    --arg id "$repo" \
+    --arg path "$repo" \
+    --arg name "$name" \
+    --arg search_name "$home_relative" \
+    --arg branch "$branch" \
+    --arg upstream "$upstream" \
+    --argjson is_git "$is_git" \
+    --argjson ahead "$ahead" \
+    --argjson behind "$behind" \
+    --argjson even "$even" \
+    --argjson staged "$staged" \
+    --argjson modified "$modified" \
+    --argjson untracked "$untracked" \
+    --argjson conflict "$conflict" \
+    --argjson stash "$stash" \
+    "{
+      id: \$id,
+      path: \$path,
+      name: \$name,
+      search_name: \$search_name,
+      is_git: \$is_git,
+      branch: (if \$branch == \"\" then null else \$branch end),
+      upstream: (if \$upstream == \"\" then null else \$upstream end),
+      ahead: \$ahead,
+      behind: \$behind,
+      even: \$even,
+      staged: \$staged,
+      modified: \$modified,
+      untracked: \$untracked,
+      conflict: \$conflict,
+      stash: \$stash
+    }"
+' sh
+'''
+
+[views.table]
+show_header = true
+
+[[views.table.columns]]
+header = "Name"
+elements = ["name"]
+width = "auto"
+
+[[views.table.columns]]
+header = "Branch"
+elements = [{ selector = "branch", loading_value = "..." }]
+width = "pct:20"
+
+[[views.table.columns]]
+header = "Ahead/Behind"
+elements = [
+  { selector = "ahead", prefix = "↑" },
+  { selector = "behind", prefix = "↓" },
+  { selector = "even", value = "—" },
+]
+width = "pct:12"
+
+[[views.table.columns]]
+header = "Dirty"
+joiner = ""
+elements = [
+  { selector = "staged", value = "S" },
+  { selector = "modified", value = "M" },
+  { selector = "untracked", value = "U" },
+  { selector = "conflict", value = "!" },
+]
+width = "pct:8"
+
+[[views.table.columns]]
+header = "Stash"
+elements = ["stash"]
+width = "pct:8"

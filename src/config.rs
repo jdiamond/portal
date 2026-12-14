@@ -1073,4 +1073,15 @@ format = "jsonl"
         assert_eq!(view.source.key_field.as_deref(), Some("id"));
         assert!(view.actions["upgrade"].refresh);
     }
+
+    #[test]
+    fn repos_command_prototype_passes_validation() {
+        let config =
+            Config::from_str(include_str!("../examples/repos-command-prototype.toml")).unwrap();
+        let view = &config.views[0];
+        assert_eq!(view.name, "repos-prototype");
+        assert_eq!(view.source.format, SourceFormat::Jsonl);
+        assert_eq!(view.source.key_field.as_deref(), Some("id"));
+        assert_eq!(view.table.columns.len(), 5);
+    }
 }
