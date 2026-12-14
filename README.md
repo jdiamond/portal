@@ -81,9 +81,9 @@ sorted by name. Without `view_files`, Portal loads `builtin:repos` and
 `views/*.toml`, so you can add a view by dropping a file into
 `~/.config/portal/views/`. Setting `view_files` replaces that list.
 
-`npm-global` upgrades the selected package with `u`. The global keys and theme they sit on are in
-[`config/defaults.toml`](config/defaults.toml). All of these are embedded in the
-binary, so editing them takes effect after `just install`.
+`npm-global` upgrades the selected package with `u`. The global keys and theme
+they sit on are in [`config/defaults.toml`](config/defaults.toml). All of these
+are embedded in the binary, so editing them takes effect after `just install`.
 
 A view file holds one or more `[views.NAME]` tables and nothing else. You can
 also write them in `config.toml`. Quote a name that has spaces:
