@@ -29,6 +29,10 @@ pub struct View {
     pub table: TableConfig,
     pub search_fields: Vec<String>,
     pub actions: HashMap<String, CommandConfig>,
+    /// Per-item command template that fills in fields the source didn't list.
+    pub details: Option<String>,
+    /// Details still need to run for the current source results.
+    pub(crate) details_pending: bool,
     pub items: Vec<Item>,
     item_indices: HashMap<String, usize>,
     pub(crate) status_tx: Option<UnboundedSender<StatusUpdate>>,
@@ -62,6 +66,8 @@ impl View {
             table: config.table,
             search_fields,
             actions: config.actions,
+            details: config.details.map(|details| details.command),
+            details_pending: false,
             items: Vec::new(),
             item_indices: HashMap::new(),
             status_tx: None,
@@ -346,6 +352,24 @@ fn parse_jsonl(output: &str, source: &ViewSourceConfig) -> Result<Vec<Item>> {
         }
     }
     Ok(items)
+}
+
+/// Parse a details command's output into a field patch for the item `id`.
+pub(crate) fn parse_details(id: &str, output: &str) -> Result<Option<Item>> {
+    let output = output.trim();
+    if output.is_empty() {
+        return Ok(None);
+    }
+    let object: serde_json::Map<String, Value> =
+        serde_json::from_str(output).context("details output must be one JSON object")?;
+    let mut item = Item::new(id);
+    for (field, value) in object {
+        match value {
+            Value::Null => item.set_empty(field),
+            value => item.set_value(field, value),
+        }
+    }
+    Ok(Some(item))
 }
 
 fn json_identity(value: &Value) -> Option<String> {

@@ -166,10 +166,12 @@ impl App {
     /// executes the Enter action directly without starting the TUI.
     pub async fn run(&mut self) -> Result<()> {
         self.start_discovery().await?;
+        self.await_direct_jump().await;
 
         // Fast path: exactly one repo matches the initial filter, and Enter is
         // bound to a shell action. Execute it without ever initializing the TUI.
         if self.view.source_complete
+            && !self.show_errors
             && self.filtered_indices().len() == 1
             && let Some(action) = self.keymap.get(&KeyCode::Enter).cloned()
             && let Action::Shell {
@@ -221,6 +223,7 @@ impl App {
         while self.running {
             terminal.draw(|frame| self.draw(frame))?;
             self.drain_status();
+            self.start_pending_details();
 
             // Suspend TUI to spawn an external command, then resume.
             if let Some(spawn) = self.pending_spawn.take() {
@@ -309,6 +312,73 @@ impl App {
         Ok(())
     }
 
+    /// With an initial query, hold the TUI until a command source has listed
+    /// everything, or until a second match rules out jumping directly.
+    async fn await_direct_jump(&mut self) {
+        if self.filter_text().is_empty() || !self.view.is_command_source() {
+            return;
+        }
+        while !self.view.source_complete && self.filtered_indices().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            self.drain_status();
+        }
+    }
+
+    /// Run details for the on-screen view once its source has finished listing.
+    fn start_pending_details(&mut self) {
+        if !self.view.details_pending || !self.view.source_complete {
+            return;
+        }
+        self.view.details_pending = false;
+        self.spawn_details((0..self.view.items.len()).collect());
+    }
+
+    fn spawn_details(&mut self, indices: Vec<usize>) {
+        let (Some(template), Some(tx)) = (self.view.details.clone(), self.view.status_tx.clone())
+        else {
+            return;
+        };
+        let loading_fields: Vec<String> = self
+            .view
+            .table
+            .columns
+            .iter()
+            .flat_map(|column| &column.elements)
+            .filter(|element| element.loading_value().is_some())
+            .map(|element| element.selector().to_string())
+            .collect();
+        let mut targets = Vec::new();
+        let mut errors = Vec::new();
+        for index in indices {
+            if self.view.in_flight.contains(&index) {
+                continue;
+            }
+            let Some(item) = self.view.items.get_mut(index) else {
+                continue;
+            };
+            match interpolate_command(&template, item) {
+                Ok(command) => {
+                    targets.push(workers::DetailsTarget {
+                        index,
+                        item_id: item.id.clone(),
+                        command,
+                        cwd: item_path(item),
+                    });
+                    for field in &loading_fields {
+                        if item.field(field).is_none() {
+                            item.set_loading(field);
+                        }
+                    }
+                }
+                Err(error) => errors.push((item_display_name(item).to_string(), error.to_string())),
+            }
+        }
+        for (name, message) in errors {
+            self.push_error(name, message);
+        }
+        workers::spawn_details_workers(targets, tx, workers::DETAILS_CONCURRENCY);
+    }
+
     fn refresh_active_view(&mut self) {
         let name = self.view.name.clone();
         if let Err(error) = start_view_source(&mut self.view, &self.config) {
@@ -342,7 +412,18 @@ impl App {
         }
     }
 
-    fn spawn_refresh(&self, all: bool) {
+    fn spawn_refresh(&mut self, all: bool) {
+        if self.view.details.is_some() {
+            if self.view.source_complete {
+                let indices = if all {
+                    self.visible_repo_indices()
+                } else {
+                    self.current_repo_index().into_iter().collect()
+                };
+                self.spawn_details(indices);
+            }
+            return;
+        }
         let Some(tx) = self.view.status_tx.clone() else {
             return;
         };
@@ -425,6 +506,13 @@ impl App {
                     }
                     StatusUpdate::OperationFinished { index } => {
                         view.in_flight.remove(&index);
+                        // A details command that failed or omitted a field must
+                        // not leave its loading placeholder behind.
+                        if view.details.is_some()
+                            && let Some(item) = view.items.get_mut(index)
+                        {
+                            item.settle_loading();
+                        }
                         if view.in_flight.is_empty() {
                             view.operations_done_at = Some(SystemTime::now());
                         }
@@ -956,6 +1044,7 @@ fn start_view_source(view: &mut View, config: &Config) -> Result<()> {
     view.operations_done_at = None;
     view.discovering = true;
     view.source_complete = false;
+    view.details_pending = view.details.is_some();
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     view.status_tx = Some(tx.clone());
@@ -1166,6 +1255,117 @@ mod tests {
         app.move_selection(1);
         arrive(&mut app, "/a");
         assert_eq!(selected(&app), "/c");
+    }
+
+    fn details_app(source: &str, details: &str, filter: Option<&str>) -> (App, tempfile::TempDir) {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::from_str(&format!(
+            r#"
+[[views]]
+name = "listed"
+
+[views.source]
+command = '''{source}'''
+
+[views.details]
+command = '''{details}'''
+
+[views.table]
+show_header = false
+
+[[views.table.columns]]
+elements = ["name", {{ selector = "branch", loading_value = "..." }}]
+width = "fill"
+
+[commands]
+enter = {{ run = 'z "$REPO"', mode = "handoff" }}
+
+[keybindings]
+"<Enter>" = "enter"
+"#
+        ))
+        .unwrap();
+        let handoff = temp.path().join("handoff");
+        let app = App::new(config, Some(handoff), filter.map(str::to_string));
+        (app, temp)
+    }
+
+    async fn finish_source(app: &mut App) {
+        app.start_discovery().await.unwrap();
+        while !app.view.source_complete {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            app.drain_status();
+        }
+    }
+
+    async fn finish_operations(app: &mut App) {
+        app.drain_status();
+        while !app.view.in_flight.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            app.drain_status();
+        }
+    }
+
+    #[tokio::test]
+    async fn details_fill_in_each_listed_item() {
+        let (mut app, _temp) = details_app(
+            "printf 'alpha\\nbeta\\n'",
+            "printf '{\"branch\":\"on-%s\"}' {{id}}",
+            None,
+        );
+        finish_source(&mut app).await;
+
+        app.start_pending_details();
+        assert_eq!(
+            app.view.items[0].field("branch"),
+            Some(&FieldValue::Loading)
+        );
+        finish_operations(&mut app).await;
+
+        let branches: Vec<_> = app.view.items.iter().map(|i| i.text("branch")).collect();
+        assert_eq!(branches, [Some("on-alpha"), Some("on-beta")]);
+    }
+
+    #[tokio::test]
+    async fn failed_details_report_the_item_and_stop_loading() {
+        let (mut app, _temp) = details_app("echo alpha", "echo broken >&2; exit 3", None);
+        finish_source(&mut app).await;
+
+        app.start_pending_details();
+        finish_operations(&mut app).await;
+
+        assert_eq!(app.view.items[0].field("branch"), Some(&FieldValue::Empty));
+        let (name, message) = app.errors.back().unwrap();
+        assert_eq!(name, "alpha");
+        assert!(message.contains("broken"), "got: {message}");
+    }
+
+    #[tokio::test]
+    async fn single_match_query_jumps_without_running_details() {
+        let marker = tempfile::tempdir().unwrap();
+        let ran = marker.path().join("ran");
+        let (mut app, temp) = details_app(
+            "sleep 0.1; printf 'alpha\\nbeta\\n'",
+            &format!("touch '{}'", ran.display()),
+            Some("beta"),
+        );
+
+        app.run().await.unwrap();
+
+        let script = std::fs::read_to_string(temp.path().join("handoff")).unwrap();
+        assert!(script.contains("REPO='beta'"), "got: {script}");
+        assert!(!ran.exists());
+    }
+
+    #[tokio::test]
+    async fn second_match_stops_waiting_for_the_source() {
+        let (mut app, _temp) = details_app("printf 'aa\\nab\\n'; sleep 2", "true", Some("a"));
+        app.start_discovery().await.unwrap();
+
+        app.await_direct_jump().await;
+
+        assert!(!app.view.source_complete);
+        assert_eq!(app.filtered_indices().len(), 2);
     }
 
     #[test]

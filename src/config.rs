@@ -70,6 +70,9 @@ pub struct ViewConfig {
     pub search_fields: Vec<String>,
     #[serde(default)]
     pub actions: HashMap<String, CommandConfig>,
+    /// Optional per-item command run after a command source has listed its items.
+    #[serde(default)]
+    pub details: Option<ViewDetailsConfig>,
 }
 
 impl Default for ViewConfig {
@@ -80,8 +83,15 @@ impl Default for ViewConfig {
             table: TableConfig::default(),
             search_fields: Vec::new(),
             actions: HashMap::new(),
+            details: None,
         }
     }
+}
+
+/// Inline shell command that prints one JSON object of extra fields for an item.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+pub struct ViewDetailsConfig {
+    pub command: String,
 }
 
 /// A view's in-process repository source or inline shell command.
@@ -431,6 +441,14 @@ impl Config {
                 anyhow::bail!("view names must be unique: `{}`", view.name);
             }
             validate_source(&view.source, &view.name)?;
+            if let Some(details) = &view.details {
+                if view.source.command.is_none() {
+                    anyhow::bail!("view `{}`: `details` requires a command source", view.name);
+                }
+                if details.command.trim().is_empty() {
+                    anyhow::bail!("view `{}`: `details.command` cannot be empty", view.name);
+                }
+            }
             let mut search_fields = HashSet::new();
             for field in &view.search_fields {
                 if field.trim().is_empty() || !search_fields.insert(field) {
@@ -1083,5 +1101,27 @@ format = "jsonl"
         assert_eq!(view.source.format, SourceFormat::Jsonl);
         assert_eq!(view.source.key_field.as_deref(), Some("id"));
         assert_eq!(view.table.columns.len(), 5);
+        assert!(view.details.is_some());
+    }
+
+    #[test]
+    fn details_require_a_command_source() {
+        let error = Config::from_str(
+            r#"
+[[views]]
+name = "repos"
+
+[views.source]
+kind = "repos"
+
+[views.details]
+command = "true"
+
+[views.table]
+show_header = false
+"#,
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("requires a command source"));
     }
 }

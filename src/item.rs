@@ -46,6 +46,15 @@ impl Item {
         self.set_field(name, FieldValue::Loading);
     }
 
+    /// Treat every field still waiting on a source as absent.
+    pub fn settle_loading(&mut self) {
+        for value in self.fields.values_mut() {
+            if *value == FieldValue::Loading {
+                *value = FieldValue::Empty;
+            }
+        }
+    }
+
     pub fn merge_fields_from(&mut self, patch: Item) {
         debug_assert_eq!(self.id, patch.id, "item patches must have the same id");
         self.fields.extend(patch.fields);

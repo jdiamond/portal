@@ -206,6 +206,38 @@ key_field = "id"
 JSONL records with the same key update the same item; a `null` value clears that
 field.
 
+### Item details
+
+When listing items is quick but describing them is slow, split the two. The
+source lists the items, and an optional `details` command then runs once per
+item to add fields:
+
+```toml
+[views.source]
+command = 'ls -d "$HOME"/code/*'
+
+[views.details]
+command = '''
+branch=$(git -C {{id}} branch --show-current 2>/dev/null)
+jq -cn --arg branch "$branch" '{branch: $branch}'
+'''
+```
+
+Each run prints one JSON object, which is merged into that item; `null` clears a
+field, and printing nothing adds none. `{{field}}` works as it does in actions.
+Values arrive already shell-quoted, so don't put quotes around a placeholder,
+and a literal `}}` elsewhere in the command is rejected.
+
+Details run several at a time, only while the view is on screen. A column
+element's `loading_value` shows until the item's details arrive. In a view with
+details, `r` and `R` rerun them for the selected item or all visible items.
+
+A query such as `portal stickr` waits for the source to finish and, on a single
+match, runs the Enter action without opening the list or running any details.
+
+[`examples/repos-command-prototype.toml`](examples/repos-command-prototype.toml)
+uses this to rebuild the repository view from shell commands.
+
 View actions can interpolate selected-item fields with `{{field}}`; values are
 shell-quoted before the command runs. For example:
 

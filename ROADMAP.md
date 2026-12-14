@@ -812,6 +812,24 @@ select-a-value-then-act workflows. Before implementing, decide how a subview
 receives the parent item's fields, returns the selected value, handles Back or
 Cancel, and refreshes the parent view.
 
+### retire-git-core — Remove the built-in Git code
+
+**Status: current goal.**
+
+Portal should have no built-in repository concept: the repo view becomes an
+ordinary command view (`examples/repos-command-prototype.toml`). Losing some
+features along the way is acceptable. Still depending on the Rust Git code:
+the default `repos` view, fetch/pull (`f`/`F`/`p`/`P`, which also act on
+prototype rows through `is_git`), and `--list`.
+
+### action-row-refresh — Refetch one item's details after an action
+
+**Status: deferred.**
+
+An action's `refresh = true` reruns the whole view source, and so every item's
+details. Let an action instead ask for just the selected item's details to be
+refetched, as `r` already does.
+
 ### view-keybindings — Per-view bindings and contextual help
 
 **Status: deferred.**
