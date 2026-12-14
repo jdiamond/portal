@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
 
@@ -16,6 +16,7 @@ use crate::config::{
 };
 use crate::item::Item;
 use crate::keymap::{CommandConfig, KeyBindingConfig};
+use crate::process;
 use crate::sort;
 
 /// Something a view's background work reports.
@@ -101,19 +102,67 @@ pub struct View {
 }
 
 async fn run_scores(command: &str, env: Vec<(String, String)>) -> Result<HashMap<String, f64>> {
-    let output = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(command)
-        .envs(env)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await?;
+    let mut shell = Command::new("/bin/sh");
+    shell.arg("-c").arg(command).envs(env).stdin(Stdio::null());
+    let output = process::output(&mut shell).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         bail!("command exited with {}: {stderr}", output.status);
     }
     sort::parse_scores(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Send each item a source command prints, returning what went wrong, if
+/// anything. Returning early kills the command.
+async fn read_source(
+    mut child: Child,
+    group: process::Group,
+    source: &ViewSourceConfig,
+    tx: &UnboundedSender<StatusUpdate>,
+) -> Option<String> {
+    let stdout = child.stdout.take().expect("piped source stdout");
+    let mut stderr = child.stderr.take().expect("piped source stderr");
+    let stderr_reader = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        stderr.read_to_end(&mut bytes).await.map(|_| bytes)
+    });
+    let mut reader = BufReader::new(stdout).lines();
+    let mut line_number = 0;
+    loop {
+        let line = match reader.next_line().await {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(error) => return Some(format!("reading source output: {error}")),
+        };
+        line_number += 1;
+        let items = match parse_command_output(&line, source)
+            .with_context(|| format!("parsing source line {line_number}"))
+        {
+            Ok(items) => items,
+            Err(error) => return Some(error.to_string()),
+        };
+        for item in items {
+            tx.send(StatusUpdate::SourceItem { item }).ok()?;
+        }
+    }
+
+    let status = child.wait().await;
+    let stderr = stderr_reader
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+        .unwrap_or_default();
+    group.finished();
+    match status {
+        Ok(status) if !status.success() => Some(if stderr.is_empty() {
+            format!("source command exited with {status}")
+        } else {
+            format!("source command exited with {status}: {stderr}")
+        }),
+        Err(error) => Some(format!("waiting for source command: {error}")),
+        _ => None,
+    }
 }
 
 /// Add an item, or merge a patch into the one with its ID.
@@ -250,92 +299,25 @@ impl View {
     }
 
     pub fn start_source(&self, tx: UnboundedSender<StatusUpdate>) -> Result<()> {
-        let command = self.source.command.as_str();
-        let mut child = Command::new("/bin/sh")
+        let mut command = Command::new("/bin/sh");
+        command
             .arg("-c")
-            .arg(command)
+            .arg(&self.source.command)
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("starting the view source command")?;
-        let stdout = child.stdout.take().expect("piped source stdout");
-        let stderr = child.stderr.take().expect("piped source stderr");
+            .stderr(Stdio::piped());
+        let (child, group) =
+            process::spawn(&mut command).context("starting the view source command")?;
         let source = self.source.clone();
 
         tokio::spawn(async move {
-            let stderr_reader = tokio::spawn(async move {
-                let mut stderr = stderr;
-                let mut bytes = Vec::new();
-                stderr.read_to_end(&mut bytes).await.map(|_| bytes)
-            });
-            let mut reader = BufReader::new(stdout).lines();
-            let mut line_number = 0;
-            let mut source_error = None;
-            let mut receiver_closed = false;
-            loop {
-                tokio::select! {
-                    _ = tx.closed() => {
-                        receiver_closed = true;
-                        let _ = child.kill().await;
-                        break;
-                    }
-                    line = reader.next_line() => {
-                        match line {
-                            Ok(Some(line)) => {
-                                line_number += 1;
-                                match parse_command_output(&line, &source)
-                                    .with_context(|| format!("parsing source line {line_number}"))
-                                {
-                                    Ok(items) => {
-                                        for item in items {
-                                            if tx.send(StatusUpdate::SourceItem { item }).is_err() {
-                                                source_error = Some("view stopped receiving source items".into());
-                                                let _ = child.kill().await;
-                                                break;
-                                            }
-                                        }
-                                        if source_error.is_some() {
-                                            break;
-                                        }
-                                    }
-                                    Err(error) => {
-                                        source_error = Some(error.to_string());
-                                        let _ = child.kill().await;
-                                        break;
-                                    }
-                                }
-                            }
-                            Ok(None) => break,
-                            Err(error) => {
-                                source_error = Some(format!("reading source output: {error}"));
-                                let _ = child.kill().await;
-                                break;
-                            }
-                        }
-                    }
+            // Once the view stops listening, dropping the reader kills the command.
+            tokio::select! {
+                _ = tx.closed() => {}
+                error = read_source(child, group, &source, &tx) => {
+                    let _ = tx.send(StatusUpdate::SourceFinished { error });
                 }
-            }
-
-            let status = child.wait().await;
-            let stderr = stderr_reader
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
-                .unwrap_or_default();
-            let error = source_error.or_else(|| match status {
-                Ok(status) if !status.success() => Some(if stderr.is_empty() {
-                    format!("source command exited with {status}")
-                } else {
-                    format!("source command exited with {status}: {stderr}")
-                }),
-                Err(error) => Some(format!("waiting for source command: {error}")),
-                _ => None,
-            });
-            if !receiver_closed {
-                let _ = tx.send(StatusUpdate::SourceFinished { error });
             }
         });
         Ok(())

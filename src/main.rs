@@ -7,6 +7,7 @@ use nucleo_matcher::Matcher as FuzzyMatcher;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use portal::app;
 use portal::config;
+use portal::process;
 use portal::view::View;
 
 #[derive(Parser)]
@@ -82,6 +83,7 @@ fn main() -> Result<()> {
         .build()?;
 
     rt.block_on(async {
+        process::kill_on_signals()?;
         let mut app = app::App::new(config, handoff_file, args.filter);
         app.run().await
     })
@@ -94,7 +96,10 @@ fn run_list(config: &config::Config, filter: Option<&str>) -> Result<Vec<String>
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(view.load_items())?;
+        .block_on(async {
+            process::kill_on_signals()?;
+            view.load_items().await
+        })?;
     let names: Vec<&str> = view.items.iter().map(|item| item.display_name()).collect();
 
     if let Some(pattern) = filter {

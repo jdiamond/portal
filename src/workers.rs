@@ -8,6 +8,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::item::Item;
+use crate::process;
 use crate::view::{StatusUpdate, parse_details};
 
 /// Max concurrent per-item details commands.
@@ -127,12 +128,11 @@ async fn run_details(target: DetailsTarget) -> Result<Option<Item>> {
         .arg("-c")
         .arg(&target.command)
         .envs(target.env)
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
+        .stdin(Stdio::null());
     if let Some(cwd) = target.cwd.filter(|path| path.is_dir()) {
         command.current_dir(cwd);
     }
-    let output = command.output().await?;
+    let output = process::output(&mut command).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         bail!("details command exited with {}: {stderr}", output.status);
