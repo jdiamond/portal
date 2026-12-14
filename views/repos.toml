@@ -1,34 +1,44 @@
 # Built-in view `builtin:repos`: local directories and their git status.
 # Requires git and jq.
-[[views]]
-name = "repos"
+[views.repos]
 search_fields = ["search_name"]
 
+# The directories to list. `~` and `*` are expanded; hidden directories need a
+# pattern starting with `.`. To change them, set this in your config.toml.
+[views.repos.vars]
+dirs = ["~/code/*", "~/code/GitHub/*/*", "~/dotfiles"]
+
 # Lists the directories. Keep this quick: a direct jump waits for it.
-# To scan other places, copy this file into ~/.config/portal/views/ and edit it.
-[views.source]
+# A row's name is its path below the part of the pattern before the first `*`.
+[views.repos.source]
 format = "jsonl"
 key_field = "id"
 command = '''
-for repo in "$HOME"/code/* "$HOME"/code/GitHub/*/* "$HOME"/dotfiles; do
-  [ -d "$repo" ] || continue
-  rel=${repo#"$HOME"/}
-  case $rel in
-    code/GitHub/*) name=${rel#code/GitHub/} ;;
-    code/*) name=${rel#code/} ;;
-    *) name=$rel ;;
+printf '%s\n' "$dirs" | while IFS= read -r pattern; do
+  case $pattern in
+    "~") pattern=$HOME ;;
+    "~"/*) pattern=$HOME/${pattern#??} ;;
   esac
-  is_git=false
-  [ -e "$repo/.git" ] && is_git=true
-  printf '%s\t%s\t%s\t%s\n' "$repo" "$name" "$rel" "$is_git"
-done | LC_ALL=C sort | jq -Rc '
+  case $pattern in
+    *"*"*) base=${pattern%%"*"*}; base=${base%/*}/ ;;
+    *) base=$HOME/ ;;
+  esac
+  # Expand the pattern without splitting it at spaces.
+  IFS=
+  for repo in $pattern; do
+    [ -d "$repo" ] || continue
+    is_git=false
+    [ -e "$repo/.git" ] && is_git=true
+    printf '%s\t%s\t%s\t%s\n' "$repo" "${repo#"$base"}" "${repo#"$HOME"/}" "$is_git"
+  done
+done | LC_ALL=C sort -u | jq -Rc '
   split("\t")
   | {id: .[0], path: .[0], name: .[1], search_name: .[2], is_git: (.[3] == "true")}
 '
 '''
 
 # Runs once per listed directory, several at a time, while the list is on screen.
-[views.details]
+[views.repos.details]
 command = '''
 repo={{path}}
 [ -e "$repo/.git" ] || exit 0
@@ -78,20 +88,20 @@ jq -cn \
   '$ARGS.named | with_entries(if .value == "" or .value == 0 then .value = null else . end)'
 '''
 
-[views.table]
+[views.repos.table]
 show_header = true
 
-[[views.table.columns]]
+[[views.repos.table.columns]]
 header = "Name"
 elements = ["name"]
 width = "auto"
 
-[[views.table.columns]]
+[[views.repos.table.columns]]
 header = "Branch"
 elements = [{ selector = "branch", loading_value = "..." }]
 width = "pct:20"
 
-[[views.table.columns]]
+[[views.repos.table.columns]]
 header = "Ahead/Behind"
 elements = [
   { selector = "ahead", prefix = "↑" },
@@ -100,7 +110,7 @@ elements = [
 ]
 width = "pct:12"
 
-[[views.table.columns]]
+[[views.repos.table.columns]]
 header = "Dirty"
 joiner = ""
 elements = [
@@ -111,13 +121,13 @@ elements = [
 ]
 width = "pct:8"
 
-[[views.table.columns]]
+[[views.repos.table.columns]]
 header = "Stash"
 elements = ["stash"]
 width = "pct:8"
 
 # Directories without a .git are listed too, so each action skips them.
-[views.actions]
+[views.repos.actions]
 fetch = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", refresh = "details", help = "Fetch selected repo" }
 fetch_all = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", all = true, refresh = "details", help = "Fetch all repos" }
 pull = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", refresh = "details", help = "Pull selected repo" }
@@ -125,7 +135,7 @@ pull = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} pull --ff-only -
 pull_all = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", all = true, refresh = "details", help = "Pull all repos" }
 lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "Open Lazygit" }
 
-[views.keybindings]
+[views.repos.keybindings]
 "f" = "fetch"
 "F" = "fetch_all"
 "p" = "pull"

@@ -1,10 +1,9 @@
 # Built-in view `builtin:npm-global`: outdated global npm packages.
 # Requires npm and jq.
-[[views]]
-name = "npm-global"
+[views.npm-global]
 search_fields = ["name"]
 
-[views.source]
+[views.npm-global.source]
 format = "jsonl"
 key_field = "id"
 command = '''
@@ -33,31 +32,31 @@ printf '%s\n' "$out" | jq -c '
 '
 '''
 
-[views.table]
+[views.npm-global.table]
 show_header = true
 
-[[views.table.columns]]
+[[views.npm-global.table.columns]]
 header = "Package"
 elements = ["name"]
 width = "fill"
 
-[[views.table.columns]]
+[[views.npm-global.table.columns]]
 header = "Current"
 elements = ["current"]
 width = "auto"
 
-[[views.table.columns]]
+[[views.npm-global.table.columns]]
 header = "Wanted"
 elements = ["wanted"]
 width = "auto"
 
-[[views.table.columns]]
+[[views.npm-global.table.columns]]
 header = "Latest"
 elements = ["latest"]
 width = "auto"
 
-[views.actions]
+[views.npm-global.actions]
 upgrade = { run = "npm install --global {{name}}@latest", mode = "foreground", refresh = true }
 
-[views.keybindings]
+[views.npm-global.keybindings]
 "u" = "upgrade"

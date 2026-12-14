@@ -161,7 +161,7 @@ mod tests {
         let config_path = tmp.path().join("config.toml");
         fs::write(
             &config_path,
-            format!("[[views]]\nname = \"repos\"\n[views.source]\ncommand = \"{source}\"\n"),
+            format!("view_files = []\n[views.repos.source]\ncommand = \"{source}\"\n"),
         )
         .unwrap();
         config::Config::load(Some(config_path)).unwrap()

@@ -178,6 +178,7 @@ impl App {
             let cwd = item_path(item);
             let item_id = item_target(item).to_string();
             let display_name = item.display_name().to_string();
+            let env = self.view.env.clone();
             match interpolate_command(&command, item) {
                 Ok(command) => {
                     match mode {
@@ -186,11 +187,13 @@ impl App {
                         }
                         ShellMode::Foreground => {
                             shell_command(&command, &item_id, &display_name, cwd.as_deref())
+                                .envs(env.iter().map(|(name, value)| (name, value)))
                                 .status()
                                 .ok();
                         }
                         ShellMode::Background => {
                             shell_command(&command, &item_id, &display_name, cwd.as_deref())
+                                .envs(env.iter().map(|(name, value)| (name, value)))
                                 .spawn()
                                 .ok();
                         }
@@ -225,6 +228,7 @@ impl App {
                     &spawn.item_name,
                     spawn.cwd.as_deref(),
                 );
+                command.envs(self.view.env.iter().map(|(name, value)| (name, value)));
                 match command.status() {
                     Ok(status) if !status.success() => {
                         self.push_error(spawn.command.clone(), format!("exited with {}", status));
@@ -329,6 +333,7 @@ impl App {
             match interpolate_command(template, item) {
                 Ok(command) => targets.push(workers::ActionTarget {
                     index,
+                    env: self.view.env.clone(),
                     item_id: item_target(item).to_string(),
                     item_name: item.display_name().to_string(),
                     command,
@@ -911,6 +916,7 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
             Ok(command) => {
                 targets.push(workers::DetailsTarget {
                     index,
+                    env: view.env.clone(),
                     item_id: item.id.clone(),
                     command,
                     cwd: item_path(item),
@@ -1116,19 +1122,18 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let config = Config::from_str(&format!(
             r#"
-[[views]]
-name = "listed"
+[views.listed]
 
-[views.source]
+[views.listed.source]
 command = '''{source}'''
 
-[views.details]
+[views.listed.details]
 command = '''{details}'''
 
-[views.table]
+[views.listed.table]
 show_header = false
 
-[[views.table.columns]]
+[[views.listed.table.columns]]
 elements = ["name", {{ selector = "branch", loading_value = "..." }}]
 width = "fill"
 
@@ -1219,7 +1224,7 @@ enter = {{ run = 'z "$REPO"', mode = "handoff" }}
             ),
             None,
             &format!(
-                "\"m\" = \"mark\"\n\n[views.actions]\nmark = {{ run = 'touch {dir}/{{{{id}}}}', mode = \"background\", all = true, refresh = \"details\" }}"
+                "\"m\" = \"mark\"\n\n[views.listed.actions]\nmark = {{ run = 'touch {dir}/{{{{id}}}}', mode = \"background\", all = true, refresh = \"details\" }}"
             ),
         );
         finish_source(&mut app).await;
@@ -1245,7 +1250,7 @@ enter = {{ run = 'z "$REPO"', mode = "handoff" }}
             "echo alpha",
             "true",
             None,
-            "\"m\" = \"fail\"\n\n[views.actions]\nfail = { run = 'echo nope >&2; exit 1', mode = \"background\" }",
+            "\"m\" = \"fail\"\n\n[views.listed.actions]\nfail = { run = 'echo nope >&2; exit 1', mode = \"background\" }",
         );
         finish_source(&mut app).await;
 
@@ -1253,6 +1258,40 @@ enter = {{ run = 'z "$REPO"', mode = "handoff" }}
 
         drain_until(&mut app, |app| !app.errors.is_empty()).await;
         assert_eq!(app.errors[0], ("alpha".to_string(), "nope".to_string()));
+    }
+
+    #[tokio::test]
+    async fn view_vars_reach_the_source_details_and_actions() {
+        let config = Config::from_str(
+            r#"
+[views.listed.vars]
+greeting = "hello"
+
+[views.listed.source]
+command = 'echo "$greeting"'
+
+[views.listed.details]
+command = 'printf "{\"branch\":\"%s\"}" "$greeting"'
+
+[views.listed.actions]
+say = { run = 'echo "$greeting" >&2; exit 1', mode = "background" }
+
+[views.listed.keybindings]
+"s" = "say"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+        app.start_pending_details();
+        finish_operations(&mut app).await;
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('s')));
+        drain_until(&mut app, |app| !app.errors.is_empty()).await;
+
+        assert_eq!(app.view.items[0].text("name"), Some("hello"));
+        assert_eq!(app.view.items[0].text("branch"), Some("hello"));
+        assert_eq!(app.errors[0].1, "hello");
     }
 
     #[tokio::test]
@@ -1287,9 +1326,7 @@ enter = {{ run = 'z "$REPO"', mode = "handoff" }}
     fn handoff_quotes_source_item_ids_as_shell_strings() {
         let temp = tempfile::tempdir().unwrap();
         let handoff_file = temp.path().join("handoff");
-        let config =
-            Config::from_str("[[views]]\nname = \"v\"\n[views.source]\ncommand = \"true\"\n")
-                .unwrap();
+        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, Some(handoff_file.clone()), None);
 
         app.handoff("repo's path", "repo's name", "z \"$REPO\"");
@@ -1334,12 +1371,11 @@ enter = {{ run = 'z "$REPO"', mode = "handoff" }}
     fn view_actions_interpolate_selected_item_fields() {
         let config = Config::from_str(
             r#"
-[[views]]
-name = "packages"
-[views.source]
+[views.packages]
+[views.packages.source]
 command = "printf item"
 
-[views.actions]
+[views.packages.actions]
 install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refresh = true }
 
 [keybindings]
@@ -1369,18 +1405,16 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
     fn view_keys_override_global_keys_only_while_their_view_is_active() {
         let config = Config::from_str(
             r#"
-[[views]]
-name = "alpha"
-[views.source]
+[views.alpha]
+[views.alpha.source]
 command = "true"
-[views.actions]
+[views.alpha.actions]
 act = { run = "x" }
-[views.keybindings]
+[views.alpha.keybindings]
 "q" = "act"
 
-[[views]]
-name = "beta"
-[views.source]
+[views.beta]
+[views.beta.source]
 command = "true"
 
 [keybindings]
@@ -1402,19 +1436,16 @@ command = "true"
     fn view_picker_opens_navigates_selects_and_cancels() {
         let config = Config::from_str(
             r#"
-[[views]]
-name = "alpha"
-[views.source]
+[views.alpha]
+[views.alpha.source]
 command = "printf alpha"
 
-[[views]]
-name = "beta"
-[views.source]
+[views.beta]
+[views.beta.source]
 command = "printf beta"
 
-[[views]]
-name = "gamma"
-[views.source]
+[views.gamma]
+[views.gamma.source]
 command = "printf gamma"
 
 [keybindings]
@@ -1484,7 +1515,7 @@ command = "printf gamma"
         let source_file = temp.path().join("version");
         std::fs::write(&source_file, "v1\n").unwrap();
         let config = Config::from_str(&format!(
-            "[[views]]\nname = \"version\"\n[views.source]\ncommand = \"cat {}\"\n",
+            "[views.version.source]\ncommand = \"cat {}\"\n",
             source_file.display()
         ))
         .unwrap();
@@ -1506,9 +1537,8 @@ command = "printf gamma"
     fn command_view_handoff_uses_item_id_when_path_field_is_absent() {
         let config = Config::from_str(
             r#"
-[[views]]
-name = "directories"
-[views.source]
+[views.directories]
+[views.directories.source]
 command = "printf item"
 
 [commands.enter]
@@ -1541,18 +1571,16 @@ mode = "handoff"
     async fn tab_cycles_between_views_with_independent_sources() {
         let config = Config::from_str(
             r#"
-[[views]]
-name = "alpha"
-[views.source]
+[views.alpha]
+[views.alpha.source]
 command = "printf alpha"
-[views.table]
+[views.alpha.table]
 show_header = false
 
-[[views]]
-name = "beta"
-[views.source]
+[views.beta]
+[views.beta.source]
 command = "printf beta"
-[views.table]
+[views.beta.table]
 show_header = false
 
 [keybindings]
@@ -1579,14 +1607,12 @@ show_header = false
     fn worker_updates_are_scoped_to_their_view() {
         let config = Config::from_str(
             r#"
-[[views]]
-name = "alpha"
-[views.source]
+[views.alpha]
+[views.alpha.source]
 command = "true"
 
-[[views]]
-name = "beta"
-[views.source]
+[views.beta]
+[views.beta.source]
 command = "true"
 "#,
         )
@@ -1699,10 +1725,9 @@ command = "true"
     fn filter_searches_all_view_configured_fields() {
         let config = Config::from_str(
             r#"
-[[views]]
-name = "packages"
+[views.packages]
 search_fields = ["name", "publisher"]
-[views.source]
+[views.packages.source]
 command = "printf package"
 "#,
         )

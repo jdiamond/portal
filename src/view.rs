@@ -34,6 +34,8 @@ pub struct View {
     pub name: String,
     pub table: TableConfig,
     pub search_fields: Vec<String>,
+    /// Environment variables for the view's commands.
+    pub env: Vec<(String, String)>,
     pub actions: HashMap<String, CommandConfig>,
     /// Keys that apply only while this view is on screen.
     pub keybindings: HashMap<String, KeyBindingConfig>,
@@ -56,12 +58,14 @@ pub struct View {
 
 impl View {
     pub fn from_config(config: ViewConfig) -> Self {
+        let env = config.env().expect("vars are validated when loaded");
         let search_fields = if config.search_fields.is_empty() {
             vec!["name".into()]
         } else {
             config.search_fields
         };
         Self {
+            env,
             name: config.name,
             table: config.table,
             search_fields,
@@ -87,6 +91,7 @@ impl View {
         let mut child = Command::new("/bin/sh")
             .arg("-c")
             .arg(command)
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -369,11 +374,10 @@ mod tests {
     async fn command_view_turns_output_lines_into_items() {
         let config = Config::from_str(
             r#"
-[[views]]
-name = "plain"
-[views.source]
+[views.plain]
+[views.plain.source]
 command = "printf 'alpha\\nbeta\\n'"
-[views.table]
+[views.plain.table]
 show_header = false
 "#,
         )
@@ -394,9 +398,8 @@ show_header = false
     async fn command_view_reports_nonzero_exit_and_stderr() {
         let config = Config::from_str(
             r#"
-[[views]]
-name = "broken"
-[views.source]
+[views.broken]
+[views.broken.source]
 command = "echo source-failed >&2; exit 1"
 "#,
         )
@@ -412,9 +415,8 @@ command = "echo source-failed >&2; exit 1"
     async fn tsv_view_uses_source_fields_and_upserts_complete_rows() {
         let config = Config::from_str(
             r#"
-[[views]]
-name = "packages"
-[views.source]
+[views.packages]
+[views.packages.source]
 command = "printf 'p1\\tPortal\\t7\\np1\\tPortal\\t\\np2\\tOther\\t3\\n'"
 format = "tsv"
 fields = ["id", "name", "downloads"]
@@ -442,9 +444,8 @@ key_field = "id"
     async fn jsonl_view_merges_patches_by_key_and_clears_null_fields() {
         let config = Config::from_str(
             r#"
-[[views]]
-name = "packages"
-[views.source]
+[views.packages]
+[views.packages.source]
 command = '''printf '%s\n' '{"id":"a","name":"Alpha","downloads":12,"ready":false}' '{"id":"a","downloads":null}' '{"id":"b","name":"Beta"}' '{"id":"c","downloads":4}' '''
 format = "jsonl"
 key_field = "id"

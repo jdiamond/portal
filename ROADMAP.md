@@ -778,21 +778,19 @@ in portal — jq belongs in source commands; ship recipes instead.
 
 ### view-overlays — Customize shared views without forking them
 
-**Status: exploratory; defer until file-based view discovery has settled.**
+**Status: done.** Definitions of the same `[views.NAME]` merge: view files, then
+`*.local.toml` files, then `config.toml`. `false` removes an action, key, or
+`details`, and a view's `vars` reach its commands as environment variables.
 
-When a view is installed or shared, editing its source file makes later updates
-awkward: replacing the file loses local changes, while keeping the edited copy
-misses upstream improvements. Keep the upstream view and local customization
-independent, potentially with a separate override file keyed by the view name
-(for example, an `overrides.toml` or a sibling `*.override.toml`). This should
-also work when the upstream view is symlinked into Portal's view directory.
+Still open: nothing reports when an upstream change stops a patch from applying,
+for example a renamed action that a `.local.toml` file still configures.
 
-The important design question is merge semantics, not the filename: a local
-override should be a deliberate patch, not a second full view that silently
-replaces the first. Decide how patches apply to source commands, table columns,
-search fields, actions, and keybindings, and how conflicts or upstream changes
-are surfaced. Current same-name view loading is whole-view replacement; it is
-not an override/extension mechanism.
+### view-themes — Per-view colors
+
+**Status: wanted, not started.** `[theme]` is global, but element styles are
+really a view's business (`behind`, `conflict`, and `stash` only mean something
+in `repos`). Let a view carry its own theme keys that override the global ones,
+merging the way keybindings do.
 
 ### subviews — Nested pickers launched from an item action
 
@@ -824,7 +822,7 @@ Earlier entries here that describe git workers or discovery are historical.
 
 **Status: done.** `[views.keybindings]` applies while its view is on screen and
 takes precedence over the global `[keybindings]`; `?` lists the view's keys
-under its name and marks overrides. View files hold only `[[views]]`.
+under its name and marks overrides. View files hold only `[views.NAME]`.
 
 ### jj-support — jj (Jujutsu) support
 

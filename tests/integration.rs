@@ -27,6 +27,7 @@ impl Home {
             .arg("-c")
             .arg(script)
             .current_dir(self.0.path())
+            .envs(view().env().unwrap())
             .env("HOME", self.0.path())
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -73,6 +74,15 @@ impl Home {
 
     fn push_from_other(&self) {
         self.run("cd other && echo two >> file && git commit -qam two && git push -q");
+    }
+
+    /// The rows the source lists when `dirs` is set to these patterns.
+    fn list(&self, dirs: &str) -> Vec<Value> {
+        let script = format!("dirs='{dirs}'\n{}", view().source.command);
+        self.run(&script)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
     /// The fields the details command reports for one directory.
@@ -148,6 +158,42 @@ fn source_lists_directories_with_short_names() {
         ]
     );
     assert_eq!(rows[3]["path"], json!(home.path("code/zeta")));
+}
+
+#[test]
+fn source_expands_whatever_patterns_it_is_given() {
+    let home = Home::new();
+    for directory in [
+        "work space/client one/app",
+        "work space/client two/app",
+        "notes",
+        "elsewhere/tool",
+    ] {
+        std::fs::create_dir_all(home.path(directory)).unwrap();
+    }
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir(outside.path().join("vendored")).unwrap();
+
+    let rows = home.list(&format!(
+        "~/work space/*/*\n~/notes\n~/elsewhere/t*\n~/missing/*\n{}/*\n~/notes",
+        outside.path().display()
+    ));
+
+    let mut names: Vec<_> = rows
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "client one/app",
+            "client two/app",
+            "notes",
+            "tool",
+            "vendored"
+        ]
+    );
 }
 
 #[test]

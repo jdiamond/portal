@@ -18,6 +18,7 @@ pub(crate) const ACTION_CONCURRENCY: usize = 4;
 /// One item's background action, with its placeholders already filled in.
 pub(crate) struct ActionTarget {
     pub index: usize,
+    pub env: Vec<(String, String)>,
     pub item_id: String,
     pub item_name: String,
     pub command: String,
@@ -62,6 +63,7 @@ async fn run_action(target: ActionTarget) -> Result<()> {
     command
         .arg("-c")
         .arg(&target.command)
+        .envs(target.env)
         .env("REPO", &target.item_id)
         .env("REPO_NAME", &target.item_name)
         .stdin(Stdio::null());
@@ -82,6 +84,7 @@ async fn run_action(target: ActionTarget) -> Result<()> {
 /// One item's details command, with its placeholders already filled in.
 pub(crate) struct DetailsTarget {
     pub index: usize,
+    pub env: Vec<(String, String)>,
     pub item_id: String,
     pub command: String,
     pub cwd: Option<PathBuf>,
@@ -134,6 +137,7 @@ async fn run_details(target: DetailsTarget) -> Result<Option<Item>> {
     command
         .arg("-c")
         .arg(&target.command)
+        .envs(target.env)
         .stdin(Stdio::null())
         .kill_on_drop(true);
     if let Some(cwd) = target.cwd.filter(|path| path.is_dir()) {

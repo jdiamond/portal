@@ -1,4 +1,7 @@
 /// Config loading from `~/.config/portal/config.toml`.
+///
+/// Views are `[views.NAME]` tables. View files and the config are layers: a
+/// later definition of a name merges into the earlier one.
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -9,22 +12,41 @@ use ratatui::layout::Constraint;
 
 use crate::keymap::{CommandConfig, KeyBindingConfig, Refresh, ShellMode, parse_action, parse_key};
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Default)]
 pub struct Config {
-    #[serde(default)]
     pub settings: Settings,
+    pub views: Vec<ViewConfig>,
+    pub keybindings: HashMap<String, KeyBindingConfig>,
+    pub theme: HashMap<String, String>,
+    pub commands: HashMap<String, CommandConfig>,
+}
+
+/// `config.toml` as written.
+#[derive(Deserialize, Default)]
+struct ConfigFile {
+    #[serde(default)]
+    settings: Settings,
     /// Which view files to load, in order: `builtin:NAME`, or a path or glob
     /// relative to the config file. `None` means [`DEFAULT_VIEW_FILES`].
     #[serde(default)]
-    pub view_files: Option<Vec<String>>,
+    view_files: Option<Vec<String>>,
+    /// New views, or changes to loaded ones.
     #[serde(default)]
-    pub views: Vec<ViewConfig>,
+    views: Option<toml::Value>,
     #[serde(default)]
-    pub keybindings: HashMap<String, KeyBindingConfig>,
+    keybindings: HashMap<String, BindingOrUnbound>,
     #[serde(default)]
-    pub theme: HashMap<String, String>,
+    theme: HashMap<String, String>,
     #[serde(default)]
-    pub commands: HashMap<String, CommandConfig>,
+    commands: HashMap<String, CommandConfig>,
+}
+
+/// A global key can be bound, or unbound with `false`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum BindingOrUnbound {
+    Unbound(bool),
+    Binding(KeyBindingConfig),
 }
 
 /// How to sort items on startup.
@@ -47,8 +69,13 @@ const BUILTIN_VIEWS: [(&str, &str); 2] = [
 
 /// One named presentation backed by a single source.
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct ViewConfig {
+    /// Taken from the `[views.NAME]` header.
     pub name: String,
+    /// Settings passed to the view's commands as environment variables.
+    #[serde(default)]
+    pub vars: toml::Table,
     #[serde(default)]
     pub source: ViewSourceConfig,
     #[serde(default = "default_table")]
@@ -65,22 +92,16 @@ pub struct ViewConfig {
     pub details: Option<ViewDetailsConfig>,
 }
 
-/// A file that contributes views and nothing else.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ViewFile {
-    #[serde(default)]
-    views: Vec<ViewConfig>,
-}
-
 /// Inline shell command that prints one JSON object of extra fields for an item.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ViewDetailsConfig {
     pub command: String,
 }
 
 /// The inline shell command that lists a view's items, and how to read it.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ViewSourceConfig {
     #[serde(default)]
     pub command: String,
@@ -123,6 +144,7 @@ fn default_delimiter() -> String {
 
 /// Configurable table layout: header visibility + ordered column definitions.
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct TableConfig {
     #[serde(default = "default_show_header")]
     pub show_header: bool,
@@ -156,6 +178,7 @@ fn default_table() -> TableConfig {
 
 /// A single column definition in the repo table.
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct ColumnDef {
     /// Elements to render in this column, joined with `joiner`.
     #[serde(default)]
@@ -329,9 +352,14 @@ impl Config {
         Self::load_with_view_files(path_override, &[], None)
     }
 
-    /// The defaults, then the config file, then the views it lists, then the
-    /// views it defines inline.
-    fn load_layers(path_override: Option<PathBuf>) -> Result<Self> {
+    /// Layers, each merging into the last: the embedded defaults, the listed
+    /// view files, any `--view-file`, the listed `*.local.toml` files, and
+    /// finally the config file.
+    pub fn load_with_view_files(
+        path_override: Option<PathBuf>,
+        view_files: &[PathBuf],
+        initial_view: Option<&str>,
+    ) -> Result<Self> {
         let mut config = Config::from_str(include_str!("defaults.toml"))?;
 
         let explicit = path_override.is_some();
@@ -339,7 +367,7 @@ impl Config {
             Some(path) => path,
             None => config_path()?,
         };
-        let user: Config = if path.exists() {
+        let mut user: ConfigFile = if path.exists() {
             let contents = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading config {}", path.display()))?;
             toml::from_str(&contents)
@@ -347,42 +375,30 @@ impl Config {
         } else if explicit {
             anyhow::bail!("config {} does not exist", path.display());
         } else {
-            Config::default()
+            ConfigFile::default()
         };
-        user.validate()?;
-        // User keybindings, commands, and theme override defaults.
-        config.keybindings.extend(user.keybindings);
-        config.commands.extend(user.commands);
-        config.theme.extend(user.theme);
-        config.settings = user.settings;
+        let inline = user.views.take();
+        let listed = user.view_files.take();
+        config.apply(user);
 
         let directory = path.parent().unwrap_or(std::path::Path::new(""));
-        let listed = user
-            .view_files
-            .unwrap_or_else(|| DEFAULT_VIEW_FILES.map(String::from).to_vec());
+        let listed = listed.unwrap_or_else(|| DEFAULT_VIEW_FILES.map(String::from).to_vec());
+        let mut layers = Vec::new();
         for entry in &listed {
-            for views in load_listed_views(entry, directory)? {
-                merge_views(&mut config.views, views);
-            }
+            layers.extend(load_listed_views(entry, directory)?);
         }
-        merge_views(&mut config.views, user.views);
-        Ok(config)
-    }
-
-    /// Load the regular config, then overlay additional files containing views.
-    pub fn load_with_view_files(
-        path_override: Option<PathBuf>,
-        view_files: &[PathBuf],
-        initial_view: Option<&str>,
-    ) -> Result<Self> {
-        let mut config = Self::load_layers(path_override)?;
         let mut first_view_from_files = None;
-
         for path in view_files {
-            let views = read_view_file(path)?;
-            first_view_from_files.get_or_insert_with(|| views[0].name.clone());
-            merge_views(&mut config.views, views);
+            let layer = read_view_file(path)?;
+            first_view_from_files.get_or_insert_with(|| layer.first_name());
+            layers.push(layer);
         }
+        // Personal tweaks apply over the files they tweak, however they sort.
+        layers.sort_by_key(|layer| layer.origin.ends_with(".local.toml"));
+        if let Some(views) = inline {
+            layers.push(Layer::new(views, path.display().to_string())?);
+        }
+        config.views = build_views(layers)?;
 
         config.validate()?;
         config.check_view_keys()?;
@@ -398,8 +414,33 @@ impl Config {
         Ok(config)
     }
 
+    /// Lay the config file's global settings over these.
+    fn apply(&mut self, file: ConfigFile) {
+        for (key, binding) in file.keybindings {
+            match binding {
+                BindingOrUnbound::Binding(binding) => {
+                    self.keybindings.insert(key, binding);
+                }
+                BindingOrUnbound::Unbound(false) => {
+                    self.keybindings.remove(&key);
+                }
+                BindingOrUnbound::Unbound(true) => {}
+            }
+        }
+        self.commands.extend(file.commands);
+        self.theme.extend(file.theme);
+        self.settings = file.settings;
+    }
+
+    /// A config on its own, without the embedded defaults or view files.
     pub(crate) fn from_str(s: &str) -> Result<Self> {
-        let config: Config = toml::from_str(s)?;
+        let mut file: ConfigFile = toml::from_str(s)?;
+        let inline = file.views.take();
+        let mut config = Config::default();
+        config.apply(file);
+        if let Some(views) = inline {
+            config.views = build_views(vec![Layer::new(views, "config".into())?])?;
+        }
         config.validate()?;
         config.check_view_keys()?;
         Ok(config)
@@ -432,14 +473,11 @@ impl Config {
 
     /// Hard config errors: fail at startup rather than render lies.
     fn validate(&self) -> Result<()> {
-        let mut names = HashSet::new();
         for view in &self.views {
             if view.name.trim().is_empty() {
-                anyhow::bail!("every [[views]] entry needs a non-empty `name`");
+                anyhow::bail!("views need non-empty names");
             }
-            if !names.insert(&view.name) {
-                anyhow::bail!("view names must be unique: `{}`", view.name);
-            }
+            view.env()?;
             validate_source(&view.source, &view.name)?;
             if let Some(details) = &view.details
                 && details.command.trim().is_empty()
@@ -465,7 +503,7 @@ impl Config {
                 let path = format!("views.{}.actions.{name}", view.name);
                 validate_action(&action.mode, action.refresh, action.all, &path)?;
                 if action.refresh == Refresh::Details && view.details.is_none() {
-                    anyhow::bail!("{path}: `refresh = \"details\"` requires `[views.details]`");
+                    anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
                 }
             }
             validate_table(&view.table, &format!("views.{}.table", view.name))?;
@@ -489,21 +527,29 @@ impl Config {
     }
 }
 
-fn merge_views(views: &mut Vec<ViewConfig>, incoming: Vec<ViewConfig>) {
-    for incoming_view in incoming {
-        if let Some(view) = views
-            .iter_mut()
-            .find(|view| view.name == incoming_view.name)
-        {
-            *view = incoming_view;
-        } else {
-            views.push(incoming_view);
+/// The `[views]` table of one file.
+#[derive(Debug)]
+struct Layer {
+    views: toml::Table,
+    /// The file or built-in it came from, for error messages and ordering.
+    origin: String,
+}
+
+impl Layer {
+    fn new(views: toml::Value, origin: String) -> Result<Self> {
+        match views {
+            toml::Value::Table(views) => Ok(Self { views, origin }),
+            _ => anyhow::bail!("{origin}: define views as `[views.NAME]` tables"),
         }
+    }
+
+    fn first_name(&self) -> String {
+        self.views.keys().next().cloned().unwrap_or_default()
     }
 }
 
-/// The views behind one `view_files` entry, a list per file.
-fn load_listed_views(entry: &str, directory: &std::path::Path) -> Result<Vec<Vec<ViewConfig>>> {
+/// The layers behind one `view_files` entry, one per file.
+fn load_listed_views(entry: &str, directory: &std::path::Path) -> Result<Vec<Layer>> {
     if let Some(name) = entry.strip_prefix("builtin:") {
         let Some((_, contents)) = BUILTIN_VIEWS.iter().find(|(builtin, _)| *builtin == name) else {
             let names = BUILTIN_VIEWS.map(|(builtin, _)| builtin).join(", ");
@@ -526,29 +572,162 @@ fn load_listed_views(entry: &str, directory: &std::path::Path) -> Result<Vec<Vec
     paths.iter().map(|path| read_view_file(path)).collect()
 }
 
-fn read_view_file(path: &std::path::Path) -> Result<Vec<ViewConfig>> {
+fn read_view_file(path: &std::path::Path) -> Result<Layer> {
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("reading view config {}", path.display()))?;
     parse_view_file(&contents, &path.display().to_string())
 }
 
-fn parse_view_file(contents: &str, name: &str) -> Result<Vec<ViewConfig>> {
-    let file: ViewFile = toml::from_str(contents).with_context(|| {
-        format!(
-            "parsing view config {name} (it holds only [[views]]; bind keys in [views.keybindings])"
-        )
-    })?;
-    if file.views.is_empty() {
-        anyhow::bail!("view config {name} must define at least one [[views]] entry");
+/// A view file holds `[views.NAME]` tables and nothing else.
+fn parse_view_file(contents: &str, origin: &str) -> Result<Layer> {
+    let mut file: toml::Table =
+        toml::from_str(contents).with_context(|| format!("parsing view config {origin}"))?;
+    let views = file.remove("views");
+    if let Some(key) = file.keys().next() {
+        anyhow::bail!(
+            "view config {origin} holds only [views.NAME] tables, not `{key}`; bind keys in [views.NAME.keybindings]"
+        );
     }
-    let config = Config {
-        views: file.views,
-        ..Config::default()
+    let Some(views) = views else {
+        anyhow::bail!("view config {origin} must define at least one [views.NAME] table");
     };
-    config
-        .validate()
-        .with_context(|| format!("validating view config {name}"))?;
-    Ok(config.views)
+    let layer = Layer::new(views, origin.to_string())?;
+    if layer.views.is_empty() {
+        anyhow::bail!("view config {origin} must define at least one [views.NAME] table");
+    }
+    Ok(layer)
+}
+
+/// Merge the layers into views, in the order each name first appears.
+fn build_views(layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
+    let mut merged = toml::Table::new();
+    let mut origins: HashMap<String, Vec<String>> = HashMap::new();
+    for layer in layers {
+        for (name, view) in layer.views {
+            let toml::Value::Table(view) = view else {
+                anyhow::bail!("{}: `views.{name}` must be a table", layer.origin);
+            };
+            if view.contains_key("name") {
+                anyhow::bail!(
+                    "{}: `views.{name}` takes its name from the header, so remove `name`",
+                    layer.origin
+                );
+            }
+            origins
+                .entry(name.clone())
+                .or_default()
+                .push(layer.origin.clone());
+            match merged.get_mut(&name) {
+                Some(toml::Value::Table(existing)) => merge_tables(existing, view),
+                _ => {
+                    merged.insert(name, toml::Value::Table(view));
+                }
+            }
+        }
+    }
+
+    merged
+        .into_iter()
+        .map(|(name, view)| {
+            let toml::Value::Table(mut view) = view else {
+                unreachable!("only tables are merged");
+            };
+            remove_disabled(&mut view);
+            let from = origins[&name].join(", ");
+            if !view.contains_key("source") {
+                anyhow::bail!(
+                    "view `{name}` (from {from}) needs a `source.command`; to change a loaded view, check its name"
+                );
+            }
+            view.insert("name".into(), toml::Value::String(name.clone()));
+            toml::Value::Table(view)
+                .try_into()
+                .with_context(|| format!("view `{name}` (from {from})"))
+        })
+        .collect()
+}
+
+/// Tables merge key by key; any other value replaces what was there.
+fn merge_tables(base: &mut toml::Table, patch: toml::Table) {
+    for (key, value) in patch {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base)), toml::Value::Table(patch)) => {
+                merge_tables(base, patch)
+            }
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+/// Drop whatever a later layer switched off with `false`.
+fn remove_disabled(view: &mut toml::Table) {
+    let disabled = toml::Value::Boolean(false);
+    let mut removed = Vec::new();
+    if let Some(toml::Value::Table(actions)) = view.get_mut("actions") {
+        removed.extend(
+            actions
+                .iter()
+                .filter(|(_, action)| **action == disabled)
+                .map(|(name, _)| name.clone()),
+        );
+        actions.retain(|_, action| *action != disabled);
+    }
+    // A removed action takes its keys with it.
+    if let Some(toml::Value::Table(keys)) = view.get_mut("keybindings") {
+        keys.retain(|_, target| {
+            *target != disabled
+                && !target
+                    .as_str()
+                    .is_some_and(|name| removed.iter().any(|action| action == name))
+        });
+    }
+    if view.get("details") == Some(&disabled) {
+        view.remove("details");
+    }
+}
+
+impl ViewConfig {
+    /// The view's `vars` as environment variables. A list becomes one entry per
+    /// line, since the environment holds only text.
+    pub fn env(&self) -> Result<Vec<(String, String)>> {
+        self.vars
+            .iter()
+            .map(|(name, value)| {
+                let path = format!("views.{}.vars.{name}", self.name);
+                if !is_variable_name(name) {
+                    anyhow::bail!("{path}: not usable as an environment variable name");
+                }
+                let value = match value {
+                    toml::Value::Array(items) => items
+                        .iter()
+                        .map(|item| scalar_text(item, &path))
+                        .collect::<Result<Vec<_>>>()?
+                        .join("\n"),
+                    value => scalar_text(value, &path)?,
+                };
+                Ok((name.clone(), value))
+            })
+            .collect()
+    }
+}
+
+/// A shell identifier that commands don't already depend on.
+fn is_variable_name(name: &str) -> bool {
+    !["PATH", "HOME", "IFS", "REPO", "REPO_NAME"].contains(&name)
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn scalar_text(value: &toml::Value, path: &str) -> Result<String> {
+    match value {
+        toml::Value::String(value) if !value.contains(['\n', '\0']) => Ok(value.clone()),
+        toml::Value::Integer(value) => Ok(value.to_string()),
+        toml::Value::Float(value) => Ok(value.to_string()),
+        toml::Value::Boolean(value) => Ok(value.to_string()),
+        _ => anyhow::bail!("{path}: must be a single-line value or a list of them"),
+    }
 }
 
 /// Files matching a pattern in which each `*` stands for part of one name,
@@ -705,7 +884,7 @@ mod tests {
 
     #[test]
     fn parse_empty_config() {
-        let cfg: Config = toml::from_str("").unwrap();
+        let cfg = Config::from_str("").unwrap();
         assert!(cfg.keybindings.is_empty());
     }
 
@@ -716,7 +895,7 @@ mod tests {
 q = "quit"
 "/" = "filter"
 "#;
-        let cfg: Config = toml::from_str(toml).unwrap();
+        let cfg = Config::from_str(toml).unwrap();
         assert_eq!(cfg.keybindings.len(), 2);
         match &cfg.keybindings["q"] {
             KeyBindingConfig::Action(name) => assert_eq!(name, "quit"),
@@ -731,7 +910,7 @@ q = "quit"
 shell = "lazygit"
 mode = "background"
 "#;
-        let cfg: Config = toml::from_str(toml).unwrap();
+        let cfg = Config::from_str(toml).unwrap();
         match &cfg.keybindings["l"] {
             KeyBindingConfig::Shell { shell, mode, .. } => {
                 assert_eq!(shell, "lazygit");
@@ -744,30 +923,30 @@ mode = "background"
     #[test]
     fn parse_default_sort_frecency() {
         let toml = "[settings]\ndefault_sort = \"frecency\"\n";
-        let cfg: Config = toml::from_str(toml).unwrap();
+        let cfg = Config::from_str(toml).unwrap();
         assert_eq!(cfg.settings.default_sort, DefaultSort::Frecency);
     }
 
     #[test]
     fn parse_default_sort_alphabetical() {
         let toml = "[settings]\ndefault_sort = \"alphabetical\"\n";
-        let cfg: Config = toml::from_str(toml).unwrap();
+        let cfg = Config::from_str(toml).unwrap();
         assert_eq!(cfg.settings.default_sort, DefaultSort::Alphabetical);
     }
 
     #[test]
     fn parse_invalid_toml() {
-        let result: Result<Config, _> = toml::from_str("[settings\nmax_depth = 1");
+        let result = Config::from_str("[settings\nmax_depth = 1");
         assert!(result.is_err());
     }
 
     #[test]
     fn parse_element_shorthand_and_full() {
         let toml = r#"
-[[views]]
-name = "repos"
+[views.repos.source]
+command = "true"
 
-[[views.table.columns]]
+[[views.repos.table.columns]]
 header = "Repo"
 joiner = ""
 elements = [
@@ -777,7 +956,7 @@ elements = [
 ]
 width = "fill"
 "#;
-        let cfg: Config = toml::from_str(toml).unwrap();
+        let cfg = Config::from_str(toml).unwrap();
         let col = &cfg.views[0].table.columns[0];
         assert_eq!(col.joiner.as_deref(), Some(""));
         assert_eq!(col.elements.len(), 3);
@@ -803,13 +982,12 @@ width = "fill"
     #[test]
     fn validate_requires_header_when_show_header_on() {
         let toml = r#"
-[[views]]
-name = "repos"
+[views.repos]
 
-[views.source]
+[views.repos.source]
 command = "true"
 
-[[views.table.columns]]
+[[views.repos.table.columns]]
 elements = ["name"]
 width = "fill"
 "#;
@@ -821,16 +999,15 @@ width = "fill"
     #[test]
     fn validate_allows_missing_header_when_show_header_off() {
         let toml = r#"
-[[views]]
-name = "repos"
+[views.repos]
 
-[views.source]
+[views.repos.source]
 command = "true"
 
-[views.table]
+[views.repos.table]
 show_header = false
 
-[[views.table.columns]]
+[[views.repos.table.columns]]
 elements = ["name"]
 width = "fill"
 "#;
@@ -846,7 +1023,7 @@ width = "fill"
     }
 
     fn view_toml(name: &str) -> String {
-        format!("[[views]]\nname = \"{name}\"\n[views.source]\ncommand = \"true\"\n")
+        format!("[views.{name}.source]\ncommand = \"true\"\n")
     }
 
     fn names(config: &Config) -> Vec<&str> {
@@ -854,10 +1031,169 @@ width = "fill"
     }
 
     fn builtin_view(name: &str) -> ViewConfig {
-        load_listed_views(&format!("builtin:{name}"), std::path::Path::new(""))
-            .unwrap()
-            .remove(0)
-            .remove(0)
+        let layers =
+            load_listed_views(&format!("builtin:{name}"), std::path::Path::new("")).unwrap();
+        build_views(layers).unwrap().remove(0)
+    }
+
+    /// A config directory holding `config.toml` and these other files.
+    fn config_with(config: &str, files: &[(&str, String)]) -> (tempfile::TempDir, PathBuf) {
+        let (temp, path) = config_dir(config);
+        for (file, contents) in files {
+            let file = temp.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, contents).unwrap();
+        }
+        (temp, path)
+    }
+
+    const BASE: &str = r#"
+[views.base.source]
+command = "true"
+
+[views.base.details]
+command = "true"
+
+[views.base.vars]
+roots = ["a", "b"]
+depth = 2
+
+[views.base.actions]
+pull = { run = "old", mode = "background", help = "Pull" }
+drop = { run = "drop" }
+
+[views.base.keybindings]
+"p" = "pull"
+"x" = "drop"
+"#;
+
+    #[test]
+    fn a_later_definition_merges_into_the_view_of_the_same_name() {
+        let (_temp, path) = config_with(
+            r#"
+view_files = ["base.toml"]
+
+[views.base.vars]
+roots = ["c"]
+
+[views.base.actions.pull]
+run = "new"
+"#,
+            &[("base.toml", BASE.to_string())],
+        );
+
+        let config = Config::load(Some(path)).unwrap();
+
+        let view = &config.views[0];
+        let pull = &view.actions["pull"];
+        assert_eq!(
+            (pull.run.as_str(), pull.help.as_deref()),
+            ("new", Some("Pull"))
+        );
+        assert_eq!(pull.mode, ShellMode::Background);
+        assert_eq!(view.actions["drop"].run, "drop");
+        assert_eq!(
+            view.env().unwrap(),
+            [("roots".into(), "c".into()), ("depth".into(), "2".into())]
+        );
+    }
+
+    #[test]
+    fn false_removes_keys_actions_and_details() {
+        let (_temp, path) = config_with(
+            r#"
+view_files = ["base.toml"]
+
+[keybindings]
+"q" = false
+
+[views.base]
+details = false
+
+[views.base.actions]
+drop = false
+
+[views.base.keybindings]
+"x" = false
+"#,
+            &[("base.toml", BASE.to_string())],
+        );
+
+        let config = Config::load(Some(path)).unwrap();
+
+        let view = &config.views[0];
+        assert!(view.details.is_none());
+        assert_eq!(view.actions.keys().collect::<Vec<_>>(), ["pull"]);
+        assert_eq!(view.keybindings.keys().collect::<Vec<_>>(), ["p"]);
+        assert!(!config.keybindings.contains_key("q"));
+        assert!(config.keybindings.contains_key("?"));
+    }
+
+    #[test]
+    fn removing_an_action_removes_its_keys() {
+        let (_temp, path) = config_with(
+            "view_files = [\"base.toml\"]\n[views.base.actions]\ndrop = false\n",
+            &[("base.toml", BASE.to_string())],
+        );
+
+        let config = Config::load(Some(path)).unwrap();
+
+        let keys = config.views[0].keybindings.keys().collect::<Vec<_>>();
+        assert_eq!(keys, ["p"]);
+    }
+
+    #[test]
+    fn local_files_apply_after_the_files_they_tweak() {
+        let patch = |run: &str| format!("[views.base.actions.pull]\nrun = \"{run}\"\n");
+        let (temp, path) = config_with(
+            "view_files = [\"views/*.toml\"]\n",
+            &[
+                // Sorts before `base.toml`, yet still applies over it.
+                ("views/base.local.toml", patch("local")),
+                ("views/base.toml", BASE.to_string()),
+                ("views/tweak.toml", patch("shared")),
+            ],
+        );
+        let extra = temp.path().join("extra.toml");
+        std::fs::write(&extra, patch("one-off")).unwrap();
+
+        let config = Config::load_with_view_files(Some(path), &[extra], None).unwrap();
+
+        assert_eq!(config.views[0].actions["pull"].run, "local");
+    }
+
+    #[test]
+    fn views_keep_the_order_they_are_written_in() {
+        let file = view_toml("zebra") + &view_toml("apple");
+        let (_temp, path) = config_with(
+            "view_files = [\"two.toml\"]\n[views.mango.source]\ncommand = \"true\"\n",
+            &[("two.toml", file)],
+        );
+
+        let config = Config::load(Some(path)).unwrap();
+
+        assert_eq!(names(&config), ["zebra", "apple", "mango"]);
+    }
+
+    #[test]
+    fn mistakes_in_a_view_are_errors() {
+        let error = |toml: &str| {
+            let (_temp, path) = config_dir(toml);
+            format!("{:#}", Config::load(Some(path)).unwrap_err())
+        };
+
+        // A misspelled view name would otherwise start a new, empty view.
+        let typo = error("[views.repo.vars]\ndirs = []\n");
+        assert!(
+            typo.contains("`repo`") && typo.contains("check its name"),
+            "{typo}"
+        );
+        let setting = error("[views.repos.keybinding]\n\"g\" = \"quit\"\n");
+        assert!(setting.contains("keybinding"), "{setting}");
+        assert!(error("[[views]]\nname = \"old\"\n").contains("[views.NAME]"));
+        assert!(error("[views.repos]\nname = \"other\"\n").contains("header"));
+        assert!(error("[views.repos.vars]\nPATH = \"x\"\n").contains("vars.PATH"));
+        assert!(error("[views.repos.vars]\ndirs = { a = 1 }\n").contains("vars.dirs"));
     }
 
     #[test]
@@ -934,26 +1270,13 @@ width = "fill"
     }
 
     #[test]
-    fn loading_a_new_view_keeps_the_embedded_repo_view() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("config.toml");
-        std::fs::write(
-            &path,
-            r#"
-[[views]]
-name = "home-repos"
-[views.source]
-command = "printf /tmp/repo"
-"#,
-        )
-        .unwrap();
+    fn the_config_can_define_a_new_view() {
+        let (_temp, path) = config_dir("[views.notes.source]\ncommand = \"printf note\"\n");
 
         let config = Config::load(Some(path)).unwrap();
-        let views = config.view_configs();
-        assert_eq!(views.len(), 2);
-        assert_eq!(views[0].name, "repos");
-        assert_eq!(views[1].name, "home-repos");
-        assert_eq!(views[1].source.command, "printf /tmp/repo");
+
+        assert_eq!(names(&config), ["repos", "notes"]);
+        assert_eq!(config.views[1].source.command, "printf note");
     }
 
     #[test]
@@ -980,95 +1303,43 @@ includes = ["~/code/*"]
 
     #[test]
     fn config_load_discovers_sorted_views_directory_files() {
-        let temp = tempfile::tempdir().unwrap();
-        let config_path = temp.path().join("config.toml");
-        let views_dir = temp.path().join("views");
-        std::fs::create_dir(&views_dir).unwrap();
-        std::fs::write(
-            &config_path,
-            r#"
-[dirs]
-includes = ["~/repos/*"]
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            views_dir.join("20-second.toml"),
-            r#"
-[[views]]
-name = "second"
-[views.source]
-command = "printf second"
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            views_dir.join("10-first.toml"),
-            r#"
-[[views]]
-name = "first"
-[views.source]
-command = "printf first"
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            views_dir.join("00-repos.toml"),
-            r#"
-[[views]]
-name = "repos"
-[views.source]
-command = "printf overridden"
-"#,
-        )
-        .unwrap();
-        std::fs::write(views_dir.join("notes.txt"), "not a view").unwrap();
-
-        let config = Config::load(Some(config_path)).unwrap();
-
-        assert_eq!(
-            config
-                .views
-                .iter()
-                .map(|view| view.name.as_str())
-                .collect::<Vec<_>>(),
-            ["repos", "first", "second"]
+        let source =
+            |name: &str, command: &str| format!("[views.{name}.source]\ncommand = \"{command}\"\n");
+        let (_temp, path) = config_with(
+            "",
+            &[
+                ("views/20-second.toml", source("second", "printf second")),
+                ("views/10-first.toml", source("first", "printf first")),
+                ("views/00-repos.toml", source("repos", "printf changed")),
+                ("views/notes.txt", "not a view".into()),
+            ],
         );
-        assert_eq!(config.views[0].source.command, "printf overridden");
+
+        let config = Config::load(Some(path)).unwrap();
+
+        assert_eq!(names(&config), ["repos", "first", "second"]);
+        assert_eq!(config.views[0].source.command, "printf changed");
+        assert!(config.views[0].details.is_some(), "the rest of repos stays");
     }
 
     #[test]
     fn multiple_views_are_preserved_in_config_order() {
-        let toml = r#"
-[[views]]
-name = "repos"
-[views.source]
-command = "true"
+        let config = Config::from_str(&(view_toml("repos") + &view_toml("other"))).unwrap();
 
-[[views]]
-name = "other"
-[views.source]
-command = "true"
-"#;
-        let config = Config::from_str(toml).unwrap();
-        let views = config.view_configs();
-        assert_eq!(views.len(), 2);
-        assert_eq!(views[0].name, "repos");
-        assert_eq!(views[1].name, "other");
+        assert_eq!(names(&config), ["repos", "other"]);
     }
 
     #[test]
     fn views_need_a_source_command() {
-        let error = Config::from_str("[[views]]\nname = \"empty\"\n").unwrap_err();
+        let error = Config::from_str("[views.empty]\n").unwrap_err();
         assert!(error.to_string().contains("source.command"));
     }
 
     #[test]
     fn delimited_sources_require_a_schema_and_key() {
         let missing_fields = r#"
-[[views]]
-name = "packages"
-[views.source]
+[views.packages]
+[views.packages.source]
 command = "printf item"
 format = "tsv"
 key_field = "id"
@@ -1081,9 +1352,8 @@ key_field = "id"
         );
 
         let missing_key = r#"
-[[views]]
-name = "packages"
-[views.source]
+[views.packages]
+[views.packages.source]
 command = "printf item"
 format = "tsv"
 fields = ["id", "name"]
@@ -1099,9 +1369,8 @@ fields = ["id", "name"]
     #[test]
     fn jsonl_sources_require_a_key_field() {
         let toml = r#"
-[[views]]
-name = "packages"
-[views.source]
+[views.packages]
+[views.packages.source]
 command = "printf item"
 format = "jsonl"
 "#;
@@ -1142,9 +1411,8 @@ format = "jsonl"
     #[test]
     fn view_keys_must_lead_to_an_action() {
         let error = |keys: &str| {
-            let toml = format!(
-                "[[views]]\nname = \"v\"\n[views.source]\ncommand = \"true\"\n[views.keybindings]\n{keys}\n"
-            );
+            let toml =
+                format!("[views.v.source]\ncommand = \"true\"\n[views.v.keybindings]\n{keys}\n");
             format!("{:#}", Config::from_str(&toml).unwrap_err())
         };
         assert!(error(r#""x" = "nothing""#).contains("no action"));
@@ -1157,7 +1425,7 @@ format = "jsonl"
         let file = temp.path().join("view.toml");
         std::fs::write(
             &file,
-            "[[views]]\nname = \"v\"\n[views.source]\ncommand = \"true\"\n[keybindings]\n\"q\" = \"help\"\n",
+            "[views.v.source]\ncommand = \"true\"\n[keybindings]\n\"q\" = \"help\"\n",
         )
         .unwrap();
 
@@ -1171,16 +1439,15 @@ format = "jsonl"
         let config = |action: &str| {
             Config::from_str(&format!(
                 r#"
-[[views]]
-name = "listed"
+[views.listed]
 
-[views.source]
+[views.listed.source]
 command = "true"
 
-[views.table]
+[views.listed.table]
 show_header = false
 
-[views.actions]
+[views.listed.actions]
 act = {action}
 "#
             ))
@@ -1189,9 +1456,7 @@ act = {action}
 
         assert!(config(r#"{ run = "x", mode = "background", all = true }"#).is_ok());
         assert!(error(r#"{ run = "x", all = true }"#).contains("requires background"));
-        assert!(
-            error(r#"{ run = "x", refresh = "details" }"#).contains("requires `[views.details]`")
-        );
+        assert!(error(r#"{ run = "x", refresh = "details" }"#).contains("requires `details`"));
         assert!(error(r#"{ run = "x", refresh = "rows" }"#).contains("refresh"));
     }
 }

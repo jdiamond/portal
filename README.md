@@ -26,9 +26,16 @@ repositories or not. It needs `git` and `jq`.
 | `r` / `R` | Refresh status for the selected / all visible repos |
 | `l` | Open Lazygit |
 
-To list different directories, copy `views/repos.toml` into
-`~/.config/portal/views/` and edit it. A view with the same name replaces the
-whole built-in one.
+To list different directories, set them in
+`~/.config/portal/config.toml`:
+
+```toml
+[views.repos.vars]
+dirs = ["~/code/*", "~/work/*/*", "~/dotfiles"]
+```
+
+`~` and `*` are expanded, and a row's name is its path below the part of the
+pattern before the first `*`.
 
 ## Adding views
 
@@ -53,9 +60,9 @@ The built-ins are [`repos`](views/repos.toml) and
 [`npm-global`](views/npm-global.toml), which shows outdated global npm packages
 and upgrades the selected one with `u`.
 
-A view file holds one or more `[[views]]` entries and nothing else. You can also
-write `[[views]]` directly in `config.toml`; these load after `view_files`. A
-later view with the same name replaces the earlier one and keeps its place.
+A view file holds one or more `[views.NAME]` tables and nothing else. You can
+also write them in `config.toml`. Quote a name that has spaces:
+`[views."git dirs".source]`.
 
 To try a view without listing it:
 
@@ -74,16 +81,65 @@ alias deploys='portal --view-file "$HOME/.config/portal/adhoc/deploys.toml"'
 `--config PATH` uses another config file, and relative `view_files` entries are
 resolved beside it.
 
+## Customizing views
+
+Every definition of a view with the same name is merged into one, so a change
+only needs to say what differs. In `config.toml`:
+
+```toml
+[views.repos.vars]
+dirs = ["~/src/*"]
+
+[views.repos.actions]
+lazygit = false             # remove an action and its keys
+
+[views.repos.actions.pull]
+help = "Fast-forward"       # change one setting of an action
+
+[views.repos.keybindings]
+"g" = "fetch"               # add a key
+"P" = false                 # remove one
+```
+
+- Tables merge key by key. Other values, including lists (such as
+  `table.columns`) and scripts, are replaced whole.
+- `false` removes an action, a key (global keys too), or `details`.
+- A name that matches no loaded view defines a new one, which needs a
+  `source.command`.
+
+Definitions apply in this order, later ones winning:
+
+1. Files listed in `view_files`, in order, then `--view-file` files.
+2. Files among those whose names end in `.local.toml`.
+3. `config.toml`.
+
+Small changes fit in `config.toml`. For larger ones, or to tweak a view file you
+share with others without editing it, use a `.local.toml` file beside it, such
+as `views/repos.local.toml`.
+
+### Variables
+
+A view's `vars` become environment variables for its source, details, and
+foreground and background actions. A list arrives as one entry per line:
+
+```toml
+[views.hello.vars]
+names = ["ada", "grace"]
+
+[views.hello.source]
+command = 'printf "%s\n" "$names"'
+```
+
+Values are single-line strings, numbers, booleans, or lists of them. `PATH`,
+`HOME`, `IFS`, `REPO`, and `REPO_NAME` can't be used as names.
+
 ## Sources
 
 A view's source is a shell command that lists its items. In the default `lines`
 format, each non-empty stdout line becomes an item's ID and name:
 
 ```toml
-[[views]]
-name = "Git directories"
-
-[views.source]
+[views.git-dirs.source]
 command = '''
 find "$HOME" -maxdepth 4 \
   \( -path "$HOME/Library" \
@@ -95,10 +151,10 @@ find "$HOME" -maxdepth 4 \
   sed 's#/.git$##'
 '''
 
-[views.table]
+[views.git-dirs.table]
 show_header = false
 
-[[views.table.columns]]
+[[views.git-dirs.table.columns]]
 elements = ["name"]
 width = "fill"
 ```
@@ -112,7 +168,7 @@ identity field, while JSONL carries field names in each object and needs only
 the identity field.
 
 ```toml
-[views.source]
+[views.packages.source]
 command = "my-package-query"
 format = "tsv"
 fields = ["id", "name", "current", "latest"]
@@ -133,10 +189,10 @@ source lists the items, and an optional `details` command then runs once per
 item to add fields:
 
 ```toml
-[views.source]
+[views.branches.source]
 command = 'ls -d "$HOME"/code/*'
 
-[views.details]
+[views.branches.details]
 command = '''
 branch=$(git -C {{id}} branch --show-current 2>/dev/null)
 jq -cn --arg branch "$branch" '{branch: $branch}'
@@ -160,11 +216,11 @@ details.
 Actions are a view's own commands, bound to keys:
 
 ```toml
-[views.actions]
+[views.packages.actions]
 upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", refresh = true }
 fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", all = true, refresh = "details" }
 
-[views.keybindings]
+[views.packages.keybindings]
 "u" = "upgrade"
 "F" = "fetch_all"
 ```
@@ -259,7 +315,7 @@ Press `/` to filter the active view's search fields. Press `Esc` to clear.
 Press `?` in the TUI to see the keys in effect. A view's keys are listed under
 its name.
 
-There are two levels, with the same syntax. A view's `[views.keybindings]` apply
+There are two levels, with the same syntax. A view's `[views.NAME.keybindings]` apply
 only while it is on screen and take precedence over the global `[keybindings]`,
 which belong in `config.toml`. A view key can name one of the view's actions, a
 global command, or a built-in such as `quit`.
