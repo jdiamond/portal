@@ -5,7 +5,7 @@ pub mod popup;
 pub mod theme;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
@@ -72,10 +72,7 @@ fn line_width(line: &Line) -> usize {
 pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) -> bool {
     if app.view.items.is_empty() {
         let message = if app.view.loading {
-            format!(
-                "Loading {}... ({} items)",
-                app.view.name, app.view.loaded_count
-            )
+            format!("Loading {}...", app.view.name)
         } else {
             format!("No items found for view '{}'.", app.view.name)
         };
@@ -141,7 +138,9 @@ pub fn render_status_bar(
 /// Draw a small centered message (for empty states, loading, errors).
 pub fn centered_message(frame: &mut Frame, area: ratatui::layout::Rect, message: &str) {
     let block = Block::default().borders(Borders::NONE);
-    let paragraph = Paragraph::new(message.to_string()).block(block);
+    let paragraph = Paragraph::new(message.to_string())
+        .alignment(Alignment::Center)
+        .block(block);
     let v_center = ratatui::layout::Layout::vertical([
         ratatui::layout::Constraint::Fill(1),
         ratatui::layout::Constraint::Length(1),
@@ -149,4 +148,27 @@ pub fn centered_message(frame: &mut Frame, area: ratatui::layout::Rect, message:
     ])
     .split(area);
     frame.render_widget(paragraph, v_center[1]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn centered_message_is_centered_both_ways() {
+        let mut terminal = Terminal::new(TestBackend::new(11, 5)).unwrap();
+        terminal
+            .draw(|frame| centered_message(frame, frame.area(), "abc"))
+            .unwrap();
+
+        terminal.backend().assert_buffer_lines([
+            "           ",
+            "           ",
+            "    abc    ",
+            "           ",
+            "           ",
+        ]);
+    }
 }

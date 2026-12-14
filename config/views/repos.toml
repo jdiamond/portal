@@ -142,10 +142,10 @@ width = "pct:8"
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to directory" }
 fetch = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", refresh = "details", help = "Fetch selected repo" }
-fetch_all = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", all = true, refresh = "details", help = "Fetch all repos" }
+fetch_all = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", all = true, refresh = "details", help = "Fetch shown repos" }
 pull = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", refresh = "details", help = "Pull selected repo" }
 # Pulling everything skips branches that have no upstream to pull from.
-pull_all = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", all = true, refresh = "details", help = "Pull all repos" }
+pull_all = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", all = true, refresh = "details", help = "Pull shown repos" }
 lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "Open Lazygit" }
 
 [views.repos.keybindings]
