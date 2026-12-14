@@ -4,6 +4,8 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
@@ -24,6 +26,9 @@ use crate::workers;
 
 use nucleo_matcher::Matcher as FuzzyMatcher;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
+
+/// How long a warning about leaving waits to be confirmed.
+const LEAVE_CONFIRM: Duration = Duration::from_secs(5);
 
 /// How long the cursor rests on a row before a view that loads only the
 /// selected item fetches it, so scrolling past starts nothing.
@@ -72,6 +77,10 @@ pub struct App {
     cursor: Option<(String, Instant)>,
     /// An item whose refresh was asked for, so it needn't wait for the cursor.
     requested: Option<String>,
+    /// Background actions waiting for a turn.
+    queued_actions: Arc<AtomicUsize>,
+    /// When leaving was last refused because of them.
+    leave_warned: Option<Instant>,
     /// Something to tell the user for a moment.
     notice: Option<(String, Instant)>,
     /// Fuzzy matching engine (from nucleo-matcher).
@@ -116,6 +125,8 @@ impl App {
             cursor: None,
             requested: None,
             notice: None,
+            queued_actions: Arc::default(),
+            leave_warned: None,
             show_errors: false,
             filtering: false,
             errors: VecDeque::new(),
@@ -369,6 +380,7 @@ impl App {
             self.view.action_tx.clone(),
             refresh == Refresh::Details,
             workers::ACTION_CONCURRENCY,
+            &self.queued_actions,
         );
     }
 
@@ -618,6 +630,15 @@ impl App {
     fn footer_text(&self) -> Option<String> {
         let mut parts = Vec::new();
 
+        // First, so a narrow terminal still shows it.
+        let queued = self.queued_actions.load(Ordering::Relaxed);
+        if queued > 0 && self.leave_pending() {
+            let actions = if queued == 1 { "action" } else { "actions" };
+            parts.push(format!(
+                "{queued} queued {actions} would be dropped. Press again to leave"
+            ));
+        }
+
         if self.view.loading {
             let spinner = self.spinner_char();
             // A reload's count would sit oddly under the rows already listed.
@@ -743,7 +764,7 @@ impl App {
                 if !self.filter_text().is_empty() {
                     self.filter_textarea = ratatui_textarea::TextArea::default();
                     self.after_filter_change();
-                } else {
+                } else if self.may_leave() {
                     self.running = false;
                 }
             }
@@ -1112,7 +1133,26 @@ impl App {
         }
     }
 
+    /// Whether to leave now. Leaving drops actions that haven't started, so the
+    /// first attempt only says so.
+    fn may_leave(&mut self) -> bool {
+        if self.queued_actions.load(Ordering::Relaxed) == 0 || self.leave_pending() {
+            return true;
+        }
+        self.leave_warned = Some(Instant::now());
+        false
+    }
+
+    /// Whether a warning about leaving is waiting to be confirmed.
+    fn leave_pending(&self) -> bool {
+        self.leave_warned
+            .is_some_and(|at| at.elapsed() < LEAVE_CONFIRM)
+    }
+
     fn handoff(&mut self, item_id: &str, display_name: &str, command: &str) {
+        if !self.may_leave() {
+            return;
+        }
         if let Some(ref handoff_file) = self.handoff_file {
             let script = format!(
                 "ITEM={}\nITEM_NAME={}\n{}\n",
@@ -1485,6 +1525,42 @@ order = "desc"
 
         press_s(&mut app);
         assert_eq!(app.view.scoring_name(), Some("used"));
+    }
+
+    #[tokio::test]
+    async fn leaving_with_queued_actions_takes_a_second_press() {
+        let toml = r#"
+[views.v]
+default_action = "open"
+
+[views.v.source]
+command = "seq 1 8"
+
+[views.v.actions]
+slow = { run = "sleep 30", mode = "background", all = true }
+open = { run = "true", mode = "handoff" }
+
+[views.v.keybindings]
+"F" = "slow"
+
+[keybindings]
+"q" = "quit"
+"<Enter>" = "default_action"
+"#;
+
+        for leave in [KeyCode::Char('q'), KeyCode::Enter] {
+            let mut app = App::new(Config::from_str(toml).unwrap(), None, None);
+            finish_source(&mut app).await;
+            app.handle_key(KeyEvent::from(KeyCode::Char('F')));
+
+            app.handle_key(KeyEvent::from(leave));
+            assert!(app.running);
+            let footer = app.footer_text().unwrap();
+            assert!(footer.starts_with("8 queued actions"), "got: {footer}");
+
+            app.handle_key(KeyEvent::from(leave));
+            assert!(!app.running);
+        }
     }
 
     #[tokio::test]

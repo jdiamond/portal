@@ -2,6 +2,7 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Result, bail};
 use tokio::process::Command;
@@ -29,22 +30,27 @@ pub(crate) struct ActionTarget {
 }
 
 /// Run each target's action, reporting how it went. These run to completion
-/// even if the view is reloaded, since they may be changing things.
+/// even if the view is reloaded, since they may be changing things. `queued`
+/// counts those still waiting for a turn, which leaving Portal would drop.
 pub(crate) fn spawn_action_workers(
     targets: Vec<ActionTarget>,
     tx: UnboundedSender<StatusUpdate>,
     refresh_details: bool,
     concurrency: usize,
+    queued: &Arc<AtomicUsize>,
 ) {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
+    queued.fetch_add(targets.len(), Ordering::Relaxed);
     for target in targets {
         let tx = tx.clone();
         let sem = semaphore.clone();
+        let queued = queued.clone();
 
         tokio::spawn(async move {
             let Ok(_permit) = sem.acquire().await else {
                 return;
             };
+            queued.fetch_sub(1, Ordering::Relaxed);
             let id = target.id.clone();
             let name = target.item_name.clone();
             let error = run_action(target)

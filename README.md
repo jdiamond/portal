@@ -178,7 +178,9 @@ line by line, and a non-zero exit is reported with its stderr.
 
 Source, details, and sort commands have no terminal, so they can't prompt for
 input. Cancelling one, by reloading, leaving its sort, or quitting, also stops
-everything it started. Actions are never cancelled.
+everything it started. Actions that have started are never cancelled. Those
+still waiting for a turn are dropped if you quit, so Portal warns you first and
+leaves on the second try.
 
 For structured output, declare the format: TSV needs column names and an
 identity field, while JSONL carries field names in each object and needs only
