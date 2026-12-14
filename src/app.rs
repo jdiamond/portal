@@ -154,7 +154,8 @@ impl App {
 
         // Fast path: exactly one repo matches the initial filter, and Enter is
         // bound to a shell action. Execute it without ever initializing the TUI.
-        if self.filtered_indices().len() == 1
+        if self.view.source_complete
+            && self.filtered_indices().len() == 1
             && let Some(action) = self.keymap.get(&KeyCode::Enter).cloned()
             && let Action::Shell {
                 command,
@@ -265,24 +266,35 @@ impl App {
             view.status_tx = Some(tx.clone());
             view.status_rx = Some(rx);
             view.discovering = true;
-            view.items = match view.discover(config, Some(&tx)).await {
-                Ok(items) => items,
-                Err(error) => {
-                    source_errors.push((view.name.clone(), error.to_string()));
-                    Vec::new()
-                }
-            };
-            view.discovering = false;
+            view.source_complete = false;
+            view.clear_items();
 
-            let targets: Vec<(usize, PathBuf)> = view
-                .items
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| item_is_git(item))
-                .filter_map(|(index, item)| item_path(item).map(|path| (index, path)))
-                .collect();
-            if !targets.is_empty() {
-                workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
+            if view.is_command_source() {
+                if let Err(error) = view.start_command_source(tx) {
+                    view.discovering = false;
+                    view.source_complete = true;
+                    source_errors.push((view.name.clone(), error.to_string()));
+                }
+            } else {
+                match view.discover_repositories(config, Some(&tx)) {
+                    Ok(items) => view.replace_items(items),
+                    Err(error) => {
+                        source_errors.push((view.name.clone(), error.to_string()));
+                    }
+                }
+                view.discovering = false;
+                view.source_complete = true;
+
+                let targets: Vec<(usize, PathBuf)> = view
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item_is_git(item))
+                    .filter_map(|(index, item)| item_path(item).map(|path| (index, path)))
+                    .collect();
+                if !targets.is_empty() {
+                    workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
+                }
             }
         }
         if !source_errors.is_empty() {
@@ -333,7 +345,12 @@ impl App {
     /// Drain all pending status updates from the channel without blocking.
     fn drain_status(&mut self) {
         let mut errors = Vec::new();
-        for view in std::iter::once(&mut self.view).chain(&mut self.other_views) {
+        let mut active_items_changed = false;
+        let mut source_failed = false;
+        for (view_index, view) in std::iter::once(&mut self.view)
+            .chain(&mut self.other_views)
+            .enumerate()
+        {
             loop {
                 let update = view.status_rx.as_mut().and_then(|rx| rx.try_recv().ok());
                 let Some(update) = update else {
@@ -415,8 +432,28 @@ impl App {
                     StatusUpdate::DiscoveryError { path, message } => {
                         errors.push((path, message));
                     }
+                    StatusUpdate::SourceItem { item } => {
+                        view.upsert_item(item);
+                        view.discovery_count = view.items.len();
+                        active_items_changed |= view_index == 0;
+                    }
+                    StatusUpdate::SourceFinished { error } => {
+                        view.discovering = false;
+                        view.source_complete = true;
+                        if let Some(error) = error {
+                            errors.push((view.name.clone(), error));
+                            source_failed = true;
+                        }
+                    }
                 }
             }
+        }
+        if active_items_changed {
+            self.recompute_cache();
+            self.clamp_selection();
+        }
+        if source_failed {
+            self.show_errors = true;
         }
         for (name, message) in errors {
             self.push_error(name, message);
@@ -891,6 +928,41 @@ mod tests {
         assert!(script.ends_with("z \"$REPO\"\n"));
     }
 
+    #[test]
+    fn command_view_handoff_uses_item_id_when_path_field_is_absent() {
+        let config = Config::from_str(
+            r#"
+[[views]]
+name = "directories"
+[views.source]
+command = "printf item"
+
+[commands.enter]
+run = 'z "$REPO"'
+mode = "handoff"
+
+[keybindings]
+"<Enter>" = "enter"
+"#,
+        )
+        .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let handoff_file = temp.path().join("handoff");
+        let mut app = App::new(config, Some(handoff_file.clone()), None);
+        let mut item = Item::new("/tmp/repo's directory");
+        item.set_value("name", serde_json::Value::String("repo's directory".into()));
+        app.view.items.push(item);
+
+        app.handle_key(KeyEvent::new(
+            KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+
+        let script = std::fs::read_to_string(handoff_file).unwrap();
+        assert!(script.contains("REPO='/tmp/repo'\\''s directory'"));
+        assert!(script.contains("REPO_NAME='repo'\\''s directory'"));
+    }
+
     #[tokio::test]
     async fn tab_cycles_between_views_with_independent_sources() {
         let temp = tempfile::tempdir().unwrap();
@@ -920,6 +992,15 @@ show_header = false
         config.dirs.includes = vec![project.to_string_lossy().into_owned()];
         let mut app = App::new(config, None, None);
         app.start_discovery().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while app.view.discovering || app.other_views.iter().any(|view| view.discovering) {
+                app.drain_status();
+                tokio::task::yield_now().await;
+            }
+            app.drain_status();
+        })
+        .await
+        .unwrap();
         assert_eq!(app.view.items[0].text("name"), Some("project"));
         assert_eq!(app.other_views[0].items[0].text("name"), Some("beta"));
 

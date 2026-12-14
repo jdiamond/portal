@@ -72,19 +72,29 @@ fn line_width(line: &Line) -> usize {
 pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) -> bool {
     if app.view.items.is_empty() {
         if app.view.discovering {
+            let message = if app.view.is_repository_source() {
+                format!(
+                    "Discovering repos... ({} found so far)",
+                    app.view.discovery_count
+                )
+            } else {
+                format!(
+                    "Loading {}... ({} items)",
+                    app.view.name, app.view.discovery_count
+                )
+            };
+            centered_message(frame, area, &message);
+        } else if app.view.is_repository_source() {
             centered_message(
                 frame,
                 area,
-                &format!(
-                    "Discovering repos... ({} found so far)",
-                    app.view.discovery_count
-                ),
+                "No repos found. Configure roots in ~/.config/portal/config.toml",
             );
         } else {
             centered_message(
                 frame,
                 area,
-                "No repos found. Configure roots in ~/.config/portal/config.toml",
+                &format!("No items found for view '{}'.", app.view.name),
             );
         }
         true

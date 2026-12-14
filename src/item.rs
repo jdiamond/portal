@@ -46,6 +46,11 @@ impl Item {
         self.set_field(name, FieldValue::Loading);
     }
 
+    pub fn merge_fields_from(&mut self, patch: Item) {
+        debug_assert_eq!(self.id, patch.id, "item patches must have the same id");
+        self.fields.extend(patch.fields);
+    }
+
     pub fn text(&self, name: &str) -> Option<&str> {
         match self.field(name)? {
             FieldValue::Value(Value::String(value)) => Some(value),

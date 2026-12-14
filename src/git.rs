@@ -8,6 +8,7 @@ use anyhow::Result;
 use tokio::process::Command;
 
 use crate::discovery::{AheadBehind, DirtyStatus, RepoEntry};
+use crate::item::Item;
 
 /// Status updates streamed from background git workers.
 #[derive(Debug, Clone)]
@@ -37,6 +38,10 @@ pub enum StatusUpdate {
     DiscoveryProgress { found: usize },
     /// Discovery encountered a non-fatal error on a path.
     DiscoveryError { path: String, message: String },
+    /// An item (or field patch) arrived from a command-backed source.
+    SourceItem { item: Item },
+    /// A command-backed source exited; an error is present on failure.
+    SourceFinished { error: Option<String> },
 }
 
 impl RepoEntry {

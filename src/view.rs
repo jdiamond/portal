@@ -1,10 +1,12 @@
 /// A named presentation backed by a view-local source and item store.
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::process::Stdio;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -25,11 +27,13 @@ pub struct View {
     pub name: String,
     pub table: TableConfig,
     pub items: Vec<Item>,
+    item_indices: HashMap<String, usize>,
     pub(crate) status_tx: Option<UnboundedSender<StatusUpdate>>,
     pub(crate) status_rx: Option<UnboundedReceiver<StatusUpdate>>,
     pub in_flight: HashSet<usize>,
     pub discovering: bool,
     pub discovery_count: usize,
+    pub source_complete: bool,
     pub(crate) operations_done_at: Option<SystemTime>,
     source: Source,
 }
@@ -46,17 +50,27 @@ impl View {
             name: config.name,
             table: config.table,
             items: Vec::new(),
+            item_indices: HashMap::new(),
             status_tx: None,
             status_rx: None,
             in_flight: HashSet::new(),
             discovering: false,
             discovery_count: 0,
+            source_complete: false,
             operations_done_at: None,
             source,
         }
     }
 
-    pub async fn discover(
+    pub fn is_repository_source(&self) -> bool {
+        matches!(self.source, Source::Repositories)
+    }
+
+    pub fn is_command_source(&self) -> bool {
+        matches!(self.source, Source::Command(_))
+    }
+
+    pub fn discover_repositories(
         &self,
         config: &Config,
         progress: Option<&UnboundedSender<StatusUpdate>>,
@@ -69,39 +83,136 @@ impl View {
                     .map(|repo| repo.into_item(config.dirs.strip_prefix, &prefixes))
                     .collect())
             }
-            Source::Command(source) => {
-                let command = source
-                    .command
-                    .as_deref()
-                    .expect("validated command source has a command");
-                let output = Command::new("/bin/sh")
-                    .arg("-c")
-                    .arg(command)
-                    .output()
-                    .await
-                    .with_context(|| format!("running view source command `{command}`"))?;
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                    if stderr.is_empty() {
-                        bail!("view source command exited with {}", output.status);
-                    }
-                    bail!(
-                        "view source command exited with {}: {}",
-                        output.status,
-                        stderr
-                    );
-                }
-
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let items = parse_command_output(&stdout, source)?;
-                for found in 1..=items.len() {
-                    if let Some(tx) = progress {
-                        let _ = tx.send(StatusUpdate::DiscoveryProgress { found });
-                    }
-                }
-                Ok(items)
-            }
+            Source::Command(_) => bail!("command sources do not use in-process discovery"),
         }
+    }
+
+    pub fn start_command_source(&self, tx: UnboundedSender<StatusUpdate>) -> Result<()> {
+        let Source::Command(source) = &self.source else {
+            bail!("view `{}` does not use a command source", self.name);
+        };
+        let command = source
+            .command
+            .as_deref()
+            .expect("validated command source has a command");
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(command)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("starting view source command `{command}`"))?;
+        let stdout = child.stdout.take().expect("piped source stdout");
+        let stderr = child.stderr.take().expect("piped source stderr");
+        let source = source.clone();
+
+        tokio::spawn(async move {
+            let stderr_reader = tokio::spawn(async move {
+                let mut stderr = stderr;
+                let mut bytes = Vec::new();
+                stderr.read_to_end(&mut bytes).await.map(|_| bytes)
+            });
+            let mut reader = BufReader::new(stdout).lines();
+            let mut line_number = 0;
+            let mut source_error = None;
+            let mut receiver_closed = false;
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => {
+                        receiver_closed = true;
+                        let _ = child.kill().await;
+                        break;
+                    }
+                    line = reader.next_line() => {
+                        match line {
+                            Ok(Some(line)) => {
+                                line_number += 1;
+                                match parse_command_output(&line, &source)
+                                    .with_context(|| format!("parsing source line {line_number}"))
+                                {
+                                    Ok(items) => {
+                                        for item in items {
+                                            if tx.send(StatusUpdate::SourceItem { item }).is_err() {
+                                                source_error = Some("view stopped receiving source items".into());
+                                                let _ = child.kill().await;
+                                                break;
+                                            }
+                                        }
+                                        if source_error.is_some() {
+                                            break;
+                                        }
+                                    }
+                                    Err(error) => {
+                                        source_error = Some(error.to_string());
+                                        let _ = child.kill().await;
+                                        break;
+                                    }
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(error) => {
+                                source_error = Some(format!("reading source output: {error}"));
+                                let _ = child.kill().await;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let status = child.wait().await;
+            let stderr = stderr_reader
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+                .unwrap_or_default();
+            let error = source_error.or_else(|| match status {
+                Ok(status) if !status.success() => Some(if stderr.is_empty() {
+                    format!("source command exited with {status}")
+                } else {
+                    format!("source command exited with {status}: {stderr}")
+                }),
+                Err(error) => Some(format!("waiting for source command: {error}")),
+                _ => None,
+            });
+            if !receiver_closed {
+                let _ = tx.send(StatusUpdate::SourceFinished { error });
+            }
+        });
+        Ok(())
+    }
+
+    pub fn replace_items(&mut self, items: Vec<Item>) {
+        self.item_indices.clear();
+        self.item_indices.reserve(items.len());
+        for (index, item) in items.iter().enumerate() {
+            self.item_indices.insert(item.id.clone(), index);
+        }
+        self.items = items;
+    }
+
+    /// Merge a source update into its item, returning whether this introduced
+    /// a new item.
+    pub fn upsert_item(&mut self, mut patch: Item) -> bool {
+        if let Some(&index) = self.item_indices.get(&patch.id) {
+            self.items[index].merge_fields_from(patch);
+            return false;
+        }
+        if patch.field("name").is_none() {
+            patch.set_value("name", Value::String(patch.id.clone()));
+        }
+        let index = self.items.len();
+        self.item_indices.insert(patch.id.clone(), index);
+        self.items.push(patch);
+        true
+    }
+
+    pub fn clear_items(&mut self) {
+        self.items.clear();
+        self.item_indices.clear();
+        self.discovery_count = 0;
     }
 }
 
@@ -208,8 +319,7 @@ fn parse_jsonl(output: &str, source: &ViewSourceConfig) -> Result<Vec<Item>> {
                 )
             })?;
         let item_index = *indices.entry(id.clone()).or_insert_with(|| {
-            let mut item = Item::new(id.clone());
-            item.set_value("name", Value::String(id.clone()));
+            let item = Item::new(id.clone());
             let index = items.len();
             items.push(item);
             index
@@ -239,6 +349,26 @@ mod tests {
     use super::*;
     use crate::item::FieldValue;
 
+    async fn run_command_view(view: &mut View) -> Result<()> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        view.start_command_source(tx)?;
+        while let Some(update) = rx.recv().await {
+            match update {
+                StatusUpdate::SourceItem { item } => {
+                    view.upsert_item(item);
+                }
+                StatusUpdate::SourceFinished { error } => {
+                    return match error {
+                        Some(error) => Err(anyhow::anyhow!(error)),
+                        None => Ok(()),
+                    };
+                }
+                _ => {}
+            }
+        }
+        anyhow::bail!("source event channel closed before completion")
+    }
+
     #[tokio::test]
     async fn in_process_repo_view_populates_generic_items() {
         let temp = tempfile::tempdir().unwrap();
@@ -249,7 +379,7 @@ mod tests {
         config.dirs.includes = vec![repo.to_string_lossy().into_owned()];
         let view = View::from_config(config.active_view());
 
-        let items = view.discover(&config, None).await.unwrap();
+        let items = view.discover_repositories(&config, None).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].text("name"), Some("project"));
         assert_eq!(items[0].text("path"), Some(repo.to_string_lossy().as_ref()));
@@ -269,16 +399,16 @@ show_header = false
 "#,
         )
         .unwrap();
-        let view = View::from_config(config.active_view());
+        let mut view = View::from_config(config.active_view());
 
-        let items = view.discover(&config, None).await.unwrap();
+        run_command_view(&mut view).await.unwrap();
 
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].id, "alpha");
-        assert_eq!(items[0].text("name"), Some("alpha"));
-        assert_eq!(items[1].id, "beta");
-        assert_eq!(items[1].text("name"), Some("beta"));
-        assert_eq!(items[0].field("path"), None);
+        assert_eq!(view.items.len(), 2);
+        assert_eq!(view.items[0].id, "alpha");
+        assert_eq!(view.items[0].text("name"), Some("alpha"));
+        assert_eq!(view.items[1].id, "beta");
+        assert_eq!(view.items[1].text("name"), Some("beta"));
+        assert_eq!(view.items[0].field("path"), None);
     }
 
     #[tokio::test]
@@ -292,9 +422,9 @@ command = "echo source-failed >&2; exit 1"
 "#,
         )
         .unwrap();
-        let view = View::from_config(config.active_view());
+        let mut view = View::from_config(config.active_view());
 
-        let error = view.discover(&config, None).await.unwrap_err();
+        let error = run_command_view(&mut view).await.unwrap_err();
 
         assert!(error.to_string().contains("source-failed"));
     }
@@ -313,17 +443,17 @@ key_field = "id"
 "#,
         )
         .unwrap();
-        let view = View::from_config(config.active_view());
+        let mut view = View::from_config(config.active_view());
 
-        let items = view.discover(&config, None).await.unwrap();
+        run_command_view(&mut view).await.unwrap();
 
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].id, "p1");
-        assert_eq!(items[0].text("name"), Some("Portal"));
-        assert_eq!(items[0].field("downloads"), Some(&FieldValue::Empty));
-        assert_eq!(items[1].text("name"), Some("Other"));
+        assert_eq!(view.items.len(), 2);
+        assert_eq!(view.items[0].id, "p1");
+        assert_eq!(view.items[0].text("name"), Some("Portal"));
+        assert_eq!(view.items[0].field("downloads"), Some(&FieldValue::Empty));
+        assert_eq!(view.items[1].text("name"), Some("Other"));
         assert_eq!(
-            items[1].text("downloads"),
+            view.items[1].text("downloads"),
             Some("3"),
             "TSV values remain strings"
         );
@@ -336,20 +466,21 @@ key_field = "id"
 [[views]]
 name = "packages"
 [views.source]
-command = '''printf '%s\n' '{"id":"a","name":"Alpha","downloads":12}' '{"id":"a","downloads":null}' '{"id":"b","name":"Beta"}' '''
+command = '''printf '%s\n' '{"id":"a","name":"Alpha","downloads":12}' '{"id":"a","downloads":null}' '{"id":"b","name":"Beta"}' '{"id":"c","downloads":4}' '''
 format = "jsonl"
 key_field = "id"
 "#,
         )
         .unwrap();
-        let view = View::from_config(config.active_view());
+        let mut view = View::from_config(config.active_view());
 
-        let items = view.discover(&config, None).await.unwrap();
+        run_command_view(&mut view).await.unwrap();
 
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].text("name"), Some("Alpha"));
-        assert_eq!(items[0].field("downloads"), Some(&FieldValue::Empty));
-        assert_eq!(items[1].text("name"), Some("Beta"));
-        assert_eq!(items[1].text("id"), Some("b"));
+        assert_eq!(view.items.len(), 3);
+        assert_eq!(view.items[0].text("name"), Some("Alpha"));
+        assert_eq!(view.items[0].field("downloads"), Some(&FieldValue::Empty));
+        assert_eq!(view.items[1].text("name"), Some("Beta"));
+        assert_eq!(view.items[1].text("id"), Some("b"));
+        assert_eq!(view.items[2].text("name"), Some("c"));
     }
 }

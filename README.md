@@ -149,8 +149,8 @@ width = "fill"
 
 Portal runs source commands through `/bin/sh -c`; roots, exclusions, and other
 command-specific choices stay in the command rather than becoming Portal
-options. Each view has its own item state. Command output is currently captured
-before display (not streamed).
+options. Each view has its own item state. Command stdout is read and rendered
+line by line; a non-zero exit is reported with its stderr.
 
 `lines` is the default format. For structured output, declare its schema in the
 inline source: TSV needs column names and an identity field, while JSONL carries
