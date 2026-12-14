@@ -152,6 +152,25 @@ command-specific choices stay in the command rather than becoming Portal
 options. Each view has its own item state. Command output is currently captured
 before display (not streamed).
 
+`lines` is the default format. For structured output, declare its schema in the
+inline source: TSV needs column names and an identity field, while JSONL carries
+field names in each object and needs only the identity field.
+
+```toml
+[[views]]
+name = "packages"
+
+[views.source]
+command = "my-package-query"
+format = "tsv"
+fields = ["id", "name", "current", "latest"]
+key_field = "id"
+# delimiter defaults to a tab
+```
+
+JSONL records with the same key update the same item; a `null` value clears that
+field.
+
 User `[[views]]` entries merge with embedded defaults by name: a new name adds
 a view, while `name = "repos"` replaces the default repo view.
 

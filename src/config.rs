@@ -85,6 +85,14 @@ pub struct ViewSourceConfig {
     pub kind: Option<ViewSourceKind>,
     #[serde(default)]
     pub command: Option<String>,
+    #[serde(default)]
+    pub format: SourceFormat,
+    #[serde(default)]
+    pub fields: Vec<String>,
+    #[serde(default)]
+    pub key_field: Option<String>,
+    #[serde(default = "default_delimiter")]
+    pub delimiter: String,
 }
 
 impl Default for ViewSourceConfig {
@@ -92,8 +100,25 @@ impl Default for ViewSourceConfig {
         Self {
             kind: Some(ViewSourceKind::Repos),
             command: None,
+            format: SourceFormat::Lines,
+            fields: Vec::new(),
+            key_field: None,
+            delimiter: default_delimiter(),
         }
     }
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceFormat {
+    #[default]
+    Lines,
+    Tsv,
+    Jsonl,
+}
+
+fn default_delimiter() -> String {
+    "\t".into()
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
@@ -376,14 +401,7 @@ impl Config {
             if !names.insert(&view.name) {
                 anyhow::bail!("view names must be unique: `{}`", view.name);
             }
-            match (&view.source.kind, &view.source.command) {
-                (Some(ViewSourceKind::Repos), None) => {}
-                (None, Some(command)) if !command.trim().is_empty() => {}
-                _ => anyhow::bail!(
-                    "view `{}` needs either `source.kind = \"repos\"` or a non-empty `source.command`",
-                    view.name
-                ),
-            }
+            validate_source(&view.source, &view.name)?;
             validate_table(&view.table, &format!("views.{}.table", view.name))?;
         }
         if self.views.is_empty()
@@ -393,6 +411,69 @@ impl Config {
         }
         Ok(())
     }
+}
+
+fn validate_source(source: &ViewSourceConfig, view_name: &str) -> Result<()> {
+    match (&source.kind, &source.command) {
+        (Some(ViewSourceKind::Repos), None) => {
+            if source.format != SourceFormat::Lines
+                || !source.fields.is_empty()
+                || source.key_field.is_some()
+            {
+                anyhow::bail!("view `{view_name}`: source schema options require a command source");
+            }
+        }
+        (None, Some(command)) if !command.trim().is_empty() => match source.format {
+            SourceFormat::Lines => {
+                if !source.fields.is_empty() || source.key_field.is_some() {
+                    anyhow::bail!(
+                        "view `{view_name}`: `fields` and `key_field` are only used by structured sources"
+                    );
+                }
+            }
+            SourceFormat::Tsv => {
+                if source.delimiter.is_empty() {
+                    anyhow::bail!("view `{view_name}`: TSV delimiter cannot be empty");
+                }
+                validate_fields(&source.fields, view_name)?;
+                let Some(key_field) = source.key_field.as_deref() else {
+                    anyhow::bail!("view `{view_name}`: TSV sources need a `key_field`");
+                };
+                if !source.fields.iter().any(|field| field == key_field) {
+                    anyhow::bail!("view `{view_name}`: TSV `key_field` must appear in `fields`");
+                }
+            }
+            SourceFormat::Jsonl => {
+                if !source.fields.is_empty() {
+                    anyhow::bail!("view `{view_name}`: JSONL field names come from each object");
+                }
+                if source
+                    .key_field
+                    .as_deref()
+                    .is_none_or(|key_field| key_field.trim().is_empty())
+                {
+                    anyhow::bail!("view `{view_name}`: JSONL sources need a `key_field`");
+                }
+            }
+        },
+        _ => anyhow::bail!(
+            "view `{view_name}` needs either `source.kind = \"repos\"` or a non-empty `source.command`"
+        ),
+    }
+    Ok(())
+}
+
+fn validate_fields(fields: &[String], view_name: &str) -> Result<()> {
+    if fields.is_empty() {
+        anyhow::bail!("view `{view_name}`: TSV sources need a non-empty `fields` list");
+    }
+    let mut names = HashSet::new();
+    for field in fields {
+        if field.trim().is_empty() || !names.insert(field) {
+            anyhow::bail!("view `{view_name}`: TSV field names must be non-empty and unique");
+        }
+    }
+    Ok(())
 }
 
 fn validate_table(table: &TableConfig, name: &str) -> Result<()> {
@@ -692,6 +773,56 @@ command = "printf item"
         assert_eq!(
             config.views[1].source.command.as_deref(),
             Some("printf item")
+        );
+    }
+
+    #[test]
+    fn delimited_sources_require_a_schema_and_key() {
+        let missing_fields = r#"
+[[views]]
+name = "packages"
+[views.source]
+command = "printf item"
+format = "tsv"
+key_field = "id"
+"#;
+        assert!(
+            Config::from_str(missing_fields)
+                .unwrap_err()
+                .to_string()
+                .contains("fields")
+        );
+
+        let missing_key = r#"
+[[views]]
+name = "packages"
+[views.source]
+command = "printf item"
+format = "tsv"
+fields = ["id", "name"]
+"#;
+        assert!(
+            Config::from_str(missing_key)
+                .unwrap_err()
+                .to_string()
+                .contains("key_field")
+        );
+    }
+
+    #[test]
+    fn jsonl_sources_require_a_key_field() {
+        let toml = r#"
+[[views]]
+name = "packages"
+[views.source]
+command = "printf item"
+format = "jsonl"
+"#;
+        assert!(
+            Config::from_str(toml)
+                .unwrap_err()
+                .to_string()
+                .contains("key_field")
         );
     }
 
