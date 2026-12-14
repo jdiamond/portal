@@ -19,6 +19,40 @@ pub enum ShellMode {
     Handoff,
 }
 
+/// What a shell command makes stale once it finishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[serde(try_from = "RefreshConfig")]
+pub enum Refresh {
+    #[default]
+    None,
+    /// `refresh = true`: rerun the view's whole source.
+    View,
+    /// `refresh = "details"`: rerun details for the items the command ran on.
+    Details,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RefreshConfig {
+    Flag(bool),
+    Name(String),
+}
+
+impl TryFrom<RefreshConfig> for Refresh {
+    type Error = String;
+
+    fn try_from(config: RefreshConfig) -> Result<Self, Self::Error> {
+        match config {
+            RefreshConfig::Flag(false) => Ok(Refresh::None),
+            RefreshConfig::Flag(true) => Ok(Refresh::View),
+            RefreshConfig::Name(name) if name == "details" => Ok(Refresh::Details),
+            RefreshConfig::Name(name) => Err(format!(
+                "`refresh` must be true, false, or \"details\", not \"{name}\""
+            )),
+        }
+    }
+}
+
 /// A user-facing action. Shell commands carry their config inline.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -43,7 +77,9 @@ pub enum Action {
     Shell {
         command: String,
         mode: ShellMode,
-        refresh: bool,
+        refresh: Refresh,
+        /// Run once for each visible item instead of the selected one.
+        all: bool,
         /// Help text for the popup; falls back to `command` if absent.
         help: Option<String>,
     },
@@ -55,9 +91,12 @@ pub struct CommandConfig {
     pub run: String,
     #[serde(default)]
     pub mode: ShellMode,
-    /// Re-run the active view's source after a foreground action completes.
+    /// What to reload after the command completes.
     #[serde(default)]
-    pub refresh: bool,
+    pub refresh: Refresh,
+    /// Run a background command once for each visible item.
+    #[serde(default)]
+    pub all: bool,
     /// Help text shown in the help popup; falls back to `run` if absent.
     #[serde(default)]
     pub help: Option<String>,
@@ -73,7 +112,9 @@ pub enum KeyBindingConfig {
         #[serde(default)]
         mode: ShellMode,
         #[serde(default)]
-        refresh: bool,
+        refresh: Refresh,
+        #[serde(default)]
+        all: bool,
     },
 }
 
@@ -134,6 +175,7 @@ pub fn parse_action(
                 command: c.run.clone(),
                 mode: c.mode,
                 refresh: c.refresh,
+                all: c.all,
                 help: c.help.clone(),
             }),
         },
@@ -141,10 +183,12 @@ pub fn parse_action(
             shell,
             mode,
             refresh,
+            all,
         } => Some(Action::Shell {
             command: shell.clone(),
             mode: *mode,
             refresh: *refresh,
+            all: *all,
             help: None,
         }),
     }
@@ -194,6 +238,7 @@ impl Action {
                 command,
                 mode,
                 refresh: _,
+                all: _,
                 help,
             } => {
                 let label = match mode {
@@ -231,6 +276,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
             command,
             mode,
             refresh: _,
+            all: _,
             help: _,
         } => {
             let mode_ord = match mode {
@@ -450,14 +496,16 @@ mod tests {
         let cfg = KeyBindingConfig::Shell {
             shell: "lazygit".into(),
             mode: ShellMode::Foreground,
-            refresh: false,
+            refresh: Refresh::None,
+            all: false,
         };
         assert_eq!(
             parse_action(&cfg, &no_commands()),
             Some(Action::Shell {
                 command: "lazygit".into(),
                 mode: ShellMode::Foreground,
-                refresh: false,
+                refresh: Refresh::None,
+                all: false,
                 help: None,
             })
         );
@@ -468,14 +516,16 @@ mod tests {
         let cfg = KeyBindingConfig::Shell {
             shell: "code .".into(),
             mode: ShellMode::Background,
-            refresh: false,
+            refresh: Refresh::None,
+            all: false,
         };
         assert_eq!(
             parse_action(&cfg, &no_commands()),
             Some(Action::Shell {
                 command: "code .".into(),
                 mode: ShellMode::Background,
-                refresh: false,
+                refresh: Refresh::None,
+                all: false,
                 help: None,
             })
         );
@@ -486,14 +536,16 @@ mod tests {
         let cfg = KeyBindingConfig::Shell {
             shell: "cd \"$REPO\"".into(),
             mode: ShellMode::Handoff,
-            refresh: false,
+            refresh: Refresh::None,
+            all: false,
         };
         assert_eq!(
             parse_action(&cfg, &no_commands()),
             Some(Action::Shell {
                 command: "cd \"$REPO\"".into(),
                 mode: ShellMode::Handoff,
-                refresh: false,
+                refresh: Refresh::None,
+                all: false,
                 help: None,
             })
         );
@@ -507,7 +559,8 @@ mod tests {
             CommandConfig {
                 run: "lazygit".into(),
                 mode: ShellMode::Foreground,
-                refresh: false,
+                refresh: Refresh::None,
+                all: false,
                 help: None,
             },
         );
@@ -517,7 +570,8 @@ mod tests {
             Some(Action::Shell {
                 command: "lazygit".into(),
                 mode: ShellMode::Foreground,
-                refresh: false,
+                refresh: Refresh::None,
+                all: false,
                 help: None,
             })
         );

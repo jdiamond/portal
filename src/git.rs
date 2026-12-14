@@ -32,6 +32,8 @@ pub enum StatusUpdate {
     OperationStarted { index: usize },
     /// An async operation finished on a repo.
     OperationFinished { index: usize },
+    /// An action changed an item, so its details are out of date.
+    ItemStale { index: usize },
     /// An operation failed on a repo.
     OperationError { index: usize, message: String },
     /// Discovery progress counter (sent after each repo is found).

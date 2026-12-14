@@ -13,7 +13,7 @@ use crate::config::{Config, DefaultSort};
 use crate::discovery;
 use crate::git::StatusUpdate;
 use crate::item::{FieldValue, Item};
-use crate::keymap::{self, Action, ShellMode};
+use crate::keymap::{self, Action, Refresh, ShellMode};
 use crate::ui;
 use crate::ui::theme::Theme;
 use crate::view::View;
@@ -45,8 +45,8 @@ impl SortMode {
 struct PendingSpawn {
     cwd: Option<PathBuf>,
     command: String,
-    mode: ShellMode,
-    refresh: bool,
+    refresh: Refresh,
+    index: usize,
     item_id: String,
     item_name: String,
 }
@@ -178,9 +178,10 @@ impl App {
                 command,
                 mode,
                 refresh,
+                all: _,
                 help: _,
             } = action
-            && !refresh
+            && refresh == Refresh::None
             && let Some(idx) = self.filtered_indices().first().copied()
             && let Some(item) = self.view.items.get(idx)
         {
@@ -227,49 +228,30 @@ impl App {
 
             // Suspend TUI to spawn an external command, then resume.
             if let Some(spawn) = self.pending_spawn.take() {
-                match spawn.mode {
-                    ShellMode::Foreground => {
-                        ratatui::restore();
-                        let mut command = shell_command(
-                            &spawn.command,
-                            &spawn.item_id,
-                            &spawn.item_name,
-                            spawn.cwd.as_deref(),
-                        );
-                        match command.status() {
-                            Ok(status) if !status.success() => {
-                                self.push_error(
-                                    spawn.command.clone(),
-                                    format!("exited with {}", status),
-                                );
-                            }
-                            Err(e) => {
-                                self.push_error(spawn.command.clone(), e.to_string());
-                            }
-                            _ => {}
-                        }
-                        *terminal = ratatui::init();
-                        if spawn.refresh {
-                            self.refresh_active_view();
-                        }
-                        while event::poll(Duration::from_millis(0)).unwrap_or(false) {
-                            let _ = event::read();
-                        }
+                ratatui::restore();
+                let mut command = shell_command(
+                    &spawn.command,
+                    &spawn.item_id,
+                    &spawn.item_name,
+                    spawn.cwd.as_deref(),
+                );
+                match command.status() {
+                    Ok(status) if !status.success() => {
+                        self.push_error(spawn.command.clone(), format!("exited with {}", status));
                     }
-                    ShellMode::Background => {
-                        let mut command = shell_command(
-                            &spawn.command,
-                            &spawn.item_id,
-                            &spawn.item_name,
-                            spawn.cwd.as_deref(),
-                        );
-                        if let Err(e) = command.spawn() {
-                            self.push_error(spawn.command.clone(), e.to_string());
-                        }
+                    Err(e) => {
+                        self.push_error(spawn.command.clone(), e.to_string());
                     }
-                    ShellMode::Handoff => {
-                        // Handoff is handled inline in handle_key, not via PendingSpawn.
-                    }
+                    _ => {}
+                }
+                *terminal = ratatui::init();
+                match spawn.refresh {
+                    Refresh::View => self.refresh_active_view(),
+                    Refresh::Details => self.rerun_details(vec![spawn.index]),
+                    Refresh::None => {}
+                }
+                while event::poll(Duration::from_millis(0)).unwrap_or(false) {
+                    let _ = event::read();
                 }
                 continue;
             }
@@ -330,53 +312,51 @@ impl App {
             return;
         }
         self.view.details_pending = false;
-        self.spawn_details((0..self.view.items.len()).collect());
+        self.rerun_details((0..self.view.items.len()).collect());
     }
 
-    fn spawn_details(&mut self, indices: Vec<usize>) {
-        let (Some(template), Some(tx)) = (self.view.details.clone(), self.view.status_tx.clone())
-        else {
+    fn rerun_details(&mut self, indices: Vec<usize>) {
+        for (name, message) in spawn_details(&mut self.view, indices) {
+            self.push_error(name, message);
+        }
+    }
+
+    /// Run a background action on the selected item, or on every visible one.
+    fn run_in_background(&mut self, template: &str, all: bool, refresh: Refresh) {
+        let Some(tx) = self.view.status_tx.clone() else {
             return;
         };
-        let loading_fields: Vec<String> = self
-            .view
-            .table
-            .columns
-            .iter()
-            .flat_map(|column| &column.elements)
-            .filter(|element| element.loading_value().is_some())
-            .map(|element| element.selector().to_string())
-            .collect();
+        let indices = if all {
+            self.visible_repo_indices()
+        } else {
+            self.current_repo_index().into_iter().collect()
+        };
         let mut targets = Vec::new();
         let mut errors = Vec::new();
         for index in indices {
-            if self.view.in_flight.contains(&index) {
-                continue;
-            }
-            let Some(item) = self.view.items.get_mut(index) else {
+            let Some(item) = self.view.items.get(index) else {
                 continue;
             };
-            match interpolate_command(&template, item) {
-                Ok(command) => {
-                    targets.push(workers::DetailsTarget {
-                        index,
-                        item_id: item.id.clone(),
-                        command,
-                        cwd: item_path(item),
-                    });
-                    for field in &loading_fields {
-                        if item.field(field).is_none() {
-                            item.set_loading(field);
-                        }
-                    }
-                }
+            match interpolate_command(template, item) {
+                Ok(command) => targets.push(workers::ActionTarget {
+                    index,
+                    item_id: item_target(item).to_string(),
+                    item_name: item_display_name(item).to_string(),
+                    command,
+                    cwd: item_path(item),
+                }),
                 Err(error) => errors.push((item_display_name(item).to_string(), error.to_string())),
             }
         }
         for (name, message) in errors {
             self.push_error(name, message);
         }
-        workers::spawn_details_workers(targets, tx, workers::DETAILS_CONCURRENCY);
+        workers::spawn_action_workers(
+            targets,
+            tx,
+            refresh == Refresh::Details,
+            workers::ACTION_CONCURRENCY,
+        );
     }
 
     fn refresh_active_view(&mut self) {
@@ -420,7 +400,7 @@ impl App {
                 } else {
                     self.current_repo_index().into_iter().collect()
                 };
-                self.spawn_details(indices);
+                self.rerun_details(indices);
             }
             return;
         }
@@ -442,6 +422,7 @@ impl App {
             .chain(&mut self.other_views)
             .enumerate()
         {
+            let mut stale = Vec::new();
             loop {
                 let update = view.status_rx.as_mut().and_then(|rx| rx.try_recv().ok());
                 let Some(update) = update else {
@@ -500,18 +481,24 @@ impl App {
                             active_items_changed |= view_index == 0;
                         }
                     }
+                    StatusUpdate::ItemStale { index } => stale.push(index),
                     StatusUpdate::OperationStarted { index } => {
-                        view.in_flight.insert(index);
+                        *view.in_flight.entry(index).or_default() += 1;
                         view.operations_done_at = None;
                     }
                     StatusUpdate::OperationFinished { index } => {
-                        view.in_flight.remove(&index);
-                        // A details command that failed or omitted a field must
-                        // not leave its loading placeholder behind.
-                        if view.details.is_some()
-                            && let Some(item) = view.items.get_mut(index)
-                        {
-                            item.settle_loading();
+                        let remaining = view.in_flight.get(&index).map_or(0, |count| count - 1);
+                        if remaining > 0 {
+                            view.in_flight.insert(index, remaining);
+                        } else {
+                            view.in_flight.remove(&index);
+                            // A details command that failed or omitted a field
+                            // must not leave its loading placeholder behind.
+                            if view.details.is_some()
+                                && let Some(item) = view.items.get_mut(index)
+                            {
+                                item.settle_loading();
+                            }
                         }
                         if view.in_flight.is_empty() {
                             view.operations_done_at = Some(SystemTime::now());
@@ -547,6 +534,7 @@ impl App {
                     }
                 }
             }
+            errors.extend(spawn_details(view, stale));
         }
         if active_items_changed {
             self.recompute_cache();
@@ -735,9 +723,12 @@ impl App {
                 command,
                 mode,
                 refresh,
+                all,
                 help: _,
             }) => {
-                if let Some(idx) = self.current_repo_index()
+                if mode == ShellMode::Background {
+                    self.run_in_background(&command, all, refresh);
+                } else if let Some(idx) = self.current_repo_index()
                     && let Some(item) = self.view.items.get(idx)
                 {
                     let cwd = item_path(item);
@@ -751,8 +742,8 @@ impl App {
                             self.pending_spawn = Some(PendingSpawn {
                                 cwd,
                                 command,
-                                mode,
                                 refresh,
+                                index: idx,
                                 item_id,
                                 item_name,
                             });
@@ -1038,6 +1029,47 @@ impl App {
     }
 }
 
+/// Start the view's details command for each of these items. Returns the items
+/// whose command could not be built.
+fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> {
+    let mut errors = Vec::new();
+    let (Some(template), Some(tx)) = (view.details.clone(), view.status_tx.clone()) else {
+        return errors;
+    };
+    let loading_fields: Vec<String> = view
+        .table
+        .columns
+        .iter()
+        .flat_map(|column| &column.elements)
+        .filter(|element| element.loading_value().is_some())
+        .map(|element| element.selector().to_string())
+        .collect();
+    let mut targets = Vec::new();
+    for index in indices {
+        let Some(item) = view.items.get_mut(index) else {
+            continue;
+        };
+        match interpolate_command(&template, item) {
+            Ok(command) => {
+                targets.push(workers::DetailsTarget {
+                    index,
+                    item_id: item.id.clone(),
+                    command,
+                    cwd: item_path(item),
+                });
+                for field in &loading_fields {
+                    if item.field(field).is_none() {
+                        item.set_loading(field);
+                    }
+                }
+            }
+            Err(error) => errors.push((item_display_name(item).to_string(), error.to_string())),
+        }
+    }
+    workers::spawn_details_workers(targets, tx, workers::DETAILS_CONCURRENCY);
+    errors
+}
+
 fn start_view_source(view: &mut View, config: &Config) -> Result<()> {
     view.clear_items();
     view.in_flight.clear();
@@ -1258,6 +1290,15 @@ mod tests {
     }
 
     fn details_app(source: &str, details: &str, filter: Option<&str>) -> (App, tempfile::TempDir) {
+        details_app_with(source, details, filter, "")
+    }
+
+    fn details_app_with(
+        source: &str,
+        details: &str,
+        filter: Option<&str>,
+        extra: &str,
+    ) -> (App, tempfile::TempDir) {
         let temp = tempfile::tempdir().unwrap();
         let config = Config::from_str(&format!(
             r#"
@@ -1282,6 +1323,7 @@ enter = {{ run = 'z "$REPO"', mode = "handoff" }}
 
 [keybindings]
 "<Enter>" = "enter"
+{extra}
 "#
         ))
         .unwrap();
@@ -1338,6 +1380,65 @@ enter = {{ run = 'z "$REPO"', mode = "handoff" }}
         let (name, message) = app.errors.back().unwrap();
         assert_eq!(name, "alpha");
         assert!(message.contains("broken"), "got: {message}");
+    }
+
+    /// Drain updates until `done`, giving up after a few seconds.
+    async fn drain_until(app: &mut App, done: impl Fn(&App) -> bool) {
+        for _ in 0..600 {
+            app.drain_status();
+            if done(app) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("timed out waiting for updates");
+    }
+
+    #[tokio::test]
+    async fn background_action_on_all_items_refreshes_their_details() {
+        let marks = tempfile::tempdir().unwrap();
+        let dir = marks.path().display();
+        let (mut app, _temp) = details_app_with(
+            "printf 'alpha\\nbeta\\n'",
+            &format!(
+                "if [ -e {dir}/{{{{id}}}} ]; then echo '{{\"branch\":\"marked\"}}'; else echo '{{\"branch\":\"new\"}}'; fi"
+            ),
+            None,
+            &format!(
+                "\"m\" = \"mark\"\n\n[views.actions]\nmark = {{ run = 'touch {dir}/{{{{id}}}}', mode = \"background\", all = true, refresh = \"details\" }}"
+            ),
+        );
+        finish_source(&mut app).await;
+        app.start_pending_details();
+        finish_operations(&mut app).await;
+        assert_eq!(app.view.items[1].text("branch"), Some("new"));
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+
+        drain_until(&mut app, |app| {
+            app.view
+                .items
+                .iter()
+                .all(|item| item.text("branch") == Some("marked"))
+        })
+        .await;
+        assert!(app.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_background_action_reports_the_item() {
+        let (mut app, _temp) = details_app_with(
+            "echo alpha",
+            "true",
+            None,
+            "\"m\" = \"fail\"\n\n[views.actions]\nfail = { run = 'echo nope >&2; exit 1', mode = \"background\" }",
+        );
+        finish_source(&mut app).await;
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+
+        drain_until(&mut app, |app| !app.errors.is_empty()).await;
+        assert_eq!(app.errors[0], ("alpha".to_string(), "nope".to_string()));
     }
 
     #[tokio::test]
@@ -1444,7 +1545,7 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
         assert_eq!(spawn.command, "npm install 'my-package'@'1.2.3'");
         assert_eq!(spawn.item_id, "my-package");
         assert_eq!(spawn.item_name, "my-package");
-        assert!(spawn.refresh);
+        assert_eq!(spawn.refresh, Refresh::View);
     }
 
     #[test]

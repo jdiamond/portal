@@ -1,6 +1,5 @@
 /// A named presentation backed by a view-local source and item store.
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::process::Stdio;
 use std::time::SystemTime;
 
@@ -37,7 +36,8 @@ pub struct View {
     item_indices: HashMap<String, usize>,
     pub(crate) status_tx: Option<UnboundedSender<StatusUpdate>>,
     pub(crate) status_rx: Option<UnboundedReceiver<StatusUpdate>>,
-    pub in_flight: HashSet<usize>,
+    /// Running operations per item index.
+    pub in_flight: HashMap<usize, usize>,
     pub discovering: bool,
     pub discovery_count: usize,
     pub source_complete: bool,
@@ -72,7 +72,7 @@ impl View {
             item_indices: HashMap::new(),
             status_tx: None,
             status_rx: None,
-            in_flight: HashSet::new(),
+            in_flight: HashMap::new(),
             discovering: false,
             discovery_count: 0,
             source_complete: false,

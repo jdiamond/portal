@@ -1,5 +1,5 @@
-/// Background workers: per-item details commands, and git fetch, pull, and
-/// status refresh.
+/// Background workers: per-item details and action commands, and git fetch,
+/// pull, and status refresh.
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -19,6 +19,72 @@ pub(crate) const WORKER_CONCURRENCY: usize = 8;
 pub(crate) const FETCH_CONCURRENCY: usize = 4;
 /// Max concurrent per-item details commands.
 pub(crate) const DETAILS_CONCURRENCY: usize = 8;
+/// Max concurrent background action commands.
+pub(crate) const ACTION_CONCURRENCY: usize = 4;
+
+/// One item's background action, with its placeholders already filled in.
+pub(crate) struct ActionTarget {
+    pub index: usize,
+    pub item_id: String,
+    pub item_name: String,
+    pub command: String,
+    pub cwd: Option<PathBuf>,
+}
+
+/// Run each target's action, reporting failures against its item. These run to
+/// completion even if the view is reloaded, since they may be changing things.
+pub(crate) fn spawn_action_workers(
+    targets: Vec<ActionTarget>,
+    tx: UnboundedSender<StatusUpdate>,
+    refresh_details: bool,
+    concurrency: usize,
+) {
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
+    for target in targets {
+        let index = target.index;
+        let _ = tx.send(StatusUpdate::OperationStarted { index });
+        let tx = tx.clone();
+        let sem = semaphore.clone();
+
+        tokio::spawn(async move {
+            let Ok(_permit) = sem.acquire().await else {
+                return;
+            };
+            if let Err(error) = run_action(target).await {
+                let _ = tx.send(StatusUpdate::OperationError {
+                    index,
+                    message: format!("{error:#}"),
+                });
+            }
+            let _ = tx.send(StatusUpdate::OperationFinished { index });
+            if refresh_details {
+                let _ = tx.send(StatusUpdate::ItemStale { index });
+            }
+        });
+    }
+}
+
+async fn run_action(target: ActionTarget) -> Result<()> {
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(&target.command)
+        .env("REPO", &target.item_id)
+        .env("REPO_NAME", &target.item_name)
+        .stdin(Stdio::null());
+    if let Some(cwd) = target.cwd.filter(|path| path.is_dir()) {
+        command.current_dir(cwd);
+    }
+    let output = command.output().await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.is_empty() {
+            bail!("exited with {}", output.status);
+        }
+        bail!("{stderr}");
+    }
+    Ok(())
+}
 
 /// One item's details command, with its placeholders already filled in.
 pub(crate) struct DetailsTarget {

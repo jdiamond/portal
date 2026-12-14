@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use ratatui::layout::Constraint;
 
-use crate::keymap::{CommandConfig, KeyBindingConfig, ShellMode};
+use crate::keymap::{CommandConfig, KeyBindingConfig, Refresh, ShellMode};
 
 #[derive(Debug, Deserialize, Default)]
 pub struct Config {
@@ -465,11 +465,11 @@ impl Config {
                         view.name
                     );
                 }
-                validate_refresh(
-                    &action.mode,
-                    action.refresh,
-                    &format!("views.{}.actions.{name}", view.name),
-                )?;
+                let path = format!("views.{}.actions.{name}", view.name);
+                validate_action(&action.mode, action.refresh, action.all, &path)?;
+                if action.refresh == Refresh::Details && view.details.is_none() {
+                    anyhow::bail!("{path}: `refresh = \"details\"` requires `[views.details]`");
+                }
             }
             validate_table(&view.table, &format!("views.{}.table", view.name))?;
         }
@@ -477,16 +477,15 @@ impl Config {
             if command.run.trim().is_empty() {
                 anyhow::bail!("command `{name}` needs a non-empty `run`");
             }
-            validate_refresh(&command.mode, command.refresh, &format!("commands.{name}"))?;
+            let path = format!("commands.{name}");
+            validate_action(&command.mode, command.refresh, command.all, &path)?;
         }
         for (key, binding) in &self.keybindings {
             if let KeyBindingConfig::Shell {
-                mode,
-                refresh: true,
-                ..
+                mode, refresh, all, ..
             } = binding
             {
-                validate_refresh(mode, true, &format!("keybindings.{key}"))?;
+                validate_action(mode, *refresh, *all, &format!("keybindings.{key}"))?;
             }
         }
         if self.views.is_empty()
@@ -566,9 +565,15 @@ fn view_files_in(directory: &std::path::Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn validate_refresh(mode: &ShellMode, refresh: bool, name: &str) -> Result<()> {
-    if refresh && *mode != ShellMode::Foreground {
+fn validate_action(mode: &ShellMode, refresh: Refresh, all: bool, name: &str) -> Result<()> {
+    if refresh == Refresh::View && *mode != ShellMode::Foreground {
         anyhow::bail!("{name}: `refresh = true` requires foreground mode");
+    }
+    if refresh == Refresh::Details && *mode == ShellMode::Handoff {
+        anyhow::bail!("{name}: a handoff quits Portal, so it cannot refresh");
+    }
+    if all && *mode != ShellMode::Background {
+        anyhow::bail!("{name}: `all = true` requires background mode");
     }
     Ok(())
 }
@@ -1089,7 +1094,7 @@ format = "jsonl"
         assert_eq!(view.name, "npm-global");
         assert_eq!(view.source.format, SourceFormat::Jsonl);
         assert_eq!(view.source.key_field.as_deref(), Some("id"));
-        assert!(view.actions["upgrade"].refresh);
+        assert_eq!(view.actions["upgrade"].refresh, Refresh::View);
     }
 
     #[test]
@@ -1102,6 +1107,35 @@ format = "jsonl"
         assert_eq!(view.source.key_field.as_deref(), Some("id"));
         assert_eq!(view.table.columns.len(), 5);
         assert!(view.details.is_some());
+    }
+
+    #[test]
+    fn action_options_are_checked_against_the_view() {
+        let config = |action: &str| {
+            Config::from_str(&format!(
+                r#"
+[[views]]
+name = "listed"
+
+[views.source]
+command = "true"
+
+[views.table]
+show_header = false
+
+[views.actions]
+act = {action}
+"#
+            ))
+        };
+        let error = |action| format!("{:#}", config(action).unwrap_err());
+
+        assert!(config(r#"{ run = "x", mode = "background", all = true }"#).is_ok());
+        assert!(error(r#"{ run = "x", all = true }"#).contains("requires background"));
+        assert!(
+            error(r#"{ run = "x", refresh = "details" }"#).contains("requires `[views.details]`")
+        );
+        assert!(error(r#"{ run = "x", refresh = "rows" }"#).contains("refresh"));
     }
 
     #[test]
