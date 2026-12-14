@@ -76,6 +76,9 @@ pub struct App {
     pub(crate) strip_prefix: bool,
     /// Home-relative base prefixes extracted from include patterns.
     pub(crate) base_prefixes: Vec<String>,
+    /// Set once the user moves the cursor; until then it stays on the top row
+    /// while source items stream in.
+    selection_moved: bool,
     /// Current list sort mode (alphabetical or zoxide frecency).
     pub sort_mode: SortMode,
     /// Zoxide frecency scores, populated once at startup.
@@ -134,6 +137,7 @@ impl App {
             view_picker_selected: 0,
             strip_prefix,
             base_prefixes,
+            selection_moved: false,
             sort_mode,
             zoxide_scores: HashMap::new(),
             fuzzy_matcher: FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths()),
@@ -458,7 +462,11 @@ impl App {
         }
         if active_items_changed {
             self.recompute_cache();
-            self.clamp_selection();
+            if self.selection_moved {
+                self.clamp_selection();
+            } else {
+                self.jump_top();
+            }
         }
         if source_failed {
             self.show_errors = true;
@@ -770,6 +778,7 @@ impl App {
             indices[new_pos]
         };
         self.selected = new_selected;
+        self.selection_moved = true;
     }
 
     /// Returns indices of repos matching the current filter, sorted by fuzzy score
@@ -870,6 +879,7 @@ impl App {
     }
 
     fn jump_top(&mut self) {
+        self.selection_moved = false;
         let indices = self.current_indices();
         if let Some(&first) = indices.first() {
             self.selected = first;
@@ -880,6 +890,7 @@ impl App {
         let indices = self.current_indices();
         if let Some(&last) = indices.last() {
             self.selected = last;
+            self.selection_moved = true;
         }
     }
 
@@ -1132,6 +1143,29 @@ mod tests {
 
         app.toggle_prefix();
         assert_eq!(app.view.items[0].text("name"), Some("portal"));
+    }
+
+    #[test]
+    fn selection_stays_on_top_while_items_stream_in_until_moved() {
+        let mut app = app_with_repos(&[]);
+        app.sort_mode = SortMode::Frecency;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        app.view.status_rx = Some(rx);
+        let arrive = |app: &mut App, path: &str| {
+            let mut item = Item::new(path);
+            item.set_value("path", serde_json::Value::String(path.into()));
+            tx.send(StatusUpdate::SourceItem { item }).unwrap();
+            app.drain_status();
+        };
+        let selected = |app: &App| app.view.items[app.list_selected()].id.clone();
+
+        arrive(&mut app, "/c");
+        arrive(&mut app, "/b");
+        assert_eq!(selected(&app), "/b");
+
+        app.move_selection(1);
+        arrive(&mut app, "/a");
+        assert_eq!(selected(&app), "/c");
     }
 
     #[test]
