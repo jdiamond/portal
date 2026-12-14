@@ -10,7 +10,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::config::{SortConfig, SourceFormat, TableConfig, ViewConfig, ViewSourceConfig};
+use crate::config::{
+    DetailsLoad, SortConfig, SourceFormat, TableConfig, ViewConfig, ViewSourceConfig,
+};
 use crate::item::Item;
 use crate::keymap::{CommandConfig, KeyBindingConfig};
 use crate::sort;
@@ -67,8 +69,11 @@ pub struct View {
     pub keybindings: HashMap<String, KeyBindingConfig>,
     /// Per-item command template that fills in fields the source didn't list.
     pub details: Option<String>,
-    /// Details still need to run for the current source results.
-    pub(crate) details_pending: bool,
+    pub(crate) details_load: DetailsLoad,
+    /// Items whose details are out of date, or were never fetched.
+    pub(crate) stale: HashSet<String>,
+    /// Items that have had details, so a stale one is showing old values.
+    pub(crate) fetched: HashSet<String>,
     pub items: Vec<Item>,
     item_indices: HashMap<String, usize>,
     /// What the current load reports on. Replacing it cancels the old load.
@@ -77,8 +82,9 @@ pub struct View {
     /// What actions report on, which lasts as long as the view.
     pub(crate) action_tx: UnboundedSender<StatusUpdate>,
     pub(crate) action_rx: UnboundedReceiver<StatusUpdate>,
-    /// Running commands per item ID.
-    pub(crate) details_running: HashMap<String, usize>,
+    /// Items with a details command running.
+    pub(crate) details_running: HashSet<String>,
+    /// Running actions per item ID.
     pub(crate) actions_running: HashMap<String, usize>,
     /// A reload's list, held until complete so the rows on screen stay put.
     incoming: Option<Listing>,
@@ -135,7 +141,7 @@ impl View {
         Self {
             action_tx,
             action_rx,
-            details_running: HashMap::new(),
+            details_running: HashSet::new(),
             actions_running: HashMap::new(),
             incoming: None,
             active_sort,
@@ -148,8 +154,14 @@ impl View {
             actions: config.actions,
             default_action: config.default_action,
             keybindings: config.keybindings,
+            details_load: config
+                .details
+                .as_ref()
+                .map(|details| details.load)
+                .unwrap_or_default(),
             details: config.details.map(|details| details.command),
-            details_pending: false,
+            stale: HashSet::new(),
+            fetched: HashSet::new(),
             items: Vec::new(),
             item_indices: HashMap::new(),
             status_tx: None,
@@ -368,6 +380,47 @@ impl View {
         true
     }
 
+    /// Mark items' details out of date. Unless the view waits for the cursor,
+    /// columns still without a value show their loading placeholder.
+    pub(crate) fn mark_stale(&mut self, indices: impl IntoIterator<Item = usize>) {
+        if self.details.is_none() {
+            return;
+        }
+        let placeholders: Vec<String> = match self.details_load {
+            DetailsLoad::Selected => Vec::new(),
+            DetailsLoad::Visible | DetailsLoad::All => self.loading_fields(),
+        };
+        for index in indices {
+            let Some(item) = self.items.get_mut(index) else {
+                continue;
+            };
+            for field in &placeholders {
+                if item.field(field).is_none() {
+                    item.set_loading(field);
+                }
+            }
+            self.stale.insert(item.id.clone());
+        }
+    }
+
+    /// The fields whose columns say they're loading.
+    pub(crate) fn loading_fields(&self) -> Vec<String> {
+        self.table
+            .columns
+            .iter()
+            .flat_map(|column| &column.elements)
+            .filter(|element| element.loading_value().is_some())
+            .map(|element| element.selector().to_string())
+            .collect()
+    }
+
+    /// Whether a row shows values that won't be refreshed until asked for.
+    pub(crate) fn shows_old_details(&self, id: &str) -> bool {
+        self.details_load == DetailsLoad::Selected
+            && self.stale.contains(id)
+            && self.fetched.contains(id)
+    }
+
     /// Whether any command is running for the view's items.
     pub(crate) fn is_busy(&self) -> bool {
         !self.details_running.is_empty() || !self.actions_running.is_empty()
@@ -375,7 +428,7 @@ impl View {
 
     /// How many items have a command running.
     pub(crate) fn busy_items(&self) -> usize {
-        let details = self.details_running.keys();
+        let details = self.details_running.iter();
         let actions = self.actions_running.keys();
         details.chain(actions).collect::<HashSet<_>>().len()
     }

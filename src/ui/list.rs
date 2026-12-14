@@ -19,6 +19,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .map(|name| format!(" ({name})"))
         .unwrap_or_default();
 
+    // Borders, and the header if there is one, take from the rows that fit.
+    let chrome = 2 + u16::from(app.view.table.show_header);
+    app.rows_on_screen
+        .set(usize::from(area.height.saturating_sub(chrome)));
+
     let columns = &app.view.table.columns;
 
     // Phase 1: pre-compute cell lines for visible rows.
@@ -43,7 +48,16 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     // Phase 4: build rows from pre-computed lines.
     let rows: Vec<Row> = cell_lines
         .into_iter()
-        .map(|cells| Row::new(cells.into_iter().map(Cell::from)))
+        .zip(indices)
+        .map(|(cells, &index)| {
+            let row = Row::new(cells.into_iter().map(Cell::from));
+            match app.view.items.get(index) {
+                Some(item) if app.view.shows_old_details(&item.id) => {
+                    row.style(app.theme().style("stale"))
+                }
+                _ => row,
+            }
+        })
         .collect();
 
     let selected_row = indices.iter().position(|&i| i == app.list_selected());

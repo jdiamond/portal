@@ -64,7 +64,10 @@ pub enum Action {
     Help,
     Filter,
     RefreshSelected,
-    RefreshAll,
+    /// Reload the view, or only refresh the filtered rows if a filter is on.
+    Refresh,
+    /// List again and refresh everything, filtered or not.
+    Reload,
     ShowErrors,
     NextSort,
     NextView,
@@ -197,7 +200,8 @@ pub fn parse_action(
             "help" => Some(Action::Help),
             "filter" => Some(Action::Filter),
             "refresh_selected" => Some(Action::RefreshSelected),
-            "refresh_all" => Some(Action::RefreshAll),
+            "refresh" => Some(Action::Refresh),
+            "reload" => Some(Action::Reload),
             "show_errors" => Some(Action::ShowErrors),
             "next_sort" => Some(Action::NextSort),
             "next_view" => Some(Action::NextView),
@@ -259,8 +263,9 @@ impl Action {
             Action::Quit => "Quit (clears filter first)".into(),
             Action::Help => "Toggle help".into(),
             Action::Filter => "Filter items".into(),
-            Action::RefreshSelected => "Refresh selected item".into(),
-            Action::RefreshAll => "Refresh all items".into(),
+            Action::RefreshSelected => "Refresh this item".into(),
+            Action::Refresh => "Reload, or refresh filtered rows".into(),
+            Action::Reload => "Reload everything".into(),
             Action::ShowErrors => "Show error log".into(),
             Action::NextSort => "Next sort".into(),
             Action::NextView => "Next view".into(),
@@ -302,7 +307,8 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::DefaultAction => (1, 0, 0, ""),
         Action::ActionMenu => (1, 1, 0, ""),
         Action::RefreshSelected => (1, 4, 0, ""),
-        Action::RefreshAll => (1, 5, 0, ""),
+        Action::Refresh => (1, 5, 0, ""),
+        Action::Reload => (1, 5, 1, ""),
         Action::Shell {
             command,
             mode,
@@ -533,7 +539,8 @@ mod tests {
             ("next_view", Action::NextView),
             ("select_view", Action::SelectView),
             ("refresh_selected", Action::RefreshSelected),
-            ("refresh_all", Action::RefreshAll),
+            ("refresh", Action::Refresh),
+            ("reload", Action::Reload),
             ("show_errors", Action::ShowErrors),
         ];
         for (name, expected) in pairs {

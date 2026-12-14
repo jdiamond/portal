@@ -8,6 +8,9 @@ re-verify before starting.
 
 ## Principles (decided)
 
+- **No unrequested work.** Portal runs a command only for something you are
+  looking at or asked to refresh, whether or not it touches the network. A view
+  says how eagerly its details load; refreshing never fetches more than that.
 - **No unrequested network traffic.** By default portal never fetches on its
   own. `f`/`F` are the only things that touch remotes. (Contrast: lazygit
   auto-fetches, which is fine because opening lazygit implies intent; opening

@@ -1,9 +1,10 @@
 /// Top-level App struct and event loop.
 ///
 /// Orchestrates: source → details → render → input.
-use std::collections::{HashMap, VecDeque};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use crossterm::event::{
@@ -12,10 +13,10 @@ use crossterm::event::{
 };
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::config::Config;
+use crate::config::{Config, DetailsLoad};
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, CommandConfig, Key, Refresh, ShellMode};
-use crate::menu::{ActionMenu, MenuEntry, MenuOutcome};
+use crate::menu::{ActionMenu, MenuEntry, MenuOutcome, MenuTarget};
 use crate::ui;
 use crate::ui::theme::Theme;
 use crate::view::{StatusUpdate, View};
@@ -23,6 +24,12 @@ use crate::workers;
 
 use nucleo_matcher::Matcher as FuzzyMatcher;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
+
+/// How long the cursor rests on a row before a view that loads only the
+/// selected item fetches it, so scrolling past starts nothing.
+const CURSOR_REST: Duration = Duration::from_millis(150);
+/// How long a footer notice stays.
+const NOTICE: Duration = Duration::from_secs(3);
 
 /// A command to spawn in a repo directory, suspending the TUI.
 struct PendingSpawn {
@@ -59,6 +66,14 @@ pub struct App {
     /// Set once the user moves the cursor; until then it stays on the top row
     /// while source items stream in.
     selection_moved: bool,
+    /// How many rows fit, as of the last draw.
+    pub(crate) rows_on_screen: Cell<usize>,
+    /// The item under the cursor, and since when.
+    cursor: Option<(String, Instant)>,
+    /// An item whose refresh was asked for, so it needn't wait for the cursor.
+    requested: Option<String>,
+    /// Something to tell the user for a moment.
+    notice: Option<(String, Instant)>,
     /// Fuzzy matching engine (from nucleo-matcher).
     fuzzy_matcher: FuzzyMatcher,
     /// Scratch buffer for UTF-32 encoding of matched strings.
@@ -97,6 +112,10 @@ impl App {
             show_help: false,
             show_view_picker: false,
             menu: None,
+            rows_on_screen: Cell::new(0),
+            cursor: None,
+            requested: None,
+            notice: None,
             show_errors: false,
             filtering: false,
             errors: VecDeque::new(),
@@ -175,7 +194,7 @@ impl App {
         while self.running {
             terminal.draw(|frame| self.draw(frame))?;
             self.drain_status();
-            self.start_pending_details();
+            self.schedule_details();
 
             // Suspend TUI to spawn an external command, then resume.
             if let Some(spawn) = self.pending_spawn.take() {
@@ -201,7 +220,7 @@ impl App {
                     Refresh::View => self.load_view(),
                     Refresh::Details => {
                         let index = self.view.index_of(&spawn.id);
-                        self.rerun_details(index.into_iter().collect());
+                        self.view.mark_stale(index);
                     }
                     Refresh::None => {}
                 }
@@ -235,19 +254,78 @@ impl App {
         }
     }
 
-    /// Run details for the on-screen view once its source has finished listing.
-    fn start_pending_details(&mut self) {
-        if !self.view.details_pending || !self.view.source_complete {
+    /// Start details commands for the items the view wants that are out of
+    /// date, a few at a time, so rows scrolled past are never fetched.
+    fn schedule_details(&mut self) {
+        let current = self.current_item().map(|item| item.id.clone());
+        if self.cursor.as_ref().map(|(id, _)| id) != current.as_ref() {
+            self.cursor = current.clone().map(|id| (id, Instant::now()));
+        }
+        if self.view.details.is_none() || !self.view.source_complete || self.view.stale.is_empty() {
             return;
         }
-        self.view.details_pending = false;
-        self.rerun_details((0..self.view.items.len()).collect());
-    }
-
-    fn rerun_details(&mut self, indices: Vec<usize>) {
-        for (name, message) in spawn_details(&mut self.view, indices) {
+        let free = workers::DETAILS_CONCURRENCY.saturating_sub(self.view.details_running.len());
+        let mut chosen = HashSet::new();
+        let wanted: Vec<usize> = self
+            .wanted_details()
+            .into_iter()
+            .filter(|&index| {
+                let id = &self.view.items[index].id;
+                self.view.stale.contains(id)
+                    && !self.view.details_running.contains(id)
+                    && chosen.insert(index)
+            })
+            .take(free)
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        for (name, message) in spawn_details(&mut self.view, wanted) {
             self.push_error(name, message);
         }
+    }
+
+    /// The items the view's load setting asks for, most urgent first.
+    fn wanted_details(&self) -> Vec<usize> {
+        match self.view.details_load {
+            DetailsLoad::Visible => self.on_screen().to_vec(),
+            DetailsLoad::All => {
+                let mut indices = self.on_screen().to_vec();
+                indices.extend(0..self.view.items.len());
+                indices
+            }
+            DetailsLoad::Selected => {
+                let rested = self.cursor.as_ref().is_some_and(|(id, since)| {
+                    since.elapsed() >= CURSOR_REST || self.requested.as_ref() == Some(id)
+                });
+                match self.current_item() {
+                    Some(_) if rested => vec![self.selected],
+                    _ => Vec::new(),
+                }
+            }
+        }
+    }
+
+    /// The filtered rows the list is showing, which scrolls only as far as it
+    /// must to keep the cursor in view.
+    fn on_screen(&self) -> &[usize] {
+        let rows = self.rows_on_screen.get();
+        let cursor = self
+            .filtered_cache
+            .iter()
+            .position(|&index| index == self.selected)
+            .unwrap_or_default();
+        let start = (cursor + 1).saturating_sub(rows);
+        let end = (start + rows).min(self.filtered_cache.len());
+        &self.filtered_cache[start.min(end)..end]
+    }
+
+    /// The item under the cursor, if it is one of those shown.
+    fn current_item(&self) -> Option<&Item> {
+        if !self.filtered_cache.contains(&self.selected) {
+            return None;
+        }
+        self.view.items.get(self.selected)
     }
 
     /// Run a background action on the selected item, or on every visible one.
@@ -314,19 +392,28 @@ impl App {
         }
     }
 
-    /// Rerun details for the selected or visible items. A view without details
-    /// has nothing per item to refresh, so its source reruns instead.
-    fn spawn_refresh(&mut self, all: bool) {
-        if self.view.details.is_none() {
+    /// Refresh the item under the cursor.
+    fn refresh_selected(&mut self) {
+        let Some(id) = self.current_item().map(|item| item.id.clone()) else {
+            return;
+        };
+        self.view.mark_stale([self.selected]);
+        self.requested = Some(id);
+    }
+
+    /// Reload the view. With a filter on, only refresh what matches it, without
+    /// listing again, and say so.
+    fn refresh(&mut self) {
+        if self.view.details.is_none() || self.filter_text().is_empty() {
             self.load_view();
-        } else if self.view.source_complete {
-            let indices = if all {
-                self.visible_repo_indices()
-            } else {
-                self.current_repo_index().into_iter().collect()
-            };
-            self.rerun_details(indices);
+            return;
         }
+        let matching = self.filtered_cache.clone();
+        let count = matching.len();
+        self.view.mark_stale(matching);
+        self.requested = self.current_item().map(|item| item.id.clone());
+        let message = format!("Refreshing {count} matching, list not reloaded");
+        self.notice = Some((message, Instant::now()));
     }
 
     /// Drain all pending status updates without blocking.
@@ -373,7 +460,8 @@ impl App {
                         }
                     },
                     StatusUpdate::DetailsFinished { id, result } => {
-                        let running = finish(&mut view.details_running, &id);
+                        view.details_running.remove(&id);
+                        view.fetched.insert(id.clone());
                         let index = view.index_of(&id);
                         match result {
                             Ok(Some(patch)) => {
@@ -392,7 +480,7 @@ impl App {
                         }
                         // A command that failed or omitted a field must not
                         // leave its loading placeholder behind.
-                        if !running && let Some(index) = index {
+                        if let Some(index) = index {
                             view.items[index].settle_loading();
                         }
                         if !view.is_busy() {
@@ -423,6 +511,7 @@ impl App {
                         view.loading = false;
                         view.source_complete = true;
                         let replaced = view.finish_listing(error.is_none()) && active;
+                        view.mark_stale(0..view.items.len());
                         active_rows_replaced |= replaced;
                         active_items_changed |= replaced;
                         if let Some(error) = error {
@@ -432,8 +521,8 @@ impl App {
                     }
                 }
             }
-            let stale = stale.iter().filter_map(|id| view.index_of(id)).collect();
-            errors.extend(spawn_details(view, stale));
+            let stale: Vec<usize> = stale.iter().filter_map(|id| view.index_of(id)).collect();
+            view.mark_stale(stale);
         }
         if active_items_changed {
             let kept = selected_id.as_deref().and_then(|id| self.view.index_of(id));
@@ -524,10 +613,15 @@ impl App {
 
         if self.view.loading {
             let spinner = self.spinner_char();
-            parts.push(format!(
-                "{} Loading {}... ({} found)",
-                spinner, self.view.name, self.view.loaded_count
-            ));
+            // A reload's count would sit oddly under the rows already listed.
+            parts.push(if self.view.items.len() > self.view.loaded_count {
+                format!("{spinner} Reloading {}...", self.view.name)
+            } else {
+                format!(
+                    "{spinner} Loading {}... ({} found)",
+                    self.view.name, self.view.loaded_count
+                )
+            });
         } else if self.view.is_busy() {
             let spinner = self.spinner_char();
             parts.push(format!(
@@ -542,6 +636,12 @@ impl App {
             if elapsed < Duration::from_millis(1500) {
                 parts.push("✓ Done".into());
             }
+        }
+
+        if let Some((message, since)) = &self.notice
+            && since.elapsed() < NOTICE
+        {
+            parts.push(message.clone());
         }
 
         if !self.errors.is_empty() {
@@ -651,11 +751,16 @@ impl App {
             Some(Action::NextSort) => self.next_sort(),
             Some(Action::NextView) => self.next_view(),
             Some(Action::SelectView) => self.open_view_picker(),
-            Some(Action::RefreshSelected) => self.spawn_refresh(false),
-            Some(Action::RefreshAll) => self.spawn_refresh(true),
+            Some(Action::RefreshSelected) => self.refresh_selected(),
+            Some(Action::Refresh) => self.refresh(),
+            Some(Action::Reload) => self.load_view(),
             Some(Action::DefaultAction) => match self.default_action() {
                 Some(command) => self.run_command(&command),
-                None => self.open_action_menu(),
+                // Only where there is something to act with.
+                None if !self.view.actions.is_empty() || !self.config.commands.is_empty() => {
+                    self.open_action_menu()
+                }
+                None => {}
             },
             Some(Action::ActionMenu) => self.open_action_menu(),
             Some(Action::Shell {
@@ -746,7 +851,7 @@ impl App {
         let default = self.view.default_action.as_ref();
         names.sort_by_key(|name| Some(*name) != default);
 
-        let entries: Vec<MenuEntry> = names
+        let mut entries: Vec<MenuEntry> = names
             .into_iter()
             .filter_map(|name| {
                 let command = self.command(name)?.clone();
@@ -774,14 +879,24 @@ impl App {
                 Some(MenuEntry {
                     label: command.help.clone().unwrap_or_else(|| name.clone()),
                     keys: keys.join(" / "),
-                    command,
+                    target: MenuTarget::Command(command),
                 })
             })
             .collect();
-        if !entries.is_empty() {
-            let title = item.display_name().to_string();
-            self.menu = Some(ActionMenu::new(item.id.clone(), title, entries));
-        }
+        let mut reload_keys: Vec<String> = self
+            .keymap
+            .iter()
+            .filter(|(_, action)| **action == Action::Reload)
+            .map(|(key, _)| keymap::key_display(key))
+            .collect();
+        reload_keys.sort();
+        entries.push(MenuEntry {
+            label: Action::Reload.desc(),
+            keys: reload_keys.join(" / "),
+            target: MenuTarget::Reload,
+        });
+        let title = item.display_name().to_string();
+        self.menu = Some(ActionMenu::new(item.id.clone(), title, entries));
     }
 
     fn handle_menu_key(&mut self, key: KeyEvent) {
@@ -791,7 +906,11 @@ impl App {
         match menu.handle_key(key) {
             MenuOutcome::Stay => {}
             MenuOutcome::Close => self.menu = None,
-            MenuOutcome::Run(command) => {
+            MenuOutcome::Run(MenuTarget::Reload) => {
+                self.menu = None;
+                self.load_view();
+            }
+            MenuOutcome::Run(MenuTarget::Command(command)) => {
                 let item = self.menu.take().map(|menu| menu.item);
                 // A reload may have dropped the item the menu was opened for.
                 if let Some(index) = item.and_then(|id| self.view.index_of(&id)) {
@@ -1016,14 +1135,7 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
     let (Some(template), Some(tx)) = (view.details.clone(), view.status_tx.clone()) else {
         return errors;
     };
-    let loading_fields: Vec<String> = view
-        .table
-        .columns
-        .iter()
-        .flat_map(|column| &column.elements)
-        .filter(|element| element.loading_value().is_some())
-        .map(|element| element.selector().to_string())
-        .collect();
+    let loading_fields = view.loading_fields();
     let mut targets = Vec::new();
     for index in indices {
         let Some(item) = view.items.get_mut(index) else {
@@ -1031,7 +1143,8 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
         };
         match interpolate_command(&template, item) {
             Ok(command) => {
-                *view.details_running.entry(item.id.clone()).or_default() += 1;
+                view.stale.remove(&item.id);
+                view.details_running.insert(item.id.clone());
                 view.operations_done_at = None;
                 targets.push(workers::DetailsTarget {
                     env: view.env.clone(),
@@ -1045,7 +1158,11 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
                     }
                 }
             }
-            Err(error) => errors.push((item.display_name().to_string(), error.to_string())),
+            Err(error) => {
+                view.stale.remove(&item.id);
+                item.settle_loading();
+                errors.push((item.display_name().to_string(), error.to_string()));
+            }
         }
     }
     workers::spawn_details_workers(targets, tx, workers::DETAILS_CONCURRENCY);
@@ -1067,7 +1184,7 @@ fn finish(running: &mut HashMap<String, usize>, id: &str) -> bool {
 
 fn start_view_source(view: &mut View) -> Result<()> {
     // Details from the last load are cancelled; actions carry on.
-    let cancelled: Vec<String> = view.details_running.drain().map(|(id, _)| id).collect();
+    let cancelled: Vec<String> = view.details_running.drain().collect();
     for index in cancelled
         .iter()
         .filter_map(|id| view.index_of(id))
@@ -1079,7 +1196,7 @@ fn start_view_source(view: &mut View) -> Result<()> {
     view.operations_done_at = None;
     view.loading = true;
     view.source_complete = false;
-    view.details_pending = view.details.is_some();
+    view.stale.clear();
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     view.status_tx = Some(tx.clone());
@@ -1106,10 +1223,20 @@ fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, Hash
     for (name, command) in &view.actions {
         commands.insert(name.clone(), command.clone());
     }
-    (
+    let mut keymaps = (
         keymap::build_keymap(&config.keybindings, &commands),
         keymap::build_keymap(&view.keybindings, &commands),
-    )
+    );
+    // Without details there is nothing to refresh per item, so say and do what
+    // the refresh keys really mean.
+    if view.details.is_none() {
+        for action in keymaps.0.values_mut().chain(keymaps.1.values_mut()) {
+            if matches!(action, Action::RefreshSelected | Action::Refresh) {
+                *action = Action::Reload;
+            }
+        }
+    }
+    keymaps
 }
 
 /// The keys in effect for a view: its own take precedence over global ones.
@@ -1359,7 +1486,7 @@ fail = {{ run = "sleep 0.2; echo broke >&2; exit 1", mode = "background" }}
     async fn a_reload_keeps_the_rows_and_cursor_until_the_new_list_is_in() {
         let (mut app, temp) = file_app("b\nc\nd\n");
         finish_source(&mut app).await;
-        app.start_pending_details();
+        app.schedule_details();
         finish_operations(&mut app).await;
         app.move_selection(1);
 
@@ -1419,6 +1546,180 @@ fail = {{ run = "sleep 0.2; echo broke >&2; exit 1", mode = "background" }}
 
         assert!(app.menu.is_none());
         assert!(!app.view.is_busy(), "nothing ran against another item");
+    }
+
+    /// A view of the lines in a file whose details command logs each item it
+    /// runs for.
+    fn logging_app(load: &str, lines: &str) -> (App, tempfile::TempDir) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("list"), lines).unwrap();
+        let dir = temp.path().display();
+        let config = Config::from_str(&format!(
+            r#"
+[views.v.source]
+command = """cat '{dir}/list'"""
+
+[views.v.details]
+command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
+{load}
+
+[keybindings]
+"r" = "refresh_selected"
+"R" = "refresh"
+"G" = "jump_bottom"
+"#
+        ))
+        .unwrap();
+        (App::new(config, None, None), temp)
+    }
+
+    /// List the view, show `rows` rows of it, and run whatever that asks for.
+    async fn show(app: &mut App, rows: usize) {
+        finish_source(app).await;
+        app.rows_on_screen.set(rows);
+        finish_operations(app).await;
+    }
+
+    /// The items fetched since the last call, in name order.
+    fn fetched(temp: &tempfile::TempDir) -> Vec<String> {
+        let log = temp.path().join("log");
+        let mut ids: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let _ = std::fs::remove_file(log);
+        ids.sort();
+        ids
+    }
+
+    #[tokio::test]
+    async fn only_rows_on_screen_are_fetched_by_default() {
+        let (mut app, temp) = logging_app("", "a\nb\nc\nd\ne\n");
+
+        show(&mut app, 2).await;
+        assert_eq!(fetched(&temp), ["a", "b"]);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('G')));
+        finish_operations(&mut app).await;
+        assert_eq!(fetched(&temp), ["d", "e"]);
+
+        // Already fetched, so going back runs nothing.
+        app.jump_top();
+        finish_operations(&mut app).await;
+        assert!(fetched(&temp).is_empty());
+    }
+
+    #[tokio::test]
+    async fn loading_all_fetches_rows_that_are_not_shown() {
+        let (mut app, temp) = logging_app("load = \"all\"", "a\nb\nc\n");
+
+        show(&mut app, 1).await;
+
+        assert_eq!(fetched(&temp), ["a", "b", "c"]);
+    }
+
+    #[tokio::test]
+    async fn loading_selected_waits_for_the_cursor_to_rest() {
+        let (mut app, temp) = logging_app("load = \"selected\"", "a\nb\n");
+        finish_source(&mut app).await;
+
+        app.schedule_details();
+        assert!(!app.view.is_busy(), "the cursor has only just arrived");
+
+        tokio::time::sleep(CURSOR_REST).await;
+        finish_operations(&mut app).await;
+        assert_eq!(fetched(&temp), ["a"]);
+        assert_eq!(app.view.items[1].field("seen"), None);
+
+        // Refreshing asks now, so it doesn't wait.
+        app.move_selection(1);
+        app.schedule_details();
+        app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+        app.schedule_details();
+        assert!(app.view.is_busy());
+        finish_operations(&mut app).await;
+        assert_eq!(fetched(&temp), ["b"]);
+    }
+
+    #[tokio::test]
+    async fn a_reload_in_a_selected_view_leaves_other_rows_marked_old() {
+        let (mut app, temp) = logging_app("load = \"selected\"", "a\nb\n");
+        finish_source(&mut app).await;
+        for _ in 0..2 {
+            tokio::time::sleep(CURSOR_REST).await;
+            app.schedule_details();
+            tokio::time::sleep(CURSOR_REST).await;
+            finish_operations(&mut app).await;
+            app.move_selection(1);
+        }
+        assert_eq!(fetched(&temp), ["a", "b"]);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('R')));
+        drain_until(&mut app, |app| app.view.source_complete).await;
+        tokio::time::sleep(CURSOR_REST).await;
+        finish_operations(&mut app).await;
+
+        assert_eq!(fetched(&temp), ["b"], "only the row under the cursor");
+        assert!(app.view.shows_old_details("a"));
+        assert!(!app.view.shows_old_details("b"));
+        assert_eq!(app.view.items[0].text("seen"), Some("yes"));
+    }
+
+    #[tokio::test]
+    async fn refresh_reloads_unless_a_filter_narrows_it() {
+        let (mut app, temp) = logging_app("", "apple\nbanana\n");
+        show(&mut app, 10).await;
+        fetched(&temp);
+        std::fs::write(temp.path().join("list"), "apple\nbanana\napricot\n").unwrap();
+
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["ap".into()]);
+        app.after_filter_change();
+        app.handle_key(KeyEvent::from(KeyCode::Char('R')));
+        finish_operations(&mut app).await;
+
+        assert_eq!(fetched(&temp), ["apple"]);
+        assert_eq!(app.view.items.len(), 2, "not listed again");
+        assert_eq!(
+            app.footer_text().unwrap().split(" │ ").last(),
+            Some("Refreshing 1 matching, list not reloaded")
+        );
+
+        app.filter_textarea = ratatui_textarea::TextArea::default();
+        app.after_filter_change();
+        app.handle_key(KeyEvent::from(KeyCode::Char('R')));
+        drain_until(&mut app, |app| app.view.source_complete).await;
+        finish_operations(&mut app).await;
+
+        assert_eq!(app.view.items.len(), 3);
+        assert_eq!(fetched(&temp), ["apple", "apricot", "banana"]);
+    }
+
+    #[tokio::test]
+    async fn details_run_only_a_few_at_a_time() {
+        let lines: String = (0..20).map(|n| format!("{n}\n")).collect();
+        let (mut app, temp) = logging_app("", &lines);
+        finish_source(&mut app).await;
+
+        app.schedule_details();
+        assert_eq!(app.view.details_running.len(), workers::DETAILS_CONCURRENCY);
+
+        finish_operations(&mut app).await;
+        assert_eq!(fetched(&temp).len(), 20);
+    }
+
+    #[test]
+    fn without_details_both_refresh_keys_reload() {
+        let config = Config::from_str(
+            "[views.v.source]\ncommand = \"true\"\n\
+             [keybindings]\n\"r\" = \"refresh_selected\"\n\"R\" = \"refresh\"\n",
+        )
+        .unwrap();
+        let app = App::new(config, None, None);
+
+        let keys: Vec<_> = app.keymap.values().collect();
+
+        assert_eq!(keys, [&Action::Reload, &Action::Reload]);
     }
 
     #[test]
@@ -1492,6 +1793,8 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
     }
 
     async fn finish_source(app: &mut App) {
+        // Tests don't draw, so say the screen is tall enough for every row.
+        app.rows_on_screen.set(100);
         app.load_view();
         while !app.view.source_complete {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1500,10 +1803,13 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
     }
 
     async fn finish_operations(app: &mut App) {
-        app.drain_status();
-        while app.view.is_busy() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        loop {
             app.drain_status();
+            app.schedule_details();
+            if !app.view.is_busy() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
@@ -1516,7 +1822,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
         );
         finish_source(&mut app).await;
 
-        app.start_pending_details();
+        app.schedule_details();
         assert_eq!(
             app.view.items[0].field("branch"),
             Some(&FieldValue::Loading)
@@ -1532,7 +1838,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
         let (mut app, _temp) = details_app("echo alpha", "echo broken >&2; exit 3", None);
         finish_source(&mut app).await;
 
-        app.start_pending_details();
+        app.schedule_details();
         finish_operations(&mut app).await;
 
         assert_eq!(app.view.items[0].field("branch"), Some(&FieldValue::Empty));
@@ -1545,6 +1851,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
     async fn drain_until(app: &mut App, done: impl Fn(&App) -> bool) {
         for _ in 0..600 {
             app.drain_status();
+            app.schedule_details();
             if done(app) {
                 return;
             }
@@ -1568,7 +1875,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             ),
         );
         finish_source(&mut app).await;
-        app.start_pending_details();
+        app.schedule_details();
         finish_operations(&mut app).await;
         assert_eq!(app.view.items[1].text("branch"), Some("new"));
 
@@ -1623,7 +1930,7 @@ say = { run = 'echo "$greeting" >&2; exit 1', mode = "background" }
         .unwrap();
         let mut app = App::new(config, None, None);
         finish_source(&mut app).await;
-        app.start_pending_details();
+        app.schedule_details();
         finish_operations(&mut app).await;
 
         app.handle_key(KeyEvent::from(KeyCode::Char('s')));
@@ -1713,6 +2020,7 @@ open_shell = {{ run = 'echo sh', mode = "handoff" }}
                 ("remove".into(), String::new()),
                 ("remove_all".into(), "U".into()),
                 ("open_shell".into(), String::new()),
+                ("Reload everything".into(), String::new()),
             ]
         );
         press(&mut app, KeyCode::Down);

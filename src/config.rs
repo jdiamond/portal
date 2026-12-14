@@ -121,6 +121,21 @@ pub enum SortOrder {
 #[serde(deny_unknown_fields)]
 pub struct ViewDetailsConfig {
     pub command: String,
+    /// Which items get their details without being asked.
+    #[serde(default)]
+    pub load: DetailsLoad,
+}
+
+#[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DetailsLoad {
+    /// Rows on screen.
+    #[default]
+    Visible,
+    /// The row under the cursor, once it rests there.
+    Selected,
+    /// Every row.
+    All,
 }
 
 /// The inline shell command that lists a view's items, and how to read it.
@@ -1234,6 +1249,24 @@ drop = false
         assert!(neither.contains("sorts.size"), "{neither}");
         let unknown = error("[views.base]\ndefault_sort = \"nope\"\n");
         assert!(unknown.contains("default_sort"), "{unknown}");
+    }
+
+    #[test]
+    fn details_load_visible_rows_unless_a_view_says_otherwise() {
+        let load = |patch: &str| {
+            let (_temp, path) = config_with(
+                &format!("view_files = [\"base.toml\"]\n{patch}"),
+                &[("base.toml", BASE.to_string())],
+            );
+            Config::load(Some(path)).map(|config| config.views[0].details.clone().unwrap().load)
+        };
+
+        assert_eq!(load("").unwrap(), DetailsLoad::Visible);
+        assert_eq!(
+            load("[views.base.details]\nload = \"selected\"\n").unwrap(),
+            DetailsLoad::Selected
+        );
+        assert!(load("[views.base.details]\nload = \"some\"\n").is_err());
     }
 
     #[test]

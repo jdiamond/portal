@@ -11,14 +11,22 @@ pub struct MenuEntry {
     pub label: String,
     /// The keys that run it without the menu, if any.
     pub keys: String,
-    pub command: CommandConfig,
+    pub target: MenuTarget,
+}
+
+/// What an entry does.
+#[derive(Debug, Clone)]
+pub enum MenuTarget {
+    Command(CommandConfig),
+    /// Built in, so a view can be reloaded while a filter is on.
+    Reload,
 }
 
 /// What a key press in the menu asks for.
 pub enum MenuOutcome {
     Stay,
     Close,
-    Run(CommandConfig),
+    Run(MenuTarget),
 }
 
 #[derive(Debug)]
@@ -76,7 +84,7 @@ impl ActionMenu {
             KeyCode::Char('c') if control => return MenuOutcome::Close,
             KeyCode::Enter => {
                 return match self.visible().get(self.selected) {
-                    Some(entry) => MenuOutcome::Run(entry.command.clone()),
+                    Some(entry) => MenuOutcome::Run(entry.target.clone()),
                     None => MenuOutcome::Stay,
                 };
             }

@@ -24,7 +24,8 @@ repositories or not. It needs `git` and `jq`.
 | `a` | Choose from all actions |
 | `f` / `F` | Fetch the selected repo / all visible repos |
 | `p` / `P` | Pull (fast-forward only) the selected repo / all visible repos |
-| `r` / `R` | Refresh status for the selected / all visible repos |
+| `r` | Refresh the selected repo's status |
+| `R` | Reload the list and status; with a filter on, only refresh matches |
 | `l` | Open Lazygit |
 | `s` | Sort by frecency or by name |
 
@@ -214,10 +215,40 @@ jq -cn --arg branch "$branch" '{branch: $branch}'
 Each run prints one JSON object, which is merged into that item; `null` clears a
 field, and printing nothing adds none.
 
-Details run several at a time, only while the view is on screen. A column
-element's `loading_value` shows until the item's details arrive. In a view with
-details, `r` and `R` rerun them for the selected item or all visible items;
-without details they rerun the source.
+Details run several at a time, and only while the view is on screen. `load`
+says which items get them:
+
+```toml
+[views.repos.details]
+load = "selected"
+```
+
+| `load` | Details run for |
+|---|---|
+| `"visible"` (default) | Rows on screen, with more as you scroll |
+| `"selected"` | The row under the cursor, once it rests there |
+| `"all"` | Every row, those on screen first |
+
+A column element's `loading_value` shows while details are on the way. Sorting
+by a field that details provide only orders the items fetched so far, so use
+`"all"` for such a view.
+
+## Refreshing
+
+| Key | No filter | Filter on |
+|---|---|---|
+| `r` | The selected item's details | The same |
+| `R` | Reload: list again, then details and sort scores | Details of matching items, without listing again |
+
+Refreshing never fetches more than `load` would. In a `"selected"` view, other
+rows keep their old values, dimmed, until the cursor reaches them.
+
+A view without details has nothing to refresh per item, so both keys reload it.
+"Reload everything" is also in the `a` menu, for reloading while filtered, and
+you can bind a key to `reload`.
+
+A reload keeps the rows and cursor in place until the new list is complete, and
+keeps the old list if the source fails. Running actions carry on.
 
 A startup query such as `portal stickr` can skip the list: see
 [default action](#default-action).
@@ -353,6 +384,7 @@ ahead = "yellow"
 even = "darkgray"
 conflict = "red bold"
 stash = "blue"
+stale = "dim"      # rows showing values from before a refresh
 ```
 
 Values are `"fg [on bg] [modifiers]"` — colors from ratatui's named,
@@ -386,6 +418,8 @@ Global keys:
 "j" = "navigate_down"
 "<Down>" = "navigate_down"
 "v" = "select_view"
+"r" = "refresh_selected"
+"R" = "refresh"
 "s" = "next_sort"
 "q" = "quit"
 "<Enter>" = "default_action"
