@@ -776,6 +776,52 @@ in portal — jq belongs in source commands; ship recipes instead.
 
 ## Future ideas
 
+### view-overlays — Customize shared views without forking them
+
+**Status: exploratory; defer until file-based view discovery has settled.**
+
+When a view is installed or shared, editing its source file makes later updates
+awkward: replacing the file loses local changes, while keeping the edited copy
+misses upstream improvements. Keep the upstream view and local customization
+independent, potentially with a separate override file keyed by the view name
+(for example, an `overrides.toml` or a sibling `*.override.toml`). This should
+also work when the upstream view is symlinked into Portal's view directory.
+
+The important design question is merge semantics, not the filename: a local
+override should be a deliberate patch, not a second full view that silently
+replaces the first. Decide how patches apply to source commands, table columns,
+search fields, actions, and keybindings, and how conflicts or upstream changes
+are surfaced. Current same-name view loading is whole-view replacement; it is
+not an override/extension mechanism.
+
+### subviews — Nested pickers launched from an item action
+
+**Status: far-future idea; intentionally not part of the current view model.**
+
+A selected item could open a temporary, focused picker whose result becomes the
+next step in an action:
+
+- In an npm outdated view, show available versions for the selected package,
+  then install a chosen version (including a deliberate downgrade).
+- In a repository view, show branches for the selected repository, then check
+  out the chosen branch.
+
+Keep the goal narrower than replacing Lazygit or building a general-purpose
+multi-page TUI framework: this is about a small number of useful
+select-a-value-then-act workflows. Before implementing, decide how a subview
+receives the parent item's fields, returns the selected value, handles Back or
+Cancel, and refreshes the parent view.
+
+### view-keybindings — Per-view bindings and contextual help
+
+**Status: deferred.**
+
+Actions live on views, but keybindings are currently declared in the global
+`[keybindings]` table. A custom action key only resolves when the active view
+provides that action, but the binding declaration and help display are not yet
+truly view-scoped. Eventually allow view-specific bindings/overrides and have
+the help popup describe the active view's effective keymap.
+
 ### jj-support — jj (Jujutsu) support
 
 Portal is git-only today; the user runs jj sometimes (colocated, so far).
