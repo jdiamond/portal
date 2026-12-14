@@ -375,9 +375,15 @@ impl Config {
                 view.table = table;
             }
             merge_views(&mut config.views, user.views);
-            config.validate()?;
         }
 
+        if let Some(directory) = path.parent().map(|parent| parent.join("views")) {
+            for view_path in view_files_in(&directory)? {
+                let view_config = read_view_file(&view_path)?;
+                merge_view_config(&mut config, view_config);
+            }
+        }
+        config.validate()?;
         Ok(config)
     }
 
@@ -393,31 +399,9 @@ impl Config {
         let mut first_view_from_files = None;
 
         for path in view_files {
-            let contents = std::fs::read_to_string(path)
-                .with_context(|| format!("reading view config {}", path.display()))?;
-            let view_config: Config = toml::from_str(&contents)
-                .with_context(|| format!("parsing view config {}", path.display()))?;
-            view_config
-                .validate()
-                .with_context(|| format!("validating view config {}", path.display()))?;
-            if view_config.views.is_empty() {
-                anyhow::bail!(
-                    "view config {} must define at least one [[views]] entry",
-                    path.display()
-                );
-            }
-
+            let view_config = read_view_file(path)?;
             first_view_from_files.get_or_insert_with(|| view_config.views[0].name.clone());
-            for (key, binding) in view_config.keybindings {
-                config.keybindings.insert(key, binding);
-            }
-            for (name, command) in view_config.commands {
-                config.commands.insert(name, command);
-            }
-            for (key, value) in view_config.theme {
-                config.theme.insert(key, value);
-            }
-            merge_views(&mut config.views, view_config.views);
+            merge_view_config(&mut config, view_config);
         }
 
         config.validate()?;
@@ -507,6 +491,61 @@ fn merge_views(views: &mut Vec<ViewConfig>, incoming: Vec<ViewConfig>) {
             views.push(incoming_view);
         }
     }
+}
+
+fn merge_view_config(config: &mut Config, view_config: Config) {
+    for (key, binding) in view_config.keybindings {
+        config.keybindings.insert(key, binding);
+    }
+    for (name, command) in view_config.commands {
+        config.commands.insert(name, command);
+    }
+    for (key, value) in view_config.theme {
+        config.theme.insert(key, value);
+    }
+    merge_views(&mut config.views, view_config.views);
+}
+
+fn read_view_file(path: &std::path::Path) -> Result<Config> {
+    let contents = std::fs::read_to_string(path)
+        .with_context(|| format!("reading view config {}", path.display()))?;
+    let view_config: Config = toml::from_str(&contents)
+        .with_context(|| format!("parsing view config {}", path.display()))?;
+    view_config
+        .validate()
+        .with_context(|| format!("validating view config {}", path.display()))?;
+    if view_config.views.is_empty() {
+        anyhow::bail!(
+            "view config {} must define at least one [[views]] entry",
+            path.display()
+        );
+    }
+    Ok(view_config)
+}
+
+fn view_files_in(directory: &std::path::Path) -> Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading {}", directory.display()));
+        }
+    };
+
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("reading {}", directory.display()))?;
+        let path = entry.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "toml")
+            && path.is_file()
+        {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    Ok(paths)
 }
 
 fn validate_refresh(mode: &ShellMode, refresh: bool, name: &str) -> Result<()> {
@@ -866,6 +905,69 @@ includes = ["~/code/*"]
         assert_eq!(config.views[0].name, "npm-global");
         assert_eq!(config.views[1].name, "repos");
         assert!(config.keybindings.contains_key("u"));
+    }
+
+    #[test]
+    fn config_load_discovers_sorted_views_directory_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let config_path = temp.path().join("config.toml");
+        let views_dir = temp.path().join("views");
+        std::fs::create_dir(&views_dir).unwrap();
+        std::fs::write(
+            &config_path,
+            r#"
+[dirs]
+includes = ["~/repos/*"]
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            views_dir.join("20-second.toml"),
+            r#"
+[[views]]
+name = "second"
+[views.source]
+command = "printf second"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            views_dir.join("10-first.toml"),
+            r#"
+[[views]]
+name = "first"
+[views.source]
+command = "printf first"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            views_dir.join("00-repos.toml"),
+            r#"
+[[views]]
+name = "repos"
+[views.source]
+command = "printf overridden"
+"#,
+        )
+        .unwrap();
+        std::fs::write(views_dir.join("notes.txt"), "not a view").unwrap();
+
+        let config = Config::load(Some(config_path)).unwrap();
+
+        assert_eq!(
+            config
+                .views
+                .iter()
+                .map(|view| view.name.as_str())
+                .collect::<Vec<_>>(),
+            ["repos", "first", "second"]
+        );
+        assert_eq!(config.dirs.includes, ["~/repos/*"]);
+        assert_eq!(
+            config.views[0].source.command.as_deref(),
+            Some("printf overridden")
+        );
     }
 
     #[test]

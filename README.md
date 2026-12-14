@@ -37,29 +37,37 @@ Optionally pass a substring to pre-filter repos on startup:
 portal portal    # only repos matching "portal"
 ```
 
-## Temporary views
+## Adding views
 
-Try a view without editing your personal config by passing a TOML file:
+Put a TOML file in `~/.config/portal/views/` and Portal automatically loads its
+views. Files are read in filename order, so prefixes like `10-` and `20-` can
+make the order explicit. A file can contain one or more `[[views]]` entries;
+you don't need to add them to `config.toml`.
+
+For a quick one-off test, pass a TOML file directly:
 
 ```bash
 portal --view-file examples/npm-global-outdated.toml
 ```
 
-Portal loads your normal `~/.config/portal/config.toml`, adds the views from
-that file for this run, and starts on its first view. Repeat `--view-file` to
-add more files, or use `--view NAME` to choose the starting view. These views
-are temporary: they won't appear when you launch Portal normally.
+Portal keeps your normal config and adds that file's views for this run,
+starting on its first view. Repeat `--view-file` to add more files, or use
+`--view NAME` to choose the starting view. Files passed this way are temporary;
+they won't appear on normal launches unless also stored in the `views/`
+directory.
 
-This also works well for rarely used views stored separately:
+For a rarely used view, store its file outside `views/` and make an alias:
 
 ```bash
-mkdir -p ~/.config/portal/views
-# Save a view definition as ~/.config/portal/views/npm-global.toml
-alias npm-outdated='portal --view-file "$HOME/.config/portal/views/npm-global.toml"'
+mkdir -p ~/.config/portal/adhoc
+# Save the view as ~/.config/portal/adhoc/npm-global.toml
+alias npm-outdated='portal --view-file "$HOME/.config/portal/adhoc/npm-global.toml"'
 ```
 
-Directory auto-discovery is not implemented yet; for now, the file must be
-passed with `--view-file`.
+View files are layered after `config.toml`; a later file with the same view
+name replaces the earlier definition. If `--config PATH` selects a different
+base config file, Portal looks for its automatic `views/` directory beside
+that file.
 
 ## Columns
 
