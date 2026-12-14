@@ -5,6 +5,8 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
+use nucleo_matcher::pattern::Atom;
+use nucleo_matcher::{Matcher, Utf32Str};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -228,6 +230,28 @@ impl View {
             operations_done_at: None,
             source: config.source,
         }
+    }
+
+    /// How well an item matches a filter, going by its best search field.
+    pub fn match_score(
+        &self,
+        item: &Item,
+        pattern: &Atom,
+        matcher: &mut Matcher,
+        buffer: &mut Vec<char>,
+    ) -> Option<u16> {
+        self.search_fields
+            .iter()
+            .filter_map(|field| item.search_text(field))
+            .filter_map(|text| pattern.score(Utf32Str::new(&text, buffer), matcher))
+            .max()
+    }
+
+    /// The text that stands for an item outside the table, such as in shell
+    /// completion. Typing it as a filter finds the item again.
+    pub fn filter_word(&self, item: &Item) -> String {
+        item.search_text(&self.search_fields[0])
+            .unwrap_or_else(|| item.display_name().to_string())
     }
 
     /// The name of the sort in effect.

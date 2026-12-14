@@ -69,9 +69,7 @@ impl Item {
 
     /// The unabbreviated name, used wherever an item is named outside its row.
     pub fn display_name(&self) -> &str {
-        self.text("search_name")
-            .or_else(|| self.text("name"))
-            .unwrap_or(&self.id)
+        self.text("name").unwrap_or(&self.id)
     }
 
     pub fn boolean(&self, name: &str) -> Option<bool> {

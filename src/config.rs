@@ -223,7 +223,7 @@ fn default_table() -> TableConfig {
     }
 }
 
-/// A single column definition in the repo table.
+/// A single column definition in a view's table.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ColumnDef {

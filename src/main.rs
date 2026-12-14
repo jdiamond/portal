@@ -7,6 +7,7 @@ use nucleo_matcher::Matcher as FuzzyMatcher;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use portal::app;
 use portal::config;
+use portal::item::Item;
 use portal::process;
 use portal::view::View;
 
@@ -36,8 +37,8 @@ struct Args {
     /// Pre-filter items on startup; a single match runs Enter directly.
     filter: Option<String>,
 
-    /// List the starting view's item names.
-    /// With a query, returns nucleo fuzzy-ranked matches; empty query lists all.
+    /// List the starting view's items, by their first search field.
+    /// With a query, only fuzzy matches, best first; an empty query lists all.
     #[arg(long, value_name = "QUERY")]
     list: Option<String>,
 
@@ -100,25 +101,36 @@ fn run_list(config: &config::Config, filter: Option<&str>) -> Result<Vec<String>
             process::kill_on_signals()?;
             view.load_items().await
         })?;
-    let names: Vec<&str> = view.items.iter().map(|item| item.display_name()).collect();
-
-    if let Some(pattern) = filter {
-        let atom = Atom::new(
-            pattern,
-            CaseMatching::Ignore,
-            Normalization::Smart,
-            AtomKind::Fuzzy,
-            false,
-        );
-        let mut matcher = FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths());
-        let matches = atom.match_list(names, &mut matcher);
-        Ok(matches
-            .into_iter()
-            .map(|(name, _)| name.to_string())
-            .collect())
-    } else {
-        Ok(names.into_iter().map(str::to_string).collect())
-    }
+    let Some(pattern) = filter else {
+        return Ok(view
+            .items
+            .iter()
+            .map(|item| view.filter_word(item))
+            .collect());
+    };
+    let atom = Atom::new(
+        pattern,
+        CaseMatching::Ignore,
+        Normalization::Smart,
+        AtomKind::Fuzzy,
+        false,
+    );
+    let mut matcher = FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths());
+    let mut buffer = Vec::new();
+    let mut matches: Vec<(u16, &Item)> = view
+        .items
+        .iter()
+        .filter_map(|item| {
+            let score = view.match_score(item, &atom, &mut matcher, &mut buffer)?;
+            Some((score, item))
+        })
+        .collect();
+    // Stable, so equal matches stay in source order.
+    matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    Ok(matches
+        .into_iter()
+        .map(|(_, item)| view.filter_word(item))
+        .collect())
 }
 
 // ── --init ───────────────────────────────────────────────────────────
@@ -143,10 +155,10 @@ p() {
 }
 
 _portal_complete() {
-    local -a repos
-    repos=(${(f)"$(portal --list="$PREFIX" 2>/dev/null)"})
+    local -a items
+    items=(${(f)"$(portal --list="$PREFIX" 2>/dev/null)"})
     compstate[insert]='menu'
-    compadd -U -V repos -a repos
+    compadd -U -V portal -a items
 }
 
 compdef _portal_complete portal

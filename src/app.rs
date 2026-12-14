@@ -36,7 +36,7 @@ const CURSOR_REST: Duration = Duration::from_millis(150);
 /// How long a footer notice stays.
 const NOTICE: Duration = Duration::from_secs(3);
 
-/// A command to spawn in a repo directory, suspending the TUI.
+/// A command to spawn in an item's directory, suspending the TUI.
 struct PendingSpawn {
     cwd: Option<PathBuf>,
     command: String,
@@ -62,7 +62,7 @@ pub struct App {
     pub show_view_picker: bool,
     pub menu: Option<ActionMenu>,
     pub show_errors: bool,
-    /// Ring buffer of recent errors: (repo_name, message).
+    /// Ring buffer of recent errors: (item name, message).
     pub errors: VecDeque<(String, String)>,
     pending_spawn: Option<PendingSpawn>,
     keymap: HashMap<Key, Action>,
@@ -342,9 +342,9 @@ impl App {
     /// Run a background action on the selected item, or on every visible one.
     fn run_in_background(&mut self, template: &str, all: bool, refresh: Refresh) {
         let indices = if all {
-            self.visible_repo_indices()
+            self.current_indices()
         } else {
-            self.current_repo_index().into_iter().collect()
+            self.current_index().into_iter().collect()
         };
         let mut targets = Vec::new();
         let mut errors = Vec::new();
@@ -834,7 +834,7 @@ impl App {
             self.run_in_background(&action.run, action.all, action.refresh);
             return;
         }
-        let Some(index) = self.current_repo_index() else {
+        let Some(index) = self.current_index() else {
             return;
         };
         let Some(item) = self.view.items.get(index) else {
@@ -868,7 +868,7 @@ impl App {
     /// Offer the view's actions, its default first, then the global commands.
     fn open_action_menu(&mut self) {
         let Some(item) = self
-            .current_repo_index()
+            .current_index()
             .and_then(|index| self.view.items.get(index))
             .filter(|_| !self.current_indices().is_empty())
         else {
@@ -1077,18 +1077,13 @@ impl App {
             );
             scored = Vec::with_capacity(self.view.items.len());
             for (i, item) in self.view.items.iter().enumerate() {
-                let mut best_score = None;
-                for field in &self.view.search_fields {
-                    if let Some(text) = item.search_text(field)
-                        && let Some(score) = atom.score(
-                            nucleo_matcher::Utf32Str::new(&text, &mut self.fuzzy_buf),
-                            &mut self.fuzzy_matcher,
-                        )
-                    {
-                        best_score = Some(best_score.map_or(score, |best: u16| best.max(score)));
-                    }
-                }
-                if let Some(score) = best_score {
+                let score = self.view.match_score(
+                    item,
+                    &atom,
+                    &mut self.fuzzy_matcher,
+                    &mut self.fuzzy_buf,
+                );
+                if let Some(score) = score {
                     scored.push((i, score));
                 }
             }
@@ -1167,12 +1162,8 @@ impl App {
 
     // ── Current item lookup ──────────────────────────────────────
 
-    fn current_repo_index(&self) -> Option<usize> {
+    fn current_index(&self) -> Option<usize> {
         self.view.items.get(self.selected).map(|_| self.selected)
-    }
-
-    fn visible_repo_indices(&self) -> Vec<usize> {
-        self.filtered_indices().to_vec()
     }
 
     fn push_error(&mut self, name: String, message: String) {
