@@ -154,11 +154,14 @@ line by line; a non-zero exit is reported with its stderr.
 
 `lines` is the default format. For structured output, declare its schema in the
 inline source: TSV needs column names and an identity field, while JSONL carries
-field names in each object and needs only the identity field.
+field names in each object and needs only the identity field. A view can set
+`search_fields` to choose which item fields fuzzy filtering searches; otherwise
+it searches the source's name (preserving the repo view's current behavior).
 
 ```toml
 [[views]]
 name = "packages"
+search_fields = ["name", "current", "latest"]
 
 [views.source]
 command = "my-package-query"
@@ -170,6 +173,21 @@ key_field = "id"
 
 JSONL records with the same key update the same item; a `null` value clears that
 field.
+
+View actions can interpolate selected-item fields with `{{field}}`; values are
+shell-quoted before the command runs. For example:
+
+```toml
+[views.actions]
+upgrade = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refresh = true }
+
+[keybindings]
+"u" = "upgrade"
+```
+
+The handoff variables `REPO` and `REPO_NAME` remain available to commands.
+Foreground actions can set `refresh = true` to rerun their view's source when
+they finish.
 
 User `[[views]]` entries merge with embedded defaults by name: a new name adds
 a view, while `name = "repos"` replaces the default repo view.

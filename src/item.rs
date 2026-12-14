@@ -64,4 +64,16 @@ impl Item {
             _ => None,
         }
     }
+
+    pub fn search_text(&self, name: &str) -> Option<String> {
+        match self.field(name)? {
+            FieldValue::Value(Value::String(value)) => Some(value.clone()),
+            FieldValue::Value(Value::Number(value)) => Some(value.to_string()),
+            FieldValue::Value(Value::Bool(value)) => Some(value.to_string()),
+            FieldValue::Value(value @ (Value::Array(_) | Value::Object(_))) => {
+                Some(value.to_string())
+            }
+            FieldValue::Value(Value::Null) | FieldValue::Loading | FieldValue::Empty => None,
+        }
+    }
 }

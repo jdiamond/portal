@@ -16,6 +16,7 @@ use crate::config::{
 use crate::discovery;
 use crate::git::StatusUpdate;
 use crate::item::Item;
+use crate::keymap::CommandConfig;
 
 #[derive(Debug, Clone)]
 enum Source {
@@ -26,6 +27,8 @@ enum Source {
 pub struct View {
     pub name: String,
     pub table: TableConfig,
+    pub search_fields: Vec<String>,
+    pub actions: HashMap<String, CommandConfig>,
     pub items: Vec<Item>,
     item_indices: HashMap<String, usize>,
     pub(crate) status_tx: Option<UnboundedSender<StatusUpdate>>,
@@ -46,9 +49,19 @@ impl View {
             (None, true) => Source::Command(source_config),
             _ => unreachable!("view source config is validated before runtime"),
         };
+        let search_fields = if config.search_fields.is_empty() {
+            match &source {
+                Source::Repositories => vec!["search_name".into()],
+                Source::Command(_) => vec!["name".into()],
+            }
+        } else {
+            config.search_fields
+        };
         Self {
             name: config.name,
             table: config.table,
+            search_fields,
+            actions: config.actions,
             items: Vec::new(),
             item_indices: HashMap::new(),
             status_tx: None,
@@ -327,7 +340,7 @@ fn parse_jsonl(output: &str, source: &ViewSourceConfig) -> Result<Vec<Item>> {
         let item = &mut items[item_index];
         for (field, value) in object {
             match value {
-                Value::Null | Value::Bool(false) => item.set_empty(field),
+                Value::Null => item.set_empty(field),
                 value => item.set_value(field, value.clone()),
             }
         }
@@ -466,7 +479,7 @@ key_field = "id"
 [[views]]
 name = "packages"
 [views.source]
-command = '''printf '%s\n' '{"id":"a","name":"Alpha","downloads":12}' '{"id":"a","downloads":null}' '{"id":"b","name":"Beta"}' '{"id":"c","downloads":4}' '''
+command = '''printf '%s\n' '{"id":"a","name":"Alpha","downloads":12,"ready":false}' '{"id":"a","downloads":null}' '{"id":"b","name":"Beta"}' '{"id":"c","downloads":4}' '''
 format = "jsonl"
 key_field = "id"
 "#,
@@ -479,6 +492,11 @@ key_field = "id"
         assert_eq!(view.items.len(), 3);
         assert_eq!(view.items[0].text("name"), Some("Alpha"));
         assert_eq!(view.items[0].field("downloads"), Some(&FieldValue::Empty));
+        assert_eq!(
+            view.items[0].field("ready"),
+            Some(&FieldValue::Value(Value::Bool(false)))
+        );
+        assert_eq!(view.items[0].search_text("ready").as_deref(), Some("false"));
         assert_eq!(view.items[1].text("name"), Some("Beta"));
         assert_eq!(view.items[1].text("id"), Some("b"));
         assert_eq!(view.items[2].text("name"), Some("c"));

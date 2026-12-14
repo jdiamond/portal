@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use ratatui::layout::Constraint;
 
-use crate::keymap::{CommandConfig, KeyBindingConfig};
+use crate::keymap::{CommandConfig, KeyBindingConfig, ShellMode};
 
 #[derive(Debug, Deserialize, Default)]
 pub struct Config {
@@ -66,6 +66,10 @@ pub struct ViewConfig {
     pub source: ViewSourceConfig,
     #[serde(default = "default_table")]
     pub table: TableConfig,
+    #[serde(default)]
+    pub search_fields: Vec<String>,
+    #[serde(default)]
+    pub actions: HashMap<String, CommandConfig>,
 }
 
 impl Default for ViewConfig {
@@ -74,6 +78,8 @@ impl Default for ViewConfig {
             name: "repos".into(),
             source: ViewSourceConfig::default(),
             table: TableConfig::default(),
+            search_fields: Vec::new(),
+            actions: HashMap::new(),
         }
     }
 }
@@ -402,7 +408,45 @@ impl Config {
                 anyhow::bail!("view names must be unique: `{}`", view.name);
             }
             validate_source(&view.source, &view.name)?;
+            let mut search_fields = HashSet::new();
+            for field in &view.search_fields {
+                if field.trim().is_empty() || !search_fields.insert(field) {
+                    anyhow::bail!(
+                        "view `{}`: search fields must be non-empty and unique",
+                        view.name
+                    );
+                }
+            }
+            for (name, action) in &view.actions {
+                if name.trim().is_empty() || action.run.trim().is_empty() {
+                    anyhow::bail!(
+                        "view `{}`: actions need non-empty names and `run` commands",
+                        view.name
+                    );
+                }
+                validate_refresh(
+                    &action.mode,
+                    action.refresh,
+                    &format!("views.{}.actions.{name}", view.name),
+                )?;
+            }
             validate_table(&view.table, &format!("views.{}.table", view.name))?;
+        }
+        for (name, command) in &self.commands {
+            if command.run.trim().is_empty() {
+                anyhow::bail!("command `{name}` needs a non-empty `run`");
+            }
+            validate_refresh(&command.mode, command.refresh, &format!("commands.{name}"))?;
+        }
+        for (key, binding) in &self.keybindings {
+            if let KeyBindingConfig::Shell {
+                mode,
+                refresh: true,
+                ..
+            } = binding
+            {
+                validate_refresh(mode, true, &format!("keybindings.{key}"))?;
+            }
         }
         if self.views.is_empty()
             && let Some(table) = &self.table
@@ -411,6 +455,13 @@ impl Config {
         }
         Ok(())
     }
+}
+
+fn validate_refresh(mode: &ShellMode, refresh: bool, name: &str) -> Result<()> {
+    if refresh && *mode != ShellMode::Foreground {
+        anyhow::bail!("{name}: `refresh = true` requires foreground mode");
+    }
+    Ok(())
 }
 
 fn validate_source(source: &ViewSourceConfig, view_name: &str) -> Result<()> {
@@ -564,7 +615,7 @@ mode = "background"
 "#;
         let cfg: Config = toml::from_str(toml).unwrap();
         match &cfg.keybindings["l"] {
-            KeyBindingConfig::Shell { shell, mode } => {
+            KeyBindingConfig::Shell { shell, mode, .. } => {
                 assert_eq!(shell, "lazygit");
                 assert_eq!(*mode, crate::keymap::ShellMode::Background);
             }

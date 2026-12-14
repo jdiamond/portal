@@ -15,6 +15,7 @@ pub fn render_element(def: &ElementDef, item: &Item, theme: &Theme) -> Vec<Span<
     let text = match value {
         FieldValue::Loading => def.loading_value().unwrap_or("").to_string(),
         FieldValue::Empty => def.empty_value().unwrap_or("").to_string(),
+        FieldValue::Value(Value::Bool(false)) => def.empty_value().unwrap_or("").to_string(),
         FieldValue::Value(value) => def
             .value()
             .map(str::to_string)
@@ -178,12 +179,17 @@ mod tests {
             unreachable!()
         };
         config.value = Some("—".into());
+        config.empty_value = Some("no".into());
         let item = item_with("even", FieldValue::Value(Value::Bool(true)));
         let spans = render_element(&def, &item, &Theme::default());
         assert_eq!(text_of(&spans), "—");
 
         let spans = render_element(&full("even"), &item, &Theme::default());
         assert!(spans.is_empty());
+
+        let absent = item_with("even", FieldValue::Value(Value::Bool(false)));
+        let spans = render_element(&def, &absent, &Theme::default());
+        assert_eq!(text_of(&spans), "no");
     }
 
     #[test]

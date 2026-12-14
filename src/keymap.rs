@@ -42,17 +42,21 @@ pub enum Action {
     Shell {
         command: String,
         mode: ShellMode,
+        refresh: bool,
         /// Help text for the popup; falls back to `command` if absent.
         help: Option<String>,
     },
 }
 
 /// A named shell command defined in `[commands]`, referenced by keybindings.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 pub struct CommandConfig {
     pub run: String,
     #[serde(default)]
     pub mode: ShellMode,
+    /// Re-run the active view's source after a foreground action completes.
+    #[serde(default)]
+    pub refresh: bool,
     /// Help text shown in the help popup; falls back to `run` if absent.
     #[serde(default)]
     pub help: Option<String>,
@@ -67,6 +71,8 @@ pub enum KeyBindingConfig {
         shell: String,
         #[serde(default)]
         mode: ShellMode,
+        #[serde(default)]
+        refresh: bool,
     },
 }
 
@@ -125,12 +131,18 @@ pub fn parse_action(
             _ => commands.get(name).map(|c| Action::Shell {
                 command: c.run.clone(),
                 mode: c.mode,
+                refresh: c.refresh,
                 help: c.help.clone(),
             }),
         },
-        KeyBindingConfig::Shell { shell, mode } => Some(Action::Shell {
+        KeyBindingConfig::Shell {
+            shell,
+            mode,
+            refresh,
+        } => Some(Action::Shell {
             command: shell.clone(),
             mode: *mode,
+            refresh: *refresh,
             help: None,
         }),
     }
@@ -178,6 +190,7 @@ impl Action {
             Action::Shell {
                 command,
                 mode,
+                refresh: _,
                 help,
             } => {
                 let label = match mode {
@@ -214,6 +227,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::Shell {
             command,
             mode,
+            refresh: _,
             help: _,
         } => {
             let mode_ord = match mode {
@@ -431,12 +445,14 @@ mod tests {
         let cfg = KeyBindingConfig::Shell {
             shell: "lazygit".into(),
             mode: ShellMode::Foreground,
+            refresh: false,
         };
         assert_eq!(
             parse_action(&cfg, &no_commands()),
             Some(Action::Shell {
                 command: "lazygit".into(),
                 mode: ShellMode::Foreground,
+                refresh: false,
                 help: None,
             })
         );
@@ -447,12 +463,14 @@ mod tests {
         let cfg = KeyBindingConfig::Shell {
             shell: "code .".into(),
             mode: ShellMode::Background,
+            refresh: false,
         };
         assert_eq!(
             parse_action(&cfg, &no_commands()),
             Some(Action::Shell {
                 command: "code .".into(),
                 mode: ShellMode::Background,
+                refresh: false,
                 help: None,
             })
         );
@@ -463,12 +481,14 @@ mod tests {
         let cfg = KeyBindingConfig::Shell {
             shell: "cd \"$REPO\"".into(),
             mode: ShellMode::Handoff,
+            refresh: false,
         };
         assert_eq!(
             parse_action(&cfg, &no_commands()),
             Some(Action::Shell {
                 command: "cd \"$REPO\"".into(),
                 mode: ShellMode::Handoff,
+                refresh: false,
                 help: None,
             })
         );
@@ -482,6 +502,7 @@ mod tests {
             CommandConfig {
                 run: "lazygit".into(),
                 mode: ShellMode::Foreground,
+                refresh: false,
                 help: None,
             },
         );
@@ -491,6 +512,7 @@ mod tests {
             Some(Action::Shell {
                 command: "lazygit".into(),
                 mode: ShellMode::Foreground,
+                refresh: false,
                 help: None,
             })
         );

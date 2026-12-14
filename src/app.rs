@@ -2,7 +2,7 @@
 ///
 /// Orchestrates: discovery → status → render → input.
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
@@ -12,7 +12,7 @@ use ratatui::{DefaultTerminal, Frame};
 use crate::config::{Config, DefaultSort};
 use crate::discovery;
 use crate::git::StatusUpdate;
-use crate::item::Item;
+use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, ShellMode};
 use crate::ui;
 use crate::ui::theme::Theme;
@@ -46,6 +46,9 @@ struct PendingSpawn {
     cwd: Option<PathBuf>,
     command: String,
     mode: ShellMode,
+    refresh: bool,
+    item_id: String,
+    item_name: String,
 }
 
 // ── App ───────────────────────────────────────────────────────────────
@@ -90,7 +93,6 @@ impl App {
         handoff_file: Option<PathBuf>,
         initial_filter: Option<String>,
     ) -> Self {
-        let keymap = keymap::build_keymap(&config.keybindings, &config.commands);
         let sort_mode = match config.settings.default_sort {
             DefaultSort::Alphabetical => SortMode::Alphabetical,
             DefaultSort::Frecency => SortMode::Frecency,
@@ -101,6 +103,7 @@ impl App {
             .next()
             .expect("config always resolves to at least one view");
         let other_views = view_configs.collect();
+        let keymap = keymap_for_view(&config, &view);
         let mut filter_textarea =
             ratatui_textarea::TextArea::new(vec![initial_filter.unwrap_or_default()]);
         filter_textarea.set_style(theme.style("footer"));
@@ -160,34 +163,40 @@ impl App {
             && let Action::Shell {
                 command,
                 mode,
+                refresh,
                 help: _,
             } = action
+            && !refresh
             && let Some(idx) = self.filtered_indices().first().copied()
             && let Some(item) = self.view.items.get(idx)
         {
             let cwd = item_path(item);
             let item_id = item_target(item).to_string();
             let display_name = item_display_name(item).to_string();
-            match mode {
-                ShellMode::Handoff => {
-                    self.handoff(&item_id, &display_name, &command);
-                }
-                ShellMode::Foreground => {
-                    let mut cmd = std::process::Command::new(&command);
-                    if let Some(path) = &cwd {
-                        cmd.current_dir(path);
+            match interpolate_command(&command, item) {
+                Ok(command) => {
+                    match mode {
+                        ShellMode::Handoff => {
+                            self.handoff(&item_id, &display_name, &command);
+                        }
+                        ShellMode::Foreground => {
+                            shell_command(&command, &item_id, &display_name, cwd.as_deref())
+                                .status()
+                                .ok();
+                        }
+                        ShellMode::Background => {
+                            shell_command(&command, &item_id, &display_name, cwd.as_deref())
+                                .spawn()
+                                .ok();
+                        }
                     }
-                    cmd.status().ok();
+                    return Ok(());
                 }
-                ShellMode::Background => {
-                    let mut cmd = std::process::Command::new(&command);
-                    if let Some(path) = &cwd {
-                        cmd.current_dir(path);
-                    }
-                    cmd.spawn().ok();
+                Err(error) => {
+                    self.push_error(display_name, error.to_string());
+                    self.show_errors = true;
                 }
             }
-            return Ok(());
         }
 
         let mut terminal = ratatui::init();
@@ -206,10 +215,12 @@ impl App {
                 match spawn.mode {
                     ShellMode::Foreground => {
                         ratatui::restore();
-                        let mut command = std::process::Command::new(&spawn.command);
-                        if let Some(cwd) = &spawn.cwd {
-                            command.current_dir(cwd);
-                        }
+                        let mut command = shell_command(
+                            &spawn.command,
+                            &spawn.item_id,
+                            &spawn.item_name,
+                            spawn.cwd.as_deref(),
+                        );
                         match command.status() {
                             Ok(status) if !status.success() => {
                                 self.push_error(
@@ -223,15 +234,20 @@ impl App {
                             _ => {}
                         }
                         *terminal = ratatui::init();
+                        if spawn.refresh {
+                            self.refresh_active_view();
+                        }
                         while event::poll(Duration::from_millis(0)).unwrap_or(false) {
                             let _ = event::read();
                         }
                     }
                     ShellMode::Background => {
-                        let mut command = std::process::Command::new(&spawn.command);
-                        if let Some(cwd) = &spawn.cwd {
-                            command.current_dir(cwd);
-                        }
+                        let mut command = shell_command(
+                            &spawn.command,
+                            &spawn.item_id,
+                            &spawn.item_name,
+                            spawn.cwd.as_deref(),
+                        );
                         if let Err(e) = command.spawn() {
                             self.push_error(spawn.command.clone(), e.to_string());
                         }
@@ -262,39 +278,8 @@ impl App {
         let config = &self.config;
         let mut source_errors = Vec::new();
         for view in std::iter::once(&mut self.view).chain(&mut self.other_views) {
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            view.status_tx = Some(tx.clone());
-            view.status_rx = Some(rx);
-            view.discovering = true;
-            view.source_complete = false;
-            view.clear_items();
-
-            if view.is_command_source() {
-                if let Err(error) = view.start_command_source(tx) {
-                    view.discovering = false;
-                    view.source_complete = true;
-                    source_errors.push((view.name.clone(), error.to_string()));
-                }
-            } else {
-                match view.discover_repositories(config, Some(&tx)) {
-                    Ok(items) => view.replace_items(items),
-                    Err(error) => {
-                        source_errors.push((view.name.clone(), error.to_string()));
-                    }
-                }
-                view.discovering = false;
-                view.source_complete = true;
-
-                let targets: Vec<(usize, PathBuf)> = view
-                    .items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, item)| item_is_git(item))
-                    .filter_map(|(index, item)| item_path(item).map(|path| (index, path)))
-                    .collect();
-                if !targets.is_empty() {
-                    workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
-                }
+            if let Err(error) = start_view_source(view, config) {
+                source_errors.push((view.name.clone(), error.to_string()));
             }
         }
         if !source_errors.is_empty() {
@@ -310,6 +295,19 @@ impl App {
         self.jump_top();
 
         Ok(())
+    }
+
+    fn refresh_active_view(&mut self) {
+        let name = self.view.name.clone();
+        if let Err(error) = start_view_source(&mut self.view, &self.config) {
+            self.view.discovering = false;
+            self.view.source_complete = true;
+            self.show_errors = true;
+            self.push_error(name, error.to_string());
+        }
+        self.selected = 0;
+        self.recompute_cache();
+        self.jump_top();
     }
 
     fn spawn_fetch(&self, all: bool) {
@@ -374,6 +372,7 @@ impl App {
                             } else {
                                 item.set_empty("stash");
                             }
+                            active_items_changed |= view_index == 0;
                         }
                     }
                     StatusUpdate::Remote {
@@ -405,6 +404,7 @@ impl App {
                                     item.set_empty(field);
                                 }
                             }
+                            active_items_changed |= view_index == 0;
                         }
                     }
                     StatusUpdate::OperationStarted { index } => {
@@ -615,18 +615,33 @@ impl App {
             Some(Action::Shell {
                 command,
                 mode,
+                refresh,
                 help: _,
             }) => {
                 if let Some(idx) = self.current_repo_index()
                     && let Some(item) = self.view.items.get(idx)
                 {
                     let cwd = item_path(item);
-                    if mode == ShellMode::Handoff {
-                        let item_id = item_target(item).to_string();
-                        let display_name = item_display_name(item).to_string();
-                        self.handoff(&item_id, &display_name, &command);
-                    } else {
-                        self.pending_spawn = Some(PendingSpawn { cwd, command, mode });
+                    let item_id = item_target(item).to_string();
+                    let item_name = item_display_name(item).to_string();
+                    match interpolate_command(&command, item) {
+                        Ok(command) if mode == ShellMode::Handoff => {
+                            self.handoff(&item_id, &item_name, &command);
+                        }
+                        Ok(command) => {
+                            self.pending_spawn = Some(PendingSpawn {
+                                cwd,
+                                command,
+                                mode,
+                                refresh,
+                                item_id,
+                                item_name,
+                            });
+                        }
+                        Err(error) => {
+                            self.push_error(item_name, error.to_string());
+                            self.show_errors = true;
+                        }
                     }
                 }
             }
@@ -648,6 +663,8 @@ impl App {
                 }
             }
         }
+        self.recompute_cache();
+        self.clamp_selection();
     }
 
     fn next_view(&mut self) {
@@ -657,6 +674,7 @@ impl App {
         let next = self.other_views.remove(0);
         let current = std::mem::replace(&mut self.view, next);
         self.other_views.push(current);
+        self.keymap = keymap_for_view(&self.config, &self.view);
         self.selected = 0;
         self.recompute_cache();
         self.jump_top();
@@ -716,14 +734,18 @@ impl App {
             );
             scored = Vec::with_capacity(self.view.items.len());
             for (i, item) in self.view.items.iter().enumerate() {
-                let Some(search_name) = item.text("search_name").or_else(|| item.text("name"))
-                else {
-                    continue;
-                };
-                if let Some(score) = atom.score(
-                    nucleo_matcher::Utf32Str::new(search_name, &mut self.fuzzy_buf),
-                    &mut self.fuzzy_matcher,
-                ) {
+                let mut best_score = None;
+                for field in &self.view.search_fields {
+                    if let Some(text) = item.search_text(field)
+                        && let Some(score) = atom.score(
+                            nucleo_matcher::Utf32Str::new(&text, &mut self.fuzzy_buf),
+                            &mut self.fuzzy_matcher,
+                        )
+                    {
+                        best_score = Some(best_score.map_or(score, |best: u16| best.max(score)));
+                    }
+                }
+                if let Some(score) = best_score {
                     scored.push((i, score));
                 }
             }
@@ -846,8 +868,61 @@ impl App {
     }
 }
 
+fn start_view_source(view: &mut View, config: &Config) -> Result<()> {
+    view.clear_items();
+    view.in_flight.clear();
+    view.operations_done_at = None;
+    view.discovering = true;
+    view.source_complete = false;
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    view.status_tx = Some(tx.clone());
+    view.status_rx = Some(rx);
+
+    if view.is_command_source() {
+        if let Err(error) = view.start_command_source(tx) {
+            view.discovering = false;
+            view.source_complete = true;
+            return Err(error);
+        }
+        return Ok(());
+    }
+
+    let items = match view.discover_repositories(config, Some(&tx)) {
+        Ok(items) => items,
+        Err(error) => {
+            view.discovering = false;
+            view.source_complete = true;
+            return Err(error);
+        }
+    };
+    view.replace_items(items);
+    view.discovering = false;
+    view.source_complete = true;
+
+    let targets: Vec<(usize, PathBuf)> = view
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item_is_git(item))
+        .filter_map(|(index, item)| item_path(item).map(|path| (index, path)))
+        .collect();
+    if !targets.is_empty() {
+        workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
+    }
+    Ok(())
+}
+
 fn item_path(item: &Item) -> Option<PathBuf> {
     item.text("path").map(PathBuf::from)
+}
+
+fn keymap_for_view(config: &Config, view: &View) -> HashMap<KeyCode, Action> {
+    let mut commands = config.commands.clone();
+    for (name, command) in &view.actions {
+        commands.insert(name.clone(), command.clone());
+    }
+    keymap::build_keymap(&config.keybindings, &commands)
 }
 
 fn item_target(item: &Item) -> &str {
@@ -858,6 +933,68 @@ fn item_display_name(item: &Item) -> &str {
     item.text("search_name")
         .or_else(|| item.text("name"))
         .unwrap_or(&item.id)
+}
+
+fn interpolate_command(command: &str, item: &Item) -> Result<String> {
+    let mut expanded = String::new();
+    let mut remaining = command;
+    while let Some(open) = remaining.find("{{") {
+        let (prefix, rest) = remaining.split_at(open);
+        expanded.push_str(prefix);
+        let placeholder = &rest[2..];
+        let Some(close) = placeholder.find("}}") else {
+            anyhow::bail!("unclosed item field placeholder");
+        };
+        let field = placeholder[..close].trim();
+        if field.is_empty() {
+            anyhow::bail!("item field placeholder cannot be empty");
+        }
+        let value = if field == "id" && item.field(field).is_none() {
+            item.id.clone()
+        } else {
+            template_value(field, item.field(field))?
+        };
+        expanded.push_str(&shell_quote(&value));
+        remaining = &placeholder[close + 2..];
+    }
+    if remaining.contains("}}") {
+        anyhow::bail!("unmatched closing item field placeholder");
+    }
+    expanded.push_str(remaining);
+    Ok(expanded)
+}
+
+fn template_value(field: &str, value: Option<&FieldValue>) -> Result<String> {
+    match value {
+        None => anyhow::bail!("selected item has no field `{field}`"),
+        Some(FieldValue::Loading) => anyhow::bail!("item field `{field}` is still loading"),
+        Some(FieldValue::Empty) => Ok(String::new()),
+        Some(FieldValue::Value(serde_json::Value::String(value))) => Ok(value.clone()),
+        Some(FieldValue::Value(serde_json::Value::Number(value))) => Ok(value.to_string()),
+        Some(FieldValue::Value(serde_json::Value::Bool(value))) => Ok(value.to_string()),
+        Some(FieldValue::Value(serde_json::Value::Null)) => Ok(String::new()),
+        Some(FieldValue::Value(
+            value @ (serde_json::Value::Array(_) | serde_json::Value::Object(_)),
+        )) => Ok(value.to_string()),
+    }
+}
+
+fn shell_command(
+    command: &str,
+    item_id: &str,
+    item_name: &str,
+    cwd: Option<&Path>,
+) -> std::process::Command {
+    let mut process = std::process::Command::new("/bin/sh");
+    process
+        .arg("-c")
+        .arg(command)
+        .env("REPO", item_id)
+        .env("REPO_NAME", item_name);
+    if let Some(cwd) = cwd {
+        process.current_dir(cwd);
+    }
+    process
 }
 
 fn shell_quote(value: &str) -> String {
@@ -897,6 +1034,18 @@ mod tests {
         app
     }
 
+    async fn wait_for_sources(app: &mut App) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while app.view.discovering || app.other_views.iter().any(|view| view.discovering) {
+                app.drain_status();
+                tokio::task::yield_now().await;
+            }
+            app.drain_status();
+        })
+        .await
+        .unwrap();
+    }
+
     #[test]
     fn prefix_toggle_updates_item_field_without_changing_search_name() {
         let mut app = app_with_repos(&[("portal", "/home/user/code/portal")]);
@@ -926,6 +1075,95 @@ mod tests {
         assert!(script.contains("REPO='repo'\\''s path'"));
         assert!(script.contains("REPO_NAME='repo'\\''s name'"));
         assert!(script.ends_with("z \"$REPO\"\n"));
+    }
+
+    #[test]
+    fn action_field_placeholders_are_shell_quoted() {
+        let mut item = Item::new("pkg-1");
+        item.set_value("name", serde_json::Value::String("package's name".into()));
+        item.set_value("version", serde_json::Value::from(7));
+
+        let command = interpolate_command("npm install {{name}}@{{version}}", &item).unwrap();
+
+        assert_eq!(command, "npm install 'package'\\''s name'@'7'");
+    }
+
+    #[test]
+    fn action_field_placeholders_report_unknown_or_loading_fields() {
+        let mut item = Item::new("pkg-1");
+        item.set_loading("latest");
+
+        assert!(
+            interpolate_command("upgrade {{unknown}}", &item)
+                .unwrap_err()
+                .to_string()
+                .contains("no field")
+        );
+        assert!(
+            interpolate_command("upgrade {{latest}}", &item)
+                .unwrap_err()
+                .to_string()
+                .contains("still loading")
+        );
+    }
+
+    #[test]
+    fn view_actions_interpolate_selected_item_fields() {
+        let config = Config::from_str(
+            r#"
+[[views]]
+name = "packages"
+[views.source]
+command = "printf item"
+
+[views.actions]
+install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refresh = true }
+
+[keybindings]
+"i" = "install"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        let mut item = Item::new("my-package");
+        item.set_value("name", serde_json::Value::String("my-package".into()));
+        item.set_value("latest", serde_json::Value::String("1.2.3".into()));
+        app.view.items.push(item);
+
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('i'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+
+        let spawn = app.pending_spawn.expect("view action should be bound");
+        assert_eq!(spawn.command, "npm install 'my-package'@'1.2.3'");
+        assert_eq!(spawn.item_id, "my-package");
+        assert_eq!(spawn.item_name, "my-package");
+        assert!(spawn.refresh);
+    }
+
+    #[tokio::test]
+    async fn refreshing_a_command_view_reloads_its_source_items() {
+        let temp = tempfile::tempdir().unwrap();
+        let source_file = temp.path().join("version");
+        std::fs::write(&source_file, "v1\n").unwrap();
+        let config = Config::from_str(&format!(
+            "[[views]]\nname = \"version\"\n[views.source]\ncommand = \"cat {}\"\n",
+            source_file.display()
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+
+        app.start_discovery().await.unwrap();
+        wait_for_sources(&mut app).await;
+        assert_eq!(app.view.items[0].text("name"), Some("v1"));
+
+        std::fs::write(&source_file, "v2\n").unwrap();
+        app.refresh_active_view();
+        wait_for_sources(&mut app).await;
+
+        assert_eq!(app.view.items.len(), 1);
+        assert_eq!(app.view.items[0].text("name"), Some("v2"));
     }
 
     #[test]
@@ -992,15 +1230,7 @@ show_header = false
         config.dirs.includes = vec![project.to_string_lossy().into_owned()];
         let mut app = App::new(config, None, None);
         app.start_discovery().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while app.view.discovering || app.other_views.iter().any(|view| view.discovering) {
-                app.drain_status();
-                tokio::task::yield_now().await;
-            }
-            app.drain_status();
-        })
-        .await
-        .unwrap();
+        wait_for_sources(&mut app).await;
         assert_eq!(app.view.items[0].text("name"), Some("project"));
         assert_eq!(app.other_views[0].items[0].text("name"), Some("beta"));
 
@@ -1144,6 +1374,30 @@ kind = "repos"
         app.filter_textarea = ratatui_textarea::TextArea::new(vec!["personal".into()]);
         app.recompute_cache();
         assert!(app.filtered_indices().is_empty());
+    }
+
+    #[test]
+    fn filter_searches_all_view_configured_fields() {
+        let config = Config::from_str(
+            r#"
+[[views]]
+name = "packages"
+search_fields = ["name", "publisher"]
+[views.source]
+command = "printf package"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        let mut item = Item::new("pkg-1");
+        item.set_value("name", serde_json::Value::String("widget".into()));
+        item.set_value("publisher", serde_json::Value::String("Acme Labs".into()));
+        app.view.items.push(item);
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["acme".into()]);
+
+        app.recompute_cache();
+
+        assert_eq!(app.filtered_indices(), [0usize]);
     }
 
     #[test]
