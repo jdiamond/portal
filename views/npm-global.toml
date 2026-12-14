@@ -1,5 +1,5 @@
-# Try with: portal --view-file examples/npm-global-outdated.toml
-# Requires npm and jq on PATH.
+# Built-in view `builtin:npm-global`: outdated global npm packages.
+# Requires npm and jq.
 [[views]]
 name = "npm-global"
 search_fields = ["name"]

@@ -5,7 +5,7 @@ Jump into local directories, with their git status at a glance.
 Everything Portal lists comes from a **view**: shell commands that say what the
 items are, what to show about them, and what you can do with them. The built-in
 `repos` view is an ordinary one, defined in
-[`src/defaults.toml`](src/defaults.toml).
+[`views/repos.toml`](views/repos.toml).
 
 ## Quick start
 
@@ -26,41 +26,53 @@ repositories or not. It needs `git` and `jq`.
 | `r` / `R` | Refresh status for the selected / all visible repos |
 | `l` | Open Lazygit |
 
-To list different directories, define your own view named `repos` (see
-[adding views](#adding-views)). It replaces the whole built-in view, so start
-from a copy of the one in `src/defaults.toml`.
+To list different directories, copy `views/repos.toml` into
+`~/.config/portal/views/` and edit it. A view with the same name replaces the
+whole built-in one.
 
 ## Adding views
 
-Put a TOML file in `~/.config/portal/views/` and Portal automatically loads its
-views. Files are read in filename order, so prefixes like `10-` and `20-` can
-make the order explicit. A file can contain one or more `[[views]]` entries;
-you don't need to add them to `config.toml`.
+`view_files` in `~/.config/portal/config.toml` says which views to load:
 
-For a quick one-off test, pass a TOML file directly:
-
-```bash
-portal --view-file examples/npm-global-outdated.toml
+```toml
+view_files = [
+    "builtin:repos",     # ships with Portal, so it updates when Portal does
+    "builtin:npm-global",
+    "views/*.toml",      # relative to the config file
+    "~/work/portal/*.toml",
+]
 ```
 
-Portal keeps your normal config and adds that file's views for this run,
-starting on its first view. Repeat `--view-file` to add more files, or use
-`--view NAME` to choose the starting view. Files passed this way are temporary;
-they won't appear on normal launches unless also stored in the `views/`
-directory.
+Entries load in order, which is also the `Tab` order, and Portal starts on the
+first view. A `*` matches within one file or directory name, and matches are
+sorted by name. Without `view_files`, Portal loads `builtin:repos` and
+`views/*.toml`, so you can add a view by dropping a file into
+`~/.config/portal/views/`. Setting `view_files` replaces that list.
 
-For a rarely used view, store its file outside `views/` and make an alias:
+The built-ins are [`repos`](views/repos.toml) and
+[`npm-global`](views/npm-global.toml), which shows outdated global npm packages
+and upgrades the selected one with `u`.
+
+A view file holds one or more `[[views]]` entries and nothing else. You can also
+write `[[views]]` directly in `config.toml`; these load after `view_files`. A
+later view with the same name replaces the earlier one and keeps its place.
+
+To try a view without listing it:
 
 ```bash
-mkdir -p ~/.config/portal/adhoc
-# Save the view as ~/.config/portal/adhoc/npm-global.toml
-alias npm-outdated='portal --view-file "$HOME/.config/portal/adhoc/npm-global.toml"'
+portal --view-file path/to/view.toml
 ```
 
-View files are layered after `config.toml`; a later file with the same view
-name replaces the earlier definition, including the built-in `repos`. If `--config PATH` selects a different
-base config file, Portal looks for its automatic `views/` directory beside
-that file.
+This adds the file's views for one run and starts on its first. Repeat
+`--view-file` to add more, or use `--view NAME` to choose where to start. For a
+rarely used view, make an alias:
+
+```bash
+alias deploys='portal --view-file "$HOME/.config/portal/adhoc/deploys.toml"'
+```
+
+`--config PATH` uses another config file, and relative `view_files` entries are
+resolved beside it.
 
 ## Sources
 
@@ -170,8 +182,7 @@ and `REPO_NAME` are also set.
 | `refresh = "details"` | Rerun details for the items it ran on |
 | `help` | Text for the `?` popup |
 
-For example, [`examples/npm-global-outdated.toml`](examples/npm-global-outdated.toml)
-shows outdated global npm packages, and its `u` action upgrades the selected one.
+See [`views/npm-global.toml`](views/npm-global.toml) for a complete view.
 
 ## Columns
 

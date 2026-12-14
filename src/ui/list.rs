@@ -86,7 +86,10 @@ mod tests {
     use crate::config::Config;
 
     fn make_app(filtering: bool, filter: &str) -> App {
-        let mut app = App::new(Config::default(), None, None);
+        let config =
+            Config::from_str("[[views]]\nname = \"repos\"\n[views.source]\ncommand = \"true\"\n")
+                .unwrap();
+        let mut app = App::new(config, None, None);
         app.filtering = filtering;
         app.filter_textarea = ratatui_textarea::TextArea::new(vec![filter.to_string()]);
         app

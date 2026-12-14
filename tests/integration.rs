@@ -90,8 +90,12 @@ impl Home {
     }
 }
 
+/// The view a fresh install starts on.
 fn view() -> ViewConfig {
-    ViewConfig::default()
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    std::fs::write(&config_path, "").unwrap();
+    Config::load(Some(config_path)).unwrap().active_view()
 }
 
 fn fill(command: &str, path: &Path) -> String {
@@ -99,10 +103,8 @@ fn fill(command: &str, path: &Path) -> String {
 }
 
 #[test]
-fn embedded_config_loads_with_the_repo_view_first() {
-    let temp = tempfile::tempdir().unwrap();
-    let config = Config::load(Some(temp.path().join("config.toml"))).unwrap();
-    assert_eq!(config.views[0].name, "repos");
+fn an_empty_config_starts_on_the_repo_view() {
+    assert_eq!(view().name, "repos");
 }
 
 #[test]

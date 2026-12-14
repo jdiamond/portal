@@ -1051,7 +1051,11 @@ mod tests {
     // ── helpers ──────────────────────────────────────────────────────
 
     fn app_with_repos(names: &[(&str, &str)]) -> App {
-        let config = Config::from_str(include_str!("defaults.toml")).unwrap();
+        let config = Config::from_str(concat!(
+            include_str!("defaults.toml"),
+            include_str!("../views/repos.toml")
+        ))
+        .unwrap();
         let mut app = App::new(config, None, None);
         for (name, path_str) in names {
             let mut item = Item::new(*path_str);
@@ -1283,7 +1287,10 @@ enter = {{ run = 'z "$REPO"', mode = "handoff" }}
     fn handoff_quotes_source_item_ids_as_shell_strings() {
         let temp = tempfile::tempdir().unwrap();
         let handoff_file = temp.path().join("handoff");
-        let mut app = App::new(Config::default(), Some(handoff_file.clone()), None);
+        let config =
+            Config::from_str("[[views]]\nname = \"v\"\n[views.source]\ncommand = \"true\"\n")
+                .unwrap();
+        let mut app = App::new(config, Some(handoff_file.clone()), None);
 
         app.handoff("repo's path", "repo's name", "z \"$REPO\"");
 

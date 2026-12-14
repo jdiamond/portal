@@ -13,11 +13,12 @@ use crate::keymap::{CommandConfig, KeyBindingConfig, Refresh, ShellMode, parse_a
 pub struct Config {
     #[serde(default)]
     pub settings: Settings,
+    /// Which view files to load, in order: `builtin:NAME`, or a path or glob
+    /// relative to the config file. `None` means [`DEFAULT_VIEW_FILES`].
+    #[serde(default)]
+    pub view_files: Option<Vec<String>>,
     #[serde(default)]
     pub views: Vec<ViewConfig>,
-    /// Legacy top-level `[table]`, retained while configs migrate to views.
-    #[serde(default)]
-    pub table: Option<TableConfig>,
     #[serde(default)]
     pub keybindings: HashMap<String, KeyBindingConfig>,
     #[serde(default)]
@@ -34,6 +35,15 @@ pub enum DefaultSort {
     Alphabetical,
     Frecency,
 }
+
+/// What loads when the config doesn't list `view_files`.
+const DEFAULT_VIEW_FILES: [&str; 2] = ["builtin:repos", "views/*.toml"];
+
+/// Views that ship with Portal, loaded only when `view_files` names them.
+const BUILTIN_VIEWS: [(&str, &str); 2] = [
+    ("repos", include_str!("../views/repos.toml")),
+    ("npm-global", include_str!("../views/npm-global.toml")),
+];
 
 /// One named presentation backed by a single source.
 #[derive(Debug, Deserialize, Clone)]
@@ -53,24 +63,6 @@ pub struct ViewConfig {
     /// Optional per-item command run after a command source has listed its items.
     #[serde(default)]
     pub details: Option<ViewDetailsConfig>,
-}
-
-impl Default for ViewConfig {
-    /// The embedded `repos` view.
-    fn default() -> Self {
-        default_view()
-    }
-}
-
-fn default_view() -> ViewConfig {
-    #[derive(Deserialize)]
-    struct Wrapper {
-        views: Vec<ViewConfig>,
-    }
-    toml::from_str::<Wrapper>(include_str!("defaults.toml"))
-        .ok()
-        .and_then(|wrapper| wrapper.views.into_iter().next())
-        .expect("embedded defaults define a view")
 }
 
 /// A file that contributes views and nothing else.
@@ -148,8 +140,18 @@ impl Default for TableConfig {
     }
 }
 
+/// A view without a table of its own shows just the item names.
 fn default_table() -> TableConfig {
-    default_view().table
+    TableConfig {
+        show_header: false,
+        columns: vec![ColumnDef {
+            elements: vec![ElementDef::Shorthand("name".into())],
+            header: None,
+            width: WidthDef::Dynamic("fill".into()),
+            align: ColumnAlign::Left,
+            joiner: None,
+        }],
+    }
 }
 
 /// A single column definition in the repo table.
@@ -311,62 +313,59 @@ pub struct Settings {
 }
 
 impl Config {
-    /// Resolve the first view, falling back to the embedded repo view and
-    /// honoring a legacy top-level table when no views are configured.
+    /// The view Portal starts on. Loading guarantees there is one.
     pub fn active_view(&self) -> ViewConfig {
-        self.views.first().cloned().unwrap_or_else(|| {
-            let mut view = ViewConfig::default();
-            if let Some(table) = &self.table {
-                view.table = table.clone();
-            }
-            view
-        })
+        self.views
+            .first()
+            .cloned()
+            .expect("a loaded config has a view")
     }
 
     pub fn view_configs(&self) -> Vec<ViewConfig> {
-        if self.views.is_empty() {
-            vec![self.active_view()]
-        } else {
-            self.views.clone()
-        }
+        self.views.clone()
     }
 
     pub fn load(path_override: Option<PathBuf>) -> Result<Self> {
+        Self::load_with_view_files(path_override, &[], None)
+    }
+
+    /// The defaults, then the config file, then the views it lists, then the
+    /// views it defines inline.
+    fn load_layers(path_override: Option<PathBuf>) -> Result<Self> {
         let mut config = Config::from_str(include_str!("defaults.toml"))?;
 
-        let path = path_override.unwrap_or(config_path()?);
-        if path.exists() {
-            let contents = std::fs::read_to_string(&path)?;
-            let user: Config = toml::from_str(&contents)?;
-            user.validate()?;
-            // User keybindings, commands, and theme override defaults.
-            for (k, v) in user.keybindings {
-                config.keybindings.insert(k, v);
-            }
-            for (k, v) in user.commands {
-                config.commands.insert(k, v);
-            }
-            for (k, v) in user.theme {
-                config.theme.insert(k, v);
-            }
-            // User settings fully replace defaults.
-            config.settings = user.settings;
-            if let Some(table) = user.table.filter(|table| !table.columns.is_empty())
-                && let Some(view) = config.views.first_mut()
-            {
-                view.table = table;
-            }
-            merge_views(&mut config.views, user.views);
-        }
+        let explicit = path_override.is_some();
+        let path = match path_override {
+            Some(path) => path,
+            None => config_path()?,
+        };
+        let user: Config = if path.exists() {
+            let contents = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading config {}", path.display()))?;
+            toml::from_str(&contents)
+                .with_context(|| format!("parsing config {}", path.display()))?
+        } else if explicit {
+            anyhow::bail!("config {} does not exist", path.display());
+        } else {
+            Config::default()
+        };
+        user.validate()?;
+        // User keybindings, commands, and theme override defaults.
+        config.keybindings.extend(user.keybindings);
+        config.commands.extend(user.commands);
+        config.theme.extend(user.theme);
+        config.settings = user.settings;
 
-        if let Some(directory) = path.parent().map(|parent| parent.join("views")) {
-            for view_path in view_files_in(&directory)? {
-                let view_config = read_view_file(&view_path)?;
-                merge_views(&mut config.views, view_config);
+        let directory = path.parent().unwrap_or(std::path::Path::new(""));
+        let listed = user
+            .view_files
+            .unwrap_or_else(|| DEFAULT_VIEW_FILES.map(String::from).to_vec());
+        for entry in &listed {
+            for views in load_listed_views(entry, directory)? {
+                merge_views(&mut config.views, views);
             }
         }
-        config.validate()?;
-        config.check_view_keys()?;
+        merge_views(&mut config.views, user.views);
         Ok(config)
     }
 
@@ -376,17 +375,20 @@ impl Config {
         view_files: &[PathBuf],
         initial_view: Option<&str>,
     ) -> Result<Self> {
-        let mut config = Self::load(path_override)?;
+        let mut config = Self::load_layers(path_override)?;
         let mut first_view_from_files = None;
 
         for path in view_files {
-            let view_config = read_view_file(path)?;
-            first_view_from_files.get_or_insert_with(|| view_config[0].name.clone());
-            merge_views(&mut config.views, view_config);
+            let views = read_view_file(path)?;
+            first_view_from_files.get_or_insert_with(|| views[0].name.clone());
+            merge_views(&mut config.views, views);
         }
 
         config.validate()?;
         config.check_view_keys()?;
+        if config.views.is_empty() {
+            anyhow::bail!("no views are loaded; add one to `view_files` in your config");
+        }
         if let Some(name) = initial_view.or(first_view_from_files.as_deref()) {
             let Some(index) = config.views.iter().position(|view| view.name == name) else {
                 anyhow::bail!("no view named `{name}` is configured");
@@ -483,11 +485,6 @@ impl Config {
                 validate_action(mode, *refresh, *all, &format!("keybindings.{key}"))?;
             }
         }
-        if self.views.is_empty()
-            && let Some(table) = &self.table
-        {
-            validate_table(table, "table")?;
-        }
         Ok(())
     }
 }
@@ -505,20 +502,44 @@ fn merge_views(views: &mut Vec<ViewConfig>, incoming: Vec<ViewConfig>) {
     }
 }
 
+/// The views behind one `view_files` entry, a list per file.
+fn load_listed_views(entry: &str, directory: &std::path::Path) -> Result<Vec<Vec<ViewConfig>>> {
+    if let Some(name) = entry.strip_prefix("builtin:") {
+        let Some((_, contents)) = BUILTIN_VIEWS.iter().find(|(builtin, _)| *builtin == name) else {
+            let names = BUILTIN_VIEWS.map(|(builtin, _)| builtin).join(", ");
+            anyhow::bail!("there is no built-in view `{name}`; the built-ins are {names}");
+        };
+        return Ok(vec![parse_view_file(contents, entry)?]);
+    }
+
+    let path = match entry.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir()
+            .ok_or_else(|| anyhow::anyhow!("no home dir found"))?
+            .join(rest),
+        None => directory.join(entry),
+    };
+    let paths = if entry.contains('*') {
+        expand_glob(&path)?
+    } else {
+        vec![path]
+    };
+    paths.iter().map(|path| read_view_file(path)).collect()
+}
+
 fn read_view_file(path: &std::path::Path) -> Result<Vec<ViewConfig>> {
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("reading view config {}", path.display()))?;
-    let file: ViewFile = toml::from_str(&contents).with_context(|| {
+    parse_view_file(&contents, &path.display().to_string())
+}
+
+fn parse_view_file(contents: &str, name: &str) -> Result<Vec<ViewConfig>> {
+    let file: ViewFile = toml::from_str(contents).with_context(|| {
         format!(
-            "parsing view config {} (it holds only [[views]]; bind keys in [views.keybindings])",
-            path.display()
+            "parsing view config {name} (it holds only [[views]]; bind keys in [views.keybindings])"
         )
     })?;
     if file.views.is_empty() {
-        anyhow::bail!(
-            "view config {} must define at least one [[views]] entry",
-            path.display()
-        );
+        anyhow::bail!("view config {name} must define at least one [[views]] entry");
     }
     let config = Config {
         views: file.views,
@@ -526,33 +547,72 @@ fn read_view_file(path: &std::path::Path) -> Result<Vec<ViewConfig>> {
     };
     config
         .validate()
-        .with_context(|| format!("validating view config {}", path.display()))?;
+        .with_context(|| format!("validating view config {name}"))?;
     Ok(config.views)
 }
 
-fn view_files_in(directory: &std::path::Path) -> Result<Vec<PathBuf>> {
-    let entries = match std::fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("reading {}", directory.display()));
+/// Files matching a pattern in which each `*` stands for part of one name,
+/// sorted. A `*` skips hidden names unless its pattern starts with `.`.
+fn expand_glob(pattern: &std::path::Path) -> Result<Vec<PathBuf>> {
+    let mut paths = vec![PathBuf::new()];
+    for component in pattern.components() {
+        let part = component.as_os_str().to_string_lossy();
+        if !part.contains('*') {
+            for path in &mut paths {
+                path.push(component);
+            }
+            continue;
         }
-    };
-
-    let mut paths = Vec::new();
-    for entry in entries {
-        let entry = entry.with_context(|| format!("reading {}", directory.display()))?;
-        let path = entry.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "toml")
-            && path.is_file()
-        {
-            paths.push(path);
+        let mut matched = Vec::new();
+        for directory in &paths {
+            let directory = if directory.as_os_str().is_empty() {
+                std::path::Path::new(".")
+            } else {
+                directory
+            };
+            let entries = match std::fs::read_dir(directory) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("reading {}", directory.display()));
+                }
+            };
+            for entry in entries {
+                let entry = entry.with_context(|| format!("reading {}", directory.display()))?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if (part.starts_with('.') || !name.starts_with('.')) && wildcard_match(&part, &name)
+                {
+                    matched.push(entry.path());
+                }
+            }
         }
+        paths = matched;
     }
+    paths.retain(|path| path.is_file());
     paths.sort();
     Ok(paths)
+}
+
+/// Whether `name` fits a pattern containing at least one `*`.
+fn wildcard_match(pattern: &str, name: &str) -> bool {
+    let mut pieces: Vec<&str> = pattern.split('*').collect();
+    let suffix = pieces.pop().unwrap_or_default();
+    let prefix = pieces.remove(0);
+    let Some(mut rest) = name
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    pieces.iter().all(|piece| match rest.find(piece) {
+        Some(at) => {
+            rest = &rest[at + piece.len()..];
+            true
+        }
+        None => false,
+    })
 }
 
 fn validate_action(mode: &ShellMode, refresh: Refresh, all: bool, name: &str) -> Result<()> {
@@ -777,47 +837,100 @@ width = "fill"
         assert!(Config::from_str(toml).is_ok());
     }
 
-    #[test]
-    fn legacy_table_config_maps_to_default_view() {
-        let toml = r#"
-[table]
-show_header = false
-"#;
-        let config = Config::from_str(toml).unwrap();
-        assert!(!config.active_view().table.show_header);
+    /// Write `contents` as `config.toml` in a new directory.
+    fn config_dir(contents: &str) -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(&path, contents).unwrap();
+        (temp, path)
+    }
+
+    fn view_toml(name: &str) -> String {
+        format!("[[views]]\nname = \"{name}\"\n[views.source]\ncommand = \"true\"\n")
+    }
+
+    fn names(config: &Config) -> Vec<&str> {
+        config.views.iter().map(|view| view.name.as_str()).collect()
+    }
+
+    fn builtin_view(name: &str) -> ViewConfig {
+        load_listed_views(&format!("builtin:{name}"), std::path::Path::new(""))
+            .unwrap()
+            .remove(0)
+            .remove(0)
     }
 
     #[test]
-    fn loading_legacy_config_keeps_the_embedded_repo_view() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("config.toml");
-        std::fs::write(
-            &path,
-            r#"
-[settings]
-default_sort = "frecency"
-
-[dirs]
-includes = ["~/dotfiles"]
-
-[table]
-show_header = false
-
-[[table.columns]]
-header = "Name"
-elements = ["name"]
-width = "auto"
-"#,
-        )
-        .unwrap();
+    fn a_config_without_view_files_loads_the_repo_view_and_views_directory() {
+        let (temp, path) = config_dir("[settings]\ndefault_sort = \"frecency\"\n");
+        std::fs::create_dir(temp.path().join("views")).unwrap();
+        std::fs::write(temp.path().join("views/mine.toml"), view_toml("mine")).unwrap();
 
         let config = Config::load(Some(path)).unwrap();
-        let view = config.active_view();
+
+        assert_eq!(names(&config), ["repos", "mine"]);
         assert_eq!(config.settings.default_sort, DefaultSort::Frecency);
-        assert_eq!(view.name, "repos");
-        assert!(view.details.is_some());
-        assert!(!view.table.show_header);
-        assert_eq!(view.table.columns.len(), 1);
+    }
+
+    #[test]
+    fn view_files_replaces_the_default_list_and_sets_the_order() {
+        let (temp, path) =
+            config_dir("view_files = [\"extra/b-*.toml\", \"builtin:npm-global\", \"one.toml\"]\n");
+        std::fs::create_dir_all(temp.path().join("extra")).unwrap();
+        std::fs::create_dir(temp.path().join("views")).unwrap();
+        for (file, name) in [
+            ("extra/b-2.toml", "second"),
+            ("extra/b-1.toml", "first"),
+            ("extra/a.toml", "unmatched"),
+            ("extra/b-3.txt", "not-toml"),
+            ("views/mine.toml", "unlisted"),
+            ("one.toml", "one"),
+        ] {
+            std::fs::write(temp.path().join(file), view_toml(name)).unwrap();
+        }
+
+        let config = Config::load(Some(path)).unwrap();
+
+        assert_eq!(names(&config), ["first", "second", "npm-global", "one"]);
+    }
+
+    #[test]
+    fn view_files_entries_that_cannot_load_are_errors() {
+        let error = |view_files: &str| {
+            let (_temp, path) = config_dir(&format!("view_files = {view_files}\n"));
+            format!("{:#}", Config::load(Some(path)).unwrap_err())
+        };
+
+        assert!(error("[\"builtin:nope\"]").contains("repos, npm-global"));
+        assert!(error("[\"missing.toml\"]").contains("missing.toml"));
+        assert!(error("[]").contains("no views"));
+        assert!(error("[\"views/*.toml\"]").contains("no views"));
+    }
+
+    #[test]
+    fn a_named_config_file_must_exist() {
+        let temp = tempfile::tempdir().unwrap();
+
+        let error = Config::load(Some(temp.path().join("nope.toml"))).unwrap_err();
+
+        assert!(error.to_string().contains("does not exist"));
+    }
+
+    #[test]
+    fn a_view_without_a_table_shows_names() {
+        let config = Config::from_str(&view_toml("plain")).unwrap();
+
+        let table = &config.views[0].table;
+        assert!(!table.show_header);
+        assert_eq!(table.columns[0].elements[0].selector(), "name");
+    }
+
+    #[test]
+    fn wildcards_match_within_a_name() {
+        assert!(wildcard_match("*.toml", "a.toml"));
+        assert!(wildcard_match("a-*-z*", "a-mid-zed"));
+        assert!(!wildcard_match("*.toml", "a.toml.bak"));
+        assert!(!wildcard_match("a*a", "a"));
     }
 
     #[test]
@@ -856,11 +969,7 @@ includes = ["~/code/*"]
 "#,
         )
         .unwrap();
-        std::fs::write(
-            &view_file,
-            include_str!("../examples/npm-global-outdated.toml"),
-        )
-        .unwrap();
+        std::fs::write(&view_file, include_str!("../views/npm-global.toml")).unwrap();
 
         let config = Config::load_with_view_files(Some(base_config), &[view_file], None).unwrap();
 
@@ -1011,9 +1120,7 @@ format = "jsonl"
 
     #[test]
     fn npm_global_outdated_example_passes_validation() {
-        let config =
-            Config::from_str(include_str!("../examples/npm-global-outdated.toml")).unwrap();
-        let view = &config.views[0];
+        let view = builtin_view("npm-global");
         assert_eq!(view.name, "npm-global");
         assert_eq!(view.source.format, SourceFormat::Jsonl);
         assert_eq!(view.source.key_field.as_deref(), Some("id"));
@@ -1022,7 +1129,7 @@ format = "jsonl"
 
     #[test]
     fn embedded_repo_view_defines_its_details_and_actions() {
-        let view = ViewConfig::default();
+        let view = builtin_view("repos");
         assert_eq!(view.name, "repos");
         assert_eq!(view.source.format, SourceFormat::Jsonl);
         assert_eq!(view.table.columns.len(), 5);
