@@ -367,6 +367,14 @@ nothing. Column options: `header` (required when `show_header = true`), `joiner`
 (default `" "`), `width`, `align`. Widths: `"auto"` (size to content), `"fill"`
 (remaining space), `"pct:N"`, `"min:N"`, `"max:N"`, or an exact integer.
 
+Columns are two cells apart. A view changes that with `column_spacing`, which
+needs no copy of its columns:
+
+```toml
+[views.repos.table]
+column_spacing = 1
+```
+
 ## Theme
 
 Semantic colors make the table scannable at a glance: behind = red,

@@ -66,6 +66,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     let theme = app.theme();
     let mut table = Table::new(rows, widths)
+        .column_spacing(app.view.table.column_spacing)
         .block(
             Block::default()
                 .borders(Borders::ALL)
@@ -94,6 +95,8 @@ mod tests {
     use super::*;
     use crate::app::App;
     use crate::config::Config;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
 
     fn make_app(filtering: bool, filter: &str) -> App {
         let config = Config::from_str("[views.repos.source]\ncommand = \"true\"\n").unwrap();
@@ -123,6 +126,46 @@ mod tests {
         let app = make_app(false, "xyz");
         let t = title(&app, 5, "");
         assert!(t.contains("5 / 0 repos"), "got: {t}");
+    }
+
+    /// The header line of a view with two content-sized columns.
+    fn header_line(table: &str) -> String {
+        let config = Config::from_str(&format!(
+            r#"
+[views.v.source]
+command = "true"
+
+[views.v.table]
+{table}
+
+[[views.v.table.columns]]
+header = "One"
+elements = ["name"]
+width = "auto"
+
+[[views.v.table.columns]]
+header = "Two"
+elements = ["name"]
+width = "auto"
+"#
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        app.view.items.push(crate::item::Item::new("x"));
+        app.recompute_cache();
+        let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, frame.area(), &app))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        (0..20).map(|x| buffer[(x, 1)].symbol()).collect()
+    }
+
+    #[test]
+    fn columns_are_two_cells_apart_unless_the_view_says_otherwise() {
+        assert_eq!(header_line(""), "│ One  Two         │");
+        assert_eq!(header_line("column_spacing = 1"), "│ One Two          │");
     }
 
     #[test]

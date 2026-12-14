@@ -1023,7 +1023,7 @@ impl App {
         &self.filtered_cache
     }
 
-    fn recompute_cache(&mut self) {
+    pub(crate) fn recompute_cache(&mut self) {
         // Collect (index, fuzzy_score) for all items. When the filter is empty
         // every item scores zero, so the view's sort decides the whole order.
         let mut scored: Vec<(usize, u16)>;

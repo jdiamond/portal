@@ -38,7 +38,7 @@ show_header = true
 [[views.npm-global.table.columns]]
 header = "Package"
 elements = ["name"]
-width = "fill"
+width = "auto"
 
 [[views.npm-global.table.columns]]
 header = "Current"

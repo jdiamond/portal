@@ -187,12 +187,19 @@ fn default_delimiter() -> String {
 pub struct TableConfig {
     #[serde(default = "default_show_header")]
     pub show_header: bool,
+    /// Blank cells between columns.
+    #[serde(default = "default_column_spacing")]
+    pub column_spacing: u16,
     #[serde(default)]
     pub columns: Vec<ColumnDef>,
 }
 
 fn default_show_header() -> bool {
     true
+}
+
+fn default_column_spacing() -> u16 {
+    2
 }
 
 impl Default for TableConfig {
@@ -205,6 +212,7 @@ impl Default for TableConfig {
 fn default_table() -> TableConfig {
     TableConfig {
         show_header: false,
+        column_spacing: default_column_spacing(),
         columns: vec![ColumnDef {
             elements: vec![ElementDef::Shorthand("name".into())],
             header: None,
