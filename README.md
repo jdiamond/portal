@@ -256,10 +256,12 @@ hex, or indexed set; modifiers: `bold`, `dim`, `italic`, `underline`,
 
 Press `z` to sort the list by zoxide frecency — your most-`z`'d repos rise to the top (requires zoxide on PATH; degrades gracefully if missing).
 
-If you define more than one view, press `Tab` to cycle between them. For now,
-each view uses the in-process repository source.
+If you define more than one view, press `Tab` to cycle between them or `v` to
+open the built-in view picker. In the picker, use `j`/`k` or the arrow keys,
+then press `Enter` to switch or `Esc` to cancel.
 
-Press `/` to filter repos by name or path substring. Press `Esc` to clear.
+Press `/` to filter the active view's configured search fields. Press `Esc` to
+clear.
 
 ## Keybindings
 
@@ -269,6 +271,7 @@ Press `?` in the TUI to see current bindings. Customize in config:
 [keybindings]
 "j" = "navigate_down"
 "<Down>" = "navigate_down"
+"v" = "select_view"
 "q" = "quit"
 "l" = { shell = "lazygit", mode = "foreground" }
 "e" = { shell = "nvim .", mode = "foreground" }

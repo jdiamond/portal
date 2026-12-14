@@ -39,6 +39,7 @@ pub enum Action {
     ToggleSort,
     TogglePrefix,
     NextView,
+    SelectView,
     Shell {
         command: String,
         mode: ShellMode,
@@ -128,6 +129,7 @@ pub fn parse_action(
             "toggle_prefix" => Some(Action::TogglePrefix),
             "toggle_sort" => Some(Action::ToggleSort),
             "next_view" => Some(Action::NextView),
+            "select_view" => Some(Action::SelectView),
             _ => commands.get(name).map(|c| Action::Shell {
                 command: c.run.clone(),
                 mode: c.mode,
@@ -187,6 +189,7 @@ impl Action {
             Action::ToggleSort => "Toggle sort (alpha / frecency)".into(),
             Action::TogglePrefix => "Toggle prefix stripping".into(),
             Action::NextView => "Next view".into(),
+            Action::SelectView => "Choose view".into(),
             Action::Shell {
                 command,
                 mode,
@@ -242,6 +245,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::TogglePrefix => (2, 1, 0, ""),
         Action::Filter => (2, 2, 0, ""),
         Action::NextView => (2, 3, 0, ""),
+        Action::SelectView => (2, 4, 0, ""),
 
         Action::Help => (3, 0, 0, ""),
         Action::ShowErrors => (3, 1, 0, ""),
@@ -415,6 +419,7 @@ mod tests {
             ("filter", Action::Filter),
             ("toggle_sort", Action::ToggleSort),
             ("next_view", Action::NextView),
+            ("select_view", Action::SelectView),
             ("fetch_selected", Action::FetchSelected),
             ("fetch_all", Action::FetchAll),
             ("pull_selected", Action::PullSelected),
@@ -565,6 +570,7 @@ mod tests {
             .collect();
         assert!(descs.contains(&"Navigate down"));
         assert!(descs.contains(&"Navigate up"));
+        assert!(descs.contains(&"Choose view"));
         assert!(
             descs.contains(&"Quit (clears filter first)")
                 || descs.iter().any(|d| d.contains("Quit"))
@@ -601,6 +607,7 @@ mod tests {
         assert_eq!(map.get(&KeyCode::Char('k')), Some(&Action::NavigateUp));
         assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
         assert_eq!(map.get(&KeyCode::Tab), Some(&Action::NextView));
+        assert_eq!(map.get(&KeyCode::Char('v')), Some(&Action::SelectView));
     }
 
     #[test]

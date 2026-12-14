@@ -64,11 +64,14 @@ pub struct App {
     pub running: bool,
     pub filtering: bool,
     pub show_help: bool,
+    pub show_view_picker: bool,
     pub show_errors: bool,
     /// Ring buffer of recent errors: (repo_name, message).
     pub errors: VecDeque<(String, String)>,
     pending_spawn: Option<PendingSpawn>,
     keymap: HashMap<KeyCode, Action>,
+    view_names: Vec<String>,
+    view_picker_selected: usize,
     /// Whether to strip base prefixes from display names.
     pub(crate) strip_prefix: bool,
     /// Home-relative base prefixes extracted from include patterns.
@@ -98,7 +101,9 @@ impl App {
             DefaultSort::Frecency => SortMode::Frecency,
         };
         let theme = Theme::from_config(&config.theme);
-        let mut view_configs = config.view_configs().into_iter().map(View::from_config);
+        let view_configs = config.view_configs();
+        let view_names = view_configs.iter().map(|view| view.name.clone()).collect();
+        let mut view_configs = view_configs.into_iter().map(View::from_config);
         let view = view_configs
             .next()
             .expect("config always resolves to at least one view");
@@ -119,11 +124,14 @@ impl App {
             handoff_file,
             running: true,
             show_help: false,
+            show_view_picker: false,
             show_errors: false,
             filtering: false,
             errors: VecDeque::new(),
             pending_spawn: None,
             keymap,
+            view_names,
+            view_picker_selected: 0,
             strip_prefix,
             base_prefixes,
             sort_mode,
@@ -485,6 +493,16 @@ impl App {
         if self.show_errors && !self.errors.is_empty() {
             ui::popup::errors(frame, area, &self.errors);
         }
+        if self.show_view_picker {
+            ui::popup::view_picker(
+                frame,
+                area,
+                &self.view_names,
+                self.active_view_index(),
+                self.view_picker_selected,
+                &self.theme,
+            );
+        }
     }
 
     fn footer_text(&self) -> Option<String> {
@@ -548,6 +566,10 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
+        if self.show_view_picker {
+            self.handle_view_picker_key(key.code);
+            return;
+        }
         if self.show_help {
             self.show_help = false;
             return;
@@ -606,6 +628,7 @@ impl App {
             Some(Action::TogglePrefix) => self.toggle_prefix(),
             Some(Action::ToggleSort) => self.toggle_sort(),
             Some(Action::NextView) => self.next_view(),
+            Some(Action::SelectView) => self.open_view_picker(),
             Some(Action::FetchSelected) => self.spawn_fetch(false),
             Some(Action::FetchAll) => self.spawn_fetch(true),
             Some(Action::PullSelected) => self.spawn_pull(false),
@@ -668,14 +691,62 @@ impl App {
     }
 
     fn next_view(&mut self) {
-        if self.other_views.is_empty() {
+        if self.view_names.len() < 2 {
             return;
         }
-        let next = self.other_views.remove(0);
+        let next = (self.active_view_index() + 1) % self.view_names.len();
+        self.select_view(next);
+    }
+
+    fn open_view_picker(&mut self) {
+        if self.view_names.len() < 2 {
+            return;
+        }
+        self.view_picker_selected = self.active_view_index();
+        self.show_view_picker = true;
+    }
+
+    fn handle_view_picker_key(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Esc => self.show_view_picker = false,
+            KeyCode::Enter => {
+                self.show_view_picker = false;
+                self.select_view(self.view_picker_selected);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.view_picker_selected = self.view_picker_selected.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.view_picker_selected =
+                    (self.view_picker_selected + 1).min(self.view_names.len() - 1);
+            }
+            _ => {}
+        }
+    }
+
+    fn active_view_index(&self) -> usize {
+        self.view_names
+            .iter()
+            .position(|name| name == &self.view.name)
+            .unwrap_or_default()
+    }
+
+    fn select_view(&mut self, index: usize) {
+        let Some(name) = self.view_names.get(index) else {
+            return;
+        };
+        if name == &self.view.name {
+            return;
+        }
+        let Some(other_index) = self.other_views.iter().position(|view| &view.name == name) else {
+            return;
+        };
+        let next = self.other_views.remove(other_index);
         let current = std::mem::replace(&mut self.view, next);
         self.other_views.push(current);
         self.keymap = keymap_for_view(&self.config, &self.view);
         self.selected = 0;
+        self.view_picker_selected = index;
         self.recompute_cache();
         self.jump_top();
     }
@@ -1140,6 +1211,86 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
         assert_eq!(spawn.item_id, "my-package");
         assert_eq!(spawn.item_name, "my-package");
         assert!(spawn.refresh);
+    }
+
+    #[test]
+    fn view_picker_opens_navigates_selects_and_cancels() {
+        let config = Config::from_str(
+            r#"
+[[views]]
+name = "alpha"
+[views.source]
+command = "printf alpha"
+
+[[views]]
+name = "beta"
+[views.source]
+command = "printf beta"
+
+[[views]]
+name = "gamma"
+[views.source]
+command = "printf gamma"
+
+[keybindings]
+"v" = "select_view"
+"<Tab>" = "next_view"
+"j" = "navigate_down"
+"k" = "navigate_up"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('v'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(app.show_view_picker);
+        assert_eq!(app.view_picker_selected, 0);
+
+        app.handle_key(KeyEvent::new(
+            KeyCode::Down,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        app.handle_key(KeyEvent::new(
+            KeyCode::Down,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert_eq!(app.view_picker_selected, 2);
+        app.handle_key(KeyEvent::new(
+            KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(!app.show_view_picker);
+        assert_eq!(app.view.name, "gamma");
+
+        app.handle_key(KeyEvent::new(
+            KeyCode::Tab,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert_eq!(
+            app.view.name, "alpha",
+            "Tab should keep cycling in config order"
+        );
+
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('v'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        app.handle_key(KeyEvent::new(
+            KeyCode::Down,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        app.handle_key(KeyEvent::new(
+            KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(!app.show_view_picker);
+        assert_eq!(
+            app.view.name, "alpha",
+            "Esc should cancel without switching"
+        );
     }
 
     #[tokio::test]
