@@ -152,7 +152,7 @@ Actions are a view's own commands, bound to keys:
 upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", refresh = true }
 fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", all = true, refresh = "details" }
 
-[keybindings]
+[views.keybindings]
 "u" = "upgrade"
 "F" = "fetch_all"
 ```
@@ -245,7 +245,15 @@ Press `/` to filter the active view's search fields. Press `Esc` to clear.
 
 ## Keybindings
 
-Press `?` in the TUI to see current bindings. Customize in config:
+Press `?` in the TUI to see the keys in effect. A view's keys are listed under
+its name.
+
+There are two levels, with the same syntax. A view's `[views.keybindings]` apply
+only while it is on screen and take precedence over the global `[keybindings]`,
+which belong in `config.toml`. A view key can name one of the view's actions, a
+global command, or a built-in such as `quit`.
+
+Global keys:
 
 ```toml
 [keybindings]

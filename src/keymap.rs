@@ -98,7 +98,7 @@ pub struct CommandConfig {
 }
 
 /// Raw deserialized value from `[keybindings]`: either a string or a shell table.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(untagged)]
 pub enum KeyBindingConfig {
     Action(String),
@@ -240,7 +240,7 @@ impl Action {
 
 /// A labeled group of keybinding entries for the help popup.
 pub struct HelpSection {
-    pub label: &'static str,
+    pub label: String,
     pub entries: Vec<(String, String)>,
 }
 
@@ -282,53 +282,80 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
 
 const SECTION_LABELS: &[&str] = &["Navigation", "Item", "View", "Help", "Quit"];
 
-/// Build help lines from a keymap: grouped into labeled sections, ordered logically.
-pub fn help_entries(keymap: &HashMap<KeyCode, Action>) -> Vec<HelpSection> {
-    // Group keys by action, sort keys within each group.
-    let mut groups: HashMap<&Action, Vec<String>> = HashMap::new();
+/// One line per action, its keys joined, in help order.
+fn help_rows(keymap: &HashMap<KeyCode, Action>) -> Vec<(&Action, Vec<KeyCode>, String)> {
+    let mut groups: HashMap<&Action, Vec<KeyCode>> = HashMap::new();
     for (key, action) in keymap {
-        groups.entry(action).or_default().push(key_display(key));
+        groups.entry(action).or_default().push(*key);
     }
-    for keys in groups.values_mut() {
-        // Simple chars first, then angle-bracket keys.
-        keys.sort_by(|a, b| {
-            let a_bracket = a.starts_with('<');
-            let b_bracket = b.starts_with('<');
-            a_bracket.cmp(&b_bracket).then_with(|| a.cmp(b))
-        });
-    }
-
-    let mut entries: Vec<_> = groups
+    let mut rows: Vec<_> = groups
         .into_iter()
-        .map(|(action, keys)| (action, keys.join(" / "), action.desc()))
+        .map(|(action, mut keys)| {
+            // Simple chars first, then angle-bracket keys.
+            keys.sort_by_key(|key| {
+                let display = key_display(key);
+                (display.starts_with('<'), display)
+            });
+            let label = keys.iter().map(key_display).collect::<Vec<_>>().join(" / ");
+            (action, keys, label)
+        })
         .collect();
+    rows.sort_by(|a, b| {
+        action_help_order(a.0)
+            .cmp(&action_help_order(b.0))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    rows
+}
 
-    entries.sort_by_key(|a| action_help_order(a.0));
-
-    // Partition into sections.
+/// Build help sections: the view's own keys under its name, noting any that
+/// replace a global key, followed by the global keys still in effect.
+pub fn help_entries(
+    view_name: &str,
+    global: &HashMap<KeyCode, Action>,
+    view: &HashMap<KeyCode, Action>,
+) -> Vec<HelpSection> {
     let mut sections: Vec<HelpSection> = Vec::new();
-    let mut current_label = "";
-    let mut current_entries: Vec<(String, String)> = Vec::new();
 
-    for (action, keys, desc) in entries {
-        let group = action_help_order(action).0 as usize;
-        let label = SECTION_LABELS.get(group).copied().unwrap_or("");
-        if label != current_label {
-            if !current_entries.is_empty() {
-                sections.push(HelpSection {
-                    label: current_label,
-                    entries: std::mem::take(&mut current_entries),
-                });
+    let own: Vec<(String, String)> = help_rows(view)
+        .into_iter()
+        .map(|(action, keys, label)| {
+            let overridden: Vec<String> = keys
+                .iter()
+                .filter_map(|key| global.get(key))
+                .filter(|replaced| *replaced != action)
+                .map(Action::desc)
+                .collect();
+            let mut desc = action.desc();
+            if !overridden.is_empty() {
+                desc = format!("{desc} (overrides: {})", overridden.join(", "));
             }
-            current_label = label;
-        }
-        current_entries.push((keys, desc));
-    }
-    if !current_entries.is_empty() {
+            (label, desc)
+        })
+        .collect();
+    if !own.is_empty() {
         sections.push(HelpSection {
-            label: current_label,
-            entries: current_entries,
+            label: format!("{view_name} view"),
+            entries: own,
         });
+    }
+
+    let remaining: HashMap<KeyCode, Action> = global
+        .iter()
+        .filter(|(key, _)| !view.contains_key(key))
+        .map(|(key, action)| (*key, action.clone()))
+        .collect();
+    for (action, _, label) in help_rows(&remaining) {
+        let group = action_help_order(action).0 as usize;
+        let section = SECTION_LABELS.get(group).copied().unwrap_or("");
+        let entry = (label, action.desc());
+        match sections.last_mut() {
+            Some(last) if last.label == section => last.entries.push(entry),
+            _ => sections.push(HelpSection {
+                label: section.to_string(),
+                entries: vec![entry],
+            }),
+        }
     }
 
     sections
@@ -584,7 +611,7 @@ mod tests {
     #[test]
     fn help_entries_non_empty() {
         let map = default_keymap();
-        let sections = help_entries(&map);
+        let sections = help_entries("test", &map, &HashMap::new());
         assert!(!sections.is_empty());
         let total: usize = sections.iter().map(|s| s.entries.len()).sum();
         assert!(total > 5);
@@ -593,7 +620,7 @@ mod tests {
     #[test]
     fn help_entries_contains_navigation() {
         let map = default_keymap();
-        let sections = help_entries(&map);
+        let sections = help_entries("test", &map, &HashMap::new());
         let descs: Vec<&str> = sections
             .iter()
             .flat_map(|s| s.entries.iter().map(|(_, d)| d.as_str()))
@@ -610,7 +637,7 @@ mod tests {
     #[test]
     fn help_entries_grouped_logically() {
         let map = default_keymap();
-        let sections = help_entries(&map);
+        let sections = help_entries("test", &map, &HashMap::new());
 
         // First section should be Navigation.
         assert_eq!(sections[0].label, "Navigation");
@@ -673,5 +700,29 @@ mod tests {
     fn default_config_commands() -> HashMap<String, CommandConfig> {
         let config: crate::config::Config = toml::from_str(include_str!("defaults.toml")).unwrap();
         config.commands
+    }
+
+    #[test]
+    fn help_lists_view_keys_first_and_marks_overrides() {
+        let bindings = |pairs: &[(KeyCode, Action)]| pairs.iter().cloned().collect();
+        let global: HashMap<KeyCode, Action> = bindings(&[
+            (KeyCode::Char('q'), Action::Quit),
+            (KeyCode::Char('z'), Action::ToggleSort),
+        ]);
+        let view: HashMap<KeyCode, Action> = bindings(&[(KeyCode::Char('z'), Action::Help)]);
+
+        let sections = help_entries("pkgs", &global, &view);
+
+        assert_eq!(sections[0].label, "pkgs view");
+        assert_eq!(
+            sections[0].entries,
+            [(
+                "z".to_string(),
+                "Toggle help (overrides: Toggle sort (alpha / frecency))".to_string()
+            )]
+        );
+        let rest: Vec<_> = sections[1..].iter().flat_map(|s| &s.entries).collect();
+        assert_eq!(rest.len(), 1, "the overridden global key is not repeated");
+        assert_eq!(rest[0].0, "q");
     }
 }

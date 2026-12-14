@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::config::{SourceFormat, TableConfig, ViewConfig, ViewSourceConfig};
 use crate::item::Item;
-use crate::keymap::CommandConfig;
+use crate::keymap::{CommandConfig, KeyBindingConfig};
 
 /// Something a view's background work reports.
 #[derive(Debug, Clone)]
@@ -35,6 +35,8 @@ pub struct View {
     pub table: TableConfig,
     pub search_fields: Vec<String>,
     pub actions: HashMap<String, CommandConfig>,
+    /// Keys that apply only while this view is on screen.
+    pub keybindings: HashMap<String, KeyBindingConfig>,
     /// Per-item command template that fills in fields the source didn't list.
     pub details: Option<String>,
     /// Details still need to run for the current source results.
@@ -64,6 +66,7 @@ impl View {
             table: config.table,
             search_fields,
             actions: config.actions,
+            keybindings: config.keybindings,
             details: config.details.map(|details| details.command),
             details_pending: false,
             items: Vec::new(),

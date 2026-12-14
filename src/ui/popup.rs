@@ -14,11 +14,14 @@ use crate::ui;
 use crate::ui::theme::Theme;
 
 /// Show a help popup with keybindings from the live keymap.
-pub fn help(frame: &mut Frame, _area: Rect, keymap: &HashMap<KeyCode, Action>) {
-    let popup_area = centered_rect(52, 65, frame.area());
-    frame.render_widget(Clear, popup_area);
-
-    let sections = keymap::help_entries(keymap);
+pub fn help(
+    frame: &mut Frame,
+    area: Rect,
+    view_name: &str,
+    global: &HashMap<KeyCode, Action>,
+    view: &HashMap<KeyCode, Action>,
+) {
+    let sections = keymap::help_entries(view_name, global, view);
     let mut lines: Vec<String> = Vec::new();
     for (i, section) in sections.iter().enumerate() {
         if i > 0 {
@@ -29,6 +32,18 @@ pub fn help(frame: &mut Frame, _area: Rect, keymap: &HashMap<KeyCode, Action>) {
             lines.push(format!("    {:12}  {}", key, desc));
         }
     }
+    // As tall as the content, within the terminal.
+    let height = u16::try_from(lines.len() + 2)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let width = (area.width * 60 / 100).max(60).min(area.width);
+    let popup_area = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, popup_area);
     let body = lines.join("\n");
 
     let paragraph = Paragraph::new(body)

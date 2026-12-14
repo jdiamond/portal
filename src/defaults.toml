@@ -138,6 +138,13 @@ pull = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} pull --ff-only -
 pull_all = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", all = true, refresh = "details", help = "Pull all repos" }
 lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "Open Lazygit" }
 
+[views.keybindings]
+"f" = "fetch"
+"F" = "fetch_all"
+"p" = "pull"
+"P" = "pull_all"
+"l" = "lazygit"
+
 [commands]
 enter = { run = 'z "$REPO"', mode = "handoff", help = "Enter repo" }
 
@@ -156,11 +163,6 @@ enter = { run = 'z "$REPO"', mode = "handoff", help = "Enter repo" }
 "v" = "select_view"
 "/" = "filter"
 "z" = "toggle_sort"
-"f" = "fetch"
-"F" = "fetch_all"
-"p" = "pull"
-"P" = "pull_all"
 "r" = "refresh_selected"
 "R" = "refresh_all"
 "e" = "show_errors"
-"l" = "lazygit"

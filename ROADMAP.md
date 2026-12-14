@@ -822,13 +822,9 @@ Earlier entries here that describe git workers or discovery are historical.
 
 ### view-keybindings — Per-view bindings and contextual help
 
-**Status: deferred.**
-
-Actions live on views, but keybindings are currently declared in the global
-`[keybindings]` table. A custom action key only resolves when the active view
-provides that action, but the binding declaration and help display are not yet
-truly view-scoped. Eventually allow view-specific bindings/overrides and have
-the help popup describe the active view's effective keymap.
+**Status: done.** `[views.keybindings]` applies while its view is on screen and
+takes precedence over the global `[keybindings]`; `?` lists the view's keys
+under its name and marks overrides. View files hold only `[[views]]`.
 
 ### jj-support — jj (Jujutsu) support
 

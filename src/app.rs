@@ -477,7 +477,8 @@ impl App {
         ui::render_status_bar(frame, status_area, self, dynamic_text.as_deref());
 
         if self.show_help {
-            ui::popup::help(frame, area, &self.keymap);
+            let (global, own) = keymaps_for_view(&self.config, &self.view);
+            ui::popup::help(frame, area, &self.view.name, &global, &own);
         }
         if self.show_errors && !self.errors.is_empty() {
             ui::popup::errors(frame, area, &self.errors);
@@ -951,12 +952,26 @@ fn item_path(item: &Item) -> Option<PathBuf> {
     item.text("path").map(PathBuf::from)
 }
 
-fn keymap_for_view(config: &Config, view: &View) -> HashMap<KeyCode, Action> {
+/// The global keys and the view's own keys, both able to name its actions.
+fn keymaps_for_view(
+    config: &Config,
+    view: &View,
+) -> (HashMap<KeyCode, Action>, HashMap<KeyCode, Action>) {
     let mut commands = config.commands.clone();
     for (name, command) in &view.actions {
         commands.insert(name.clone(), command.clone());
     }
-    keymap::build_keymap(&config.keybindings, &commands)
+    (
+        keymap::build_keymap(&config.keybindings, &commands),
+        keymap::build_keymap(&view.keybindings, &commands),
+    )
+}
+
+/// The keys in effect for a view: its own take precedence over global ones.
+fn keymap_for_view(config: &Config, view: &View) -> HashMap<KeyCode, Action> {
+    let (mut keys, own) = keymaps_for_view(config, view);
+    keys.extend(own);
+    keys
 }
 
 fn item_target(item: &Item) -> &str {
@@ -1341,6 +1356,39 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
         assert_eq!(spawn.item_id, "my-package");
         assert_eq!(spawn.item_name, "my-package");
         assert_eq!(spawn.refresh, Refresh::View);
+    }
+
+    #[test]
+    fn view_keys_override_global_keys_only_while_their_view_is_active() {
+        let config = Config::from_str(
+            r#"
+[[views]]
+name = "alpha"
+[views.source]
+command = "true"
+[views.actions]
+act = { run = "x" }
+[views.keybindings]
+"q" = "act"
+
+[[views]]
+name = "beta"
+[views.source]
+command = "true"
+
+[keybindings]
+"q" = "quit"
+"<Tab>" = "next_view"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        let q = KeyCode::Char('q');
+        assert!(matches!(app.keymap.get(&q), Some(Action::Shell { .. })));
+
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+
+        assert_eq!(app.keymap.get(&q), Some(&Action::Quit));
     }
 
     #[test]

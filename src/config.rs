@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use ratatui::layout::Constraint;
 
-use crate::keymap::{CommandConfig, KeyBindingConfig, Refresh, ShellMode};
+use crate::keymap::{CommandConfig, KeyBindingConfig, Refresh, ShellMode, parse_action, parse_key};
 
 #[derive(Debug, Deserialize, Default)]
 pub struct Config {
@@ -47,6 +47,9 @@ pub struct ViewConfig {
     pub search_fields: Vec<String>,
     #[serde(default)]
     pub actions: HashMap<String, CommandConfig>,
+    /// Keys that apply only while this view is on screen.
+    #[serde(default)]
+    pub keybindings: HashMap<String, KeyBindingConfig>,
     /// Optional per-item command run after a command source has listed its items.
     #[serde(default)]
     pub details: Option<ViewDetailsConfig>,
@@ -68,6 +71,14 @@ fn default_view() -> ViewConfig {
         .ok()
         .and_then(|wrapper| wrapper.views.into_iter().next())
         .expect("embedded defaults define a view")
+}
+
+/// A file that contributes views and nothing else.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ViewFile {
+    #[serde(default)]
+    views: Vec<ViewConfig>,
 }
 
 /// Inline shell command that prints one JSON object of extra fields for an item.
@@ -351,16 +362,15 @@ impl Config {
         if let Some(directory) = path.parent().map(|parent| parent.join("views")) {
             for view_path in view_files_in(&directory)? {
                 let view_config = read_view_file(&view_path)?;
-                merge_view_config(&mut config, view_config);
+                merge_views(&mut config.views, view_config);
             }
         }
         config.validate()?;
+        config.check_view_keys()?;
         Ok(config)
     }
 
     /// Load the regular config, then overlay additional files containing views.
-    /// View files can also contribute keybindings, commands, and theme values,
-    /// but do not replace global settings.
     pub fn load_with_view_files(
         path_override: Option<PathBuf>,
         view_files: &[PathBuf],
@@ -371,11 +381,12 @@ impl Config {
 
         for path in view_files {
             let view_config = read_view_file(path)?;
-            first_view_from_files.get_or_insert_with(|| view_config.views[0].name.clone());
-            merge_view_config(&mut config, view_config);
+            first_view_from_files.get_or_insert_with(|| view_config[0].name.clone());
+            merge_views(&mut config.views, view_config);
         }
 
         config.validate()?;
+        config.check_view_keys()?;
         if let Some(name) = initial_view.or(first_view_from_files.as_deref()) {
             let Some(index) = config.views.iter().position(|view| view.name == name) else {
                 anyhow::bail!("no view named `{name}` is configured");
@@ -388,7 +399,33 @@ impl Config {
     pub(crate) fn from_str(s: &str) -> Result<Self> {
         let config: Config = toml::from_str(s)?;
         config.validate()?;
+        config.check_view_keys()?;
         Ok(config)
+    }
+
+    /// Every view key must be a real key that leads to an action. Checked once
+    /// all layers are merged, since it may name a global command.
+    fn check_view_keys(&self) -> Result<()> {
+        for view in &self.views {
+            let mut commands = self.commands.clone();
+            commands.extend(view.actions.clone());
+            for (key, binding) in &view.keybindings {
+                let path = format!("views.{}.keybindings.{key}", view.name);
+                if parse_key(key).is_none() {
+                    anyhow::bail!("{path}: `{key}` is not a key");
+                }
+                if parse_action(binding, &commands).is_none() {
+                    anyhow::bail!("{path}: there is no action with that name");
+                }
+                if let KeyBindingConfig::Shell {
+                    mode, refresh, all, ..
+                } = binding
+                {
+                    validate_action(mode, *refresh, *all, &path)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Hard config errors: fail at startup rather than render lies.
@@ -468,34 +505,29 @@ fn merge_views(views: &mut Vec<ViewConfig>, incoming: Vec<ViewConfig>) {
     }
 }
 
-fn merge_view_config(config: &mut Config, view_config: Config) {
-    for (key, binding) in view_config.keybindings {
-        config.keybindings.insert(key, binding);
-    }
-    for (name, command) in view_config.commands {
-        config.commands.insert(name, command);
-    }
-    for (key, value) in view_config.theme {
-        config.theme.insert(key, value);
-    }
-    merge_views(&mut config.views, view_config.views);
-}
-
-fn read_view_file(path: &std::path::Path) -> Result<Config> {
+fn read_view_file(path: &std::path::Path) -> Result<Vec<ViewConfig>> {
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("reading view config {}", path.display()))?;
-    let view_config: Config = toml::from_str(&contents)
-        .with_context(|| format!("parsing view config {}", path.display()))?;
-    view_config
-        .validate()
-        .with_context(|| format!("validating view config {}", path.display()))?;
-    if view_config.views.is_empty() {
+    let file: ViewFile = toml::from_str(&contents).with_context(|| {
+        format!(
+            "parsing view config {} (it holds only [[views]]; bind keys in [views.keybindings])",
+            path.display()
+        )
+    })?;
+    if file.views.is_empty() {
         anyhow::bail!(
             "view config {} must define at least one [[views]] entry",
             path.display()
         );
     }
-    Ok(view_config)
+    let config = Config {
+        views: file.views,
+        ..Config::default()
+    };
+    config
+        .validate()
+        .with_context(|| format!("validating view config {}", path.display()))?;
+    Ok(config.views)
 }
 
 fn view_files_in(directory: &std::path::Path) -> Result<Vec<PathBuf>> {
@@ -834,7 +866,7 @@ includes = ["~/code/*"]
 
         assert_eq!(config.views[0].name, "npm-global");
         assert_eq!(config.views[1].name, "repos");
-        assert!(config.keybindings.contains_key("u"));
+        assert!(config.views[0].keybindings.contains_key("u"));
     }
 
     #[test]
@@ -998,6 +1030,33 @@ format = "jsonl"
         for name in ["fetch", "fetch_all", "pull", "pull_all", "lazygit"] {
             assert_eq!(view.actions[name].refresh, Refresh::Details, "{name}");
         }
+    }
+
+    #[test]
+    fn view_keys_must_lead_to_an_action() {
+        let error = |keys: &str| {
+            let toml = format!(
+                "[[views]]\nname = \"v\"\n[views.source]\ncommand = \"true\"\n[views.keybindings]\n{keys}\n"
+            );
+            format!("{:#}", Config::from_str(&toml).unwrap_err())
+        };
+        assert!(error(r#""x" = "nothing""#).contains("no action"));
+        assert!(error(r#""<Nope>" = "quit""#).contains("not a key"));
+    }
+
+    #[test]
+    fn view_files_cannot_change_global_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("view.toml");
+        std::fs::write(
+            &file,
+            "[[views]]\nname = \"v\"\n[views.source]\ncommand = \"true\"\n[keybindings]\n\"q\" = \"help\"\n",
+        )
+        .unwrap();
+
+        let error = read_view_file(&file).unwrap_err();
+
+        assert!(format!("{error:#}").contains("keybindings"), "{error:#}");
     }
 
     #[test]
