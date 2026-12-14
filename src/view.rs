@@ -1,5 +1,5 @@
 /// A named presentation backed by a view-local source and item store.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::time::SystemTime;
 
@@ -18,23 +18,36 @@ use crate::sort;
 /// Something a view's background work reports.
 #[derive(Debug, Clone)]
 pub enum StatusUpdate {
-    /// An item (or field patch) from the source or a details command.
+    /// An item (or field patch) from the source.
     SourceItem { item: Item },
     /// The source exited; an error is present on failure.
     SourceFinished { error: Option<String> },
-    /// A details or action command started on an item.
-    OperationStarted { index: usize },
-    /// A details or action command finished on an item.
-    OperationFinished { index: usize },
-    /// A details or action command failed on an item.
-    OperationError { index: usize, message: String },
-    /// An action changed an item, so its details are out of date.
-    ItemStale { index: usize },
+    /// A details command finished, with any fields it reported.
+    DetailsFinished {
+        id: String,
+        result: Result<Option<Item>, String>,
+    },
+    /// An action finished. Its name is carried along, since the item may no
+    /// longer be listed.
+    ActionFinished {
+        id: String,
+        name: String,
+        error: Option<String>,
+        /// The action changed the item, so its details are out of date.
+        refresh_details: bool,
+    },
     /// A sort's score command finished.
     Scores {
         sort: usize,
         result: Result<HashMap<String, f64>, String>,
     },
+}
+
+/// Items in the order listed, found by ID.
+#[derive(Default)]
+struct Listing {
+    items: Vec<Item>,
+    indices: HashMap<String, usize>,
 }
 
 pub struct View {
@@ -58,10 +71,17 @@ pub struct View {
     pub(crate) details_pending: bool,
     pub items: Vec<Item>,
     item_indices: HashMap<String, usize>,
+    /// What the current load reports on. Replacing it cancels the old load.
     pub(crate) status_tx: Option<UnboundedSender<StatusUpdate>>,
     pub(crate) status_rx: Option<UnboundedReceiver<StatusUpdate>>,
-    /// Running operations per item index.
-    pub in_flight: HashMap<usize, usize>,
+    /// What actions report on, which lasts as long as the view.
+    pub(crate) action_tx: UnboundedSender<StatusUpdate>,
+    pub(crate) action_rx: UnboundedReceiver<StatusUpdate>,
+    /// Running commands per item ID.
+    pub(crate) details_running: HashMap<String, usize>,
+    pub(crate) actions_running: HashMap<String, usize>,
+    /// A reload's list, held until complete so the rows on screen stay put.
+    incoming: Option<Listing>,
     pub loading: bool,
     pub loaded_count: usize,
     pub source_complete: bool,
@@ -85,6 +105,20 @@ async fn run_scores(command: &str, env: Vec<(String, String)>) -> Result<HashMap
     sort::parse_scores(&String::from_utf8_lossy(&output.stdout))
 }
 
+/// Add an item, or merge a patch into the one with its ID.
+fn upsert(items: &mut Vec<Item>, indices: &mut HashMap<String, usize>, mut patch: Item) -> bool {
+    if let Some(&index) = indices.get(&patch.id) {
+        items[index].merge_fields_from(patch);
+        return false;
+    }
+    if patch.field("name").is_none() {
+        patch.set_value("name", Value::String(patch.id.clone()));
+    }
+    indices.insert(patch.id.clone(), items.len());
+    items.push(patch);
+    true
+}
+
 impl View {
     pub fn from_config(config: ViewConfig) -> Self {
         let env = config.env().expect("vars are validated when loaded");
@@ -97,7 +131,13 @@ impl View {
             Some(name) => config.sorts.get_index_of(name),
             None => (!config.sorts.is_empty()).then_some(0),
         };
+        let (action_tx, action_rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
+            action_tx,
+            action_rx,
+            details_running: HashMap::new(),
+            actions_running: HashMap::new(),
+            incoming: None,
             active_sort,
             sorts: config.sorts.into_iter().collect(),
             scores: HashMap::new(),
@@ -114,7 +154,6 @@ impl View {
             item_indices: HashMap::new(),
             status_tx: None,
             status_rx: None,
-            in_flight: HashMap::new(),
             loading: false,
             loaded_count: 0,
             source_complete: false,
@@ -275,24 +314,70 @@ impl View {
 
     /// Merge a source update into its item, returning whether this introduced
     /// a new item.
-    pub fn upsert_item(&mut self, mut patch: Item) -> bool {
-        if let Some(&index) = self.item_indices.get(&patch.id) {
-            self.items[index].merge_fields_from(patch);
+    pub fn upsert_item(&mut self, patch: Item) -> bool {
+        upsert(&mut self.items, &mut self.item_indices, patch)
+    }
+
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.item_indices.get(id).copied()
+    }
+
+    /// Prepare for the source to list again. An empty view fills as items
+    /// arrive; otherwise the rows stay until the new list is complete.
+    pub(crate) fn begin_listing(&mut self) {
+        self.incoming = (!self.items.is_empty()).then(Listing::default);
+        self.loaded_count = 0;
+    }
+
+    /// Take an item from the source. Returns whether the rows changed.
+    pub(crate) fn list_item(&mut self, item: Item) -> bool {
+        match &mut self.incoming {
+            Some(incoming) => {
+                upsert(&mut incoming.items, &mut incoming.indices, item);
+                self.loaded_count = incoming.items.len();
+                false
+            }
+            None => {
+                self.upsert_item(item);
+                self.loaded_count = self.items.len();
+                true
+            }
+        }
+    }
+
+    /// Swap in a completed reload, keeping what is already known about each item
+    /// that is still listed. A failed one leaves the rows alone. Returns whether
+    /// the rows changed.
+    pub(crate) fn finish_listing(&mut self, succeeded: bool) -> bool {
+        let Some(mut incoming) = self.incoming.take() else {
+            return false;
+        };
+        if !succeeded {
+            self.loaded_count = self.items.len();
             return false;
         }
-        if patch.field("name").is_none() {
-            patch.set_value("name", Value::String(patch.id.clone()));
+        for item in &mut incoming.items {
+            if let Some(&index) = self.item_indices.get(&item.id) {
+                let mut known = self.items[index].clone();
+                known.merge_fields_from(item.clone());
+                *item = known;
+            }
         }
-        let index = self.items.len();
-        self.item_indices.insert(patch.id.clone(), index);
-        self.items.push(patch);
+        self.items = incoming.items;
+        self.item_indices = incoming.indices;
         true
     }
 
-    pub fn clear_items(&mut self) {
-        self.items.clear();
-        self.item_indices.clear();
-        self.loaded_count = 0;
+    /// Whether any command is running for the view's items.
+    pub(crate) fn is_busy(&self) -> bool {
+        !self.details_running.is_empty() || !self.actions_running.is_empty()
+    }
+
+    /// How many items have a command running.
+    pub(crate) fn busy_items(&self) -> usize {
+        let details = self.details_running.keys();
+        let actions = self.actions_running.keys();
+        details.chain(actions).collect::<HashSet<_>>().len()
     }
 }
 

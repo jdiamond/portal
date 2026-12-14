@@ -29,7 +29,7 @@ struct PendingSpawn {
     cwd: Option<PathBuf>,
     command: String,
     refresh: Refresh,
-    index: usize,
+    id: String,
     item_id: String,
     item_name: String,
 }
@@ -199,7 +199,10 @@ impl App {
                 *terminal = open_terminal(enhanced);
                 match spawn.refresh {
                     Refresh::View => self.load_view(),
-                    Refresh::Details => self.rerun_details(vec![spawn.index]),
+                    Refresh::Details => {
+                        let index = self.view.index_of(&spawn.id);
+                        self.rerun_details(index.into_iter().collect());
+                    }
                     Refresh::None => {}
                 }
                 while event::poll(Duration::from_millis(0)).unwrap_or(false) {
@@ -249,9 +252,6 @@ impl App {
 
     /// Run a background action on the selected item, or on every visible one.
     fn run_in_background(&mut self, template: &str, all: bool, refresh: Refresh) {
-        let Some(tx) = self.view.status_tx.clone() else {
-            return;
-        };
         let indices = if all {
             self.visible_repo_indices()
         } else {
@@ -265,7 +265,7 @@ impl App {
             };
             match interpolate_command(template, item) {
                 Ok(command) => targets.push(workers::ActionTarget {
-                    index,
+                    id: item.id.clone(),
                     env: self.view.env.clone(),
                     item_id: item_target(item).to_string(),
                     item_name: item.display_name().to_string(),
@@ -278,15 +278,24 @@ impl App {
         for (name, message) in errors {
             self.push_error(name, message);
         }
+        for target in &targets {
+            *self
+                .view
+                .actions_running
+                .entry(target.id.clone())
+                .or_default() += 1;
+            self.view.operations_done_at = None;
+        }
         workers::spawn_action_workers(
             targets,
-            tx,
+            self.view.action_tx.clone(),
             refresh == Refresh::Details,
             workers::ACTION_CONCURRENCY,
         );
     }
 
-    /// Run the source of the view on screen, replacing anything it has listed.
+    /// Run the source of the view on screen. Anything already listed stays,
+    /// with the cursor, until the new list is complete.
     fn load_view(&mut self) {
         let name = self.view.name.clone();
         if let Err(error) = start_view_source(&mut self.view) {
@@ -295,10 +304,14 @@ impl App {
             self.show_errors = true;
             self.push_error(name, error.to_string());
         }
-        self.selected = 0;
-        self.selection_moved = false;
+        if self.view.items.is_empty() {
+            self.selected = 0;
+            self.selection_moved = false;
+        }
         self.recompute_cache();
-        self.jump_top();
+        if !self.selection_moved {
+            self.jump_top();
+        }
     }
 
     /// Rerun details for the selected or visible items. A view without details
@@ -316,72 +329,102 @@ impl App {
         }
     }
 
-    /// Drain all pending status updates from the channel without blocking.
+    /// Drain all pending status updates without blocking.
     fn drain_status(&mut self) {
+        // Where the cursor is, in case a reload reorders or drops rows.
+        let selected_id = self
+            .view
+            .items
+            .get(self.selected)
+            .map(|item| item.id.clone());
+        let selected_row = self
+            .filtered_cache
+            .iter()
+            .position(|&index| index == self.selected);
+
         let mut errors = Vec::new();
         let mut active_items_changed = false;
+        let mut active_rows_replaced = false;
         let mut source_failed = false;
         for (view_index, view) in std::iter::once(&mut self.view)
             .chain(&mut self.other_views)
             .enumerate()
         {
+            let active = view_index == 0;
             let mut stale = Vec::new();
             loop {
-                let update = view.status_rx.as_mut().and_then(|rx| rx.try_recv().ok());
+                let update = view
+                    .status_rx
+                    .as_mut()
+                    .and_then(|rx| rx.try_recv().ok())
+                    .or_else(|| view.action_rx.try_recv().ok());
                 let Some(update) = update else {
                     break;
                 };
                 match update {
-                    StatusUpdate::ItemStale { index } => stale.push(index),
                     StatusUpdate::Scores { sort, result } => match result {
                         Ok(scores) => {
                             view.scores.insert(sort, scores);
-                            active_items_changed |= view_index == 0;
+                            active_items_changed |= active;
                         }
                         Err(message) => {
                             let name = &view.sorts[sort].0;
                             errors.push((view.name.clone(), format!("sort `{name}`: {message}")));
                         }
                     },
-                    StatusUpdate::OperationStarted { index } => {
-                        *view.in_flight.entry(index).or_default() += 1;
-                        view.operations_done_at = None;
-                    }
-                    StatusUpdate::OperationFinished { index } => {
-                        let remaining = view.in_flight.get(&index).map_or(0, |count| count - 1);
-                        if remaining > 0 {
-                            view.in_flight.insert(index, remaining);
-                        } else {
-                            view.in_flight.remove(&index);
-                            // A details command that failed or omitted a field
-                            // must not leave its loading placeholder behind.
-                            if view.details.is_some()
-                                && let Some(item) = view.items.get_mut(index)
-                            {
-                                item.settle_loading();
+                    StatusUpdate::DetailsFinished { id, result } => {
+                        let running = finish(&mut view.details_running, &id);
+                        let index = view.index_of(&id);
+                        match result {
+                            Ok(Some(patch)) => {
+                                if let Some(index) = index {
+                                    view.items[index].merge_fields_from(patch);
+                                    active_items_changed |= active;
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(message) => {
+                                let name = index
+                                    .map(|index| view.items[index].display_name().to_string())
+                                    .unwrap_or_else(|| id.clone());
+                                errors.push((name, message));
                             }
                         }
-                        if view.in_flight.is_empty() {
+                        // A command that failed or omitted a field must not
+                        // leave its loading placeholder behind.
+                        if !running && let Some(index) = index {
+                            view.items[index].settle_loading();
+                        }
+                        if !view.is_busy() {
                             view.operations_done_at = Some(SystemTime::now());
                         }
                     }
-                    StatusUpdate::OperationError { index, message } => {
-                        let name = view
-                            .items
-                            .get(index)
-                            .map(Item::display_name)
-                            .unwrap_or("unknown item")
-                            .to_string();
-                        errors.push((name, message));
+                    StatusUpdate::ActionFinished {
+                        id,
+                        name,
+                        error,
+                        refresh_details,
+                    } => {
+                        finish(&mut view.actions_running, &id);
+                        if let Some(message) = error {
+                            errors.push((name, message));
+                        }
+                        if refresh_details {
+                            stale.push(id);
+                        }
+                        if !view.is_busy() {
+                            view.operations_done_at = Some(SystemTime::now());
+                        }
                     }
                     StatusUpdate::SourceItem { item } => {
-                        view.upsert_item(item);
-                        view.loaded_count = view.items.len();
-                        active_items_changed |= view_index == 0;
+                        active_items_changed |= view.list_item(item) && active;
                     }
                     StatusUpdate::SourceFinished { error } => {
                         view.loading = false;
                         view.source_complete = true;
+                        let replaced = view.finish_listing(error.is_none()) && active;
+                        active_rows_replaced |= replaced;
+                        active_items_changed |= replaced;
                         if let Some(error) = error {
                             errors.push((view.name.clone(), error));
                             source_failed = true;
@@ -389,14 +432,24 @@ impl App {
                     }
                 }
             }
+            let stale = stale.iter().filter_map(|id| view.index_of(id)).collect();
             errors.extend(spawn_details(view, stale));
         }
         if active_items_changed {
+            let kept = selected_id.as_deref().and_then(|id| self.view.index_of(id));
+            if active_rows_replaced && let Some(index) = kept {
+                self.selected = index;
+            }
             self.recompute_cache();
-            if self.selection_moved {
-                self.clamp_selection();
-            } else {
+            if !self.selection_moved {
                 self.jump_top();
+            } else if active_rows_replaced && kept.is_none() {
+                // The item is gone, so stay at the same place in the list.
+                let last = self.filtered_cache.len().saturating_sub(1);
+                let row = selected_row.unwrap_or(0).min(last);
+                self.selected = self.filtered_cache.get(row).copied().unwrap_or(0);
+            } else {
+                self.clamp_selection();
             }
         }
         if source_failed {
@@ -475,12 +528,12 @@ impl App {
                 "{} Loading {}... ({} found)",
                 spinner, self.view.name, self.view.loaded_count
             ));
-        } else if !self.view.in_flight.is_empty() {
+        } else if self.view.is_busy() {
             let spinner = self.spinner_char();
             parts.push(format!(
                 "{} {} operation(s) in progress...",
                 spinner,
-                self.view.in_flight.len()
+                self.view.busy_items()
             ));
         } else if let Some(done_at) = self.view.operations_done_at {
             let elapsed = SystemTime::now()
@@ -648,6 +701,7 @@ impl App {
             return;
         };
         let cwd = item_path(item);
+        let id = item.id.clone();
         let item_id = item_target(item).to_string();
         let item_name = item.display_name().to_string();
         match interpolate_command(&action.run, item) {
@@ -659,7 +713,7 @@ impl App {
                     cwd,
                     command,
                     refresh: action.refresh,
-                    index,
+                    id,
                     item_id,
                     item_name,
                 });
@@ -725,7 +779,8 @@ impl App {
             })
             .collect();
         if !entries.is_empty() {
-            self.menu = Some(ActionMenu::new(item.display_name().to_string(), entries));
+            let title = item.display_name().to_string();
+            self.menu = Some(ActionMenu::new(item.id.clone(), title, entries));
         }
     }
 
@@ -737,8 +792,12 @@ impl App {
             MenuOutcome::Stay => {}
             MenuOutcome::Close => self.menu = None,
             MenuOutcome::Run(command) => {
-                self.menu = None;
-                self.run_command(&command);
+                let item = self.menu.take().map(|menu| menu.item);
+                // A reload may have dropped the item the menu was opened for.
+                if let Some(index) = item.and_then(|id| self.view.index_of(&id)) {
+                    self.selected = index;
+                    self.run_command(&command);
+                }
             }
         }
     }
@@ -972,8 +1031,9 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
         };
         match interpolate_command(&template, item) {
             Ok(command) => {
+                *view.details_running.entry(item.id.clone()).or_default() += 1;
+                view.operations_done_at = None;
                 targets.push(workers::DetailsTarget {
-                    index,
                     env: view.env.clone(),
                     item_id: item.id.clone(),
                     command,
@@ -992,9 +1052,30 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
     errors
 }
 
+/// Drop one running command for an item. Returns whether others remain.
+fn finish(running: &mut HashMap<String, usize>, id: &str) -> bool {
+    let Some(count) = running.get_mut(id) else {
+        return false;
+    };
+    *count -= 1;
+    if *count == 0 {
+        running.remove(id);
+        return false;
+    }
+    true
+}
+
 fn start_view_source(view: &mut View) -> Result<()> {
-    view.clear_items();
-    view.in_flight.clear();
+    // Details from the last load are cancelled; actions carry on.
+    let cancelled: Vec<String> = view.details_running.drain().map(|(id, _)| id).collect();
+    for index in cancelled
+        .iter()
+        .filter_map(|id| view.index_of(id))
+        .collect::<Vec<_>>()
+    {
+        view.items[index].settle_loading();
+    }
+    view.begin_listing();
     view.operations_done_at = None;
     view.loading = true;
     view.source_complete = false;
@@ -1240,6 +1321,106 @@ command = "echo broken >&2; exit 3"
         assert!(app.errors[0].1.ends_with("broken"));
     }
 
+    /// A view listing the lines of a file, so a test can change what's there.
+    fn file_app(lines: &str) -> (App, tempfile::TempDir) {
+        let temp = tempfile::tempdir().unwrap();
+        let list = temp.path().join("list");
+        std::fs::write(&list, lines).unwrap();
+        let config = Config::from_str(&format!(
+            r#"
+[views.v.source]
+command = """cat '{}'"""
+
+[views.v.details]
+command = """printf '{{"seen":"%s"}}' {{{{id}}}}"""
+
+[views.v.actions]
+fail = {{ run = "sleep 0.2; echo broke >&2; exit 1", mode = "background" }}
+
+[views.v.keybindings]
+"x" = "fail"
+"#,
+            list.display()
+        ))
+        .unwrap();
+        (App::new(config, None, None), temp)
+    }
+
+    async fn reload_with(app: &mut App, temp: &tempfile::TempDir, lines: &str) {
+        std::fs::write(temp.path().join("list"), lines).unwrap();
+        finish_source(app).await;
+    }
+
+    fn current(app: &App) -> &str {
+        &app.view.items[app.list_selected()].id
+    }
+
+    #[tokio::test]
+    async fn a_reload_keeps_the_rows_and_cursor_until_the_new_list_is_in() {
+        let (mut app, temp) = file_app("b\nc\nd\n");
+        finish_source(&mut app).await;
+        app.start_pending_details();
+        finish_operations(&mut app).await;
+        app.move_selection(1);
+
+        std::fs::write(temp.path().join("list"), "a\nc\n").unwrap();
+        app.load_view();
+
+        assert_eq!(shown(&app), ["b", "c", "d"]);
+        assert_eq!(current(&app), "c");
+
+        drain_until(&mut app, |app| app.view.source_complete).await;
+
+        assert_eq!(shown(&app), ["a", "c"]);
+        assert_eq!(current(&app), "c");
+        let kept = app.view.items[app.list_selected()].text("seen");
+        assert_eq!(kept, Some("c"), "what was known stays until refetched");
+
+        // With its item gone, the cursor stays at the same place in the list.
+        reload_with(&mut app, &temp, "a\ne\nf\n").await;
+        assert_eq!(current(&app), "e");
+    }
+
+    #[tokio::test]
+    async fn a_failed_reload_keeps_the_old_list() {
+        let (mut app, temp) = file_app("a\nb\n");
+        finish_source(&mut app).await;
+
+        std::fs::remove_file(temp.path().join("list")).unwrap();
+        finish_source(&mut app).await;
+
+        assert_eq!(shown(&app), ["a", "b"]);
+        assert_eq!(app.errors.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_running_action_reports_after_a_reload() {
+        let (mut app, temp) = file_app("a\nb\n");
+        finish_source(&mut app).await;
+        app.move_selection(1);
+        app.handle_key(KeyEvent::from(KeyCode::Char('x')));
+
+        reload_with(&mut app, &temp, "a\n").await;
+        assert!(app.view.is_busy(), "the action carries on");
+
+        drain_until(&mut app, |app| !app.view.is_busy()).await;
+        assert_eq!(app.errors[0], ("b".to_string(), "broke".to_string()));
+    }
+
+    #[tokio::test]
+    async fn the_menu_does_nothing_if_its_item_is_gone() {
+        let (mut app, temp) = file_app("a\nb\n");
+        finish_source(&mut app).await;
+        app.move_selection(1);
+        app.open_action_menu();
+
+        reload_with(&mut app, &temp, "a\n").await;
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+
+        assert!(app.menu.is_none());
+        assert!(!app.view.is_busy(), "nothing ran against another item");
+    }
+
     #[test]
     fn selection_stays_on_top_while_items_stream_in_until_moved() {
         let mut app = app_with_repos(&[]);
@@ -1320,7 +1501,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
 
     async fn finish_operations(app: &mut App) {
         app.drain_status();
-        while !app.view.in_flight.is_empty() {
+        while app.view.is_busy() {
             tokio::time::sleep(Duration::from_millis(5)).await;
             app.drain_status();
         }

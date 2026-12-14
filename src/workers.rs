@@ -17,16 +17,18 @@ pub(crate) const ACTION_CONCURRENCY: usize = 4;
 
 /// One item's background action, with its placeholders already filled in.
 pub(crate) struct ActionTarget {
-    pub index: usize,
+    /// The item's ID, which the result is reported against.
+    pub id: String,
     pub env: Vec<(String, String)>,
+    /// The `ITEM` variable.
     pub item_id: String,
     pub item_name: String,
     pub command: String,
     pub cwd: Option<PathBuf>,
 }
 
-/// Run each target's action, reporting failures against its item. These run to
-/// completion even if the view is reloaded, since they may be changing things.
+/// Run each target's action, reporting how it went. These run to completion
+/// even if the view is reloaded, since they may be changing things.
 pub(crate) fn spawn_action_workers(
     targets: Vec<ActionTarget>,
     tx: UnboundedSender<StatusUpdate>,
@@ -35,8 +37,6 @@ pub(crate) fn spawn_action_workers(
 ) {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
     for target in targets {
-        let index = target.index;
-        let _ = tx.send(StatusUpdate::OperationStarted { index });
         let tx = tx.clone();
         let sem = semaphore.clone();
 
@@ -44,16 +44,18 @@ pub(crate) fn spawn_action_workers(
             let Ok(_permit) = sem.acquire().await else {
                 return;
             };
-            if let Err(error) = run_action(target).await {
-                let _ = tx.send(StatusUpdate::OperationError {
-                    index,
-                    message: format!("{error:#}"),
-                });
-            }
-            let _ = tx.send(StatusUpdate::OperationFinished { index });
-            if refresh_details {
-                let _ = tx.send(StatusUpdate::ItemStale { index });
-            }
+            let id = target.id.clone();
+            let name = target.item_name.clone();
+            let error = run_action(target)
+                .await
+                .err()
+                .map(|error| format!("{error:#}"));
+            let _ = tx.send(StatusUpdate::ActionFinished {
+                id,
+                name,
+                error,
+                refresh_details,
+            });
         });
     }
 }
@@ -83,14 +85,13 @@ async fn run_action(target: ActionTarget) -> Result<()> {
 
 /// One item's details command, with its placeholders already filled in.
 pub(crate) struct DetailsTarget {
-    pub index: usize,
     pub env: Vec<(String, String)>,
     pub item_id: String,
     pub command: String,
     pub cwd: Option<PathBuf>,
 }
 
-/// Run each target's details command and send its fields back as an item patch.
+/// Run each target's details command and report the fields it printed.
 /// Commands are abandoned once the view stops listening.
 pub(crate) fn spawn_details_workers(
     targets: Vec<DetailsTarget>,
@@ -99,8 +100,6 @@ pub(crate) fn spawn_details_workers(
 ) {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
     for target in targets {
-        let index = target.index;
-        let _ = tx.send(StatusUpdate::OperationStarted { index });
         let tx = tx.clone();
         let sem = semaphore.clone();
 
@@ -111,23 +110,13 @@ pub(crate) fn spawn_details_workers(
             if tx.is_closed() {
                 return;
             }
+            let id = target.item_id.clone();
             let result = tokio::select! {
                 _ = tx.closed() => return,
                 result = run_details(target) => result,
             };
-            match result {
-                Ok(Some(item)) => {
-                    let _ = tx.send(StatusUpdate::SourceItem { item });
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    let _ = tx.send(StatusUpdate::OperationError {
-                        index,
-                        message: format!("{error:#}"),
-                    });
-                }
-            }
-            let _ = tx.send(StatusUpdate::OperationFinished { index });
+            let result = result.map_err(|error| format!("{error:#}"));
+            let _ = tx.send(StatusUpdate::DetailsFinished { id, result });
         });
     }
 }
