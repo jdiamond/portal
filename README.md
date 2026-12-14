@@ -112,9 +112,45 @@ elements = [
 width = "fill"
 ```
 
-For now, `kind = "repos"` selects Portal's in-process repository source. You
-can define multiple repository views with different tables and press `Tab` to
-cycle between them. Command-backed sources are a later step.
+`kind = "repos"` selects Portal's in-process repository source. You can define
+multiple repository views with different tables and press `Tab` to cycle
+between them. Alternatively, put a shell command directly in the view source;
+each non-empty stdout line becomes an item's ID and displayed name. For
+example:
+
+```toml
+[[views]]
+name = "Git directories"
+
+[views.source]
+command = '''
+find "$HOME" -maxdepth 4 \
+  \( -path "$HOME/Library" \
+     -o -path "$HOME/.Trash" \
+     -o -path "$HOME/.local/share/Trash" \
+     -o -path "$HOME/.cache" \
+     -o -name '*.photoslibrary' \
+     -o -name node_modules \
+     -o -name target \
+     -o -name .venv \
+     -o -name venv \
+     -o -name .tox \) -prune -o \
+  \( -name .git \( -type d -o -type f \) -prune -print \) |
+  sed 's#/.git$##'
+'''
+
+[views.table]
+show_header = false
+
+[[views.table.columns]]
+elements = ["name"]
+width = "fill"
+```
+
+Portal runs source commands through `/bin/sh -c`; roots, exclusions, and other
+command-specific choices stay in the command rather than becoming Portal
+options. Output is currently captured before display (not streamed), and views
+that cycle together must use the same source for now.
 
 ## Theme
 

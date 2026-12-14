@@ -2,7 +2,7 @@
 ///
 /// Orchestrates: discovery → status → render → input.
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
@@ -43,7 +43,7 @@ impl SortMode {
 
 /// A command to spawn in a repo directory, suspending the TUI.
 struct PendingSpawn {
-    cwd: PathBuf,
+    cwd: Option<PathBuf>,
     command: String,
     mode: ShellMode,
 }
@@ -181,12 +181,11 @@ impl App {
             && let Some(item) = self.view.items.get(idx)
         {
             let cwd = item_path(item);
-            let display_name = item.text("search_name").unwrap_or(&item.id).to_string();
+            let item_id = item_target(item).to_string();
+            let display_name = item_display_name(item).to_string();
             match mode {
                 ShellMode::Handoff => {
-                    if let Some(path) = cwd {
-                        self.handoff(&path, &display_name, &command);
-                    }
+                    self.handoff(&item_id, &display_name, &command);
                 }
                 ShellMode::Foreground => {
                     let mut cmd = std::process::Command::new(&command);
@@ -222,10 +221,11 @@ impl App {
                 match spawn.mode {
                     ShellMode::Foreground => {
                         ratatui::restore();
-                        match std::process::Command::new(&spawn.command)
-                            .current_dir(&spawn.cwd)
-                            .status()
-                        {
+                        let mut command = std::process::Command::new(&spawn.command);
+                        if let Some(cwd) = &spawn.cwd {
+                            command.current_dir(cwd);
+                        }
+                        match command.status() {
                             Ok(status) if !status.success() => {
                                 self.push_error(
                                     spawn.command.clone(),
@@ -243,10 +243,11 @@ impl App {
                         }
                     }
                     ShellMode::Background => {
-                        if let Err(e) = std::process::Command::new(&spawn.command)
-                            .current_dir(&spawn.cwd)
-                            .spawn()
-                        {
+                        let mut command = std::process::Command::new(&spawn.command);
+                        if let Some(cwd) = &spawn.cwd {
+                            command.current_dir(cwd);
+                        }
+                        if let Err(e) = command.spawn() {
                             self.push_error(spawn.command.clone(), e.to_string());
                         }
                     }
@@ -278,10 +279,14 @@ impl App {
         self.zoxide_scores = zoxide::query_scores();
 
         self.discovering = true;
-        let items = self
-            .view
-            .discover(&self.config, Some(&tx))
-            .unwrap_or_default();
+        let items = match self.view.discover(&self.config, Some(&tx)).await {
+            Ok(items) => items,
+            Err(error) => {
+                self.push_error(self.view.name.clone(), error.to_string());
+                self.show_errors = true;
+                Vec::new()
+            }
+        };
         self.view.items = items.clone();
         for view in &mut self.other_views {
             view.items.clone_from(&items);
@@ -594,11 +599,12 @@ impl App {
             }) => {
                 if let Some(idx) = self.current_repo_index()
                     && let Some(item) = self.view.items.get(idx)
-                    && let Some(cwd) = item_path(item)
                 {
+                    let cwd = item_path(item);
                     if mode == ShellMode::Handoff {
-                        let display_name = item.text("search_name").unwrap_or(&item.id).to_string();
-                        self.handoff(&cwd, &display_name, &command);
+                        let item_id = item_target(item).to_string();
+                        let display_name = item_display_name(item).to_string();
+                        self.handoff(&item_id, &display_name, &command);
                     } else {
                         self.pending_spawn = Some(PendingSpawn { cwd, command, mode });
                     }
@@ -761,12 +767,12 @@ impl App {
         }
     }
 
-    fn handoff(&mut self, full_path: &Path, display_name: &str, command: &str) {
+    fn handoff(&mut self, item_id: &str, display_name: &str, command: &str) {
         if let Some(ref handoff_file) = self.handoff_file {
             let script = format!(
-                "REPO='{}'\nREPO_NAME='{}'\n{}\n",
-                full_path.display(),
-                display_name,
+                "REPO={}\nREPO_NAME={}\n{}\n",
+                shell_quote(item_id),
+                shell_quote(display_name),
                 command,
             );
             let _ = std::fs::write(handoff_file, script);
@@ -832,6 +838,20 @@ fn item_path(item: &Item) -> Option<PathBuf> {
     item.text("path").map(PathBuf::from)
 }
 
+fn item_target(item: &Item) -> &str {
+    item.text("path").unwrap_or(&item.id)
+}
+
+fn item_display_name(item: &Item) -> &str {
+    item.text("search_name")
+        .or_else(|| item.text("name"))
+        .unwrap_or(&item.id)
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn item_is_git(item: &Item) -> bool {
     item.boolean("is_git").unwrap_or(false)
 }
@@ -880,6 +900,20 @@ mod tests {
 
         app.toggle_prefix();
         assert_eq!(app.view.items[0].text("name"), Some("portal"));
+    }
+
+    #[test]
+    fn handoff_quotes_source_item_ids_as_shell_strings() {
+        let temp = tempfile::tempdir().unwrap();
+        let handoff_file = temp.path().join("handoff");
+        let mut app = App::new(Config::default(), Some(handoff_file.clone()), None);
+
+        app.handoff("repo's path", "repo's name", "z \"$REPO\"");
+
+        let script = std::fs::read_to_string(handoff_file).unwrap();
+        assert!(script.contains("REPO='repo'\\''s path'"));
+        assert!(script.contains("REPO_NAME='repo'\\''s name'"));
+        assert!(script.ends_with("z \"$REPO\"\n"));
     }
 
     #[test]

@@ -78,12 +78,22 @@ impl Default for ViewConfig {
     }
 }
 
-/// The current view's data producer. The repo source is still in-process;
-/// command-backed sources can be added as another source form later.
-#[derive(Debug, Deserialize, Clone, Default)]
+/// A view's in-process repository source or inline shell command.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 pub struct ViewSourceConfig {
     #[serde(default)]
-    pub kind: ViewSourceKind,
+    pub kind: Option<ViewSourceKind>,
+    #[serde(default)]
+    pub command: Option<String>,
+}
+
+impl Default for ViewSourceConfig {
+    fn default() -> Self {
+        Self {
+            kind: Some(ViewSourceKind::Repos),
+            command: None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
@@ -356,7 +366,20 @@ impl Config {
             if !names.insert(&view.name) {
                 anyhow::bail!("view names must be unique: `{}`", view.name);
             }
+            match (&view.source.kind, &view.source.command) {
+                (Some(ViewSourceKind::Repos), None) => {}
+                (None, Some(command)) if !command.trim().is_empty() => {}
+                _ => anyhow::bail!(
+                    "view `{}` needs either `source.kind = \"repos\"` or a non-empty `source.command`",
+                    view.name
+                ),
+            }
             validate_table(&view.table, &format!("views.{}.table", view.name))?;
+        }
+        if let Some(source) = self.views.first().map(|view| &view.source)
+            && self.views.iter().skip(1).any(|view| &view.source != source)
+        {
+            anyhow::bail!("all views must share the same source for now");
         }
         if self.views.is_empty()
             && let Some(table) = &self.table
@@ -601,7 +624,7 @@ width = "auto"
         assert_eq!(config.dirs.includes, ["~/dotfiles"]);
         assert_eq!(config.settings.default_sort, DefaultSort::Frecency);
         assert_eq!(view.name, "repos");
-        assert_eq!(view.source.kind, ViewSourceKind::Repos);
+        assert_eq!(view.source.kind, Some(ViewSourceKind::Repos));
         assert!(!view.table.show_header);
         assert_eq!(view.table.columns.len(), 1);
     }
@@ -620,6 +643,27 @@ name = "other"
         assert_eq!(views.len(), 2);
         assert_eq!(views[0].name, "repos");
         assert_eq!(views[1].name, "other");
+    }
+
+    #[test]
+    fn multiple_views_must_share_the_same_source_for_now() {
+        let toml = r#"
+[[views]]
+name = "repos"
+[views.source]
+kind = "repos"
+
+[[views]]
+name = "plain"
+[views.source]
+command = "printf item"
+"#;
+        assert!(
+            Config::from_str(toml)
+                .unwrap_err()
+                .to_string()
+                .contains("same source")
+        );
     }
 
     #[test]
