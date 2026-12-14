@@ -129,7 +129,8 @@ impl App {
     /// Run the main event loop. A single match with the initial filter runs a
     /// handoff default action without starting the TUI.
     pub async fn run(&mut self) -> Result<()> {
-        self.start_sources().await?;
+        // Other views wait until they are first shown.
+        self.load_view();
         self.await_direct_jump().await;
         if self.jump_to_only_match() {
             return Ok(());
@@ -197,7 +198,7 @@ impl App {
                 }
                 *terminal = open_terminal(enhanced);
                 match spawn.refresh {
-                    Refresh::View => self.refresh_active_view(),
+                    Refresh::View => self.load_view(),
                     Refresh::Details => self.rerun_details(vec![spawn.index]),
                     Refresh::None => {}
                 }
@@ -215,29 +216,6 @@ impl App {
                 self.handle_key(key);
             }
         }
-
-        Ok(())
-    }
-
-    /// Start every view's source.
-    async fn start_sources(&mut self) -> Result<()> {
-        let mut source_errors = Vec::new();
-        for view in std::iter::once(&mut self.view).chain(&mut self.other_views) {
-            if let Err(error) = start_view_source(view) {
-                source_errors.push((view.name.clone(), error.to_string()));
-            }
-        }
-        if !source_errors.is_empty() {
-            self.show_errors = true;
-            for (name, message) in source_errors {
-                self.push_error(name, message);
-            }
-        }
-        self.drain_status();
-
-        // Snap selection to the top of the current view/sort order.
-        self.recompute_cache();
-        self.jump_top();
 
         Ok(())
     }
@@ -308,7 +286,8 @@ impl App {
         );
     }
 
-    fn refresh_active_view(&mut self) {
+    /// Run the source of the view on screen, replacing anything it has listed.
+    fn load_view(&mut self) {
         let name = self.view.name.clone();
         if let Err(error) = start_view_source(&mut self.view) {
             self.view.loading = false;
@@ -317,6 +296,7 @@ impl App {
             self.push_error(name, error.to_string());
         }
         self.selected = 0;
+        self.selection_moved = false;
         self.recompute_cache();
         self.jump_top();
     }
@@ -325,7 +305,7 @@ impl App {
     /// has nothing per item to refresh, so its source reruns instead.
     fn spawn_refresh(&mut self, all: bool) {
         if self.view.details.is_none() {
-            self.refresh_active_view();
+            self.load_view();
         } else if self.view.source_complete {
             let indices = if all {
                 self.visible_repo_indices()
@@ -818,10 +798,15 @@ impl App {
         let current = std::mem::replace(&mut self.view, next);
         self.other_views.push(current);
         self.keymap = keymap_for_view(&self.config, &self.view);
-        self.selected = 0;
         self.view_picker_selected = index;
-        self.recompute_cache();
-        self.jump_top();
+        if self.view.status_tx.is_none() {
+            self.load_view();
+        } else {
+            self.selected = 0;
+            self.selection_moved = false;
+            self.recompute_cache();
+            self.jump_top();
+        }
     }
 
     fn next_sort(&mut self) {
@@ -1326,7 +1311,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
     }
 
     async fn finish_source(app: &mut App) {
-        app.start_sources().await.unwrap();
+        app.load_view();
         while !app.view.source_complete {
             tokio::time::sleep(Duration::from_millis(5)).await;
             app.drain_status();
@@ -1629,7 +1614,7 @@ change = { run = "exit 0" }
     #[tokio::test]
     async fn second_match_stops_waiting_for_the_source() {
         let (mut app, _temp) = details_app("printf 'aa\\nab\\n'; sleep 2", "true", Some("a"));
-        app.start_sources().await.unwrap();
+        app.load_view();
 
         app.await_direct_jump().await;
 
@@ -1716,8 +1701,8 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
         assert_eq!(spawn.refresh, Refresh::View);
     }
 
-    #[test]
-    fn view_keys_override_global_keys_only_while_their_view_is_active() {
+    #[tokio::test]
+    async fn view_keys_override_global_keys_only_while_their_view_is_active() {
         let config = Config::from_str(
             r#"
 [views.alpha]
@@ -1747,8 +1732,8 @@ command = "true"
         assert_eq!(app.keymap.get(&q), Some(&Action::Quit));
     }
 
-    #[test]
-    fn view_picker_opens_navigates_selects_and_cancels() {
+    #[tokio::test]
+    async fn view_picker_opens_navigates_selects_and_cancels() {
         let config = Config::from_str(
             r#"
 [views.alpha]
@@ -1836,12 +1821,12 @@ command = "printf gamma"
         .unwrap();
         let mut app = App::new(config, None, None);
 
-        app.start_sources().await.unwrap();
+        app.load_view();
         wait_for_sources(&mut app).await;
         assert_eq!(app.view.items[0].text("name"), Some("v1"));
 
         std::fs::write(&source_file, "v2\n").unwrap();
-        app.refresh_active_view();
+        app.load_view();
         wait_for_sources(&mut app).await;
 
         assert_eq!(app.view.items.len(), 1);
@@ -1884,39 +1869,43 @@ mode = "handoff"
     }
 
     #[tokio::test]
-    async fn tab_cycles_between_views_with_independent_sources() {
-        let config = Config::from_str(
+    async fn a_view_loads_when_first_shown_and_keeps_its_results() {
+        let temp = tempfile::tempdir().unwrap();
+        let runs = temp.path().join("runs");
+        let source = |name: &str| format!("echo {name} >> '{}'; echo {name}", runs.display());
+        let config = Config::from_str(&format!(
             r#"
-[views.alpha]
 [views.alpha.source]
-command = "printf alpha"
-[views.alpha.table]
-show_header = false
+command = """{}"""
 
-[views.beta]
 [views.beta.source]
-command = "printf beta"
-[views.beta.table]
-show_header = false
+command = """{}"""
 
 [keybindings]
 "<Tab>" = "next_view"
 "#,
-        )
+            source("alpha"),
+            source("beta"),
+        ))
         .unwrap();
+        let ran = || std::fs::read_to_string(&runs).unwrap();
+        let tab = KeyEvent::from(KeyCode::Tab);
         let mut app = App::new(config, None, None);
-        app.start_sources().await.unwrap();
-        wait_for_sources(&mut app).await;
-        assert_eq!(app.view.items[0].text("name"), Some("alpha"));
-        assert_eq!(app.other_views[0].items[0].text("name"), Some("beta"));
 
-        let tab = KeyEvent::new(KeyCode::Tab, crossterm::event::KeyModifiers::NONE);
+        app.load_view();
+        wait_for_sources(&mut app).await;
+        assert_eq!(ran(), "alpha\n");
+        assert!(app.other_views[0].items.is_empty());
+
         app.handle_key(tab);
-        assert_eq!(app.view.name, "beta");
+        wait_for_sources(&mut app).await;
         assert_eq!(app.view.items[0].text("name"), Some("beta"));
+
         app.handle_key(tab);
-        assert_eq!(app.view.name, "alpha");
-        assert_eq!(app.view.items[0].text("name"), Some("alpha"));
+        app.handle_key(tab);
+        wait_for_sources(&mut app).await;
+        assert_eq!(app.view.items[0].text("name"), Some("beta"));
+        assert_eq!(ran(), "alpha\nbeta\n");
     }
 
     #[test]

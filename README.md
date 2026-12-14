@@ -362,7 +362,9 @@ hex, or indexed set; modifiers: `bold`, `dim`, `italic`, `underline`,
 ## Views
 
 If you define more than one view, press `Tab` to cycle between them or `v` to
-open the view picker. In the picker, use `j`/`k` or the arrow keys, then press
+open the view picker. Only the starting view loads at launch. Another view runs
+its commands the first time you show it, and keeps its results while you're
+elsewhere. In the picker, use `j`/`k` or the arrow keys, then press
 `Enter` to switch or `Esc` to cancel.
 
 Press `/` to filter the active view's search fields. Press `Esc` to clear.
