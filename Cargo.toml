@@ -10,6 +10,7 @@ tempfile = "3"
 [dependencies]
 ratatui = "0.30"
 crossterm = "0.29"
+indexmap = { version = "2", features = ["serde"] }
 tokio = { version = "1", features = ["full"] }
 toml = { version = "1", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }

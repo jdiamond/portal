@@ -197,6 +197,24 @@ fn source_expands_whatever_patterns_it_is_given() {
 }
 
 #[test]
+fn open_uses_z_when_the_shell_has_it_and_cd_otherwise() {
+    let home = Home::new();
+    std::fs::create_dir_all(home.path("a dir")).unwrap();
+    let open = view().actions["open"]
+        .run
+        .replace("{{path}}", &format!("'{}'", home.path("a dir").display()));
+
+    let with_z = home.run(&format!("z() {{ echo \"z got $1\"; }}\n{open}"));
+    let without_z = home.run(&format!("PATH=/usr/bin:/bin\n{open}\npwd"));
+
+    assert_eq!(
+        with_z.trim(),
+        format!("z got {}", home.path("a dir").display())
+    );
+    assert!(without_z.trim().ends_with("/a dir"), "got: {without_z}");
+}
+
+#[test]
 fn details_of_a_clean_repo_without_an_upstream() {
     let home = Home::new();
     let repo = home.repo("code/clean");

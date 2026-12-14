@@ -64,8 +64,8 @@ async fn run_action(target: ActionTarget) -> Result<()> {
         .arg("-c")
         .arg(&target.command)
         .envs(target.env)
-        .env("REPO", &target.item_id)
-        .env("REPO_NAME", &target.item_name)
+        .env("ITEM", &target.item_id)
+        .env("ITEM_NAME", &target.item_name)
         .stdin(Stdio::null());
     if let Some(cwd) = target.cwd.filter(|path| path.is_dir()) {
         command.current_dir(cwd);

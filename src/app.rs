@@ -6,12 +6,16 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::config::{Config, DefaultSort};
 use crate::item::{FieldValue, Item};
-use crate::keymap::{self, Action, Refresh, ShellMode};
+use crate::keymap::{self, Action, CommandConfig, Key, Refresh, ShellMode};
+use crate::menu::{ActionMenu, MenuEntry, MenuOutcome};
 use crate::ui;
 use crate::ui::theme::Theme;
 use crate::view::{StatusUpdate, View};
@@ -63,11 +67,12 @@ pub struct App {
     pub filtering: bool,
     pub show_help: bool,
     pub show_view_picker: bool,
+    pub menu: Option<ActionMenu>,
     pub show_errors: bool,
     /// Ring buffer of recent errors: (repo_name, message).
     pub errors: VecDeque<(String, String)>,
     pending_spawn: Option<PendingSpawn>,
-    keymap: HashMap<KeyCode, Action>,
+    keymap: HashMap<Key, Action>,
     view_names: Vec<String>,
     view_picker_selected: usize,
     /// Set once the user moves the cursor; until then it stays on the top row
@@ -120,6 +125,7 @@ impl App {
             running: true,
             show_help: false,
             show_view_picker: false,
+            menu: None,
             show_errors: false,
             filtering: false,
             errors: VecDeque::new(),
@@ -152,68 +158,51 @@ impl App {
         &self.theme
     }
 
-    /// Run the main event loop. On a single match with the initial filter,
-    /// executes the Enter action directly without starting the TUI.
+    /// Run the main event loop. A single match with the initial filter runs a
+    /// handoff default action without starting the TUI.
     pub async fn run(&mut self) -> Result<()> {
         self.start_sources().await?;
         self.await_direct_jump().await;
-
-        // Fast path: exactly one repo matches the initial filter, and Enter is
-        // bound to a shell action. Execute it without ever initializing the TUI.
-        if self.view.source_complete
-            && !self.show_errors
-            && self.filtered_indices().len() == 1
-            && let Some(action) = self.keymap.get(&KeyCode::Enter).cloned()
-            && let Action::Shell {
-                command,
-                mode,
-                refresh,
-                all: _,
-                help: _,
-            } = action
-            && refresh == Refresh::None
-            && let Some(idx) = self.filtered_indices().first().copied()
-            && let Some(item) = self.view.items.get(idx)
-        {
-            let cwd = item_path(item);
-            let item_id = item_target(item).to_string();
-            let display_name = item.display_name().to_string();
-            let env = self.view.env.clone();
-            match interpolate_command(&command, item) {
-                Ok(command) => {
-                    match mode {
-                        ShellMode::Handoff => {
-                            self.handoff(&item_id, &display_name, &command);
-                        }
-                        ShellMode::Foreground => {
-                            shell_command(&command, &item_id, &display_name, cwd.as_deref())
-                                .envs(env.iter().map(|(name, value)| (name, value)))
-                                .status()
-                                .ok();
-                        }
-                        ShellMode::Background => {
-                            shell_command(&command, &item_id, &display_name, cwd.as_deref())
-                                .envs(env.iter().map(|(name, value)| (name, value)))
-                                .spawn()
-                                .ok();
-                        }
-                    }
-                    return Ok(());
-                }
-                Err(error) => {
-                    self.push_error(display_name, error.to_string());
-                    self.show_errors = true;
-                }
-            }
+        if self.jump_to_only_match() {
+            return Ok(());
         }
 
-        let mut terminal = ratatui::init();
-        let result = self.run_event_loop(&mut terminal).await;
-        ratatui::restore();
+        let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
+        let mut terminal = open_terminal(enhanced);
+        let result = self.run_event_loop(&mut terminal, enhanced).await;
+        close_terminal(enhanced);
         result
     }
 
-    async fn run_event_loop(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+    /// The default action, if it leaves Portal. Only those are safe to run
+    /// without showing anything first.
+    fn jump_action(&self) -> Option<CommandConfig> {
+        self.default_action()
+            .filter(|action| action.mode == ShellMode::Handoff)
+    }
+
+    /// Whether the initial filter settled on one item and jumped to it.
+    fn jump_to_only_match(&mut self) -> bool {
+        if self.filter_text().is_empty()
+            || !self.view.source_complete
+            || self.show_errors
+            || self.filtered_indices().len() != 1
+        {
+            return false;
+        }
+        let Some(action) = self.jump_action() else {
+            return false;
+        };
+        self.selected = self.filtered_indices()[0];
+        self.run_command(&action);
+        !self.running
+    }
+
+    async fn run_event_loop(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        enhanced: bool,
+    ) -> Result<()> {
         while self.running {
             terminal.draw(|frame| self.draw(frame))?;
             self.drain_status();
@@ -221,7 +210,7 @@ impl App {
 
             // Suspend TUI to spawn an external command, then resume.
             if let Some(spawn) = self.pending_spawn.take() {
-                ratatui::restore();
+                close_terminal(enhanced);
                 let mut command = shell_command(
                     &spawn.command,
                     &spawn.item_id,
@@ -238,7 +227,7 @@ impl App {
                     }
                     _ => {}
                 }
-                *terminal = ratatui::init();
+                *terminal = open_terminal(enhanced);
                 match spawn.refresh {
                     Refresh::View => self.refresh_active_view(),
                     Refresh::Details => self.rerun_details(vec![spawn.index]),
@@ -290,7 +279,7 @@ impl App {
     /// With an initial query, hold the TUI until the source has listed
     /// everything, or until a second match rules out jumping directly.
     async fn await_direct_jump(&mut self) {
-        if self.filter_text().is_empty() {
+        if self.filter_text().is_empty() || self.jump_action().is_none() {
             return;
         }
         while !self.view.source_complete && self.filtered_indices().len() < 2 {
@@ -483,10 +472,31 @@ impl App {
 
         if self.show_help {
             let (global, own) = keymaps_for_view(&self.config, &self.view);
-            ui::popup::help(frame, area, &self.view.name, &global, &own);
+            let default = self.default_action().map(|action| {
+                let name = self.view.default_action.clone().unwrap_or_default();
+                Action::Shell {
+                    command: name,
+                    mode: action.mode,
+                    refresh: action.refresh,
+                    all: action.all,
+                    help: action.help,
+                }
+                .desc()
+            });
+            ui::popup::help(
+                frame,
+                area,
+                &self.view.name,
+                &global,
+                &own,
+                default.as_deref(),
+            );
         }
         if self.show_errors && !self.errors.is_empty() {
             ui::popup::errors(frame, area, &self.errors);
+        }
+        if let Some(menu) = &self.menu {
+            ui::popup::action_menu(frame, area, menu, &self.theme);
         }
         if self.show_view_picker {
             ui::popup::view_picker(
@@ -561,6 +571,10 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
+        if self.menu.is_some() {
+            self.handle_menu_key(key);
+            return;
+        }
         if self.show_view_picker {
             self.handle_view_picker_key(key.code);
             return;
@@ -595,7 +609,12 @@ impl App {
             }
         }
 
-        let action = self.keymap.get(&key.code).cloned();
+        // A shifted key with no binding of its own acts as the plain key.
+        let action = self
+            .keymap
+            .get(&Key::from(key))
+            .or_else(|| self.keymap.get(&Key::from(key.code)))
+            .cloned();
         match action {
             Some(Action::Quit) => {
                 if !self.filter_text().is_empty() {
@@ -625,43 +644,146 @@ impl App {
             Some(Action::SelectView) => self.open_view_picker(),
             Some(Action::RefreshSelected) => self.spawn_refresh(false),
             Some(Action::RefreshAll) => self.spawn_refresh(true),
+            Some(Action::DefaultAction) => match self.default_action() {
+                Some(command) => self.run_command(&command),
+                None => self.open_action_menu(),
+            },
+            Some(Action::ActionMenu) => self.open_action_menu(),
             Some(Action::Shell {
                 command,
                 mode,
                 refresh,
                 all,
-                help: _,
-            }) => {
-                if mode == ShellMode::Background {
-                    self.run_in_background(&command, all, refresh);
-                } else if let Some(idx) = self.current_repo_index()
-                    && let Some(item) = self.view.items.get(idx)
-                {
-                    let cwd = item_path(item);
-                    let item_id = item_target(item).to_string();
-                    let item_name = item.display_name().to_string();
-                    match interpolate_command(&command, item) {
-                        Ok(command) if mode == ShellMode::Handoff => {
-                            self.handoff(&item_id, &item_name, &command);
-                        }
-                        Ok(command) => {
-                            self.pending_spawn = Some(PendingSpawn {
-                                cwd,
-                                command,
-                                refresh,
-                                index: idx,
-                                item_id,
-                                item_name,
-                            });
-                        }
-                        Err(error) => {
-                            self.push_error(item_name, error.to_string());
-                            self.show_errors = true;
-                        }
-                    }
-                }
-            }
+                help,
+            }) => self.run_command(&CommandConfig {
+                run: command,
+                mode,
+                refresh,
+                all,
+                help,
+            }),
             None => {}
+        }
+    }
+
+    /// An action of the current view, or else a global command.
+    fn command(&self, name: &str) -> Option<&CommandConfig> {
+        self.view
+            .actions
+            .get(name)
+            .or_else(|| self.config.commands.get(name))
+    }
+
+    fn default_action(&self) -> Option<CommandConfig> {
+        let name = self.view.default_action.as_deref()?;
+        self.command(name).cloned()
+    }
+
+    /// Run a command against the selected item, or every visible one.
+    fn run_command(&mut self, action: &CommandConfig) {
+        if action.mode == ShellMode::Background {
+            self.run_in_background(&action.run, action.all, action.refresh);
+            return;
+        }
+        let Some(index) = self.current_repo_index() else {
+            return;
+        };
+        let Some(item) = self.view.items.get(index) else {
+            return;
+        };
+        let cwd = item_path(item);
+        let item_id = item_target(item).to_string();
+        let item_name = item.display_name().to_string();
+        match interpolate_command(&action.run, item) {
+            Ok(command) if action.mode == ShellMode::Handoff => {
+                self.handoff(&item_id, &item_name, &command);
+            }
+            Ok(command) => {
+                self.pending_spawn = Some(PendingSpawn {
+                    cwd,
+                    command,
+                    refresh: action.refresh,
+                    index,
+                    item_id,
+                    item_name,
+                });
+            }
+            Err(error) => {
+                self.push_error(item_name, error.to_string());
+                self.show_errors = true;
+            }
+        }
+    }
+
+    /// Offer the view's actions, its default first, then the global commands.
+    fn open_action_menu(&mut self) {
+        let Some(item) = self
+            .current_repo_index()
+            .and_then(|index| self.view.items.get(index))
+            .filter(|_| !self.current_indices().is_empty())
+        else {
+            return;
+        };
+        let mut names: Vec<&String> = self.view.actions.keys().collect();
+        let mut global: Vec<&String> = self
+            .config
+            .commands
+            .keys()
+            .filter(|name| !self.view.actions.contains_key(*name))
+            .collect();
+        global.sort();
+        names.extend(global);
+        let default = self.view.default_action.as_ref();
+        names.sort_by_key(|name| Some(*name) != default);
+
+        let entries: Vec<MenuEntry> = names
+            .into_iter()
+            .filter_map(|name| {
+                let command = self.command(name)?.clone();
+                let mut keys: Vec<String> = self
+                    .keymap
+                    .iter()
+                    .filter(|(_, action)| match action {
+                        Action::DefaultAction => Some(name) == default,
+                        // Two actions may share a script and differ in how it runs.
+                        Action::Shell {
+                            command: run,
+                            mode,
+                            refresh,
+                            all,
+                            help: _,
+                        } => {
+                            (run, *mode, *refresh, *all)
+                                == (&command.run, command.mode, command.refresh, command.all)
+                        }
+                        _ => false,
+                    })
+                    .map(|(key, _)| keymap::key_display(key))
+                    .collect();
+                keys.sort_by_key(|key| (key.starts_with('<'), key.clone()));
+                Some(MenuEntry {
+                    label: command.help.clone().unwrap_or_else(|| name.clone()),
+                    keys: keys.join(" / "),
+                    command,
+                })
+            })
+            .collect();
+        if !entries.is_empty() {
+            self.menu = Some(ActionMenu::new(item.display_name().to_string(), entries));
+        }
+    }
+
+    fn handle_menu_key(&mut self, key: KeyEvent) {
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        match menu.handle_key(key) {
+            MenuOutcome::Stay => {}
+            MenuOutcome::Close => self.menu = None,
+            MenuOutcome::Run(command) => {
+                self.menu = None;
+                self.run_command(&command);
+            }
         }
     }
 
@@ -864,7 +986,7 @@ impl App {
     fn handoff(&mut self, item_id: &str, display_name: &str, command: &str) {
         if let Some(ref handoff_file) = self.handoff_file {
             let script = format!(
-                "REPO={}\nREPO_NAME={}\n{}\n",
+                "ITEM={}\nITEM_NAME={}\n{}\n",
                 shell_quote(item_id),
                 shell_quote(display_name),
                 command,
@@ -959,10 +1081,7 @@ fn item_path(item: &Item) -> Option<PathBuf> {
 }
 
 /// The global keys and the view's own keys, both able to name its actions.
-fn keymaps_for_view(
-    config: &Config,
-    view: &View,
-) -> (HashMap<KeyCode, Action>, HashMap<KeyCode, Action>) {
+fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, HashMap<Key, Action>) {
     let mut commands = config.commands.clone();
     for (name, command) in &view.actions {
         commands.insert(name.clone(), command.clone());
@@ -974,7 +1093,7 @@ fn keymaps_for_view(
 }
 
 /// The keys in effect for a view: its own take precedence over global ones.
-fn keymap_for_view(config: &Config, view: &View) -> HashMap<KeyCode, Action> {
+fn keymap_for_view(config: &Config, view: &View) -> HashMap<Key, Action> {
     let (mut keys, own) = keymaps_for_view(config, view);
     keys.extend(own);
     keys
@@ -1038,12 +1157,30 @@ fn shell_command(
     process
         .arg("-c")
         .arg(command)
-        .env("REPO", item_id)
-        .env("REPO_NAME", item_name);
+        .env("ITEM", item_id)
+        .env("ITEM_NAME", item_name);
     if let Some(cwd) = cwd {
         process.current_dir(cwd);
     }
     process
+}
+
+/// Start the TUI, asking the terminal to report keys such as Shift+Enter
+/// distinctly if it can.
+fn open_terminal(enhanced: bool) -> DefaultTerminal {
+    let terminal = ratatui::init();
+    if enhanced {
+        let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+        let _ = crossterm::execute!(std::io::stdout(), PushKeyboardEnhancementFlags(flags));
+    }
+    terminal
+}
+
+fn close_terminal(enhanced: bool) {
+    if enhanced {
+        let _ = crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+    }
+    ratatui::restore();
 }
 
 fn shell_quote(value: &str) -> String {
@@ -1123,6 +1260,7 @@ mod tests {
         let config = Config::from_str(&format!(
             r#"
 [views.listed]
+default_action = "enter"
 
 [views.listed.source]
 command = '''{source}'''
@@ -1138,10 +1276,10 @@ elements = ["name", {{ selector = "branch", loading_value = "..." }}]
 width = "fill"
 
 [commands]
-enter = {{ run = 'z "$REPO"', mode = "handoff" }}
+enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
 
 [keybindings]
-"<Enter>" = "enter"
+"<Enter>" = "default_action"
 {extra}
 "#
         ))
@@ -1294,6 +1432,147 @@ say = { run = 'echo "$greeting" >&2; exit 1', mode = "background" }
         assert_eq!(app.errors[0].1, "hello");
     }
 
+    /// A view of two packages with two actions, plus a global one.
+    fn menu_app(default: &str) -> (App, tempfile::TempDir) {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::from_str(&format!(
+            r#"
+[views.pkgs]
+{default}
+
+[views.pkgs.source]
+command = "printf 'alpha\\n'"
+
+[views.pkgs.actions]
+upgrade = {{ run = 'echo up {{{{id}}}}', mode = "handoff", help = "Upgrade" }}
+remove = {{ run = 'echo rm {{{{id}}}}', mode = "handoff" }}
+remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", all = true }}
+
+[views.pkgs.keybindings]
+"u" = "upgrade"
+"U" = "remove_all"
+
+[commands]
+open_shell = {{ run = 'echo sh', mode = "handoff" }}
+
+[keybindings]
+"<Enter>" = "default_action"
+"a" = "action_menu"
+"<S-Enter>" = "action_menu"
+"#
+        ))
+        .unwrap();
+        let app = App::new(config, Some(temp.path().join("handoff")), None);
+        (app, temp)
+    }
+
+    async fn listed_menu_app(default: &str) -> (App, tempfile::TempDir) {
+        let (mut app, temp) = menu_app(default);
+        finish_source(&mut app).await;
+        (app, temp)
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.handle_key(KeyEvent::from(code));
+    }
+
+    fn offered(app: &App) -> Vec<(String, String)> {
+        let menu = app.menu.as_ref().expect("the menu is open");
+        menu.visible()
+            .into_iter()
+            .map(|entry| (entry.label.clone(), entry.keys.clone()))
+            .collect()
+    }
+
+    fn handed_off(temp: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(temp.path().join("handoff")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn enter_runs_the_default_action() {
+        let (mut app, temp) = listed_menu_app(r#"default_action = "remove""#).await;
+
+        press(&mut app, KeyCode::Enter);
+
+        assert!(handed_off(&temp).ends_with("echo rm 'alpha'\n"));
+    }
+
+    #[tokio::test]
+    async fn enter_without_a_default_action_opens_the_menu() {
+        let (mut app, temp) = listed_menu_app("").await;
+
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.running);
+        assert_eq!(
+            offered(&app),
+            [
+                ("Upgrade".into(), "u".into()),
+                ("remove".into(), String::new()),
+                ("remove_all".into(), "U".into()),
+                ("open_shell".into(), String::new()),
+            ]
+        );
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(handed_off(&temp).ends_with("echo rm 'alpha'\n"));
+    }
+
+    #[tokio::test]
+    async fn the_menu_lists_the_default_first_and_narrows_as_you_type() {
+        let (mut app, temp) = listed_menu_app(r#"default_action = "remove""#).await;
+
+        app.handle_key(KeyEvent::new(
+            KeyCode::Enter,
+            crossterm::event::KeyModifiers::SHIFT,
+        ));
+        assert_eq!(offered(&app)[0], ("remove".into(), "<Enter>".into()));
+
+        // Letters filter, even ones bound to commands such as quit.
+        for c in "upg".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert_eq!(offered(&app), [("Upgrade".into(), "u".into())]);
+
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert!(handed_off(&temp).ends_with("echo up 'alpha'\n"));
+    }
+
+    #[tokio::test]
+    async fn escape_closes_the_menu_without_running_anything() {
+        let (mut app, temp) = listed_menu_app("").await;
+
+        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Esc);
+
+        assert!(app.menu.is_none());
+        assert!(app.running);
+        assert!(!temp.path().join("handoff").exists());
+    }
+
+    #[tokio::test]
+    async fn only_a_handoff_default_action_runs_from_the_query() {
+        let config = Config::from_str(
+            r#"
+[views.v]
+default_action = "change"
+
+[views.v.source]
+command = "printf 'alpha\n'"
+
+[views.v.actions]
+change = { run = "exit 0" }
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, Some("alpha".into()));
+        finish_source(&mut app).await;
+
+        assert!(!app.jump_to_only_match());
+        assert!(app.pending_spawn.is_none());
+    }
+
     #[tokio::test]
     async fn single_match_query_jumps_without_running_details() {
         let marker = tempfile::tempdir().unwrap();
@@ -1307,7 +1586,7 @@ say = { run = 'echo "$greeting" >&2; exit 1', mode = "background" }
         app.run().await.unwrap();
 
         let script = std::fs::read_to_string(temp.path().join("handoff")).unwrap();
-        assert!(script.contains("REPO='beta'"), "got: {script}");
+        assert!(script.contains("ITEM='beta'"), "got: {script}");
         assert!(!ran.exists());
     }
 
@@ -1329,12 +1608,12 @@ say = { run = 'echo "$greeting" >&2; exit 1', mode = "background" }
         let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, Some(handoff_file.clone()), None);
 
-        app.handoff("repo's path", "repo's name", "z \"$REPO\"");
+        app.handoff("repo's path", "repo's name", "z \"$ITEM\"");
 
         let script = std::fs::read_to_string(handoff_file).unwrap();
-        assert!(script.contains("REPO='repo'\\''s path'"));
-        assert!(script.contains("REPO_NAME='repo'\\''s name'"));
-        assert!(script.ends_with("z \"$REPO\"\n"));
+        assert!(script.contains("ITEM='repo'\\''s path'"));
+        assert!(script.contains("ITEM_NAME='repo'\\''s name'"));
+        assert!(script.ends_with("z \"$ITEM\"\n"));
     }
 
     #[test]
@@ -1424,7 +1703,7 @@ command = "true"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        let q = KeyCode::Char('q');
+        let q = Key::from(KeyCode::Char('q'));
         assert!(matches!(app.keymap.get(&q), Some(Action::Shell { .. })));
 
         app.handle_key(KeyEvent::from(KeyCode::Tab));
@@ -1538,15 +1817,16 @@ command = "printf gamma"
         let config = Config::from_str(
             r#"
 [views.directories]
+default_action = "enter"
 [views.directories.source]
 command = "printf item"
 
 [commands.enter]
-run = 'z "$REPO"'
+run = 'z "$ITEM"'
 mode = "handoff"
 
 [keybindings]
-"<Enter>" = "enter"
+"<Enter>" = "default_action"
 "#,
         )
         .unwrap();
@@ -1563,8 +1843,8 @@ mode = "handoff"
         ));
 
         let script = std::fs::read_to_string(handoff_file).unwrap();
-        assert!(script.contains("REPO='/tmp/repo'\\''s directory'"));
-        assert!(script.contains("REPO_NAME='repo'\\''s directory'"));
+        assert!(script.contains("ITEM='/tmp/repo'\\''s directory'"));
+        assert!(script.contains("ITEM_NAME='repo'\\''s directory'"));
     }
 
     #[tokio::test]

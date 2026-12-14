@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use indexmap::IndexMap;
 use serde::Deserialize;
 
 use ratatui::layout::Constraint;
@@ -82,8 +83,12 @@ pub struct ViewConfig {
     pub table: TableConfig,
     #[serde(default)]
     pub search_fields: Vec<String>,
+    /// In the order written, which is the order the action menu lists them.
     #[serde(default)]
-    pub actions: HashMap<String, CommandConfig>,
+    pub actions: IndexMap<String, CommandConfig>,
+    /// The action that `<Enter>` and a single-match query run.
+    #[serde(default)]
+    pub default_action: Option<String>,
     /// Keys that apply only while this view is on screen.
     #[serde(default)]
     pub keybindings: HashMap<String, KeyBindingConfig>,
@@ -401,7 +406,7 @@ impl Config {
         config.views = build_views(layers)?;
 
         config.validate()?;
-        config.check_view_keys()?;
+        config.check_view_references()?;
         if config.views.is_empty() {
             anyhow::bail!("no views are loaded; add one to `view_files` in your config");
         }
@@ -442,16 +447,25 @@ impl Config {
             config.views = build_views(vec![Layer::new(views, "config".into())?])?;
         }
         config.validate()?;
-        config.check_view_keys()?;
+        config.check_view_references()?;
         Ok(config)
     }
 
-    /// Every view key must be a real key that leads to an action. Checked once
-    /// all layers are merged, since it may name a global command.
-    fn check_view_keys(&self) -> Result<()> {
+    /// The default action must exist, and every view key must be a real key
+    /// that leads to an action. Checked once all layers are merged, since both
+    /// may name a global command.
+    fn check_view_references(&self) -> Result<()> {
         for view in &self.views {
             let mut commands = self.commands.clone();
             commands.extend(view.actions.clone());
+            if let Some(name) = &view.default_action
+                && !commands.contains_key(name)
+            {
+                anyhow::bail!(
+                    "views.{}.default_action: there is no action named `{name}`",
+                    view.name
+                );
+            }
             for (key, binding) in &view.keybindings {
                 let path = format!("views.{}.keybindings.{key}", view.name);
                 if parse_key(key).is_none() {
@@ -674,6 +688,14 @@ fn remove_disabled(view: &mut toml::Table) {
         );
         actions.retain(|_, action| *action != disabled);
     }
+    let default_is_gone = match view.get("default_action") {
+        Some(toml::Value::String(name)) => removed.contains(name),
+        Some(value) => *value == disabled,
+        None => false,
+    };
+    if default_is_gone {
+        view.remove("default_action");
+    }
     // A removed action takes its keys with it.
     if let Some(toml::Value::Table(keys)) = view.get_mut("keybindings") {
         keys.retain(|_, target| {
@@ -715,7 +737,7 @@ impl ViewConfig {
 
 /// A shell identifier that commands don't already depend on.
 fn is_variable_name(name: &str) -> bool {
-    !["PATH", "HOME", "IFS", "REPO", "REPO_NAME"].contains(&name)
+    !["PATH", "HOME", "IFS", "ITEM", "ITEM_NAME"].contains(&name)
         && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
@@ -1140,6 +1162,25 @@ drop = false
 
         let keys = config.views[0].keybindings.keys().collect::<Vec<_>>();
         assert_eq!(keys, ["p"]);
+    }
+
+    #[test]
+    fn a_default_action_must_exist_and_goes_with_its_action() {
+        let base = format!("{BASE}[views.base]\ndefault_action = \"drop\"\n");
+        let load = |patch: &str| {
+            let (_temp, path) = config_with(
+                &format!("view_files = [\"base.toml\"]\n{patch}"),
+                &[("base.toml", base.clone())],
+            );
+            Config::load(Some(path))
+        };
+        let default = |patch: &str| load(patch).unwrap().views[0].default_action.clone();
+
+        assert_eq!(default("").as_deref(), Some("drop"));
+        assert_eq!(default("[views.base.actions]\ndrop = false\n"), None);
+        assert_eq!(default("[views.base]\ndefault_action = false\n"), None);
+        let error = load("[views.base]\ndefault_action = \"nope\"\n").unwrap_err();
+        assert!(error.to_string().contains("default_action"), "{error}");
     }
 
     #[test]

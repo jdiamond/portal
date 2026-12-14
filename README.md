@@ -20,7 +20,8 @@ repositories or not. It needs `git` and `jq`.
 
 | Key | Action in `repos` |
 |---|---|
-| `Enter` | `z` into the directory |
+| `Enter` | Go to the directory (with zoxide's `z` if your shell has it) |
+| `a` | Choose from all actions |
 | `f` / `F` | Fetch the selected repo / all visible repos |
 | `p` / `P` | Pull (fast-forward only) the selected repo / all visible repos |
 | `r` / `R` | Refresh status for the selected / all visible repos |
@@ -103,7 +104,8 @@ help = "Fast-forward"       # change one setting of an action
 
 - Tables merge key by key. Other values, including lists (such as
   `table.columns`) and scripts, are replaced whole.
-- `false` removes an action, a key (global keys too), or `details`.
+- `false` removes an action, a key (global keys too), `default_action`, or
+  `details`.
 - A name that matches no loaded view defines a new one, which needs a
   `source.command`.
 
@@ -131,7 +133,7 @@ command = 'printf "%s\n" "$names"'
 ```
 
 Values are single-line strings, numbers, booleans, or lists of them. `PATH`,
-`HOME`, `IFS`, `REPO`, and `REPO_NAME` can't be used as names.
+`HOME`, `IFS`, `ITEM`, and `ITEM_NAME` can't be used as names.
 
 ## Sources
 
@@ -139,6 +141,12 @@ A view's source is a shell command that lists its items. In the default `lines`
 format, each non-empty stdout line becomes an item's ID and name:
 
 ```toml
+[views.git-dirs]
+default_action = "open"
+
+[views.git-dirs.actions]
+open = { run = "cd -- {{name}}", mode = "handoff" }
+
 [views.git-dirs.source]
 command = '''
 find "$HOME" -maxdepth 4 \
@@ -207,13 +215,12 @@ element's `loading_value` shows until the item's details arrive. In a view with
 details, `r` and `R` rerun them for the selected item or all visible items;
 without details they rerun the source.
 
-A startup query such as `portal stickr` waits for the source to finish and, on a
-single match, runs the Enter action without opening the list or running any
-details.
+A startup query such as `portal stickr` can skip the list: see
+[default action](#default-action).
 
 ## Actions
 
-Actions are a view's own commands, bound to keys:
+Actions are a view's own commands:
 
 ```toml
 [views.packages.actions]
@@ -225,10 +232,16 @@ fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", all = 
 "F" = "fetch_all"
 ```
 
+A key binding is optional. Press `a` to list every action for the selected item,
+type to narrow the list, and press `Enter` to run one. `Shift+Enter` opens the
+same menu in terminals that can tell it apart from `Enter`, such as Ghostty,
+kitty, and WezTerm; tmux needs `extended-keys` set up for it.
+
 `{{field}}` is replaced with the selected item's field, here and in `details`.
 Values arrive already shell-quoted, so don't put quotes around a placeholder,
-and a literal `}}` elsewhere in the command is rejected. The variables `REPO`
-and `REPO_NAME` are also set.
+and a literal `}}` elsewhere in the command is rejected. The variables `ITEM`
+(the `path` field, or else the item's ID) and `ITEM_NAME` are also set. Commands
+run in the `path` directory when an item has one.
 
 | Option | Meaning |
 |---|---|
@@ -236,9 +249,28 @@ and `REPO_NAME` are also set.
 | `all = true` | Run once for each visible item (background only) |
 | `refresh = true` | Rerun the view's source afterwards (foreground only) |
 | `refresh = "details"` | Rerun details for the items it ran on |
-| `help` | Text for the `?` popup |
+| `help` | Label in the action menu and `?` popup |
 
 See [`views/npm-global.toml`](views/npm-global.toml) for a complete view.
+
+### Default action
+
+A view can name the action that `Enter` runs:
+
+```toml
+[views.repos]
+default_action = "open"
+
+[views.repos.actions.open]
+run = "cd -- {{path}}"      # always cd, even if zoxide is installed
+mode = "handoff"
+```
+
+In a view without one, `Enter` opens the action menu.
+
+When a startup query matches a single item and the default action is a
+`handoff`, Portal runs it straight away, without opening the list or running any
+details. Other modes always show the list first.
 
 ## Columns
 
@@ -328,19 +360,21 @@ Global keys:
 "<Down>" = "navigate_down"
 "v" = "select_view"
 "q" = "quit"
+"<Enter>" = "default_action"
+"a" = "action_menu"
 "l" = { shell = "lazygit", mode = "foreground" }
 "n" = { shell = "nvim .", mode = "foreground" }
 "o" = { shell = "open .", mode = "background" }
-"<Enter>" = { shell = 'z "$REPO"', mode = "handoff" }
 ```
 
-Key notation: single chars (`j`, `q`) or angle-bracket names (`<Enter>`, `<Esc>`, `<Down>`).
+Key notation: single chars (`j`, `q`) or angle-bracket names (`<Enter>`,
+`<S-Enter>`, `<Esc>`, `<Down>`).
 
 ### Shell modes
 
 - `"foreground"` — suspend the TUI, run the command, then return. Good for `lazygit`, `nvim`, `git log`.
 - `"background"` — the TUI stays active; a failure is reported against its item. Good for `git fetch`, `open .`.
-- `"handoff"` — portal writes a shell script with `REPO` and `REPO_NAME` variables plus your command, then quits. The shell wrapper `source`s the script. Default Enter binding: `z "$REPO"`.
+- `"handoff"` — portal writes a shell script with `ITEM` and `ITEM_NAME` variables plus your command, then quits. The shell wrapper `source`s the script, so the command can change your shell's directory.
 
 ## Shell integration
 
@@ -355,7 +389,7 @@ both `p` and `portal`. Completions run the starting view's source (`portal
 --list`) and use nucleo fuzzy matching, so `p po<TAB>` can complete to
 `p code/portal`.
 
-Press `Enter` on a repo and portal writes `REPO='/path/to/repo'` plus `z "$REPO"` to the handoff file, then quits. The wrapper `source`s it — the shell `z`'s there and you land in the repo. Arguments to `p` are forwarded to portal:
+Press `Enter` on a repo and portal writes the `open` command, with the repo's path filled in, to the handoff file and quits. The wrapper `source`s it and you land in the repo. Without the wrapper there is no handoff file, so Portal just quits. Arguments to `p` are forwarded to portal:
 
 ```bash
 p proto    # launch portal pre-filtered to "proto"

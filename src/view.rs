@@ -4,6 +4,7 @@ use std::process::Stdio;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
+use indexmap::IndexMap;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
@@ -36,7 +37,8 @@ pub struct View {
     pub search_fields: Vec<String>,
     /// Environment variables for the view's commands.
     pub env: Vec<(String, String)>,
-    pub actions: HashMap<String, CommandConfig>,
+    pub actions: IndexMap<String, CommandConfig>,
+    pub default_action: Option<String>,
     /// Keys that apply only while this view is on screen.
     pub keybindings: HashMap<String, KeyBindingConfig>,
     /// Per-item command template that fills in fields the source didn't list.
@@ -70,6 +72,7 @@ impl View {
             table: config.table,
             search_fields,
             actions: config.actions,
+            default_action: config.default_action,
             keybindings: config.keybindings,
             details: config.details.map(|details| details.command),
             details_pending: false,

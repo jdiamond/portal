@@ -1112,6 +1112,7 @@ dependencies = [
  "clap",
  "crossterm",
  "dirs",
+ "indexmap",
  "nucleo-matcher",
  "ratatui",
  "ratatui-textarea",

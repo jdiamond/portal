@@ -12,9 +12,6 @@ even = "darkgray"
 conflict = "red bold"
 stash = "blue"
 
-[commands]
-enter = { run = 'z "$REPO"', mode = "handoff", help = "Enter repo" }
-
 [keybindings]
 "j" = "navigate_down"
 "<Down>" = "navigate_down"
@@ -22,7 +19,9 @@ enter = { run = 'z "$REPO"', mode = "handoff", help = "Enter repo" }
 "<Up>" = "navigate_up"
 "g" = "jump_top"
 "G" = "jump_bottom"
-"<Enter>" = "enter"
+"<Enter>" = "default_action"
+"a" = "action_menu"
+"<S-Enter>" = "action_menu"
 "q" = "quit"
 "<Esc>" = "quit"
 "?" = "help"

@@ -792,6 +792,12 @@ really a view's business (`behind`, `conflict`, and `stash` only mean something
 in `repos`). Let a view carry its own theme keys that override the global ones,
 merging the way keybindings do.
 
+### default-action — Views own `Enter`, and an action menu
+
+**Status: done.** A view names its `default_action`; `a` (or Shift+Enter) lists
+every action for the selected item. Nothing in Portal itself assumes an item is
+a directory or that zoxide exists.
+
 ### subviews — Nested pickers launched from an item action
 
 **Status: far-future idea; intentionally not part of the current view model.**

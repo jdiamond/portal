@@ -1,0 +1,101 @@
+/// The list of actions for the selected item, narrowed by typing.
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use nucleo_matcher::Matcher;
+use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
+
+use crate::keymap::CommandConfig;
+
+/// One action on offer.
+#[derive(Debug, Clone)]
+pub struct MenuEntry {
+    pub label: String,
+    /// The keys that run it without the menu, if any.
+    pub keys: String,
+    pub command: CommandConfig,
+}
+
+/// What a key press in the menu asks for.
+pub enum MenuOutcome {
+    Stay,
+    Close,
+    Run(CommandConfig),
+}
+
+#[derive(Debug)]
+pub struct ActionMenu {
+    /// The item the actions apply to.
+    pub title: String,
+    entries: Vec<MenuEntry>,
+    pub query: String,
+    /// Position among the visible entries.
+    pub selected: usize,
+}
+
+impl ActionMenu {
+    pub fn new(title: String, entries: Vec<MenuEntry>) -> Self {
+        Self {
+            title,
+            entries,
+            query: String::new(),
+            selected: 0,
+        }
+    }
+
+    /// The entries matching what has been typed, best first.
+    pub fn visible(&self) -> Vec<&MenuEntry> {
+        if self.query.is_empty() {
+            return self.entries.iter().collect();
+        }
+        let pattern = Pattern::new(
+            &self.query,
+            CaseMatching::Ignore,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+        );
+        let mut matcher = Matcher::new(nucleo_matcher::Config::DEFAULT);
+        let mut buffer = Vec::new();
+        let mut scored: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let text = nucleo_matcher::Utf32Str::new(&entry.label, &mut buffer);
+                Some((pattern.score(text, &mut matcher)?, entry))
+            })
+            .collect();
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        scored.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) -> MenuOutcome {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => return MenuOutcome::Close,
+            KeyCode::Char('c') if control => return MenuOutcome::Close,
+            KeyCode::Enter => {
+                return match self.visible().get(self.selected) {
+                    Some(entry) => MenuOutcome::Run(entry.command.clone()),
+                    None => MenuOutcome::Stay,
+                };
+            }
+            KeyCode::Up => self.move_by(-1),
+            KeyCode::Down => self.move_by(1),
+            KeyCode::Char('p' | 'k') if control => self.move_by(-1),
+            KeyCode::Char('n' | 'j') if control => self.move_by(1),
+            KeyCode::Backspace => {
+                self.query.pop();
+                self.selected = 0;
+            }
+            KeyCode::Char(c) if !control => {
+                self.query.push(c);
+                self.selected = 0;
+            }
+            _ => {}
+        }
+        MenuOutcome::Stay
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        let last = self.visible().len().saturating_sub(1);
+        self.selected = self.selected.saturating_add_signed(delta).min(last);
+    }
+}

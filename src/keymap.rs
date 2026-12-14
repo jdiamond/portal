@@ -1,7 +1,7 @@
 /// Keybinding configuration: parse yazi-style key notation, build action maps.
 use std::collections::HashMap;
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::Deserialize;
 
 /// How portal handles a shell command.
@@ -69,6 +69,10 @@ pub enum Action {
     ToggleSort,
     NextView,
     SelectView,
+    /// Run whatever the view names as its default.
+    DefaultAction,
+    /// List the actions for the selected item.
+    ActionMenu,
     Shell {
         command: String,
         mode: ShellMode,
@@ -114,11 +118,47 @@ pub enum KeyBindingConfig {
     },
 }
 
-/// Parse a yazi-style key string into a `KeyCode`.
+/// A key as bound in the config. Shift is tracked only for keys that aren't
+/// characters, since a shifted character is a different character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub code: KeyCode,
+    pub shift: bool,
+}
+
+impl From<KeyCode> for Key {
+    fn from(code: KeyCode) -> Self {
+        Self { code, shift: false }
+    }
+}
+
+impl From<KeyEvent> for Key {
+    fn from(event: KeyEvent) -> Self {
+        let shift = event.modifiers.contains(KeyModifiers::SHIFT)
+            && !matches!(event.code, KeyCode::Char(_));
+        Self {
+            code: event.code,
+            shift,
+        }
+    }
+}
+
+/// Parse a yazi-style key string.
 ///
 /// Supported: `a`-`z`, `A`-`Z`, `0`-`9`, and named keys: `<Enter>`, `<Esc>`,
-/// `<Left>`, `<Right>`, `<Up>`, `<Down>`, `<Backspace>`, `<Tab>`, `<Space>`.
-pub fn parse_key(raw: &str) -> Option<KeyCode> {
+/// `<Left>`, `<Right>`, `<Up>`, `<Down>`, `<Backspace>`, `<Tab>`, `<Space>`, and
+/// `<S-Enter>`, which only some terminals can tell apart from `<Enter>`.
+pub fn parse_key(raw: &str) -> Option<Key> {
+    if raw == "<S-Enter>" {
+        return Some(Key {
+            code: KeyCode::Enter,
+            shift: true,
+        });
+    }
+    parse_code(raw).map(Key::from)
+}
+
+fn parse_code(raw: &str) -> Option<KeyCode> {
     match raw {
         "<Enter>" => Some(KeyCode::Enter),
         "<Esc>" => Some(KeyCode::Esc),
@@ -162,6 +202,8 @@ pub fn parse_action(
             "toggle_sort" => Some(Action::ToggleSort),
             "next_view" => Some(Action::NextView),
             "select_view" => Some(Action::SelectView),
+            "default_action" => Some(Action::DefaultAction),
+            "action_menu" => Some(Action::ActionMenu),
             _ => commands.get(name).map(|c| Action::Shell {
                 command: c.run.clone(),
                 mode: c.mode,
@@ -185,9 +227,12 @@ pub fn parse_action(
     }
 }
 
-/// Human-readable display string for a `KeyCode`, using config syntax.
-pub fn key_display(code: &KeyCode) -> String {
-    match code {
+/// Human-readable display string for a key, using config syntax.
+pub fn key_display(key: &Key) -> String {
+    if key.shift && key.code == KeyCode::Enter {
+        return "<S-Enter>".into();
+    }
+    match &key.code {
         KeyCode::Enter => "<Enter>".into(),
         KeyCode::Esc => "<Esc>".into(),
         KeyCode::Backspace => "<Backspace>".into(),
@@ -198,7 +243,7 @@ pub fn key_display(code: &KeyCode) -> String {
         KeyCode::Down => "<Down>".into(),
         KeyCode::Char(' ') => "<Space>".into(),
         KeyCode::Char(c) => c.to_string(),
-        _ => format!("{code:?}"),
+        code => format!("{code:?}"),
     }
 }
 
@@ -220,6 +265,8 @@ impl Action {
             Action::ToggleSort => "Toggle sort (alpha / frecency)".into(),
             Action::NextView => "Next view".into(),
             Action::SelectView => "Choose view".into(),
+            Action::DefaultAction => "Run the default action".into(),
+            Action::ActionMenu => "Choose an action".into(),
             Action::Shell {
                 command,
                 mode,
@@ -252,6 +299,8 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::JumpTop => (0, 2, 0, ""),
         Action::JumpBottom => (0, 3, 0, ""),
 
+        Action::DefaultAction => (1, 0, 0, ""),
+        Action::ActionMenu => (1, 1, 0, ""),
         Action::RefreshSelected => (1, 4, 0, ""),
         Action::RefreshAll => (1, 5, 0, ""),
         Action::Shell {
@@ -284,8 +333,8 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
 const SECTION_LABELS: &[&str] = &["Navigation", "Item", "View", "Help", "Quit"];
 
 /// One line per action, its keys joined, in help order.
-fn help_rows(keymap: &HashMap<KeyCode, Action>) -> Vec<(&Action, Vec<KeyCode>, String)> {
-    let mut groups: HashMap<&Action, Vec<KeyCode>> = HashMap::new();
+fn help_rows(keymap: &HashMap<Key, Action>) -> Vec<(&Action, Vec<Key>, String)> {
+    let mut groups: HashMap<&Action, Vec<Key>> = HashMap::new();
     for (key, action) in keymap {
         groups.entry(action).or_default().push(*key);
     }
@@ -313,9 +362,17 @@ fn help_rows(keymap: &HashMap<KeyCode, Action>) -> Vec<(&Action, Vec<KeyCode>, S
 /// replace a global key, followed by the global keys still in effect.
 pub fn help_entries(
     view_name: &str,
-    global: &HashMap<KeyCode, Action>,
-    view: &HashMap<KeyCode, Action>,
+    global: &HashMap<Key, Action>,
+    view: &HashMap<Key, Action>,
+    default_action: Option<&str>,
 ) -> Vec<HelpSection> {
+    // Say what the default is here, not merely that there is one.
+    let describe = |action: &Action| match action {
+        Action::DefaultAction => default_action
+            .map(str::to_string)
+            .unwrap_or_else(|| Action::ActionMenu.desc()),
+        _ => action.desc(),
+    };
     let mut sections: Vec<HelpSection> = Vec::new();
 
     let own: Vec<(String, String)> = help_rows(view)
@@ -325,9 +382,9 @@ pub fn help_entries(
                 .iter()
                 .filter_map(|key| global.get(key))
                 .filter(|replaced| *replaced != action)
-                .map(Action::desc)
+                .map(describe)
                 .collect();
-            let mut desc = action.desc();
+            let mut desc = describe(action);
             if !overridden.is_empty() {
                 desc = format!("{desc} (overrides: {})", overridden.join(", "));
             }
@@ -341,7 +398,7 @@ pub fn help_entries(
         });
     }
 
-    let remaining: HashMap<KeyCode, Action> = global
+    let remaining: HashMap<Key, Action> = global
         .iter()
         .filter(|(key, _)| !view.contains_key(key))
         .map(|(key, action)| (*key, action.clone()))
@@ -349,7 +406,7 @@ pub fn help_entries(
     for (action, _, label) in help_rows(&remaining) {
         let group = action_help_order(action).0 as usize;
         let section = SECTION_LABELS.get(group).copied().unwrap_or("");
-        let entry = (label, action.desc());
+        let entry = (label, describe(action));
         match sections.last_mut() {
             Some(last) if last.label == section => last.entries.push(entry),
             _ => sections.push(HelpSection {
@@ -366,7 +423,7 @@ pub fn help_entries(
 pub fn build_keymap(
     config_bindings: &HashMap<String, KeyBindingConfig>,
     commands: &HashMap<String, CommandConfig>,
-) -> HashMap<KeyCode, Action> {
+) -> HashMap<Key, Action> {
     let mut keymap = HashMap::new();
 
     for (key_str, binding) in config_bindings {
@@ -389,7 +446,7 @@ mod tests {
     }
 
     /// Build a keymap from the embedded defaults.toml (what the app actually uses).
-    fn default_keymap() -> HashMap<KeyCode, Action> {
+    fn default_keymap() -> HashMap<Key, Action> {
         let config = crate::config::Config::from_str(include_str!("defaults.toml")).unwrap();
         build_keymap(&config.keybindings, &config.commands)
     }
@@ -398,44 +455,44 @@ mod tests {
 
     #[test]
     fn parse_named_keys() {
-        assert_eq!(parse_key("<Enter>"), Some(KeyCode::Enter));
-        assert_eq!(parse_key("<Esc>"), Some(KeyCode::Esc));
-        assert_eq!(parse_key("<Left>"), Some(KeyCode::Left));
-        assert_eq!(parse_key("<Right>"), Some(KeyCode::Right));
-        assert_eq!(parse_key("<Up>"), Some(KeyCode::Up));
-        assert_eq!(parse_key("<Down>"), Some(KeyCode::Down));
-        assert_eq!(parse_key("<Backspace>"), Some(KeyCode::Backspace));
-        assert_eq!(parse_key("<Tab>"), Some(KeyCode::Tab));
+        assert_eq!(parse_key("<Enter>"), Some(KeyCode::Enter.into()));
+        assert_eq!(parse_key("<Esc>"), Some(KeyCode::Esc.into()));
+        assert_eq!(parse_key("<Left>"), Some(KeyCode::Left.into()));
+        assert_eq!(parse_key("<Right>"), Some(KeyCode::Right.into()));
+        assert_eq!(parse_key("<Up>"), Some(KeyCode::Up.into()));
+        assert_eq!(parse_key("<Down>"), Some(KeyCode::Down.into()));
+        assert_eq!(parse_key("<Backspace>"), Some(KeyCode::Backspace.into()));
+        assert_eq!(parse_key("<Tab>"), Some(KeyCode::Tab.into()));
     }
 
     #[test]
     fn parse_space_key() {
-        assert_eq!(parse_key("<Space>"), Some(KeyCode::Char(' ')));
+        assert_eq!(parse_key("<Space>"), Some(KeyCode::Char(' ').into()));
     }
 
     #[test]
     fn parse_lowercase_letter() {
-        assert_eq!(parse_key("a"), Some(KeyCode::Char('a')));
-        assert_eq!(parse_key("z"), Some(KeyCode::Char('z')));
+        assert_eq!(parse_key("a"), Some(KeyCode::Char('a').into()));
+        assert_eq!(parse_key("z"), Some(KeyCode::Char('z').into()));
     }
 
     #[test]
     fn parse_uppercase_letter() {
-        assert_eq!(parse_key("A"), Some(KeyCode::Char('A')));
-        assert_eq!(parse_key("G"), Some(KeyCode::Char('G')));
+        assert_eq!(parse_key("A"), Some(KeyCode::Char('A').into()));
+        assert_eq!(parse_key("G"), Some(KeyCode::Char('G').into()));
     }
 
     #[test]
     fn parse_digit() {
-        assert_eq!(parse_key("0"), Some(KeyCode::Char('0')));
-        assert_eq!(parse_key("7"), Some(KeyCode::Char('7')));
+        assert_eq!(parse_key("0"), Some(KeyCode::Char('0').into()));
+        assert_eq!(parse_key("7"), Some(KeyCode::Char('7').into()));
     }
 
     #[test]
     fn parse_punctuation() {
-        assert_eq!(parse_key("!"), Some(KeyCode::Char('!')));
-        assert_eq!(parse_key("?"), Some(KeyCode::Char('?')));
-        assert_eq!(parse_key("/"), Some(KeyCode::Char('/')));
+        assert_eq!(parse_key("!"), Some(KeyCode::Char('!').into()));
+        assert_eq!(parse_key("?"), Some(KeyCode::Char('?').into()));
+        assert_eq!(parse_key("/"), Some(KeyCode::Char('/').into()));
     }
 
     // NOTE: <C-r>, <M-x> return None because modifier keys aren't
@@ -538,7 +595,7 @@ mod tests {
     #[test]
     fn parse_shell_handoff() {
         let cfg = KeyBindingConfig::Shell {
-            shell: "cd \"$REPO\"".into(),
+            shell: "cd \"$ITEM\"".into(),
             mode: ShellMode::Handoff,
             refresh: Refresh::None,
             all: false,
@@ -546,7 +603,7 @@ mod tests {
         assert_eq!(
             parse_action(&cfg, &no_commands()),
             Some(Action::Shell {
-                command: "cd \"$REPO\"".into(),
+                command: "cd \"$ITEM\"".into(),
                 mode: ShellMode::Handoff,
                 refresh: Refresh::None,
                 all: false,
@@ -585,26 +642,26 @@ mod tests {
 
     #[test]
     fn display_special_keys() {
-        assert_eq!(key_display(&KeyCode::Enter), "<Enter>");
-        assert_eq!(key_display(&KeyCode::Esc), "<Esc>");
-        assert_eq!(key_display(&KeyCode::Backspace), "<Backspace>");
-        assert_eq!(key_display(&KeyCode::Tab), "<Tab>");
-        assert_eq!(key_display(&KeyCode::Left), "<Left>");
-        assert_eq!(key_display(&KeyCode::Right), "<Right>");
-        assert_eq!(key_display(&KeyCode::Up), "<Up>");
-        assert_eq!(key_display(&KeyCode::Down), "<Down>");
+        assert_eq!(key_display(&KeyCode::Enter.into()), "<Enter>");
+        assert_eq!(key_display(&KeyCode::Esc.into()), "<Esc>");
+        assert_eq!(key_display(&KeyCode::Backspace.into()), "<Backspace>");
+        assert_eq!(key_display(&KeyCode::Tab.into()), "<Tab>");
+        assert_eq!(key_display(&KeyCode::Left.into()), "<Left>");
+        assert_eq!(key_display(&KeyCode::Right.into()), "<Right>");
+        assert_eq!(key_display(&KeyCode::Up.into()), "<Up>");
+        assert_eq!(key_display(&KeyCode::Down.into()), "<Down>");
     }
 
     #[test]
     fn display_space() {
-        assert_eq!(key_display(&KeyCode::Char(' ')), "<Space>");
+        assert_eq!(key_display(&KeyCode::Char(' ').into()), "<Space>");
     }
 
     #[test]
     fn display_regular_char() {
-        assert_eq!(key_display(&KeyCode::Char('j')), "j");
-        assert_eq!(key_display(&KeyCode::Char('G')), "G");
-        assert_eq!(key_display(&KeyCode::Char('/')), "/");
+        assert_eq!(key_display(&KeyCode::Char('j').into()), "j");
+        assert_eq!(key_display(&KeyCode::Char('G').into()), "G");
+        assert_eq!(key_display(&KeyCode::Char('/').into()), "/");
     }
 
     // ── help_entries ─────────────────────────────────────────────────
@@ -612,7 +669,7 @@ mod tests {
     #[test]
     fn help_entries_non_empty() {
         let map = default_keymap();
-        let sections = help_entries("test", &map, &HashMap::new());
+        let sections = help_entries("test", &map, &HashMap::new(), None);
         assert!(!sections.is_empty());
         let total: usize = sections.iter().map(|s| s.entries.len()).sum();
         assert!(total > 5);
@@ -621,7 +678,7 @@ mod tests {
     #[test]
     fn help_entries_contains_navigation() {
         let map = default_keymap();
-        let sections = help_entries("test", &map, &HashMap::new());
+        let sections = help_entries("test", &map, &HashMap::new(), None);
         let descs: Vec<&str> = sections
             .iter()
             .flat_map(|s| s.entries.iter().map(|(_, d)| d.as_str()))
@@ -638,7 +695,7 @@ mod tests {
     #[test]
     fn help_entries_grouped_logically() {
         let map = default_keymap();
-        let sections = help_entries("test", &map, &HashMap::new());
+        let sections = help_entries("test", &map, &HashMap::new(), None);
 
         // First section should be Navigation.
         assert_eq!(sections[0].label, "Navigation");
@@ -661,11 +718,20 @@ mod tests {
     #[test]
     fn build_keymap_defaults_present() {
         let map = default_keymap();
-        assert_eq!(map.get(&KeyCode::Char('j')), Some(&Action::NavigateDown));
-        assert_eq!(map.get(&KeyCode::Char('k')), Some(&Action::NavigateUp));
-        assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
-        assert_eq!(map.get(&KeyCode::Tab), Some(&Action::NextView));
-        assert_eq!(map.get(&KeyCode::Char('v')), Some(&Action::SelectView));
+        assert_eq!(
+            map.get(&KeyCode::Char('j').into()),
+            Some(&Action::NavigateDown)
+        );
+        assert_eq!(
+            map.get(&KeyCode::Char('k').into()),
+            Some(&Action::NavigateUp)
+        );
+        assert_eq!(map.get(&KeyCode::Char('q').into()), Some(&Action::Quit));
+        assert_eq!(map.get(&KeyCode::Tab.into()), Some(&Action::NextView));
+        assert_eq!(
+            map.get(&KeyCode::Char('v').into()),
+            Some(&Action::SelectView)
+        );
     }
 
     #[test]
@@ -673,8 +739,8 @@ mod tests {
         let mut bindings = default_config_keybindings();
         bindings.insert("x".into(), KeyBindingConfig::Action("quit".into()));
         let map = build_keymap(&bindings, &default_config_commands());
-        assert_eq!(map.get(&KeyCode::Char('x')), Some(&Action::Quit));
-        assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
+        assert_eq!(map.get(&KeyCode::Char('x').into()), Some(&Action::Quit));
+        assert_eq!(map.get(&KeyCode::Char('q').into()), Some(&Action::Quit));
     }
 
     #[test]
@@ -682,7 +748,7 @@ mod tests {
         let mut bindings = default_config_keybindings();
         bindings.insert("<F5>".into(), KeyBindingConfig::Action("quit".into()));
         let map = build_keymap(&bindings, &default_config_commands());
-        assert_eq!(map.get(&KeyCode::Char('q')), Some(&Action::Quit));
+        assert_eq!(map.get(&KeyCode::Char('q').into()), Some(&Action::Quit));
     }
 
     #[test]
@@ -690,7 +756,7 @@ mod tests {
         let mut bindings = default_config_keybindings();
         bindings.insert("x".into(), KeyBindingConfig::Action("bogus".into()));
         let map = build_keymap(&bindings, &default_config_commands());
-        assert_eq!(map.get(&KeyCode::Char('x')), None);
+        assert_eq!(map.get(&KeyCode::Char('x').into()), None);
     }
 
     fn default_config_keybindings() -> HashMap<String, KeyBindingConfig> {
@@ -704,15 +770,48 @@ mod tests {
     }
 
     #[test]
+    fn shift_enter_is_its_own_key() {
+        let shifted = Key {
+            code: KeyCode::Enter,
+            shift: true,
+        };
+        assert_eq!(parse_key("<S-Enter>"), Some(shifted));
+        assert_eq!(key_display(&shifted), "<S-Enter>");
+        let event = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        assert_eq!(Key::from(event), shifted);
+        // A shifted letter is just the uppercase letter.
+        let letter = KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT);
+        assert_eq!(Key::from(letter), KeyCode::Char('G').into());
+    }
+
+    #[test]
+    fn help_names_the_default_action() {
+        let global = HashMap::from([(Key::from(KeyCode::Enter), Action::DefaultAction)]);
+        let help = |default| {
+            help_entries("v", &global, &HashMap::new(), default)[0].entries[0]
+                .1
+                .clone()
+        };
+
+        assert_eq!(help(Some("Go to directory")), "Go to directory");
+        assert_eq!(help(None), "Choose an action");
+    }
+
+    #[test]
     fn help_lists_view_keys_first_and_marks_overrides() {
-        let bindings = |pairs: &[(KeyCode, Action)]| pairs.iter().cloned().collect();
-        let global: HashMap<KeyCode, Action> = bindings(&[
+        let bindings = |pairs: &[(KeyCode, Action)]| {
+            pairs
+                .iter()
+                .map(|(code, action)| (Key::from(*code), action.clone()))
+                .collect()
+        };
+        let global: HashMap<Key, Action> = bindings(&[
             (KeyCode::Char('q'), Action::Quit),
             (KeyCode::Char('z'), Action::ToggleSort),
         ]);
-        let view: HashMap<KeyCode, Action> = bindings(&[(KeyCode::Char('z'), Action::Help)]);
+        let view: HashMap<Key, Action> = bindings(&[(KeyCode::Char('z'), Action::Help)]);
 
-        let sections = help_entries("pkgs", &global, &view);
+        let sections = help_entries("pkgs", &global, &view, None);
 
         assert_eq!(sections[0].label, "pkgs view");
         assert_eq!(

@@ -1,15 +1,15 @@
 /// Popup helpers: help screen, progress notifications, confirmations.
 use std::collections::{HashMap, VecDeque};
 
-use crossterm::event::KeyCode;
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
 };
 
-use crate::keymap::{self, Action};
+use crate::keymap::{self, Action, Key};
+use crate::menu::ActionMenu;
 use crate::ui;
 use crate::ui::theme::Theme;
 
@@ -18,10 +18,11 @@ pub fn help(
     frame: &mut Frame,
     area: Rect,
     view_name: &str,
-    global: &HashMap<KeyCode, Action>,
-    view: &HashMap<KeyCode, Action>,
+    global: &HashMap<Key, Action>,
+    view: &HashMap<Key, Action>,
+    default_action: Option<&str>,
 ) {
-    let sections = keymap::help_entries(view_name, global, view);
+    let sections = keymap::help_entries(view_name, global, view, default_action);
     let mut lines: Vec<String> = Vec::new();
     for (i, section) in sections.iter().enumerate() {
         if i > 0 {
@@ -29,7 +30,7 @@ pub fn help(
         }
         lines.push(format!("  {}", section.label));
         for (key, desc) in &section.entries {
-            lines.push(format!("    {:12}  {}", key, desc));
+            lines.push(format!("    {:14}  {}", key, desc));
         }
     }
     // As tall as the content, within the terminal.
@@ -134,6 +135,46 @@ pub fn view_picker(
         .highlight_style(theme.style("selected"))
         .highlight_symbol("› ");
     frame.render_stateful_widget(list, popup_area, &mut state);
+}
+
+/// Show the actions for the selected item, with a line for what's been typed.
+pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &Theme) {
+    let entries = menu.visible();
+    let height = u16::try_from(entries.len().max(1) + 3).unwrap_or(u16::MAX);
+    let popup_area = centered_rect_with_height(58, height, area);
+    frame.render_widget(Clear, popup_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .padding(Padding::new(1, 1, 0, 0))
+        .title(format!(" {} ", menu.title))
+        .border_style(theme.style("border"));
+    let inner = block.inner(popup_area);
+    frame.render_widget(block, popup_area);
+    let [query_area, list_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+    frame.render_widget(Paragraph::new(format!("> {}", menu.query)), query_area);
+
+    let items: Vec<ListItem> = entries
+        .iter()
+        .map(|entry| {
+            let mut spans = vec![Span::raw(entry.label.clone())];
+            if !entry.keys.is_empty() {
+                spans.push(Span::styled(
+                    format!("  {}", entry.keys),
+                    theme.style("even"),
+                ));
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let mut state = ListState::default();
+    if !items.is_empty() {
+        state.select(Some(menu.selected.min(items.len() - 1)));
+    }
+    let list = List::new(items)
+        .highlight_style(theme.style("selected"))
+        .highlight_symbol("› ");
+    frame.render_stateful_widget(list, list_area, &mut state);
 }
 
 /// Compute a centered rectangle of given percentage size within `area`.
