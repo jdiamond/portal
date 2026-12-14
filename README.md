@@ -1,11 +1,33 @@
 # Portal
 
-Jump into local directories, with their git status at a glance.
+A terminal UI for lists you define with shell commands: browse them, filter
+them, and act on what you pick.
 
-Everything Portal lists comes from a **view**: shell commands that say what the
-items are, what to show about them, and what you can do with them. The built-in
-`repos` view is an ordinary one, defined in
-[`config/views/repos.toml`](config/views/repos.toml).
+Everything Portal lists comes from a **view**, which says what the items are,
+what to show about them, and what you can do with them. Two ship with it:
+[`repos`](config/views/repos.toml), your local directories and their Git status,
+and [`npm-global`](config/views/npm-global.toml), your outdated global npm
+packages.
+
+Portal tries to do no work you haven't asked for, on the network or on disk:
+
+- A view runs nothing until you first show it.
+- Details are fetched for the rows on screen. A view can fetch only the selected
+  one instead, or all of them.
+- A sort's command runs only while you're using that sort.
+- Cancelling a command also stops everything it started.
+- Portal makes no network calls of its own. A view's commands do what they say:
+  `repos` uses the network only when you fetch or pull, and `npm-global` asks
+  the registry when you open or reload it.
+
+## Why
+
+I wanted a customizable view of my repositories. [zoxide](https://github.com/ajeetdsouza/zoxide)
+gets me back to places I've been, but not to a repository I cloned a minute ago
+or a worktree an agent just created. I also wanted one screen showing the state
+of all of them. I tried building that with [fzf](https://github.com/junegunn/fzf)
+and [television](https://github.com/alexpasmantier/television). Both are great;
+I wanted a slightly different set of features, and Portal is what came out.
 
 ## Quick start
 
@@ -34,7 +56,7 @@ To list different directories, set them in
 
 ```toml
 [views.repos.vars]
-dirs = ["~/code/*", "~/work/*/*", "~/dotfiles"]
+dirs = ["~/code/*", "~/work/*/*", "~/worktrees/*/*", "~/dotfiles"]
 ```
 
 `~` and `*` are expanded, and a row's name is its path below the part of the
@@ -59,10 +81,7 @@ sorted by name. Without `view_files`, Portal loads `builtin:repos` and
 `views/*.toml`, so you can add a view by dropping a file into
 `~/.config/portal/views/`. Setting `view_files` replaces that list.
 
-The built-ins are [`repos`](config/views/repos.toml) and
-[`npm-global`](config/views/npm-global.toml), which shows outdated global npm packages
-and upgrades the selected one with `u`.
-The global keys and theme they sit on are in
+`npm-global` upgrades the selected package with `u`. The global keys and theme they sit on are in
 [`config/defaults.toml`](config/defaults.toml). All of these are embedded in the
 binary, so editing them takes effect after `just install`.
 
@@ -463,8 +482,8 @@ eval "$(portal --init zsh)"
 
 This defines a `p()` wrapper function and sets up fuzzy tab completions for
 both `p` and `portal`. Completions run the starting view's source (`portal
---list`) and use nucleo fuzzy matching, so `p po<TAB>` can complete to
-`p code/portal`.
+--list`) and match the same `search_fields` as filtering, so `p po<TAB>` can
+complete to `p code/portal`.
 
 Press `Enter` on a repo and portal writes the `open` command, with the repo's path filled in, to the handoff file and quits. The wrapper `source`s it and you land in the repo. Without the wrapper there is no handoff file, so Portal just quits. Arguments to `p` are forwarded to portal:
 
@@ -479,7 +498,7 @@ p proto    # launch portal pre-filtered to "proto"
 - No built-in data sources: listing, status, sorting scores, and actions are
   shell commands
 - **TOML** config at `~/.config/portal/config.toml`
-- No daemon, no hidden state, no network calls except on explicit fetch/pull
+- No daemon and no hidden state
 - Push and inline diffs deferred to lazygit (`l` key)
 
 ## Install

@@ -2,7 +2,7 @@
 name = "portal"
 version = "0.1.0"
 edition = "2024"
-description = "A TUI portal for jumping into local directories"
+description = "A terminal UI for views defined by shell commands"
 
 [dev-dependencies]
 tempfile = "3"

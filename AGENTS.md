@@ -1,5 +1,16 @@
 # Portal
 
-Rust + Ratatui TUI for browsing local git repositories.
+Rust + Ratatui terminal UI for views defined in TOML: shell commands say what the
+items are, what to show about them, and what you can do with them. The built-in
+views are in `config/`, and `repos` (local directories and their Git status) is
+just one of them.
 
-Before committing after code changes, run `just` to check formatting, linting, and tests.
+- Portal runs a command only for something the user is looking at or asked to
+  refresh.
+- Opinions go in the default config, where they can be overridden. Nothing in
+  `src/` should know about Git, repositories, or any other view's subject.
+- Backwards compatibility isn't a concern yet.
+- `ROADMAP.md` lists what's open and what was rejected.
+
+Before committing after code changes, run `just` to check formatting, linting,
+and tests. `just install` updates the installed binary, which embeds `config/`.
