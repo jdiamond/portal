@@ -1,0 +1,63 @@
+# Add this view to ~/.config/portal/config.toml.
+# Requires npm and jq on PATH.
+[[views]]
+name = "npm-global"
+search_fields = ["name"]
+
+[views.source]
+format = "jsonl"
+key_field = "id"
+command = '''
+out=$(npm outdated --global --json)
+outdated_status=$?
+if [ "$outdated_status" -gt 1 ]; then
+  printf '%s\n' "$out" >&2
+  exit "$outdated_status"
+fi
+printf '%s\n' "$out" | jq -c '
+  if type != "object" then error("expected npm outdated JSON object")
+  elif has("error") then error("npm outdated: " + (.error | tostring))
+  else
+    to_entries[] |
+    if (.value | has("current") and has("wanted") and has("latest")) then
+      {
+        id: .key,
+        name: .key,
+        current: .value.current,
+        wanted: .value.wanted,
+        latest: .value.latest
+      }
+    else error("unexpected npm outdated entry for " + .key)
+    end
+  end
+'
+'''
+
+[views.table]
+show_header = true
+
+[[views.table.columns]]
+header = "Package"
+elements = ["name"]
+width = "fill"
+
+[[views.table.columns]]
+header = "Current"
+elements = ["current"]
+width = "auto"
+
+[[views.table.columns]]
+header = "Wanted"
+elements = ["wanted"]
+width = "auto"
+
+[[views.table.columns]]
+header = "Latest"
+elements = ["latest"]
+width = "auto"
+
+[views.actions]
+upgrade = { run = "npm install --global {{name}}@latest", mode = "foreground", refresh = true }
+
+[keybindings]
+"u" = "upgrade"

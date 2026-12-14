@@ -881,4 +881,15 @@ format = "jsonl"
     fn defaults_toml_passes_validation() {
         assert!(Config::from_str(include_str!("defaults.toml")).is_ok());
     }
+
+    #[test]
+    fn npm_global_outdated_example_passes_validation() {
+        let config =
+            Config::from_str(include_str!("../examples/npm-global-outdated.toml")).unwrap();
+        let view = &config.views[0];
+        assert_eq!(view.name, "npm-global");
+        assert_eq!(view.source.format, SourceFormat::Jsonl);
+        assert_eq!(view.source.key_field.as_deref(), Some("id"));
+        assert!(view.actions["upgrade"].refresh);
+    }
 }

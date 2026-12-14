@@ -189,6 +189,11 @@ The handoff variables `REPO` and `REPO_NAME` remain available to commands.
 Foreground actions can set `refresh = true` to rerun their view's source when
 they finish.
 
+For example, [`examples/npm-global-outdated.toml`](examples/npm-global-outdated.toml)
+adds a view of outdated global npm packages. It parses `npm outdated --global
+--json` with `jq`; press `u` on a package to install its latest version and
+refresh the list.
+
 User `[[views]]` entries merge with embedded defaults by name: a new name adds
 a view, while `name = "repos"` replaces the default repo view.
 
