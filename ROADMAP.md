@@ -814,21 +814,11 @@ Cancel, and refreshes the parent view.
 
 ### retire-git-core — Remove the built-in Git code
 
-**Status: current goal.**
-
-Portal should have no built-in repository concept: the repo view becomes an
-ordinary command view (`examples/repos-command-prototype.toml`). Losing some
-features along the way is acceptable. Still depending on the Rust Git code:
-the default `repos` view, fetch/pull (`f`/`F`/`p`/`P`, which also act on
-prototype rows through `is_git`), and `--list`.
-
-### action-row-refresh — Refetch one item's details after an action
-
-**Status: deferred.**
-
-An action's `refresh = true` reruns the whole view source, and so every item's
-details. Let an action instead ask for just the selected item's details to be
-refetched, as `r` already does.
+**Status: done.** The `repos` view is an ordinary command view in
+`src/defaults.toml`; there is no built-in repository source. Dropped along the
+way: the `[dirs]` config (scan roots now live in the source command), the `s`
+prefix toggle, and de-duplication of directories reached through symlinks.
+Earlier entries here that describe git workers or discovery are historical.
 
 ### view-keybindings — Per-view bindings and contextual help
 

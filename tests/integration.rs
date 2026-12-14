@@ -1,535 +1,282 @@
-/// Integration tests: real git subprocess output against the portal API.
-///
-/// These create real git repos in temp directories and exercise discovery,
-/// status parsing, stash counting, and remote ahead/behind.
-use std::path::PathBuf;
-use std::process::Command;
+//! Runs the shell commands of the embedded `repos` view against real git
+//! repositories in a temporary home directory.
 
-use portal::config::{Config, DirsConfig};
-use portal::discovery::{self, AheadBehind, RepoEntry};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
-// ── Helpers ──────────────────────────────────────────────────────────
+use portal::config::{Config, ViewConfig};
+use serde_json::{Value, json};
+use tempfile::TempDir;
 
-/// Run git in `path`. Panics on non-zero exit.
-fn git(path: &PathBuf, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .status()
-        .unwrap_or_else(|e| panic!("git {:?} in {:?}: {e}", args, path));
-    assert!(status.success(), "git {:?} in {:?} failed", args, path);
-}
+struct Home(TempDir);
 
-/// Run git and return trimmed stdout.
-fn git_out(path: &PathBuf, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .output()
-        .unwrap_or_else(|e| panic!("git {:?} in {:?}: {e}", args, path));
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-/// Initialize a git repo at `path` (creating directories as needed)
-/// with user config and an initial commit. Used for repos that
-/// must live at a specific relative path inside a shared temp dir.
-fn init_repo_at(path: &std::path::Path) {
-    std::fs::create_dir_all(path).unwrap();
-    let p = path.to_path_buf();
-    git(&p, &["init", "--initial-branch=main"]);
-    git(&p, &["config", "user.email", "test@example.com"]);
-    git(&p, &["config", "user.name", "Test"]);
-    std::fs::write(p.join("f"), "f").unwrap();
-    git(&p, &["add", "f"]);
-    git(&p, &["commit", "-m", "init"]);
-}
-
-/// A git repo in a temp directory. Cleans up on drop.
-struct TempRepo {
-    /// Held for Drop cleanup.
-    _dir: tempfile::TempDir,
-    path: PathBuf,
-    /// The primary branch name ("main").
-    branch: String,
-}
-
-impl TempRepo {
+impl Home {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        init_repo_at(&path);
-        Self {
-            _dir: dir,
-            path,
-            branch: "main".into(),
-        }
+        let home = Self(tempfile::tempdir().unwrap());
+        std::fs::create_dir(home.path("code")).unwrap();
+        home
     }
 
-    /// Create a repo at `relative` inside a new temp dir.
-    /// The temp dir root serves as the discovery root; the repo
-    /// lives at `<root>/<relative>`. Cleans up on drop.
-    fn new_at(relative: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(relative);
-        init_repo_at(&path);
-        Self {
-            _dir: dir,
-            path,
-            branch: "main".into(),
-        }
+    fn path(&self, relative: &str) -> PathBuf {
+        self.0.path().join(relative)
     }
 
-    /// The temp dir root — used as the discovery root in tests.
-    fn root(&self) -> PathBuf {
-        self._dir.path().to_path_buf()
-    }
-
-    /// Create and commit a file. Creates parent directories as needed.
-    fn commit(&self, name: &str) {
-        let file_path = self.path.join(name);
-        if let Some(parent) = file_path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(&file_path, name).unwrap();
-        git(&self.path, &["add", name]);
-        git(&self.path, &["commit", "-m", &format!("add {name}")]);
-    }
-
-    /// Modify a tracked file in the working tree.
-    fn modify(&self, name: &str) {
-        std::fs::write(self.path.join(name), "dirty").unwrap();
-    }
-
-    /// Stage a modified file.
-    fn stage(&self, name: &str) {
-        git(&self.path, &["add", name]);
-    }
-
-    /// Create an untracked file.
-    fn untracked(&self, name: &str) {
-        std::fs::write(self.path.join(name), "untracked").unwrap();
-    }
-
-    /// Create a stash by modifying a tracked file and stashing it.
-    fn create_stash(&self, name: &str) {
-        // Ensure the file exists and is tracked.
-        let p = self.path.join(name);
-        if !p.exists() {
-            self.commit(name);
-        }
-        std::fs::write(&p, "stashed change").unwrap();
-        git(&self.path, &["stash", "push", "-m", name]);
-    }
-
-    /// Detach HEAD at the current commit.
-    fn detach_head(&self) {
-        let hash = git_out(&self.path, &["rev-parse", "HEAD"]);
-        git(&self.path, &["checkout", &hash]);
-    }
-}
-
-/// A bare remote repo in a temp directory. Cleans up on drop.
-struct TempRemote {
-    /// Held for Drop cleanup.
-    _dir: tempfile::TempDir,
-    path: PathBuf,
-}
-
-impl TempRemote {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        git(&path, &["init", "--bare", "--initial-branch=main"]);
-        Self { _dir: dir, path }
-    }
-}
-
-/// Set up a local repo with `origin` pointing to a bare remote and an
-/// initial commit pushed. Returns (local, remote).
-fn setup_remote_pair() -> (TempRepo, TempRemote) {
-    let local = TempRepo::new();
-    local.commit("README.md");
-
-    let remote = TempRemote::new();
-    let remote_url = remote.path.display().to_string();
-
-    git(&local.path, &["remote", "add", "origin", &remote_url]);
-    git(&local.path, &["push", "-u", "origin", &local.branch]);
-
-    (local, remote)
-}
-
-/// Build a Config with the given glob include patterns.
-fn config_with_includes(includes: Vec<&str>) -> Config {
-    Config {
-        dirs: DirsConfig {
-            includes: includes.iter().map(|s| s.to_string()).collect(),
-            ..DirsConfig::default()
-        },
-        ..Config::default()
-    }
-}
-
-// ── Discovery ────────────────────────────────────────────────────────
-
-#[test]
-fn discover_repo_at_exact_path() {
-    let tmp = TempRepo::new();
-    // A literal path (no *) is treated as a single include.
-    let cfg = config_with_includes(vec![&tmp.path.display().to_string()]);
-
-    let repos = discovery::discover(&cfg, None).unwrap();
-    assert_eq!(repos.len(), 1);
-    assert_eq!(
-        repos[0]
-            .destination
-            .work_dir()
+    /// Run a shell script isolated from the user's home and git config.
+    fn sh(&self, script: &str) -> Output {
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .current_dir(self.0.path())
+            .env("HOME", self.0.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
             .unwrap()
-            .canonicalize()
-            .unwrap(),
-        tmp.path.canonicalize().unwrap(),
-    );
-    assert!(!repos[0].display_name.is_empty());
-    assert!(repos[0].destination.supports_git());
+    }
+
+    fn run(&self, script: &str) -> String {
+        let output = self.sh(script);
+        assert!(
+            output.status.success(),
+            "{script}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// A repository with one commit on `main`.
+    fn repo(&self, relative: &str) -> PathBuf {
+        let path = self.path(relative);
+        std::fs::create_dir_all(&path).unwrap();
+        self.run(&format!(
+            "cd '{}' && git init -q --initial-branch=main && echo one > file \
+             && git add file && git commit -qm one",
+            path.display()
+        ));
+        path
+    }
+
+    /// A bare `remote.git`, a clone of it at `code/local`, and a second clone
+    /// at `other` for pushing new commits.
+    fn repo_with_remote(&self) -> PathBuf {
+        self.repo("seed");
+        self.run(
+            "git clone -q --bare seed remote.git && git clone -q remote.git code/local \
+             && git clone -q remote.git other",
+        );
+        self.path("code/local")
+    }
+
+    fn push_from_other(&self) {
+        self.run("cd other && echo two >> file && git commit -qam two && git push -q");
+    }
+
+    /// The fields the details command reports for one directory.
+    fn details(&self, path: &Path) -> Value {
+        let command = fill(&view().details.unwrap().command, path);
+        let output = self.run(&command);
+        if output.trim().is_empty() {
+            return Value::Null;
+        }
+        serde_json::from_str(&output).unwrap()
+    }
+
+    fn action(&self, name: &str, path: &Path) -> Output {
+        self.sh(&fill(&view().actions[name].run, path))
+    }
+}
+
+fn view() -> ViewConfig {
+    ViewConfig::default()
+}
+
+fn fill(command: &str, path: &Path) -> String {
+    command.replace("{{path}}", &format!("'{}'", path.display()))
 }
 
 #[test]
-fn discover_glob_single_star() {
-    let outer = tempfile::tempdir().unwrap();
-    let outer_path = outer.path().to_path_buf();
+fn embedded_config_loads_with_the_repo_view_first() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = Config::load(Some(temp.path().join("config.toml"))).unwrap();
+    assert_eq!(config.views[0].name, "repos");
+}
 
-    for name in &["alpha", "beta", "gamma"] {
-        init_repo_at(&outer_path.join(name));
-    }
+#[test]
+fn source_lists_directories_with_short_names() {
+    let home = Home::new();
+    home.repo("code/zeta");
+    home.repo("code/GitHub/org/project");
+    home.repo("dotfiles");
+    std::fs::create_dir(home.path("code/plain")).unwrap();
+    std::fs::create_dir(home.path("code/.hidden")).unwrap();
+    std::fs::write(home.path("code/notes.txt"), "not a directory").unwrap();
 
-    let pattern = format!("{}/*", outer_path.display());
-    let cfg = config_with_includes(vec![&pattern]);
-    let repos = discovery::discover(&cfg, None).unwrap();
-    assert_eq!(repos.len(), 3);
-
-    // Display names use the last path component when not under home.
-    let leaf_names: Vec<&str> = repos
-        .iter()
-        .map(|r| r.display_name.rsplit('/').next().unwrap_or(&r.display_name))
+    let rows: Vec<Value> = home
+        .run(&view().source.command)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert!(leaf_names.contains(&"alpha"));
-    assert!(leaf_names.contains(&"beta"));
-    assert!(leaf_names.contains(&"gamma"));
+
+    let summary: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["search_name"].clone(),
+                row["name"].clone(),
+                row["is_git"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (json!("code/GitHub"), json!("GitHub"), json!(false)),
+            (
+                json!("code/GitHub/org/project"),
+                json!("org/project"),
+                json!(true)
+            ),
+            (json!("code/plain"), json!("plain"), json!(false)),
+            (json!("code/zeta"), json!("zeta"), json!(true)),
+            (json!("dotfiles"), json!("dotfiles"), json!(true)),
+        ]
+    );
+    assert_eq!(rows[3]["path"], json!(home.path("code/zeta")));
 }
 
 #[test]
-fn discover_glob_two_stars_reaches_nested() {
-    let tmp = TempRepo::new_at("a/b");
-    let pattern = format!("{}/*/*", tmp.root().display());
-    let cfg = config_with_includes(vec![&pattern]);
+fn details_of_a_clean_repo_without_an_upstream() {
+    let home = Home::new();
+    let repo = home.repo("code/clean");
 
-    let repos = discovery::discover(&cfg, None).unwrap();
-    assert_eq!(repos.len(), 1);
-    assert_eq!(
-        repos[0]
-            .destination
-            .work_dir()
-            .unwrap()
-            .canonicalize()
-            .unwrap(),
-        tmp.path.canonicalize().unwrap(),
-    );
-    assert!(repos[0].destination.supports_git());
+    let details = home.details(&repo);
+
+    assert_eq!(details["branch"], json!("main"));
+    for field in ["upstream", "ahead", "behind", "stash"] {
+        assert_eq!(details[field], Value::Null, "{field}");
+    }
+    for field in ["even", "staged", "modified", "untracked", "conflict"] {
+        assert_eq!(details[field], json!(false), "{field}");
+    }
 }
 
 #[test]
-fn discover_glob_single_star_does_not_reach_nested() {
-    let tmp = TempRepo::new_at("x/y");
-    // One-star glob only expands one level; "x/y" is two levels deep.
-    let pattern = format!("{}/*", tmp.root().display());
-    let cfg = config_with_includes(vec![&pattern]);
+fn details_report_dirty_flags_and_stashes() {
+    let home = Home::new();
+    let repo = home.repo("code/dirty");
+    home.run("cd code/dirty && echo stashed >> file && git stash push -q");
+    home.run("cd code/dirty && echo staged >> file && git add file && echo more >> file");
+    std::fs::write(repo.join("new"), "untracked").unwrap();
 
-    let repos = discovery::discover(&cfg, None).unwrap();
-    // "x" is a non-git directory — included but supports_git() = false.
-    assert_eq!(repos.len(), 1);
-    assert!(!repos[0].destination.supports_git());
-    let leaf = repos[0]
-        .display_name
-        .rsplit('/')
-        .next()
-        .unwrap_or(&repos[0].display_name);
-    assert_eq!(leaf, "x");
+    let details = home.details(&repo);
+
+    assert_eq!(details["staged"], json!(true));
+    assert_eq!(details["modified"], json!(true));
+    assert_eq!(details["untracked"], json!(true));
+    assert_eq!(details["conflict"], json!(false));
+    assert_eq!(details["stash"], json!(1));
 }
 
 #[test]
-fn discover_skips_hidden_dirs() {
-    let tmp = TempRepo::new_at(".hidden/repo");
-    let pattern = format!("{}/*", tmp.root().display());
-    let cfg = config_with_includes(vec![&pattern]);
+fn details_report_a_merge_conflict() {
+    let home = Home::new();
+    let repo = home.repo("code/conflict");
+    home.run(
+        "cd code/conflict && git checkout -qb side && echo side > file && git commit -qam side \
+         && git checkout -q main && echo main > file && git commit -qam main",
+    );
+    assert!(
+        !home
+            .sh("cd code/conflict && git merge -q side")
+            .status
+            .success()
+    );
 
-    let repos = discovery::discover(&cfg, None).unwrap();
-    // The .hidden dir is skipped by glob expansion.
-    assert!(repos.is_empty());
+    let details = home.details(&repo);
+
+    assert_eq!(details["conflict"], json!(true));
+    assert_eq!(details["staged"], json!(false));
+    assert_eq!(details["modified"], json!(false));
 }
 
 #[test]
-fn discover_deduplicates_same_path() {
-    let tmp = TempRepo::new();
-    let path = tmp.path.display().to_string();
-    // Include the same literal path twice.
-    let cfg = config_with_includes(vec![&path, &path]);
+fn details_name_a_detached_head() {
+    let home = Home::new();
+    let repo = home.repo("code/detached");
+    home.run("cd code/detached && git checkout -q --detach");
+    let hash = home.run("cd code/detached && git rev-parse --short HEAD");
 
-    let repos = discovery::discover(&cfg, None).unwrap();
-    assert_eq!(repos.len(), 1);
+    let details = home.details(&repo);
+
+    assert_eq!(
+        details["branch"],
+        json!(format!("(HEAD detached at {})", hash.trim()))
+    );
 }
 
 #[test]
-fn discover_includes_non_git_dir() {
-    let outer = tempfile::tempdir().unwrap();
-    let plain = outer.path().join("plain");
-    std::fs::create_dir_all(&plain).unwrap();
+fn a_plain_directory_has_no_details_and_actions_skip_it() {
+    let home = Home::new();
+    let plain = home.path("code/plain");
+    std::fs::create_dir(&plain).unwrap();
 
-    let pattern = format!("{}/*", outer.path().display());
-    let cfg = config_with_includes(vec![&pattern]);
-    let repos = discovery::discover(&cfg, None).unwrap();
-
-    assert_eq!(repos.len(), 1);
-    assert!(!repos[0].destination.supports_git());
+    assert_eq!(home.details(&plain), Value::Null);
+    for name in ["fetch", "fetch_all", "pull", "pull_all"] {
+        assert!(home.action(name, &plain).status.success(), "{name}");
+    }
 }
 
 #[test]
-fn discover_empty_includes_returns_nothing() {
-    let cfg = config_with_includes(vec![]);
-    let repos = discovery::discover(&cfg, None).unwrap();
-    assert!(repos.is_empty());
+fn fetch_then_pull_brings_a_clone_up_to_date() {
+    let home = Home::new();
+    let local = home.repo_with_remote();
+    assert_eq!(home.details(&local)["even"], json!(true));
+    home.push_from_other();
+
+    assert!(home.action("fetch", &local).status.success());
+    let fetched = home.details(&local);
+    assert_eq!(fetched["behind"], json!(1));
+    assert_eq!(fetched["even"], json!(false));
+    assert!(!local.join(".git/FETCH_HEAD").exists());
+
+    assert!(home.action("pull", &local).status.success());
+    let pulled = home.details(&local);
+    assert_eq!(pulled["behind"], Value::Null);
+    assert_eq!(pulled["even"], json!(true));
 }
 
-// ── Local status (real git porcelain output) ─────────────────────────
+#[test]
+fn details_count_commits_ahead_of_the_upstream() {
+    let home = Home::new();
+    let local = home.repo_with_remote();
+    home.run("cd code/local && echo ahead >> file && git commit -qam ahead");
 
-#[tokio::test]
-async fn refresh_local_clean_repo() {
-    let repo = TempRepo::new();
-    repo.commit("src/lib.rs");
+    let details = home.details(&local);
 
-    let (branch, dirty, stash) = RepoEntry::refresh_local(&repo.path).await.unwrap();
-
-    assert_eq!(branch, "main");
-    assert!(!dirty.modified);
-    assert!(!dirty.staged);
-    assert!(!dirty.untracked);
-    assert!(!dirty.conflicts);
-    assert_eq!(stash, 0);
+    assert_eq!(details["upstream"], json!("origin/main"));
+    assert_eq!(details["ahead"], json!(1));
+    assert_eq!(details["behind"], Value::Null);
 }
 
-#[tokio::test]
-async fn refresh_local_modified() {
-    let repo = TempRepo::new();
-    repo.commit("src/main.rs");
-    repo.modify("src/main.rs");
+#[test]
+fn pull_refuses_to_merge_diverged_history() {
+    let home = Home::new();
+    let local = home.repo_with_remote();
+    home.push_from_other();
+    home.run("cd code/local && echo mine > mine && git add mine && git commit -qm mine");
 
-    let (_, dirty, _) = RepoEntry::refresh_local(&repo.path).await.unwrap();
-
-    assert!(dirty.modified);
-    assert!(!dirty.staged);
-    assert!(!dirty.untracked);
+    assert!(!home.action("pull", &local).status.success());
 }
 
-#[tokio::test]
-async fn refresh_local_staged_and_modified() {
-    let repo = TempRepo::new();
-    repo.commit("src/lib.rs");
-    repo.modify("src/lib.rs");
-    repo.stage("src/lib.rs");
+#[test]
+fn only_pulling_everything_skips_a_branch_without_an_upstream() {
+    let home = Home::new();
+    let repo = home.repo("code/solo");
 
-    let (_, dirty, _) = RepoEntry::refresh_local(&repo.path).await.unwrap();
-
-    // After staging, the file is both staged (index) and no longer
-    // shows as working-tree modified (unless you change it again).
-    assert!(dirty.staged);
-}
-
-#[tokio::test]
-async fn refresh_local_untracked() {
-    let repo = TempRepo::new();
-    repo.commit("tracked.rs");
-    repo.untracked("new_file.rs");
-
-    let (_, dirty, _) = RepoEntry::refresh_local(&repo.path).await.unwrap();
-
-    assert!(dirty.untracked);
-    assert!(!dirty.modified);
-    assert!(!dirty.staged);
-}
-
-#[tokio::test]
-async fn refresh_local_detached_head() {
-    let repo = TempRepo::new();
-    repo.commit("src/main.rs");
-    repo.detach_head();
-
-    let (branch, _, _) = RepoEntry::refresh_local(&repo.path).await.unwrap();
-
-    assert!(branch.starts_with("(HEAD detached at "));
-}
-
-// ── Stash count ──────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn stash_count_zero() {
-    let repo = TempRepo::new();
-    repo.commit("file.txt");
-
-    let (_, _, count) = RepoEntry::refresh_local(&repo.path).await.unwrap();
-    assert_eq!(count, 0);
-}
-
-#[tokio::test]
-async fn stash_count_one() {
-    let repo = TempRepo::new();
-    repo.commit("file.txt");
-    repo.create_stash("file.txt");
-
-    let (_, _, count) = RepoEntry::refresh_local(&repo.path).await.unwrap();
-    assert_eq!(count, 1);
-}
-
-#[tokio::test]
-async fn stash_count_many() {
-    let repo = TempRepo::new();
-    repo.commit("a.txt");
-    repo.commit("b.txt");
-
-    repo.create_stash("a.txt");
-    repo.create_stash("b.txt");
-
-    let (_, _, count) = RepoEntry::refresh_local(&repo.path).await.unwrap();
-    assert_eq!(count, 2);
-}
-
-// ── Ahead / behind ───────────────────────────────────────────────────
-
-#[tokio::test]
-async fn ahead_behind_no_upstream() {
-    let repo = TempRepo::new();
-    repo.commit("f.txt");
-
-    let (upstream, counts) = RepoEntry::refresh_remote(&repo.path).await.unwrap();
-    assert_eq!(upstream, None);
-    assert_eq!(
-        counts,
-        AheadBehind {
-            ahead: 0,
-            behind: 0
-        }
-    );
-}
-
-#[tokio::test]
-async fn ahead_behind_even_after_push() {
-    let (local, _remote) = setup_remote_pair();
-
-    let (upstream, counts) = RepoEntry::refresh_remote(&local.path).await.unwrap();
-    assert_eq!(upstream.as_deref(), Some("origin/main"));
-    assert_eq!(
-        counts,
-        AheadBehind {
-            ahead: 0,
-            behind: 0
-        }
-    );
-}
-
-#[tokio::test]
-async fn ahead_behind_ahead_by_local_commits() {
-    let (local, _remote) = setup_remote_pair();
-
-    // Make a new commit locally without pushing.
-    local.commit("extra.rs");
-
-    let (_, counts) = RepoEntry::refresh_remote(&local.path).await.unwrap();
-    assert_eq!(
-        counts,
-        AheadBehind {
-            ahead: 1,
-            behind: 0
-        }
-    );
-}
-
-#[tokio::test]
-async fn ahead_behind_behind_after_remote_advances() {
-    let (local, remote) = setup_remote_pair();
-
-    // Make a commit on a second clone and push to the bare remote.
-    let other = TempRepo::new();
-    git(
-        &other.path,
-        &[
-            "remote",
-            "add",
-            "origin",
-            &remote.path.display().to_string(),
-        ],
-    );
-    git(&other.path, &["fetch", "origin"]);
-    git(&other.path, &["reset", "--hard", "origin/main"]);
-    other.commit("remote-only.rs");
-    git(&other.path, &["push", "origin", "main"]);
-
-    // Fetch in the original to update origin/main tracking ref.
-    let fetch_ok = RepoEntry::fetch(&local.path).await;
-    assert!(fetch_ok.is_ok());
-
-    let (_, counts) = RepoEntry::refresh_remote(&local.path).await.unwrap();
-    assert_eq!(
-        counts,
-        AheadBehind {
-            ahead: 0,
-            behind: 1
-        }
-    );
-}
-
-// ── Pull ─────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn pull_fast_forward() {
-    let (local, remote) = setup_remote_pair();
-
-    // Advance the remote from a second clone.
-    let other = TempRepo::new();
-    git(
-        &other.path,
-        &[
-            "remote",
-            "add",
-            "origin",
-            &remote.path.display().to_string(),
-        ],
-    );
-    git(&other.path, &["fetch", "origin"]);
-    git(&other.path, &["reset", "--hard", "origin/main"]);
-    other.commit("pulled.rs");
-    git(&other.path, &["push", "origin", "main"]);
-
-    // Pull into the original.
-    let pull_result = RepoEntry::pull(&local.path).await;
-    assert!(pull_result.is_ok());
-
-    // Local should now be even with remote.
-    let (_, counts) = RepoEntry::refresh_remote(&local.path).await.unwrap();
-    assert_eq!(
-        counts,
-        AheadBehind {
-            ahead: 0,
-            behind: 0
-        }
-    );
-}
-
-// ── Fetch ────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn fetch_succeeds() {
-    let (local, _remote) = setup_remote_pair();
-
-    let result = RepoEntry::fetch(&local.path).await;
-    assert!(result.is_ok());
+    assert!(home.action("pull_all", &repo).status.success());
+    assert!(!home.action("pull", &repo).status.success());
 }

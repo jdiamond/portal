@@ -63,15 +63,10 @@ pub enum Action {
     Quit,
     Help,
     Filter,
-    FetchSelected,
-    FetchAll,
-    PullSelected,
-    PullAll,
     RefreshSelected,
     RefreshAll,
     ShowErrors,
     ToggleSort,
-    TogglePrefix,
     NextView,
     SelectView,
     Shell {
@@ -160,14 +155,9 @@ pub fn parse_action(
             "quit" => Some(Action::Quit),
             "help" => Some(Action::Help),
             "filter" => Some(Action::Filter),
-            "fetch_selected" => Some(Action::FetchSelected),
-            "fetch_all" => Some(Action::FetchAll),
-            "pull_selected" => Some(Action::PullSelected),
-            "pull_all" => Some(Action::PullAll),
             "refresh_selected" => Some(Action::RefreshSelected),
             "refresh_all" => Some(Action::RefreshAll),
             "show_errors" => Some(Action::ShowErrors),
-            "toggle_prefix" => Some(Action::TogglePrefix),
             "toggle_sort" => Some(Action::ToggleSort),
             "next_view" => Some(Action::NextView),
             "select_view" => Some(Action::SelectView),
@@ -222,16 +212,11 @@ impl Action {
 
             Action::Quit => "Quit (clears filter first)".into(),
             Action::Help => "Toggle help".into(),
-            Action::Filter => "Filter repos".into(),
-            Action::FetchSelected => "Fetch selected repo".into(),
-            Action::FetchAll => "Fetch all repos".into(),
-            Action::PullSelected => "Pull selected repo".into(),
-            Action::PullAll => "Pull all repos".into(),
-            Action::RefreshSelected => "Refresh selected repo".into(),
-            Action::RefreshAll => "Refresh all repos".into(),
+            Action::Filter => "Filter items".into(),
+            Action::RefreshSelected => "Refresh selected item".into(),
+            Action::RefreshAll => "Refresh all items".into(),
             Action::ShowErrors => "Show error log".into(),
             Action::ToggleSort => "Toggle sort (alpha / frecency)".into(),
-            Action::TogglePrefix => "Toggle prefix stripping".into(),
             Action::NextView => "Next view".into(),
             Action::SelectView => "Choose view".into(),
             Action::Shell {
@@ -266,17 +251,13 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::JumpTop => (0, 2, 0, ""),
         Action::JumpBottom => (0, 3, 0, ""),
 
-        Action::FetchSelected => (1, 0, 0, ""),
-        Action::FetchAll => (1, 1, 0, ""),
-        Action::PullSelected => (1, 2, 0, ""),
-        Action::PullAll => (1, 3, 0, ""),
         Action::RefreshSelected => (1, 4, 0, ""),
         Action::RefreshAll => (1, 5, 0, ""),
         Action::Shell {
             command,
             mode,
             refresh: _,
-            all: _,
+            all,
             help: _,
         } => {
             let mode_ord = match mode {
@@ -284,11 +265,10 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
                 ShellMode::Foreground => 1,
                 ShellMode::Background => 2,
             };
-            (1, 6, mode_ord, command.as_str())
+            (1, 6, mode_ord * 2 + u8::from(*all), command.as_str())
         }
 
         Action::ToggleSort => (2, 0, 0, ""),
-        Action::TogglePrefix => (2, 1, 0, ""),
         Action::Filter => (2, 2, 0, ""),
         Action::NextView => (2, 3, 0, ""),
         Action::SelectView => (2, 4, 0, ""),
@@ -300,7 +280,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
     }
 }
 
-const SECTION_LABELS: &[&str] = &["Navigation", "Repository", "View", "Help", "Quit"];
+const SECTION_LABELS: &[&str] = &["Navigation", "Item", "View", "Help", "Quit"];
 
 /// Build help lines from a keymap: grouped into labeled sections, ordered logically.
 pub fn help_entries(keymap: &HashMap<KeyCode, Action>) -> Vec<HelpSection> {
@@ -466,10 +446,6 @@ mod tests {
             ("toggle_sort", Action::ToggleSort),
             ("next_view", Action::NextView),
             ("select_view", Action::SelectView),
-            ("fetch_selected", Action::FetchSelected),
-            ("fetch_all", Action::FetchAll),
-            ("pull_selected", Action::PullSelected),
-            ("pull_all", Action::PullAll),
             ("refresh_selected", Action::RefreshSelected),
             ("refresh_all", Action::RefreshAll),
             ("show_errors", Action::ShowErrors),

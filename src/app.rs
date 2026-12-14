@@ -1,6 +1,6 @@
 /// Top-level App struct and event loop.
 ///
-/// Orchestrates: discovery → status → render → input.
+/// Orchestrates: source → details → render → input.
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -10,13 +10,11 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::config::{Config, DefaultSort};
-use crate::discovery;
-use crate::git::StatusUpdate;
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, Refresh, ShellMode};
 use crate::ui;
 use crate::ui::theme::Theme;
-use crate::view::View;
+use crate::view::{StatusUpdate, View};
 use crate::workers;
 use crate::zoxide;
 
@@ -72,10 +70,6 @@ pub struct App {
     keymap: HashMap<KeyCode, Action>,
     view_names: Vec<String>,
     view_picker_selected: usize,
-    /// Whether to strip base prefixes from display names.
-    pub(crate) strip_prefix: bool,
-    /// Home-relative base prefixes extracted from include patterns.
-    pub(crate) base_prefixes: Vec<String>,
     /// Set once the user moves the cursor; until then it stays on the top row
     /// while source items stream in.
     selection_moved: bool,
@@ -115,8 +109,6 @@ impl App {
         let mut filter_textarea =
             ratatui_textarea::TextArea::new(vec![initial_filter.unwrap_or_default()]);
         filter_textarea.set_style(theme.style("footer"));
-        let strip_prefix = config.dirs.strip_prefix;
-        let base_prefixes = discovery::base_prefixes(&config.dirs);
         Self {
             config,
             theme,
@@ -135,8 +127,6 @@ impl App {
             keymap,
             view_names,
             view_picker_selected: 0,
-            strip_prefix,
-            base_prefixes,
             selection_moved: false,
             sort_mode,
             zoxide_scores: HashMap::new(),
@@ -165,7 +155,7 @@ impl App {
     /// Run the main event loop. On a single match with the initial filter,
     /// executes the Enter action directly without starting the TUI.
     pub async fn run(&mut self) -> Result<()> {
-        self.start_discovery().await?;
+        self.start_sources().await?;
         self.await_direct_jump().await;
 
         // Fast path: exactly one repo matches the initial filter, and Enter is
@@ -187,7 +177,7 @@ impl App {
         {
             let cwd = item_path(item);
             let item_id = item_target(item).to_string();
-            let display_name = item_display_name(item).to_string();
+            let display_name = item.display_name().to_string();
             match interpolate_command(&command, item) {
                 Ok(command) => {
                     match mode {
@@ -268,14 +258,13 @@ impl App {
         Ok(())
     }
 
-    /// Discover repos and kick off background git status workers.
-    async fn start_discovery(&mut self) -> Result<()> {
+    /// Start every view's source.
+    async fn start_sources(&mut self) -> Result<()> {
         self.zoxide_scores = zoxide::query_scores();
 
-        let config = &self.config;
         let mut source_errors = Vec::new();
         for view in std::iter::once(&mut self.view).chain(&mut self.other_views) {
-            if let Err(error) = start_view_source(view, config) {
+            if let Err(error) = start_view_source(view) {
                 source_errors.push((view.name.clone(), error.to_string()));
             }
         }
@@ -294,10 +283,10 @@ impl App {
         Ok(())
     }
 
-    /// With an initial query, hold the TUI until a command source has listed
+    /// With an initial query, hold the TUI until the source has listed
     /// everything, or until a second match rules out jumping directly.
     async fn await_direct_jump(&mut self) {
-        if self.filter_text().is_empty() || !self.view.is_command_source() {
+        if self.filter_text().is_empty() {
             return;
         }
         while !self.view.source_complete && self.filtered_indices().len() < 2 {
@@ -341,11 +330,11 @@ impl App {
                 Ok(command) => targets.push(workers::ActionTarget {
                     index,
                     item_id: item_target(item).to_string(),
-                    item_name: item_display_name(item).to_string(),
+                    item_name: item.display_name().to_string(),
                     command,
                     cwd: item_path(item),
                 }),
-                Err(error) => errors.push((item_display_name(item).to_string(), error.to_string())),
+                Err(error) => errors.push((item.display_name().to_string(), error.to_string())),
             }
         }
         for (name, message) in errors {
@@ -361,8 +350,8 @@ impl App {
 
     fn refresh_active_view(&mut self) {
         let name = self.view.name.clone();
-        if let Err(error) = start_view_source(&mut self.view, &self.config) {
-            self.view.discovering = false;
+        if let Err(error) = start_view_source(&mut self.view) {
+            self.view.loading = false;
             self.view.source_complete = true;
             self.show_errors = true;
             self.push_error(name, error.to_string());
@@ -372,44 +361,18 @@ impl App {
         self.jump_top();
     }
 
-    fn spawn_fetch(&self, all: bool) {
-        let Some(tx) = self.view.status_tx.clone() else {
-            return;
-        };
-        let targets = self.build_targets(all);
-        if !targets.is_empty() {
-            workers::spawn_fetch_workers(targets, tx, workers::FETCH_CONCURRENCY);
-        }
-    }
-
-    fn spawn_pull(&self, all: bool) {
-        let Some(tx) = self.view.status_tx.clone() else {
-            return;
-        };
-        let targets = self.build_targets(all);
-        if !targets.is_empty() {
-            workers::spawn_pull_workers(targets, tx, workers::FETCH_CONCURRENCY);
-        }
-    }
-
+    /// Rerun details for the selected or visible items. A view without details
+    /// has nothing per item to refresh, so its source reruns instead.
     fn spawn_refresh(&mut self, all: bool) {
-        if self.view.details.is_some() {
-            if self.view.source_complete {
-                let indices = if all {
-                    self.visible_repo_indices()
-                } else {
-                    self.current_repo_index().into_iter().collect()
-                };
-                self.rerun_details(indices);
-            }
-            return;
-        }
-        let Some(tx) = self.view.status_tx.clone() else {
-            return;
-        };
-        let targets = self.build_targets(all);
-        if !targets.is_empty() {
-            workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
+        if self.view.details.is_none() {
+            self.refresh_active_view();
+        } else if self.view.source_complete {
+            let indices = if all {
+                self.visible_repo_indices()
+            } else {
+                self.current_repo_index().into_iter().collect()
+            };
+            self.rerun_details(indices);
         }
     }
 
@@ -429,58 +392,6 @@ impl App {
                     break;
                 };
                 match update {
-                    StatusUpdate::Local {
-                        index,
-                        branch,
-                        dirty,
-                        stash_count,
-                    } => {
-                        if let Some(item) = view.items.get_mut(index) {
-                            item.set_value("branch", serde_json::Value::String(branch));
-                            set_flag(item, "staged", dirty.staged);
-                            set_flag(item, "modified", dirty.modified);
-                            set_flag(item, "untracked", dirty.untracked);
-                            set_flag(item, "conflict", dirty.conflicts);
-                            if stash_count > 0 {
-                                item.set_value("stash", serde_json::Value::from(stash_count));
-                            } else {
-                                item.set_empty("stash");
-                            }
-                            active_items_changed |= view_index == 0;
-                        }
-                    }
-                    StatusUpdate::Remote {
-                        index,
-                        upstream,
-                        behind,
-                        ahead,
-                    } => {
-                        if let Some(item) = view.items.get_mut(index) {
-                            if let Some(upstream) = upstream {
-                                item.set_value("upstream", serde_json::Value::String(upstream));
-                                if ahead > 0 {
-                                    item.set_value("ahead", serde_json::Value::from(ahead));
-                                } else {
-                                    item.set_empty("ahead");
-                                }
-                                if behind > 0 {
-                                    item.set_value("behind", serde_json::Value::from(behind));
-                                } else {
-                                    item.set_empty("behind");
-                                }
-                                if ahead == 0 && behind == 0 {
-                                    item.set_value("even", serde_json::Value::Bool(true));
-                                } else {
-                                    item.set_empty("even");
-                                }
-                            } else {
-                                for field in ["upstream", "ahead", "behind", "even"] {
-                                    item.set_empty(field);
-                                }
-                            }
-                            active_items_changed |= view_index == 0;
-                        }
-                    }
                     StatusUpdate::ItemStale { index } => stale.push(index),
                     StatusUpdate::OperationStarted { index } => {
                         *view.in_flight.entry(index).or_default() += 1;
@@ -508,24 +419,18 @@ impl App {
                         let name = view
                             .items
                             .get(index)
-                            .map(item_display_name)
+                            .map(Item::display_name)
                             .unwrap_or("unknown item")
                             .to_string();
                         errors.push((name, message));
                     }
-                    StatusUpdate::DiscoveryProgress { found } => {
-                        view.discovery_count = found;
-                    }
-                    StatusUpdate::DiscoveryError { path, message } => {
-                        errors.push((path, message));
-                    }
                     StatusUpdate::SourceItem { item } => {
                         view.upsert_item(item);
-                        view.discovery_count = view.items.len();
+                        view.loaded_count = view.items.len();
                         active_items_changed |= view_index == 0;
                     }
                     StatusUpdate::SourceFinished { error } => {
-                        view.discovering = false;
+                        view.loading = false;
                         view.source_complete = true;
                         if let Some(error) = error {
                             errors.push((view.name.clone(), error));
@@ -592,11 +497,11 @@ impl App {
     fn footer_text(&self) -> Option<String> {
         let mut parts = Vec::new();
 
-        if self.view.discovering {
+        if self.view.loading {
             let spinner = self.spinner_char();
             parts.push(format!(
-                "{} Discovering repos... ({} found)",
-                spinner, self.view.discovery_count
+                "{} Loading {}... ({} found)",
+                spinner, self.view.name, self.view.loaded_count
             ));
         } else if !self.view.in_flight.is_empty() {
             let spinner = self.spinner_char();
@@ -709,14 +614,9 @@ impl App {
                 self.filtering = true;
                 self.after_filter_change();
             }
-            Some(Action::TogglePrefix) => self.toggle_prefix(),
             Some(Action::ToggleSort) => self.toggle_sort(),
             Some(Action::NextView) => self.next_view(),
             Some(Action::SelectView) => self.open_view_picker(),
-            Some(Action::FetchSelected) => self.spawn_fetch(false),
-            Some(Action::FetchAll) => self.spawn_fetch(true),
-            Some(Action::PullSelected) => self.spawn_pull(false),
-            Some(Action::PullAll) => self.spawn_pull(true),
             Some(Action::RefreshSelected) => self.spawn_refresh(false),
             Some(Action::RefreshAll) => self.spawn_refresh(true),
             Some(Action::Shell {
@@ -733,7 +633,7 @@ impl App {
                 {
                     let cwd = item_path(item);
                     let item_id = item_target(item).to_string();
-                    let item_name = item_display_name(item).to_string();
+                    let item_name = item.display_name().to_string();
                     match interpolate_command(&command, item) {
                         Ok(command) if mode == ShellMode::Handoff => {
                             self.handoff(&item_id, &item_name, &command);
@@ -757,24 +657,6 @@ impl App {
             }
             None => {}
         }
-    }
-
-    fn toggle_prefix(&mut self) {
-        self.strip_prefix = !self.strip_prefix;
-        for view in std::iter::once(&mut self.view).chain(&mut self.other_views) {
-            for item in &mut view.items {
-                if let Some(name) = item.text("search_name") {
-                    let display_name = if self.strip_prefix {
-                        discovery::strip_display_prefix(name, &self.base_prefixes)
-                    } else {
-                        name.to_string()
-                    };
-                    item.set_value("name", serde_json::Value::String(display_name));
-                }
-            }
-        }
-        self.recompute_cache();
-        self.clamp_selection();
     }
 
     fn next_view(&mut self) {
@@ -996,31 +878,6 @@ impl App {
         self.filtered_indices().to_vec()
     }
 
-    fn build_targets(&self, all: bool) -> Vec<(usize, PathBuf)> {
-        if all {
-            self.visible_repo_indices()
-                .into_iter()
-                .filter_map(|i| {
-                    let item = self.view.items.get(i)?;
-                    if !item_is_git(item) {
-                        return None;
-                    }
-                    item_path(item).map(|path| (i, path))
-                })
-                .collect()
-        } else {
-            self.current_repo_index()
-                .and_then(|i| {
-                    let item = self.view.items.get(i)?;
-                    if !item_is_git(item) {
-                        return None;
-                    }
-                    item_path(item).map(|path| vec![(i, path)])
-                })
-                .unwrap_or_default()
-        }
-    }
-
     fn push_error(&mut self, name: String, message: String) {
         self.errors.push_back((name, message));
         if self.errors.len() > 100 {
@@ -1063,18 +920,18 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
                     }
                 }
             }
-            Err(error) => errors.push((item_display_name(item).to_string(), error.to_string())),
+            Err(error) => errors.push((item.display_name().to_string(), error.to_string())),
         }
     }
     workers::spawn_details_workers(targets, tx, workers::DETAILS_CONCURRENCY);
     errors
 }
 
-fn start_view_source(view: &mut View, config: &Config) -> Result<()> {
+fn start_view_source(view: &mut View) -> Result<()> {
     view.clear_items();
     view.in_flight.clear();
     view.operations_done_at = None;
-    view.discovering = true;
+    view.loading = true;
     view.source_complete = false;
     view.details_pending = view.details.is_some();
 
@@ -1082,36 +939,10 @@ fn start_view_source(view: &mut View, config: &Config) -> Result<()> {
     view.status_tx = Some(tx.clone());
     view.status_rx = Some(rx);
 
-    if view.is_command_source() {
-        if let Err(error) = view.start_command_source(tx) {
-            view.discovering = false;
-            view.source_complete = true;
-            return Err(error);
-        }
-        return Ok(());
-    }
-
-    let items = match view.discover_repositories(config, Some(&tx)) {
-        Ok(items) => items,
-        Err(error) => {
-            view.discovering = false;
-            view.source_complete = true;
-            return Err(error);
-        }
-    };
-    view.replace_items(items);
-    view.discovering = false;
-    view.source_complete = true;
-
-    let targets: Vec<(usize, PathBuf)> = view
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| item_is_git(item))
-        .filter_map(|(index, item)| item_path(item).map(|path| (index, path)))
-        .collect();
-    if !targets.is_empty() {
-        workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
+    if let Err(error) = view.start_source(tx) {
+        view.loading = false;
+        view.source_complete = true;
+        return Err(error);
     }
     Ok(())
 }
@@ -1130,12 +961,6 @@ fn keymap_for_view(config: &Config, view: &View) -> HashMap<KeyCode, Action> {
 
 fn item_target(item: &Item) -> &str {
     item.text("path").unwrap_or(&item.id)
-}
-
-fn item_display_name(item: &Item) -> &str {
-    item.text("search_name")
-        .or_else(|| item.text("name"))
-        .unwrap_or(&item.id)
 }
 
 fn interpolate_command(command: &str, item: &Item) -> Result<String> {
@@ -1204,18 +1029,6 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn item_is_git(item: &Item) -> bool {
-    item.boolean("is_git").unwrap_or(false)
-}
-
-fn set_flag(item: &mut Item, name: &str, present: bool) {
-    if present {
-        item.set_value(name, serde_json::Value::Bool(true));
-    } else {
-        item.set_empty(name);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1230,7 +1043,6 @@ mod tests {
             item.set_value("name", serde_json::Value::String((*name).into()));
             item.set_value("search_name", serde_json::Value::String((*name).into()));
             item.set_value("path", serde_json::Value::String((*path_str).into()));
-            item.set_value("is_git", serde_json::Value::Bool(true));
             app.view.items.push(item);
         }
         app.recompute_cache();
@@ -1239,7 +1051,7 @@ mod tests {
 
     async fn wait_for_sources(app: &mut App) {
         tokio::time::timeout(Duration::from_secs(2), async {
-            while app.view.discovering || app.other_views.iter().any(|view| view.discovering) {
+            while app.view.loading || app.other_views.iter().any(|view| view.loading) {
                 app.drain_status();
                 tokio::task::yield_now().await;
             }
@@ -1247,23 +1059,6 @@ mod tests {
         })
         .await
         .unwrap();
-    }
-
-    #[test]
-    fn prefix_toggle_updates_item_field_without_changing_search_name() {
-        let mut app = app_with_repos(&[("portal", "/home/user/code/portal")]);
-        app.base_prefixes = vec!["code/".into()];
-        app.view.items[0].set_value(
-            "search_name",
-            serde_json::Value::String("code/portal".into()),
-        );
-
-        app.toggle_prefix();
-        assert_eq!(app.view.items[0].text("name"), Some("code/portal"));
-        assert_eq!(app.view.items[0].text("search_name"), Some("code/portal"));
-
-        app.toggle_prefix();
-        assert_eq!(app.view.items[0].text("name"), Some("portal"));
     }
 
     #[test]
@@ -1333,7 +1128,7 @@ enter = {{ run = 'z "$REPO"', mode = "handoff" }}
     }
 
     async fn finish_source(app: &mut App) {
-        app.start_discovery().await.unwrap();
+        app.start_sources().await.unwrap();
         while !app.view.source_complete {
             tokio::time::sleep(Duration::from_millis(5)).await;
             app.drain_status();
@@ -1461,7 +1256,7 @@ enter = {{ run = 'z "$REPO"', mode = "handoff" }}
     #[tokio::test]
     async fn second_match_stops_waiting_for_the_source() {
         let (mut app, _temp) = details_app("printf 'aa\\nab\\n'; sleep 2", "true", Some("a"));
-        app.start_discovery().await.unwrap();
+        app.start_sources().await.unwrap();
 
         app.await_direct_jump().await;
 
@@ -1640,7 +1435,7 @@ command = "printf gamma"
         .unwrap();
         let mut app = App::new(config, None, None);
 
-        app.start_discovery().await.unwrap();
+        app.start_sources().await.unwrap();
         wait_for_sources(&mut app).await;
         assert_eq!(app.view.items[0].text("name"), Some("v1"));
 
@@ -1689,15 +1484,12 @@ mode = "handoff"
 
     #[tokio::test]
     async fn tab_cycles_between_views_with_independent_sources() {
-        let temp = tempfile::tempdir().unwrap();
-        let project = temp.path().join("project");
-        std::fs::create_dir(&project).unwrap();
-        let mut config = Config::from_str(
+        let config = Config::from_str(
             r#"
 [[views]]
-name = "repos"
+name = "alpha"
 [views.source]
-kind = "repos"
+command = "printf alpha"
 [views.table]
 show_header = false
 
@@ -1713,11 +1505,10 @@ show_header = false
 "#,
         )
         .unwrap();
-        config.dirs.includes = vec![project.to_string_lossy().into_owned()];
         let mut app = App::new(config, None, None);
-        app.start_discovery().await.unwrap();
+        app.start_sources().await.unwrap();
         wait_for_sources(&mut app).await;
-        assert_eq!(app.view.items[0].text("name"), Some("project"));
+        assert_eq!(app.view.items[0].text("name"), Some("alpha"));
         assert_eq!(app.other_views[0].items[0].text("name"), Some("beta"));
 
         let tab = KeyEvent::new(KeyCode::Tab, crossterm::event::KeyModifiers::NONE);
@@ -1725,8 +1516,8 @@ show_header = false
         assert_eq!(app.view.name, "beta");
         assert_eq!(app.view.items[0].text("name"), Some("beta"));
         app.handle_key(tab);
-        assert_eq!(app.view.name, "repos");
-        assert_eq!(app.view.items[0].text("name"), Some("project"));
+        assert_eq!(app.view.name, "alpha");
+        assert_eq!(app.view.items[0].text("name"), Some("alpha"));
     }
 
     #[test]
@@ -1734,45 +1525,32 @@ show_header = false
         let config = Config::from_str(
             r#"
 [[views]]
-name = "repos"
+name = "alpha"
 [views.source]
-kind = "repos"
+command = "true"
 
 [[views]]
-name = "branches"
+name = "beta"
 [views.source]
-kind = "repos"
+command = "true"
 "#,
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        let mut item = Item::new("/home/user/repo");
-        item.set_value("name", serde_json::Value::String("repo".into()));
-        item.set_value("search_name", serde_json::Value::String("repo".into()));
-        item.set_value("path", serde_json::Value::String("/home/user/repo".into()));
-        app.view.items.push(item.clone());
-        app.other_views[0].items.push(item);
+        app.view.upsert_item(Item::new("same-id"));
+        app.other_views[0].upsert_item(Item::new("same-id"));
 
+        let patch = |branch: &str| {
+            let mut item = Item::new("same-id");
+            item.set_value("branch", serde_json::Value::String(branch.into()));
+            StatusUpdate::SourceItem { item }
+        };
         let (active_tx, active_rx) = tokio::sync::mpsc::unbounded_channel();
         let (other_tx, other_rx) = tokio::sync::mpsc::unbounded_channel();
         app.view.status_rx = Some(active_rx);
         app.other_views[0].status_rx = Some(other_rx);
-        active_tx
-            .send(StatusUpdate::Local {
-                index: 0,
-                branch: "main".into(),
-                dirty: crate::discovery::DirtyStatus::default(),
-                stash_count: 0,
-            })
-            .unwrap();
-        other_tx
-            .send(StatusUpdate::Local {
-                index: 0,
-                branch: "work".into(),
-                dirty: crate::discovery::DirtyStatus::default(),
-                stash_count: 0,
-            })
-            .unwrap();
+        active_tx.send(patch("main")).unwrap();
+        other_tx.send(patch("work")).unwrap();
         app.drain_status();
 
         assert_eq!(app.view.items[0].text("branch"), Some("main"));

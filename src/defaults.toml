@@ -1,4 +1,5 @@
-# Default keybindings, commands, and table layout embedded in the binary.
+# Default view, keybindings, and commands embedded in the binary.
+# Requires git and jq.
 # Copy to ~/.config/portal/config.toml to customize.
 
 [theme]
@@ -14,9 +15,81 @@ stash = "blue"
 
 [[views]]
 name = "repos"
+search_fields = ["search_name"]
 
+# Lists the directories. Keep this quick: a direct jump waits for it.
+# To scan other places, define your own view named `repos`.
 [views.source]
-kind = "repos"
+format = "jsonl"
+key_field = "id"
+command = '''
+for repo in "$HOME"/code/* "$HOME"/code/GitHub/*/* "$HOME"/dotfiles; do
+  [ -d "$repo" ] || continue
+  rel=${repo#"$HOME"/}
+  case $rel in
+    code/GitHub/*) name=${rel#code/GitHub/} ;;
+    code/*) name=${rel#code/} ;;
+    *) name=$rel ;;
+  esac
+  is_git=false
+  [ -e "$repo/.git" ] && is_git=true
+  printf '%s\t%s\t%s\t%s\n' "$repo" "$name" "$rel" "$is_git"
+done | LC_ALL=C sort | jq -Rc '
+  split("\t")
+  | {id: .[0], path: .[0], name: .[1], search_name: .[2], is_git: (.[3] == "true")}
+'
+'''
+
+# Runs once per listed directory, several at a time, while the list is on screen.
+[views.details]
+command = '''
+repo={{path}}
+[ -e "$repo/.git" ] || exit 0
+
+branch=$(git -C "$repo" branch --show-current) || exit 1
+if [ -z "$branch" ]; then
+  head=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null)
+  [ -n "$head" ] && branch="(HEAD detached at $head)"
+fi
+
+status=$(git -C "$repo" status --porcelain=v1 --untracked-files=normal) || exit 1
+staged=false modified=false untracked=false conflict=false
+while IFS= read -r line; do
+  case $line in
+    '??'*) untracked=true ;;
+    DD*|AA*|U*|?U*) conflict=true ;;
+    ' '??*) modified=true ;;
+    ?' '*) staged=true ;;
+    ??*) staged=true modified=true ;;
+  esac
+done <<END_STATUS
+$status
+END_STATUS
+
+stash=$(git -C "$repo" stash list | wc -l | tr -d ' ')
+
+ahead=0 behind=0 even=false
+upstream=$(git -C "$repo" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) || upstream=
+if [ -n "$upstream" ]; then
+  counts=$(git -C "$repo" rev-list --left-right --count '@{upstream}...HEAD') || exit 1
+  set -- $counts
+  behind=$1 ahead=$2
+  [ "$ahead" -eq 0 ] && [ "$behind" -eq 0 ] && even=true
+fi
+
+jq -cn \
+  --arg branch "$branch" \
+  --arg upstream "$upstream" \
+  --argjson ahead "$ahead" \
+  --argjson behind "$behind" \
+  --argjson even "$even" \
+  --argjson staged "$staged" \
+  --argjson modified "$modified" \
+  --argjson untracked "$untracked" \
+  --argjson conflict "$conflict" \
+  --argjson stash "$stash" \
+  '$ARGS.named | with_entries(if .value == "" or .value == 0 then .value = null else . end)'
+'''
 
 [views.table]
 show_header = true
@@ -34,9 +107,9 @@ width = "pct:20"
 [[views.table.columns]]
 header = "Ahead/Behind"
 elements = [
-  { selector = "ahead",  prefix = "↑" },
+  { selector = "ahead", prefix = "↑" },
   { selector = "behind", prefix = "↓" },
-  { selector = "even",   value = "—" },
+  { selector = "even", value = "—" },
 ]
 width = "pct:12"
 
@@ -44,10 +117,10 @@ width = "pct:12"
 header = "Dirty"
 joiner = ""
 elements = [
-  { selector = "staged",    value = "S" },
-  { selector = "modified",  value = "M" },
+  { selector = "staged", value = "S" },
+  { selector = "modified", value = "M" },
   { selector = "untracked", value = "U" },
-  { selector = "conflict",  value = "!" },
+  { selector = "conflict", value = "!" },
 ]
 width = "pct:8"
 
@@ -56,9 +129,17 @@ header = "Stash"
 elements = ["stash"]
 width = "pct:8"
 
+# Directories without a .git are listed too, so each action skips them.
+[views.actions]
+fetch = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", refresh = "details", help = "Fetch selected repo" }
+fetch_all = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", all = true, refresh = "details", help = "Fetch all repos" }
+pull = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", refresh = "details", help = "Pull selected repo" }
+# Pulling everything skips branches that have no upstream to pull from.
+pull_all = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", all = true, refresh = "details", help = "Pull all repos" }
+lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "Open Lazygit" }
+
 [commands]
 enter = { run = 'z "$REPO"', mode = "handoff", help = "Enter repo" }
-lazygit = { run = "lazygit", mode = "foreground", help = "Open Lazygit" }
 
 [keybindings]
 "j" = "navigate_down"
@@ -75,12 +156,11 @@ lazygit = { run = "lazygit", mode = "foreground", help = "Open Lazygit" }
 "v" = "select_view"
 "/" = "filter"
 "z" = "toggle_sort"
-"f" = "fetch_selected"
+"f" = "fetch"
 "F" = "fetch_all"
-"p" = "pull_selected"
+"p" = "pull"
 "P" = "pull_all"
 "r" = "refresh_selected"
 "R" = "refresh_all"
 "e" = "show_errors"
-"s" = "toggle_prefix"
 "l" = "lazygit"

@@ -14,8 +14,6 @@ pub struct Config {
     #[serde(default)]
     pub settings: Settings,
     #[serde(default)]
-    pub dirs: DirsConfig,
-    #[serde(default)]
     pub views: Vec<ViewConfig>,
     /// Legacy top-level `[table]`, retained while configs migrate to views.
     #[serde(default)]
@@ -28,28 +26,7 @@ pub struct Config {
     pub commands: HashMap<String, CommandConfig>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct DirsConfig {
-    #[serde(default)]
-    pub includes: Vec<String>,
-    #[serde(default = "default_strip_prefix")]
-    pub strip_prefix: bool,
-}
-
-fn default_strip_prefix() -> bool {
-    true
-}
-
-impl Default for DirsConfig {
-    fn default() -> Self {
-        Self {
-            includes: Vec::new(),
-            strip_prefix: true,
-        }
-    }
-}
-
-/// How to sort repos on startup.
+/// How to sort items on startup.
 #[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DefaultSort {
@@ -76,16 +53,21 @@ pub struct ViewConfig {
 }
 
 impl Default for ViewConfig {
+    /// The embedded `repos` view.
     fn default() -> Self {
-        Self {
-            name: "repos".into(),
-            source: ViewSourceConfig::default(),
-            table: TableConfig::default(),
-            search_fields: Vec::new(),
-            actions: HashMap::new(),
-            details: None,
-        }
+        default_view()
     }
+}
+
+fn default_view() -> ViewConfig {
+    #[derive(Deserialize)]
+    struct Wrapper {
+        views: Vec<ViewConfig>,
+    }
+    toml::from_str::<Wrapper>(include_str!("defaults.toml"))
+        .ok()
+        .and_then(|wrapper| wrapper.views.into_iter().next())
+        .expect("embedded defaults define a view")
 }
 
 /// Inline shell command that prints one JSON object of extra fields for an item.
@@ -94,13 +76,11 @@ pub struct ViewDetailsConfig {
     pub command: String,
 }
 
-/// A view's in-process repository source or inline shell command.
+/// The inline shell command that lists a view's items, and how to read it.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 pub struct ViewSourceConfig {
     #[serde(default)]
-    pub kind: Option<ViewSourceKind>,
-    #[serde(default)]
-    pub command: Option<String>,
+    pub command: String,
     #[serde(default)]
     pub format: SourceFormat,
     #[serde(default)]
@@ -114,8 +94,7 @@ pub struct ViewSourceConfig {
 impl Default for ViewSourceConfig {
     fn default() -> Self {
         Self {
-            kind: Some(ViewSourceKind::Repos),
-            command: None,
+            command: String::new(),
             format: SourceFormat::Lines,
             fields: Vec::new(),
             key_field: None,
@@ -135,13 +114,6 @@ pub enum SourceFormat {
 
 fn default_delimiter() -> String {
     "\t".into()
-}
-
-#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ViewSourceKind {
-    #[default]
-    Repos,
 }
 
 // ── Table / column config ────────────────────────────────────────────
@@ -166,17 +138,7 @@ impl Default for TableConfig {
 }
 
 fn default_table() -> TableConfig {
-    #[derive(Deserialize)]
-    struct Wrapper {
-        views: Vec<ViewConfig>,
-    }
-    toml::from_str::<Wrapper>(include_str!("defaults.toml"))
-        .ok()
-        .and_then(|wrapper| wrapper.views.into_iter().next().map(|view| view.table))
-        .unwrap_or_else(|| TableConfig {
-            show_header: true,
-            columns: Vec::new(),
-        })
+    default_view().table
 }
 
 /// A single column definition in the repo table.
@@ -376,9 +338,8 @@ impl Config {
             for (k, v) in user.theme {
                 config.theme.insert(k, v);
             }
-            // User settings and dirs fully replace defaults.
+            // User settings fully replace defaults.
             config.settings = user.settings;
-            config.dirs = user.dirs;
             if let Some(table) = user.table.filter(|table| !table.columns.is_empty())
                 && let Some(view) = config.views.first_mut()
             {
@@ -399,7 +360,7 @@ impl Config {
 
     /// Load the regular config, then overlay additional files containing views.
     /// View files can also contribute keybindings, commands, and theme values,
-    /// but do not replace global settings such as repository roots.
+    /// but do not replace global settings.
     pub fn load_with_view_files(
         path_override: Option<PathBuf>,
         view_files: &[PathBuf],
@@ -441,13 +402,10 @@ impl Config {
                 anyhow::bail!("view names must be unique: `{}`", view.name);
             }
             validate_source(&view.source, &view.name)?;
-            if let Some(details) = &view.details {
-                if view.source.command.is_none() {
-                    anyhow::bail!("view `{}`: `details` requires a command source", view.name);
-                }
-                if details.command.trim().is_empty() {
-                    anyhow::bail!("view `{}`: `details.command` cannot be empty", view.name);
-                }
+            if let Some(details) = &view.details
+                && details.command.trim().is_empty()
+            {
+                anyhow::bail!("view `{}`: `details.command` cannot be empty", view.name);
             }
             let mut search_fields = HashSet::new();
             for field in &view.search_fields {
@@ -579,51 +537,41 @@ fn validate_action(mode: &ShellMode, refresh: Refresh, all: bool, name: &str) ->
 }
 
 fn validate_source(source: &ViewSourceConfig, view_name: &str) -> Result<()> {
-    match (&source.kind, &source.command) {
-        (Some(ViewSourceKind::Repos), None) => {
-            if source.format != SourceFormat::Lines
-                || !source.fields.is_empty()
-                || source.key_field.is_some()
-            {
-                anyhow::bail!("view `{view_name}`: source schema options require a command source");
+    if source.command.trim().is_empty() {
+        anyhow::bail!("view `{view_name}` needs a non-empty `source.command`");
+    }
+    match source.format {
+        SourceFormat::Lines => {
+            if !source.fields.is_empty() || source.key_field.is_some() {
+                anyhow::bail!(
+                    "view `{view_name}`: `fields` and `key_field` are only used by structured sources"
+                );
             }
         }
-        (None, Some(command)) if !command.trim().is_empty() => match source.format {
-            SourceFormat::Lines => {
-                if !source.fields.is_empty() || source.key_field.is_some() {
-                    anyhow::bail!(
-                        "view `{view_name}`: `fields` and `key_field` are only used by structured sources"
-                    );
-                }
+        SourceFormat::Tsv => {
+            if source.delimiter.is_empty() {
+                anyhow::bail!("view `{view_name}`: TSV delimiter cannot be empty");
             }
-            SourceFormat::Tsv => {
-                if source.delimiter.is_empty() {
-                    anyhow::bail!("view `{view_name}`: TSV delimiter cannot be empty");
-                }
-                validate_fields(&source.fields, view_name)?;
-                let Some(key_field) = source.key_field.as_deref() else {
-                    anyhow::bail!("view `{view_name}`: TSV sources need a `key_field`");
-                };
-                if !source.fields.iter().any(|field| field == key_field) {
-                    anyhow::bail!("view `{view_name}`: TSV `key_field` must appear in `fields`");
-                }
+            validate_fields(&source.fields, view_name)?;
+            let Some(key_field) = source.key_field.as_deref() else {
+                anyhow::bail!("view `{view_name}`: TSV sources need a `key_field`");
+            };
+            if !source.fields.iter().any(|field| field == key_field) {
+                anyhow::bail!("view `{view_name}`: `key_field` must be listed in `fields`");
             }
-            SourceFormat::Jsonl => {
-                if !source.fields.is_empty() {
-                    anyhow::bail!("view `{view_name}`: JSONL field names come from each object");
-                }
-                if source
-                    .key_field
-                    .as_deref()
-                    .is_none_or(|key_field| key_field.trim().is_empty())
-                {
-                    anyhow::bail!("view `{view_name}`: JSONL sources need a `key_field`");
-                }
+        }
+        SourceFormat::Jsonl => {
+            if !source.fields.is_empty() {
+                anyhow::bail!("view `{view_name}`: `fields` is only used by TSV sources");
             }
-        },
-        _ => anyhow::bail!(
-            "view `{view_name}` needs either `source.kind = \"repos\"` or a non-empty `source.command`"
-        ),
+            if source
+                .key_field
+                .as_deref()
+                .is_none_or(|field| field.trim().is_empty())
+            {
+                anyhow::bail!("view `{view_name}`: JSONL sources need a `key_field`");
+            }
+        }
     }
     Ok(())
 }
@@ -666,43 +614,7 @@ mod tests {
     #[test]
     fn parse_empty_config() {
         let cfg: Config = toml::from_str("").unwrap();
-        assert!(cfg.dirs.includes.is_empty());
         assert!(cfg.keybindings.is_empty());
-    }
-
-    #[test]
-    fn parse_dirs() {
-        let toml = r#"
-[dirs]
-includes = ["~/code/*", "~/code/*/*"]
-"#;
-        let cfg: Config = toml::from_str(toml).unwrap();
-        assert_eq!(cfg.dirs.includes.len(), 2);
-        assert_eq!(cfg.dirs.includes[0], "~/code/*");
-        assert_eq!(cfg.dirs.includes[1], "~/code/*/*");
-        assert!(cfg.dirs.strip_prefix, "strip_prefix should default to true");
-    }
-
-    #[test]
-    fn parse_dirs_strip_prefix_false() {
-        let toml = r#"
-[dirs]
-includes = ["~/code/*"]
-strip_prefix = false
-"#;
-        let cfg: Config = toml::from_str(toml).unwrap();
-        assert!(!cfg.dirs.strip_prefix);
-    }
-
-    #[test]
-    fn parse_dirs_strip_prefix_true() {
-        let toml = r#"
-[dirs]
-includes = ["~/code/*"]
-strip_prefix = true
-"#;
-        let cfg: Config = toml::from_str(toml).unwrap();
-        assert!(cfg.dirs.strip_prefix);
     }
 
     #[test]
@@ -763,9 +675,6 @@ mode = "background"
 [[views]]
 name = "repos"
 
-[views.source]
-kind = "repos"
-
 [[views.table.columns]]
 header = "Repo"
 joiner = ""
@@ -806,7 +715,7 @@ width = "fill"
 name = "repos"
 
 [views.source]
-kind = "repos"
+command = "true"
 
 [[views.table.columns]]
 elements = ["name"]
@@ -824,7 +733,7 @@ width = "fill"
 name = "repos"
 
 [views.source]
-kind = "repos"
+command = "true"
 
 [views.table]
 show_header = false
@@ -847,7 +756,7 @@ show_header = false
     }
 
     #[test]
-    fn loading_legacy_config_preserves_dirs_and_default_repo_view() {
+    fn loading_legacy_config_keeps_the_embedded_repo_view() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         std::fs::write(
@@ -872,10 +781,9 @@ width = "auto"
 
         let config = Config::load(Some(path)).unwrap();
         let view = config.active_view();
-        assert_eq!(config.dirs.includes, ["~/dotfiles"]);
         assert_eq!(config.settings.default_sort, DefaultSort::Frecency);
         assert_eq!(view.name, "repos");
-        assert_eq!(view.source.kind, Some(ViewSourceKind::Repos));
+        assert!(view.details.is_some());
         assert!(!view.table.show_header);
         assert_eq!(view.table.columns.len(), 1);
     }
@@ -900,7 +808,7 @@ command = "printf /tmp/repo"
         assert_eq!(views.len(), 2);
         assert_eq!(views[0].name, "repos");
         assert_eq!(views[1].name, "home-repos");
-        assert_eq!(views[1].source.command.as_deref(), Some("printf /tmp/repo"));
+        assert_eq!(views[1].source.command, "printf /tmp/repo");
     }
 
     #[test]
@@ -924,7 +832,6 @@ includes = ["~/code/*"]
 
         let config = Config::load_with_view_files(Some(base_config), &[view_file], None).unwrap();
 
-        assert_eq!(config.dirs.includes, ["~/code/*"]);
         assert_eq!(config.views[0].name, "npm-global");
         assert_eq!(config.views[1].name, "repos");
         assert!(config.keybindings.contains_key("u"));
@@ -986,11 +893,7 @@ command = "printf overridden"
                 .collect::<Vec<_>>(),
             ["repos", "first", "second"]
         );
-        assert_eq!(config.dirs.includes, ["~/repos/*"]);
-        assert_eq!(
-            config.views[0].source.command.as_deref(),
-            Some("printf overridden")
-        );
+        assert_eq!(config.views[0].source.command, "printf overridden");
     }
 
     #[test]
@@ -998,9 +901,13 @@ command = "printf overridden"
         let toml = r#"
 [[views]]
 name = "repos"
+[views.source]
+command = "true"
 
 [[views]]
 name = "other"
+[views.source]
+command = "true"
 "#;
         let config = Config::from_str(toml).unwrap();
         let views = config.view_configs();
@@ -1010,25 +917,9 @@ name = "other"
     }
 
     #[test]
-    fn views_can_use_different_sources() {
-        let toml = r#"
-[[views]]
-name = "repos"
-[views.source]
-kind = "repos"
-
-[[views]]
-name = "plain"
-[views.source]
-command = "printf item"
-"#;
-        let config = Config::from_str(toml).unwrap();
-        assert_eq!(config.views.len(), 2);
-        assert_eq!(config.views[0].source.kind, Some(ViewSourceKind::Repos));
-        assert_eq!(
-            config.views[1].source.command.as_deref(),
-            Some("printf item")
-        );
+    fn views_need_a_source_command() {
+        let error = Config::from_str("[[views]]\nname = \"empty\"\n").unwrap_err();
+        assert!(error.to_string().contains("source.command"));
     }
 
     #[test]
@@ -1098,15 +989,15 @@ format = "jsonl"
     }
 
     #[test]
-    fn repos_command_prototype_passes_validation() {
-        let config =
-            Config::from_str(include_str!("../examples/repos-command-prototype.toml")).unwrap();
-        let view = &config.views[0];
-        assert_eq!(view.name, "repos-prototype");
+    fn embedded_repo_view_defines_its_details_and_actions() {
+        let view = ViewConfig::default();
+        assert_eq!(view.name, "repos");
         assert_eq!(view.source.format, SourceFormat::Jsonl);
-        assert_eq!(view.source.key_field.as_deref(), Some("id"));
         assert_eq!(view.table.columns.len(), 5);
         assert!(view.details.is_some());
+        for name in ["fetch", "fetch_all", "pull", "pull_all", "lazygit"] {
+            assert_eq!(view.actions[name].refresh, Refresh::Details, "{name}");
+        }
     }
 
     #[test]
@@ -1136,26 +1027,5 @@ act = {action}
             error(r#"{ run = "x", refresh = "details" }"#).contains("requires `[views.details]`")
         );
         assert!(error(r#"{ run = "x", refresh = "rows" }"#).contains("refresh"));
-    }
-
-    #[test]
-    fn details_require_a_command_source() {
-        let error = Config::from_str(
-            r#"
-[[views]]
-name = "repos"
-
-[views.source]
-kind = "repos"
-
-[views.details]
-command = "true"
-
-[views.table]
-show_header = false
-"#,
-        )
-        .unwrap_err();
-        assert!(format!("{error:#}").contains("requires a command source"));
     }
 }

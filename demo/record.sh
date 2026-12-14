@@ -21,7 +21,8 @@ PORTAL_BIN="${PORTAL_BIN:-target/release/portal}"
 SPEED="${SPEED:-1.0}"
 SIZE="${SIZE:-100x30}"
 DEMO_DIR="$(mktemp -d)"
-ROOT="$DEMO_DIR/repos"
+# The demo runs with HOME set to the sandbox, so the repos view scans only it.
+ROOT="$DEMO_DIR/code"
 CONFIG="$DEMO_DIR/config.toml"
 ZO_DATA="$DEMO_DIR/zoxide"
 
@@ -202,11 +203,8 @@ for _ in $(seq 5); do zoxide add "$ROOT/frontend-app"; done
 # ── Config ────────────────────────────────────────────────────────────
 
 cat > "$CONFIG" <<TOML
-[[roots]]
-path = "$ROOT"
-
 [settings]
-max_depth = 5
+default_sort = "frecency"
 TOML
 
 echo "==> Repo listing:"
@@ -221,7 +219,7 @@ tmux new-session -d -s portal-demo
 # Launch asciinema recording portal.  The -c flag runs portal directly
 # (not inside a shell), so the recording captures only portal's TUI output.
 tmux send-keys -t portal-demo \
-    "asciinema rec -q --overwrite --window-size '${SIZE}' '${OUTPUT}' -c '${PORTAL_BIN} --config ${CONFIG}'" \
+    "asciinema rec -q --overwrite --window-size '${SIZE}' '${OUTPUT}' -c 'env HOME=${DEMO_DIR} _ZO_DATA_DIR=${ZO_DATA} ${PORTAL_BIN} --config ${CONFIG}'" \
     Enter
 
 # Wait for portal to render (scanning 7 repos is fast, but let it settle).

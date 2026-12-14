@@ -7,10 +7,14 @@ use nucleo_matcher::Matcher as FuzzyMatcher;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use portal::app;
 use portal::config;
-use portal::discovery;
+use portal::view::View;
 
 #[derive(Parser)]
-#[command(name = "portal", version, about = "TUI dashboard for local git repos")]
+#[command(
+    name = "portal",
+    version,
+    about = "TUI picker for directories and other lists"
+)]
 struct Args {
     /// File to write a shell script to on handoff (for shell `source` integration).
     #[arg(long)]
@@ -28,10 +32,10 @@ struct Args {
     #[arg(long, value_name = "NAME")]
     view: Option<String>,
 
-    /// Pre-filter repos by this substring on startup.
+    /// Pre-filter items on startup; a single match runs Enter directly.
     filter: Option<String>,
 
-    /// List discovered repo display names.
+    /// List the starting view's item names.
     /// With a query, returns nucleo fuzzy-ranked matches; empty query lists all.
     #[arg(long, value_name = "QUERY")]
     list: Option<String>,
@@ -51,7 +55,12 @@ fn main() -> Result<()> {
         } else {
             Some(filter.as_str())
         };
-        let matches = run_list(args.config, filter)?;
+        let config = config::Config::load_with_view_files(
+            args.config,
+            &args.view_files,
+            args.view.as_deref(),
+        )?;
+        let matches = run_list(&config, filter)?;
         for name in matches {
             println!("{}", name);
         }
@@ -80,9 +89,13 @@ fn main() -> Result<()> {
 
 // ── --list ────────────────────────────────────────────────────────────
 
-fn run_list(config_override: Option<PathBuf>, filter: Option<&str>) -> Result<Vec<String>> {
-    let config = config::Config::load(config_override)?;
-    let repos = discovery::discover(&config, None)?;
+fn run_list(config: &config::Config, filter: Option<&str>) -> Result<Vec<String>> {
+    let mut view = View::from_config(config.active_view());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(view.load_items())?;
+    let names: Vec<&str> = view.items.iter().map(|item| item.display_name()).collect();
 
     if let Some(pattern) = filter {
         let atom = Atom::new(
@@ -93,14 +106,13 @@ fn run_list(config_override: Option<PathBuf>, filter: Option<&str>) -> Result<Ve
             false,
         );
         let mut matcher = FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths());
-        let names: Vec<&str> = repos.iter().map(|r| r.display_name.as_str()).collect();
         let matches = atom.match_list(names, &mut matcher);
         Ok(matches
             .into_iter()
             .map(|(name, _)| name.to_string())
             .collect())
     } else {
-        Ok(repos.into_iter().map(|r| r.display_name).collect())
+        Ok(names.into_iter().map(str::to_string).collect())
     }
 }
 
@@ -144,51 +156,27 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn list_all_repos() {
+    fn listing(source: &str) -> config::Config {
         let tmp = TempDir::new().unwrap();
-        let repo_a = tmp.path().join("alpha");
-        let repo_b = tmp.path().join("beta");
-        fs::create_dir(&repo_a).unwrap();
-        fs::create_dir(&repo_b).unwrap();
-
         let config_path = tmp.path().join("config.toml");
         fs::write(
             &config_path,
-            format!(
-                r#"[dirs]
-includes = ["{}/*"]
-"#,
-                tmp.path().to_string_lossy()
-            ),
+            format!("[[views]]\nname = \"repos\"\n[views.source]\ncommand = \"{source}\"\n"),
         )
         .unwrap();
+        config::Config::load(Some(config_path)).unwrap()
+    }
 
-        let names = run_list(Some(config_path), None).unwrap();
-        assert!(names.contains(&"alpha".to_string()));
-        assert!(names.contains(&"beta".to_string()));
+    #[test]
+    fn list_all_items() {
+        let config = listing("printf 'alpha\\\\nbeta\\\\n'");
+        assert_eq!(run_list(&config, None).unwrap(), ["alpha", "beta"]);
     }
 
     #[test]
     fn list_fuzzy_filter() {
-        let tmp = TempDir::new().unwrap();
-        fs::create_dir(tmp.path().join("ponytail")).unwrap();
-        fs::create_dir(tmp.path().join("portal")).unwrap();
-        fs::create_dir(tmp.path().join("alpha")).unwrap();
-
-        let config_path = tmp.path().join("config.toml");
-        fs::write(
-            &config_path,
-            format!(
-                r#"[dirs]
-includes = ["{}/*"]
-"#,
-                tmp.path().to_string_lossy()
-            ),
-        )
-        .unwrap();
-
-        let names = run_list(Some(config_path), Some("po")).unwrap();
+        let config = listing("printf 'ponytail\\\\nportal\\\\nalpha\\\\n'");
+        let names = run_list(&config, Some("po")).unwrap();
         assert!(names.contains(&"ponytail".to_string()));
         assert!(names.contains(&"portal".to_string()));
         assert!(!names.contains(&"alpha".to_string()));

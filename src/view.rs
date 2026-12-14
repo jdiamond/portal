@@ -9,18 +9,25 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::config::{
-    Config, SourceFormat, TableConfig, ViewConfig, ViewSourceConfig, ViewSourceKind,
-};
-use crate::discovery;
-use crate::git::StatusUpdate;
+use crate::config::{SourceFormat, TableConfig, ViewConfig, ViewSourceConfig};
 use crate::item::Item;
 use crate::keymap::CommandConfig;
 
+/// Something a view's background work reports.
 #[derive(Debug, Clone)]
-enum Source {
-    Repositories,
-    Command(ViewSourceConfig),
+pub enum StatusUpdate {
+    /// An item (or field patch) from the source or a details command.
+    SourceItem { item: Item },
+    /// The source exited; an error is present on failure.
+    SourceFinished { error: Option<String> },
+    /// A details or action command started on an item.
+    OperationStarted { index: usize },
+    /// A details or action command finished on an item.
+    OperationFinished { index: usize },
+    /// A details or action command failed on an item.
+    OperationError { index: usize, message: String },
+    /// An action changed an item, so its details are out of date.
+    ItemStale { index: usize },
 }
 
 pub struct View {
@@ -38,26 +45,17 @@ pub struct View {
     pub(crate) status_rx: Option<UnboundedReceiver<StatusUpdate>>,
     /// Running operations per item index.
     pub in_flight: HashMap<usize, usize>,
-    pub discovering: bool,
-    pub discovery_count: usize,
+    pub loading: bool,
+    pub loaded_count: usize,
     pub source_complete: bool,
     pub(crate) operations_done_at: Option<SystemTime>,
-    source: Source,
+    source: ViewSourceConfig,
 }
 
 impl View {
     pub fn from_config(config: ViewConfig) -> Self {
-        let source_config = config.source;
-        let source = match (source_config.kind, source_config.command.is_some()) {
-            (Some(ViewSourceKind::Repos), false) => Source::Repositories,
-            (None, true) => Source::Command(source_config),
-            _ => unreachable!("view source config is validated before runtime"),
-        };
         let search_fields = if config.search_fields.is_empty() {
-            match &source {
-                Source::Repositories => vec!["search_name".into()],
-                Source::Command(_) => vec!["name".into()],
-            }
+            vec!["name".into()]
         } else {
             config.search_fields
         };
@@ -73,47 +71,16 @@ impl View {
             status_tx: None,
             status_rx: None,
             in_flight: HashMap::new(),
-            discovering: false,
-            discovery_count: 0,
+            loading: false,
+            loaded_count: 0,
             source_complete: false,
             operations_done_at: None,
-            source,
+            source: config.source,
         }
     }
 
-    pub fn is_repository_source(&self) -> bool {
-        matches!(self.source, Source::Repositories)
-    }
-
-    pub fn is_command_source(&self) -> bool {
-        matches!(self.source, Source::Command(_))
-    }
-
-    pub fn discover_repositories(
-        &self,
-        config: &Config,
-        progress: Option<&UnboundedSender<StatusUpdate>>,
-    ) -> Result<Vec<Item>> {
-        match &self.source {
-            Source::Repositories => {
-                let prefixes = discovery::base_prefixes(&config.dirs);
-                Ok(discovery::discover(config, progress)?
-                    .into_iter()
-                    .map(|repo| repo.into_item(config.dirs.strip_prefix, &prefixes))
-                    .collect())
-            }
-            Source::Command(_) => bail!("command sources do not use in-process discovery"),
-        }
-    }
-
-    pub fn start_command_source(&self, tx: UnboundedSender<StatusUpdate>) -> Result<()> {
-        let Source::Command(source) = &self.source else {
-            bail!("view `{}` does not use a command source", self.name);
-        };
-        let command = source
-            .command
-            .as_deref()
-            .expect("validated command source has a command");
+    pub fn start_source(&self, tx: UnboundedSender<StatusUpdate>) -> Result<()> {
+        let command = self.source.command.as_str();
         let mut child = Command::new("/bin/sh")
             .arg("-c")
             .arg(command)
@@ -121,10 +88,10 @@ impl View {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| format!("starting view source command `{command}`"))?;
+            .context("starting the view source command")?;
         let stdout = child.stdout.take().expect("piped source stdout");
         let stderr = child.stderr.take().expect("piped source stderr");
-        let source = source.clone();
+        let source = self.source.clone();
 
         tokio::spawn(async move {
             let stderr_reader = tokio::spawn(async move {
@@ -203,13 +170,21 @@ impl View {
         Ok(())
     }
 
-    pub fn replace_items(&mut self, items: Vec<Item>) {
-        self.item_indices.clear();
-        self.item_indices.reserve(items.len());
-        for (index, item) in items.iter().enumerate() {
-            self.item_indices.insert(item.id.clone(), index);
+    /// Run the source to completion, for callers that need the whole list.
+    pub async fn load_items(&mut self) -> Result<()> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        self.start_source(tx)?;
+        while let Some(update) = rx.recv().await {
+            match update {
+                StatusUpdate::SourceItem { item } => {
+                    self.upsert_item(item);
+                }
+                StatusUpdate::SourceFinished { error: None } => return Ok(()),
+                StatusUpdate::SourceFinished { error: Some(error) } => bail!(error),
+                _ => {}
+            }
         }
-        self.items = items;
+        bail!("source stopped before finishing")
     }
 
     /// Merge a source update into its item, returning whether this introduced
@@ -231,7 +206,7 @@ impl View {
     pub fn clear_items(&mut self) {
         self.items.clear();
         self.item_indices.clear();
-        self.discovery_count = 0;
+        self.loaded_count = 0;
     }
 }
 
@@ -384,44 +359,8 @@ fn json_identity(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
     use crate::item::FieldValue;
-
-    async fn run_command_view(view: &mut View) -> Result<()> {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        view.start_command_source(tx)?;
-        while let Some(update) = rx.recv().await {
-            match update {
-                StatusUpdate::SourceItem { item } => {
-                    view.upsert_item(item);
-                }
-                StatusUpdate::SourceFinished { error } => {
-                    return match error {
-                        Some(error) => Err(anyhow::anyhow!(error)),
-                        None => Ok(()),
-                    };
-                }
-                _ => {}
-            }
-        }
-        anyhow::bail!("source event channel closed before completion")
-    }
-
-    #[tokio::test]
-    async fn in_process_repo_view_populates_generic_items() {
-        let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path().join("project");
-        std::fs::create_dir(&repo).unwrap();
-
-        let mut config = Config::default();
-        config.dirs.includes = vec![repo.to_string_lossy().into_owned()];
-        let view = View::from_config(config.active_view());
-
-        let items = view.discover_repositories(&config, None).unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].text("name"), Some("project"));
-        assert_eq!(items[0].text("path"), Some(repo.to_string_lossy().as_ref()));
-        assert_eq!(items[0].boolean("is_git"), Some(false));
-    }
 
     #[tokio::test]
     async fn command_view_turns_output_lines_into_items() {
@@ -438,7 +377,7 @@ show_header = false
         .unwrap();
         let mut view = View::from_config(config.active_view());
 
-        run_command_view(&mut view).await.unwrap();
+        view.load_items().await.unwrap();
 
         assert_eq!(view.items.len(), 2);
         assert_eq!(view.items[0].id, "alpha");
@@ -461,7 +400,7 @@ command = "echo source-failed >&2; exit 1"
         .unwrap();
         let mut view = View::from_config(config.active_view());
 
-        let error = run_command_view(&mut view).await.unwrap_err();
+        let error = view.load_items().await.unwrap_err();
 
         assert!(error.to_string().contains("source-failed"));
     }
@@ -482,7 +421,7 @@ key_field = "id"
         .unwrap();
         let mut view = View::from_config(config.active_view());
 
-        run_command_view(&mut view).await.unwrap();
+        view.load_items().await.unwrap();
 
         assert_eq!(view.items.len(), 2);
         assert_eq!(view.items[0].id, "p1");
@@ -511,7 +450,7 @@ key_field = "id"
         .unwrap();
         let mut view = View::from_config(config.active_view());
 
-        run_command_view(&mut view).await.unwrap();
+        view.load_items().await.unwrap();
 
         assert_eq!(view.items.len(), 3);
         assert_eq!(view.items[0].text("name"), Some("Alpha"));
