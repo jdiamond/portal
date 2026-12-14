@@ -71,13 +71,13 @@ fn line_width(line: &Line) -> usize {
 
 pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) -> bool {
     if app.view.items.is_empty() {
-        if app.discovering {
+        if app.view.discovering {
             centered_message(
                 frame,
                 area,
                 &format!(
                     "Discovering repos... ({} found so far)",
-                    app.discovery_count
+                    app.view.discovery_count
                 ),
             );
         } else {

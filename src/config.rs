@@ -324,6 +324,7 @@ impl Config {
         if path.exists() {
             let contents = std::fs::read_to_string(&path)?;
             let user: Config = toml::from_str(&contents)?;
+            user.validate()?;
             // User keybindings, commands, and theme override defaults.
             for (k, v) in user.keybindings {
                 config.keybindings.insert(k, v);
@@ -337,12 +338,21 @@ impl Config {
             // User settings and dirs fully replace defaults.
             config.settings = user.settings;
             config.dirs = user.dirs;
-            if !user.views.is_empty() {
-                config.views = user.views;
-            } else if let Some(table) = user.table.filter(|table| !table.columns.is_empty())
+            if let Some(table) = user.table.filter(|table| !table.columns.is_empty())
                 && let Some(view) = config.views.first_mut()
             {
                 view.table = table;
+            }
+            for user_view in user.views {
+                if let Some(view) = config
+                    .views
+                    .iter_mut()
+                    .find(|view| view.name == user_view.name)
+                {
+                    *view = user_view;
+                } else {
+                    config.views.push(user_view);
+                }
             }
             config.validate()?;
         }
@@ -375,11 +385,6 @@ impl Config {
                 ),
             }
             validate_table(&view.table, &format!("views.{}.table", view.name))?;
-        }
-        if let Some(source) = self.views.first().map(|view| &view.source)
-            && self.views.iter().skip(1).any(|view| &view.source != source)
-        {
-            anyhow::bail!("all views must share the same source for now");
         }
         if self.views.is_empty()
             && let Some(table) = &self.table
@@ -630,6 +635,29 @@ width = "auto"
     }
 
     #[test]
+    fn loading_a_new_view_keeps_the_embedded_repo_view() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+[[views]]
+name = "home-repos"
+[views.source]
+command = "printf /tmp/repo"
+"#,
+        )
+        .unwrap();
+
+        let config = Config::load(Some(path)).unwrap();
+        let views = config.view_configs();
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[0].name, "repos");
+        assert_eq!(views[1].name, "home-repos");
+        assert_eq!(views[1].source.command.as_deref(), Some("printf /tmp/repo"));
+    }
+
+    #[test]
     fn multiple_views_are_preserved_in_config_order() {
         let toml = r#"
 [[views]]
@@ -646,7 +674,7 @@ name = "other"
     }
 
     #[test]
-    fn multiple_views_must_share_the_same_source_for_now() {
+    fn views_can_use_different_sources() {
         let toml = r#"
 [[views]]
 name = "repos"
@@ -658,11 +686,12 @@ name = "plain"
 [views.source]
 command = "printf item"
 "#;
-        assert!(
-            Config::from_str(toml)
-                .unwrap_err()
-                .to_string()
-                .contains("same source")
+        let config = Config::from_str(toml).unwrap();
+        assert_eq!(config.views.len(), 2);
+        assert_eq!(config.views[0].source.kind, Some(ViewSourceKind::Repos));
+        assert_eq!(
+            config.views[1].source.command.as_deref(),
+            Some("printf item")
         );
     }
 

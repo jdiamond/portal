@@ -1,8 +1,11 @@
-/// A rendered collection of items backed by the current in-process source.
+/// A named presentation backed by a view-local source and item store.
+use std::collections::HashSet;
+use std::time::SystemTime;
+
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use tokio::process::Command;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::config::{Config, TableConfig, ViewConfig, ViewSourceKind};
 use crate::discovery;
@@ -19,6 +22,12 @@ pub struct View {
     pub name: String,
     pub table: TableConfig,
     pub items: Vec<Item>,
+    pub(crate) status_tx: Option<UnboundedSender<StatusUpdate>>,
+    pub(crate) status_rx: Option<UnboundedReceiver<StatusUpdate>>,
+    pub in_flight: HashSet<usize>,
+    pub discovering: bool,
+    pub discovery_count: usize,
+    pub(crate) operations_done_at: Option<SystemTime>,
     source: Source,
 }
 
@@ -33,6 +42,12 @@ impl View {
             name: config.name,
             table: config.table,
             items: Vec::new(),
+            status_tx: None,
+            status_rx: None,
+            in_flight: HashSet::new(),
+            discovering: false,
+            discovery_count: 0,
+            operations_done_at: None,
             source,
         }
     }

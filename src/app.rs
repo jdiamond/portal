@@ -1,7 +1,7 @@
 /// Top-level App struct and event loop.
 ///
 /// Orchestrates: discovery → status → render → input.
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -60,20 +60,10 @@ pub struct App {
     pub handoff_file: Option<PathBuf>,
     pub running: bool,
     pub filtering: bool,
-    status_tx: Option<tokio::sync::mpsc::UnboundedSender<StatusUpdate>>,
-    pub status_rx: Option<tokio::sync::mpsc::UnboundedReceiver<StatusUpdate>>,
     pub show_help: bool,
     pub show_errors: bool,
-    /// Indices of repos currently being operated on (fetch, pull, refresh).
-    pub in_flight: HashSet<usize>,
-    /// True while initial filesystem discovery is running.
-    pub discovering: bool,
-    /// Running count of repos found during discovery.
-    pub discovery_count: usize,
     /// Ring buffer of recent errors: (repo_name, message).
     pub errors: VecDeque<(String, String)>,
-    /// Timestamp when the last batch of operations finished, for footer linger.
-    operations_done_at: Option<SystemTime>,
     pending_spawn: Option<PendingSpawn>,
     keymap: HashMap<KeyCode, Action>,
     /// Whether to strip base prefixes from display names.
@@ -125,16 +115,10 @@ impl App {
             filter_textarea,
             handoff_file,
             running: true,
-            status_tx: None,
-            status_rx: None,
             show_help: false,
             show_errors: false,
             filtering: false,
-            in_flight: HashSet::new(),
-            discovering: false,
-            discovery_count: 0,
             errors: VecDeque::new(),
-            operations_done_at: None,
             pending_spawn: None,
             keymap,
             strip_prefix,
@@ -272,52 +256,52 @@ impl App {
 
     /// Discover repos and kick off background git status workers.
     async fn start_discovery(&mut self) -> Result<()> {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        self.status_tx = Some(tx.clone());
-        self.status_rx = Some(rx);
-
         self.zoxide_scores = zoxide::query_scores();
 
-        self.discovering = true;
-        let items = match self.view.discover(&self.config, Some(&tx)).await {
-            Ok(items) => items,
-            Err(error) => {
-                self.push_error(self.view.name.clone(), error.to_string());
-                self.show_errors = true;
-                Vec::new()
+        let config = &self.config;
+        let mut source_errors = Vec::new();
+        for view in std::iter::once(&mut self.view).chain(&mut self.other_views) {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            view.status_tx = Some(tx.clone());
+            view.status_rx = Some(rx);
+            view.discovering = true;
+            view.items = match view.discover(config, Some(&tx)).await {
+                Ok(items) => items,
+                Err(error) => {
+                    source_errors.push((view.name.clone(), error.to_string()));
+                    Vec::new()
+                }
+            };
+            view.discovering = false;
+
+            let targets: Vec<(usize, PathBuf)> = view
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item_is_git(item))
+                .filter_map(|(index, item)| item_path(item).map(|path| (index, path)))
+                .collect();
+            if !targets.is_empty() {
+                workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
             }
-        };
-        self.view.items = items.clone();
-        for view in &mut self.other_views {
-            view.items.clone_from(&items);
         }
-        self.discovering = false;
+        if !source_errors.is_empty() {
+            self.show_errors = true;
+            for (name, message) in source_errors {
+                self.push_error(name, message);
+            }
+        }
         self.drain_status();
 
         // Snap selection to the top of the current view/sort order.
         self.recompute_cache();
         self.jump_top();
 
-        if self.view.items.is_empty() {
-            return Ok(());
-        }
-
-        let targets: Vec<(usize, PathBuf)> = self
-            .view
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| item_is_git(item))
-            .filter_map(|(i, item)| item_path(item).map(|path| (i, path)))
-            .collect();
-
-        workers::spawn_status_workers(targets, tx, workers::WORKER_CONCURRENCY);
-
         Ok(())
     }
 
     fn spawn_fetch(&self, all: bool) {
-        let Some(tx) = self.status_tx.clone() else {
+        let Some(tx) = self.view.status_tx.clone() else {
             return;
         };
         let targets = self.build_targets(all);
@@ -327,7 +311,7 @@ impl App {
     }
 
     fn spawn_pull(&self, all: bool) {
-        let Some(tx) = self.status_tx.clone() else {
+        let Some(tx) = self.view.status_tx.clone() else {
             return;
         };
         let targets = self.build_targets(all);
@@ -337,7 +321,7 @@ impl App {
     }
 
     fn spawn_refresh(&self, all: bool) {
-        let Some(tx) = self.status_tx.clone() else {
+        let Some(tx) = self.view.status_tx.clone() else {
             return;
         };
         let targets = self.build_targets(all);
@@ -348,95 +332,94 @@ impl App {
 
     /// Drain all pending status updates from the channel without blocking.
     fn drain_status(&mut self) {
-        loop {
-            let update = self.status_rx.as_mut().and_then(|rx| rx.try_recv().ok());
-            let Some(update) = update else {
-                break;
-            };
-            match update {
-                StatusUpdate::Local {
-                    index,
-                    branch,
-                    dirty,
-                    stash_count,
-                } => {
-                    self.for_each_item_mut(index, |item| {
-                        item.set_value("branch", serde_json::Value::String(branch.clone()));
-                        set_flag(item, "staged", dirty.staged);
-                        set_flag(item, "modified", dirty.modified);
-                        set_flag(item, "untracked", dirty.untracked);
-                        set_flag(item, "conflict", dirty.conflicts);
-                        if stash_count > 0 {
-                            item.set_value("stash", serde_json::Value::from(stash_count));
-                        } else {
-                            item.set_empty("stash");
-                        }
-                    });
-                }
-                StatusUpdate::Remote {
-                    index,
-                    upstream,
-                    behind,
-                    ahead,
-                } => {
-                    self.for_each_item_mut(index, |item| {
-                        if let Some(upstream) = &upstream {
-                            item.set_value("upstream", serde_json::Value::String(upstream.clone()));
-                            if ahead > 0 {
-                                item.set_value("ahead", serde_json::Value::from(ahead));
+        let mut errors = Vec::new();
+        for view in std::iter::once(&mut self.view).chain(&mut self.other_views) {
+            loop {
+                let update = view.status_rx.as_mut().and_then(|rx| rx.try_recv().ok());
+                let Some(update) = update else {
+                    break;
+                };
+                match update {
+                    StatusUpdate::Local {
+                        index,
+                        branch,
+                        dirty,
+                        stash_count,
+                    } => {
+                        if let Some(item) = view.items.get_mut(index) {
+                            item.set_value("branch", serde_json::Value::String(branch));
+                            set_flag(item, "staged", dirty.staged);
+                            set_flag(item, "modified", dirty.modified);
+                            set_flag(item, "untracked", dirty.untracked);
+                            set_flag(item, "conflict", dirty.conflicts);
+                            if stash_count > 0 {
+                                item.set_value("stash", serde_json::Value::from(stash_count));
                             } else {
-                                item.set_empty("ahead");
-                            }
-                            if behind > 0 {
-                                item.set_value("behind", serde_json::Value::from(behind));
-                            } else {
-                                item.set_empty("behind");
-                            }
-                            if ahead == 0 && behind == 0 {
-                                item.set_value("even", serde_json::Value::Bool(true));
-                            } else {
-                                item.set_empty("even");
-                            }
-                        } else {
-                            for field in ["upstream", "ahead", "behind", "even"] {
-                                item.set_empty(field);
+                                item.set_empty("stash");
                             }
                         }
-                    });
-                }
-                StatusUpdate::OperationStarted { index } => {
-                    self.in_flight.insert(index);
-                    self.operations_done_at = None;
-                }
-                StatusUpdate::OperationFinished { index } => {
-                    self.in_flight.remove(&index);
-                    if self.in_flight.is_empty() {
-                        self.operations_done_at = Some(SystemTime::now());
                     }
-                }
-                StatusUpdate::OperationError { index, message } => {
-                    let name = self
-                        .view
-                        .items
-                        .get(index)
-                        .and_then(|item| item.text("search_name"))
-                        .map(str::to_string)
-                        .unwrap_or_else(|| format!("repo #{}", index));
-                    self.errors.push_back((name, message));
-                    if self.errors.len() > 100 {
-                        self.errors.pop_front();
+                    StatusUpdate::Remote {
+                        index,
+                        upstream,
+                        behind,
+                        ahead,
+                    } => {
+                        if let Some(item) = view.items.get_mut(index) {
+                            if let Some(upstream) = upstream {
+                                item.set_value("upstream", serde_json::Value::String(upstream));
+                                if ahead > 0 {
+                                    item.set_value("ahead", serde_json::Value::from(ahead));
+                                } else {
+                                    item.set_empty("ahead");
+                                }
+                                if behind > 0 {
+                                    item.set_value("behind", serde_json::Value::from(behind));
+                                } else {
+                                    item.set_empty("behind");
+                                }
+                                if ahead == 0 && behind == 0 {
+                                    item.set_value("even", serde_json::Value::Bool(true));
+                                } else {
+                                    item.set_empty("even");
+                                }
+                            } else {
+                                for field in ["upstream", "ahead", "behind", "even"] {
+                                    item.set_empty(field);
+                                }
+                            }
+                        }
                     }
-                }
-                StatusUpdate::DiscoveryProgress { found } => {
-                    self.discovery_count = found;
-                }
-                StatusUpdate::DiscoveryError { path, message } => {
-                    self.errors.push_back((path, message));
-                    if self.errors.len() > 100 {
-                        self.errors.pop_front();
+                    StatusUpdate::OperationStarted { index } => {
+                        view.in_flight.insert(index);
+                        view.operations_done_at = None;
+                    }
+                    StatusUpdate::OperationFinished { index } => {
+                        view.in_flight.remove(&index);
+                        if view.in_flight.is_empty() {
+                            view.operations_done_at = Some(SystemTime::now());
+                        }
+                    }
+                    StatusUpdate::OperationError { index, message } => {
+                        let name = view
+                            .items
+                            .get(index)
+                            .map(item_display_name)
+                            .unwrap_or("unknown item")
+                            .to_string();
+                        errors.push((name, message));
+                    }
+                    StatusUpdate::DiscoveryProgress { found } => {
+                        view.discovery_count = found;
+                    }
+                    StatusUpdate::DiscoveryError { path, message } => {
+                        errors.push((path, message));
                     }
                 }
             }
+        }
+        for (name, message) in errors {
+            self.push_error(name, message);
         }
     }
 
@@ -470,20 +453,20 @@ impl App {
     fn footer_text(&self) -> Option<String> {
         let mut parts = Vec::new();
 
-        if self.discovering {
+        if self.view.discovering {
             let spinner = self.spinner_char();
             parts.push(format!(
                 "{} Discovering repos... ({} found)",
-                spinner, self.discovery_count
+                spinner, self.view.discovery_count
             ));
-        } else if !self.in_flight.is_empty() {
+        } else if !self.view.in_flight.is_empty() {
             let spinner = self.spinner_char();
             parts.push(format!(
                 "{} {} operation(s) in progress...",
                 spinner,
-                self.in_flight.len()
+                self.view.in_flight.len()
             ));
-        } else if let Some(done_at) = self.operations_done_at {
+        } else if let Some(done_at) = self.view.operations_done_at {
             let elapsed = SystemTime::now()
                 .duration_since(done_at)
                 .unwrap_or_default();
@@ -637,6 +620,9 @@ impl App {
         let next = self.other_views.remove(0);
         let current = std::mem::replace(&mut self.view, next);
         self.other_views.push(current);
+        self.selected = 0;
+        self.recompute_cache();
+        self.jump_top();
     }
 
     fn toggle_sort(&mut self) {
@@ -821,17 +807,6 @@ impl App {
             self.errors.pop_front();
         }
     }
-
-    fn for_each_item_mut(&mut self, index: usize, mut update: impl FnMut(&mut Item)) {
-        if let Some(item) = self.view.items.get_mut(index) {
-            update(item);
-        }
-        for view in &mut self.other_views {
-            if let Some(item) = view.items.get_mut(index) {
-                update(item);
-            }
-        }
-    }
 }
 
 fn item_path(item: &Item) -> Option<PathBuf> {
@@ -916,9 +891,12 @@ mod tests {
         assert!(script.ends_with("z \"$REPO\"\n"));
     }
 
-    #[test]
-    fn tab_cycles_views_and_keeps_repository_items() {
-        let config = Config::from_str(
+    #[tokio::test]
+    async fn tab_cycles_between_views_with_independent_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mut config = Config::from_str(
             r#"
 [[views]]
 name = "repos"
@@ -928,9 +906,9 @@ kind = "repos"
 show_header = false
 
 [[views]]
-name = "compact"
+name = "beta"
 [views.source]
-kind = "repos"
+command = "printf beta"
 [views.table]
 show_header = false
 
@@ -939,25 +917,23 @@ show_header = false
 "#,
         )
         .unwrap();
+        config.dirs.includes = vec![project.to_string_lossy().into_owned()];
         let mut app = App::new(config, None, None);
-        let mut item = Item::new("/home/user/repo");
-        item.set_value("name", serde_json::Value::String("repo".into()));
-        item.set_value("search_name", serde_json::Value::String("repo".into()));
-        item.set_value("path", serde_json::Value::String("/home/user/repo".into()));
-        app.view.items.push(item.clone());
-        app.other_views[0].items.push(item);
+        app.start_discovery().await.unwrap();
+        assert_eq!(app.view.items[0].text("name"), Some("project"));
+        assert_eq!(app.other_views[0].items[0].text("name"), Some("beta"));
 
         let tab = KeyEvent::new(KeyCode::Tab, crossterm::event::KeyModifiers::NONE);
         app.handle_key(tab);
-        assert_eq!(app.view.name, "compact");
-        assert_eq!(app.view.items.len(), 1);
+        assert_eq!(app.view.name, "beta");
+        assert_eq!(app.view.items[0].text("name"), Some("beta"));
         app.handle_key(tab);
         assert_eq!(app.view.name, "repos");
-        assert_eq!(app.view.items.len(), 1);
+        assert_eq!(app.view.items[0].text("name"), Some("project"));
     }
 
     #[test]
-    fn worker_updates_are_shared_across_repo_views() {
+    fn worker_updates_are_scoped_to_their_view() {
         let config = Config::from_str(
             r#"
 [[views]]
@@ -980,12 +956,30 @@ kind = "repos"
         app.view.items.push(item.clone());
         app.other_views[0].items.push(item);
 
-        app.for_each_item_mut(0, |item| {
-            item.set_value("branch", serde_json::Value::String("main".into()))
-        });
+        let (active_tx, active_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (other_tx, other_rx) = tokio::sync::mpsc::unbounded_channel();
+        app.view.status_rx = Some(active_rx);
+        app.other_views[0].status_rx = Some(other_rx);
+        active_tx
+            .send(StatusUpdate::Local {
+                index: 0,
+                branch: "main".into(),
+                dirty: crate::discovery::DirtyStatus::default(),
+                stash_count: 0,
+            })
+            .unwrap();
+        other_tx
+            .send(StatusUpdate::Local {
+                index: 0,
+                branch: "work".into(),
+                dirty: crate::discovery::DirtyStatus::default(),
+                stash_count: 0,
+            })
+            .unwrap();
+        app.drain_status();
 
         assert_eq!(app.view.items[0].text("branch"), Some("main"));
-        assert_eq!(app.other_views[0].items[0].text("branch"), Some("main"));
+        assert_eq!(app.other_views[0].items[0].text("branch"), Some("work"));
     }
 
     // ── filtered_indices ─────────────────────────────────────────────

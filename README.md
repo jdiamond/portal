@@ -149,8 +149,11 @@ width = "fill"
 
 Portal runs source commands through `/bin/sh -c`; roots, exclusions, and other
 command-specific choices stay in the command rather than becoming Portal
-options. Output is currently captured before display (not streamed), and views
-that cycle together must use the same source for now.
+options. Each view has its own item state. Command output is currently captured
+before display (not streamed).
+
+User `[[views]]` entries merge with embedded defaults by name: a new name adds
+a view, while `name = "repos"` replaces the default repo view.
 
 ## Theme
 
