@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use crossterm::event::{
-    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyboardEnhancementFlags,
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::{DefaultTerminal, Frame};
@@ -21,7 +21,7 @@ use crate::keymap::{self, Action, CommandConfig, Key, Refresh, ShellMode};
 use crate::menu::{ActionMenu, MenuEntry, MenuOutcome, MenuTarget};
 use crate::ui;
 use crate::ui::theme::Theme;
-use crate::view::{StatusUpdate, View};
+use crate::view::{Place, StatusUpdate, View};
 use crate::workers;
 
 use nucleo_matcher::Matcher as FuzzyMatcher;
@@ -65,6 +65,9 @@ pub struct App {
     other_views: Vec<View>,
     open_files: Vec<OpenFile>,
     open_file: usize,
+    /// Files to return to, most recent last, and the ones returned from.
+    back: Vec<usize>,
+    forward: Vec<usize>,
     pub(crate) selected: usize,
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
@@ -112,9 +115,7 @@ impl App {
         let view = views.remove(0);
         let other_views = views;
         let keymap = keymap_for_view(&config, &view);
-        let mut filter_textarea =
-            ratatui_textarea::TextArea::new(vec![initial_filter.unwrap_or_default()]);
-        filter_textarea.set_style(theme.style("footer"));
+        let filter_textarea = filter_input(&theme, initial_filter.unwrap_or_default());
         Self {
             config,
             theme,
@@ -122,6 +123,8 @@ impl App {
             other_views,
             open_files: vec![open_file],
             open_file: 0,
+            back: Vec::new(),
+            forward: Vec::new(),
             selected: 0,
             filter_textarea,
             handoff_file,
@@ -716,6 +719,25 @@ impl App {
         self.jump_top();
     }
 
+    /// What a key is bound to. A shifted key with no binding of its own acts as
+    /// the unshifted one.
+    fn action_for(&self, key: KeyEvent) -> Option<Action> {
+        let key = Key::from(key);
+        let unshifted = Key {
+            shift: false,
+            ..key
+        };
+        self.keymap
+            .get(&key)
+            .or_else(|| self.keymap.get(&unshifted))
+            .cloned()
+    }
+
+    fn clear_filter(&mut self) {
+        self.filter_textarea = filter_input(&self.theme, String::new());
+        self.after_filter_change();
+    }
+
     fn handle_key(&mut self, key: KeyEvent) {
         if self.menu.is_some() {
             self.handle_menu_key(key);
@@ -731,41 +753,37 @@ impl App {
         }
 
         if self.filtering {
-            match key.code {
-                KeyCode::Esc => {
-                    self.filter_textarea = ratatui_textarea::TextArea::default();
-                    self.filtering = false;
-                    self.after_filter_change();
-                    return;
-                }
-                KeyCode::Enter => {
-                    self.filtering = false;
-                    self.after_filter_change();
-                    return;
-                }
-                _ => {
-                    self.filter_textarea.input(key);
-                    self.after_filter_change();
-                    return;
-                }
+            // Typed characters are text, so only other keys can cancel.
+            let text = matches!(key.code, KeyCode::Char(_))
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+            if !text && self.action_for(key) == Some(Action::ClearFilter) {
+                self.filtering = false;
+                self.clear_filter();
+            } else if key.code == KeyCode::Enter {
+                self.filtering = false;
+                self.after_filter_change();
+            } else {
+                self.filter_textarea.input(key);
+                self.after_filter_change();
             }
+            return;
         }
 
-        // A shifted key with no binding of its own acts as the plain key.
-        let action = self
-            .keymap
-            .get(&Key::from(key))
-            .or_else(|| self.keymap.get(&Key::from(key.code)))
-            .cloned();
-        match action {
+        match self.action_for(key) {
             Some(Action::Quit) => {
-                if !self.filter_text().is_empty() {
-                    self.filter_textarea = ratatui_textarea::TextArea::default();
-                    self.after_filter_change();
-                } else if self.may_leave() {
+                if self.may_leave() {
                     self.running = false;
                 }
             }
+            Some(Action::ClearFilter) => {
+                if !self.filter_text().is_empty() {
+                    self.clear_filter();
+                }
+            }
+            Some(Action::Back) => self.go_back(),
+            Some(Action::Forward) => self.go_forward(),
             Some(Action::NavigateDown) => self.move_selection(1),
             Some(Action::NavigateUp) => self.move_selection(-1),
             Some(Action::JumpTop) => self.jump_top(),
@@ -999,17 +1017,35 @@ impl App {
 
     /// Show a view file, loading it the first time.
     fn open_view(&mut self, name: &str) {
-        if let Some(file) = self.open_files.iter().position(|file| file.name == name) {
-            self.show_view(file, self.open_files[file].current);
-            return;
+        let file = match self.open_files.iter().position(|file| file.name == name) {
+            Some(file) => file,
+            None => match self.config.open(name) {
+                Ok((name, configs)) => {
+                    self.open_files.push(OpenFile::new(&name, &configs));
+                    self.other_views.extend(views_of(&name, configs));
+                    self.open_files.len() - 1
+                }
+                Err(error) => return self.report(name.into(), error),
+            },
+        };
+        if file != self.open_file {
+            self.back.push(self.open_file);
+            self.forward.clear();
         }
-        match self.config.open(name) {
-            Ok((name, configs)) => {
-                self.open_files.push(OpenFile::new(&name, &configs));
-                self.other_views.extend(views_of(&name, configs));
-                self.show_view(self.open_files.len() - 1, 0);
-            }
-            Err(error) => self.report(name.into(), error),
+        self.show_view(file, self.open_files[file].current);
+    }
+
+    fn go_back(&mut self) {
+        if let Some(file) = self.back.pop() {
+            self.forward.push(self.open_file);
+            self.show_view(file, self.open_files[file].current);
+        }
+    }
+
+    fn go_forward(&mut self) {
+        if let Some(file) = self.forward.pop() {
+            self.back.push(self.open_file);
+            self.show_view(file, self.open_files[file].current);
         }
     }
 
@@ -1032,17 +1068,36 @@ impl App {
         else {
             return;
         };
+        self.view.place = Place {
+            filter: self.filter_text().to_string(),
+            cursor: self
+                .view
+                .items
+                .get(self.selected)
+                .filter(|_| self.selection_moved)
+                .map(|item| item.id.clone()),
+        };
         let next = self.other_views.remove(other);
         let current = std::mem::replace(&mut self.view, next);
         self.other_views.push(current);
         self.keymap = keymap_for_view(&self.config, &self.view);
+
+        let Place { filter, cursor } = std::mem::take(&mut self.view.place);
+        self.filter_textarea = filter_input(&self.theme, filter);
+        self.selected = 0;
+        self.selection_moved = false;
         if self.view.status_tx.is_none() {
             self.load_view();
-        } else {
-            self.selected = 0;
-            self.selection_moved = false;
-            self.recompute_cache();
-            self.jump_top();
+            return;
+        }
+        self.recompute_cache();
+        match cursor.and_then(|id| self.view.index_of(&id)) {
+            Some(index) => {
+                self.selected = index;
+                self.selection_moved = true;
+                self.clamp_selection();
+            }
+            None => self.jump_top(),
         }
     }
 
@@ -1316,6 +1371,14 @@ impl OpenFile {
             current: 0,
         }
     }
+}
+
+/// The filter's input, ready to type at the end of `text`.
+fn filter_input(theme: &Theme, text: String) -> ratatui_textarea::TextArea<'static> {
+    let mut input = ratatui_textarea::TextArea::new(vec![text]);
+    input.set_style(theme.style("footer"));
+    input.move_cursor(ratatui_textarea::CursorMove::End);
+    input
 }
 
 /// The views of an opened file.
@@ -2475,6 +2538,89 @@ command = "true"
 
         press_all(&mut app, &[KeyCode::Char('v'), KeyCode::Down, KeyCode::Esc]);
         assert_eq!(app.view.name, "worktrees", "Esc cancels");
+    }
+
+    fn ctrl(app: &mut App, c: char) {
+        app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
+
+    /// Settings for the tests of keys that act on the filter and views.
+    const BOUND: &str = r#"
+default_view = "git"
+[keybindings]
+"j" = "navigate_down"
+"q" = "quit"
+"/" = "filter"
+"<Esc>" = "clear_filter"
+"<C-c>" = "clear_filter"
+"[" = "back"
+"]" = "forward"
+"#;
+
+    #[tokio::test]
+    async fn a_ctrl_key_is_not_its_letter() {
+        let (_temp, mut app) = app_with(BOUND, &[("git", "branches")]);
+
+        ctrl(&mut app, 'q');
+        assert!(app.running);
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.running);
+    }
+
+    #[tokio::test]
+    async fn the_filter_is_cleared_by_its_binding_and_quit_only_quits() {
+        let (_temp, mut app) = app_with(BOUND, &[("git", "branches")]);
+        let keys = [KeyCode::Char('/'), KeyCode::Char('q'), KeyCode::Char('x')];
+
+        press_all(&mut app, &keys);
+        assert_eq!(app.filter_text(), "qx", "typed characters are text");
+        ctrl(&mut app, 'c');
+        assert_eq!((app.filter_text(), app.filtering), ("", false));
+
+        press_all(&mut app, &keys);
+        press_all(&mut app, &[KeyCode::Enter, KeyCode::Esc]);
+        assert_eq!(app.filter_text(), "");
+
+        press_all(&mut app, &keys);
+        press_all(&mut app, &[KeyCode::Enter, KeyCode::Char('q')]);
+        assert!(!app.running);
+    }
+
+    #[tokio::test]
+    async fn back_and_forward_restore_each_view_as_it_was_left() {
+        let (_temp, mut app) = app_with(BOUND, &[("git", "branches"), ("other", "other")]);
+        for id in ["one", "two", "three"] {
+            app.view.upsert_item(Item::new(id));
+        }
+        // Stands in for a load, so that returning doesn't start one.
+        app.view.status_tx = Some(tokio::sync::mpsc::unbounded_channel().0);
+        app.recompute_cache();
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.view.items[app.selected].id, "two");
+        press_all(
+            &mut app,
+            &[
+                KeyCode::Char('/'),
+                KeyCode::Char('t'),
+                KeyCode::Enter,
+                KeyCode::Char('j'),
+            ],
+        );
+        assert_eq!(app.view.items[app.selected].id, "three");
+
+        press_all(&mut app, &[KeyCode::Char('['), KeyCode::Char(']')]);
+        assert_eq!(app.view.name, "branches", "there is nowhere to go yet");
+        app.open_view("other");
+        assert_eq!((app.view.name.as_str(), app.filter_text()), ("other", ""));
+
+        press(&mut app, KeyCode::Char('['));
+        assert_eq!(
+            (app.view.name.as_str(), app.filter_text()),
+            ("branches", "t")
+        );
+        assert_eq!(app.view.items[app.selected].id, "three");
+        press(&mut app, KeyCode::Char(']'));
+        assert_eq!(app.view.name, "other");
     }
 
     #[tokio::test]

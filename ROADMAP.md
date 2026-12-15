@@ -73,6 +73,13 @@ the repository is published. Then only `dirs` and `examples` stay built in.
 Later: trying a view without installing it, and fetching the version that
 matches the running Portal.
 
+### views-view — The list of views as a view
+
+The `v` popup, `examples`, and the download list are all lists of views. One
+view could replace them, with actions to open, read, copy, and edit. It needs a
+view setting to start typing a filter, the cursor to move while typing, and `v`
+not to touch the network.
+
 ### view-keys — Keys that open a view
 
 Bind a key to a view, such as `1` for `repos`, for the few used most.
@@ -134,6 +141,8 @@ which is when a prompt can be answered.
   `examples` view reads and copies them
 - `one-view-file` — Portal opens one view file at a time, by name; `Tab` goes
   through the views in it
+- `back-forward` — return to the files you came from, with cursor and filter;
+  `Esc` only clears the filter; Ctrl and Alt keys can be bound
 - `view-overlays` — `[views.NAME]` definitions merge; `false` removes
 - `view-keybindings` — per-view keys, listed by view in `?`
 - `default-action` — views own `Enter`, with an action menu on `a`

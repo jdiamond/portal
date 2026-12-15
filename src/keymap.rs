@@ -61,6 +61,11 @@ pub enum Action {
     JumpTop,
     JumpBottom,
     Quit,
+    ClearFilter,
+    /// The view file opened before this one.
+    Back,
+    /// The one `Back` came from.
+    Forward,
     Help,
     Filter,
     RefreshSelected,
@@ -129,64 +134,101 @@ pub enum KeyBindingConfig {
 pub struct Key {
     pub code: KeyCode,
     pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
 }
 
 impl From<KeyCode> for Key {
     fn from(code: KeyCode) -> Self {
-        Self { code, shift: false }
+        Self {
+            code,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        }
     }
 }
 
 impl From<KeyEvent> for Key {
     fn from(event: KeyEvent) -> Self {
+        let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
         let shift = event.modifiers.contains(KeyModifiers::SHIFT)
             && !matches!(event.code, KeyCode::Char(_));
+        // Most terminals can't tell Ctrl+P from Ctrl+Shift+P.
+        let code = match event.code {
+            KeyCode::Char(c) if ctrl => KeyCode::Char(c.to_ascii_lowercase()),
+            code => code,
+        };
         Self {
-            code: event.code,
+            code,
             shift,
+            ctrl,
+            alt: event.modifiers.contains(KeyModifiers::ALT),
         }
     }
 }
 
 /// Parse a yazi-style key string.
 ///
-/// Supported: `a`-`z`, `A`-`Z`, `0`-`9`, and named keys: `<Enter>`, `<Esc>`,
-/// `<Left>`, `<Right>`, `<Up>`, `<Down>`, `<Backspace>`, `<Tab>`, `<S-Tab>`,
-/// `<Space>`, and `<S-Enter>`, which only some terminals can tell apart from
-/// `<Enter>`.
+/// A character stands for itself. Named keys are `<Enter>`, `<Esc>`, `<Left>`,
+/// `<Right>`, `<Up>`, `<Down>`, `<Backspace>`, `<Tab>`, and `<Space>`. `C-` and
+/// `A-` add Ctrl and Alt, as in `<C-c>`, and `S-` adds Shift to a named key,
+/// though only some terminals can tell `<S-Enter>` from `<Enter>`.
 pub fn parse_key(raw: &str) -> Option<Key> {
-    if raw == "<S-Enter>" {
-        return Some(Key {
-            code: KeyCode::Enter,
-            shift: true,
-        });
-    }
-    parse_code(raw).map(Key::from)
-}
+    let character = |name: &str| {
+        let mut chars = name.chars();
+        let c = chars.next()?;
+        (chars.next().is_none() && (c.is_ascii_alphanumeric() || c.is_ascii_punctuation()))
+            .then_some(c)
+    };
+    let Some(mut name) = raw
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+        .filter(|name| !name.is_empty())
+    else {
+        return character(raw).map(|c| KeyCode::Char(c).into());
+    };
 
-fn parse_code(raw: &str) -> Option<KeyCode> {
-    match raw {
-        "<Enter>" => Some(KeyCode::Enter),
-        "<Esc>" => Some(KeyCode::Esc),
-        "<Left>" => Some(KeyCode::Left),
-        "<Right>" => Some(KeyCode::Right),
-        "<Up>" => Some(KeyCode::Up),
-        "<Down>" => Some(KeyCode::Down),
-        "<Backspace>" => Some(KeyCode::Backspace),
-        "<Tab>" => Some(KeyCode::Tab),
-        // Terminals report Shift+Tab as a key of its own.
-        "<S-Tab>" => Some(KeyCode::BackTab),
-        "<Space>" => Some(KeyCode::Char(' ')),
-        s if s.len() == 1 => {
-            let c = s.chars().next().unwrap();
-            if c.is_ascii_alphanumeric() || c.is_ascii_punctuation() {
-                Some(KeyCode::Char(c))
-            } else {
-                None
-            }
+    let (mut ctrl, mut alt, mut shift) = (false, false, false);
+    loop {
+        if let Some(rest) = name.strip_prefix("C-") {
+            (ctrl, name) = (true, rest);
+        } else if let Some(rest) = name.strip_prefix("A-") {
+            (alt, name) = (true, rest);
+        } else if let Some(rest) = name.strip_prefix("S-") {
+            (shift, name) = (true, rest);
+        } else {
+            break;
         }
-        _ => None,
     }
+    let code = match name {
+        "Enter" => KeyCode::Enter,
+        "Esc" => KeyCode::Esc,
+        "Left" => KeyCode::Left,
+        "Right" => KeyCode::Right,
+        "Up" => KeyCode::Up,
+        "Down" => KeyCode::Down,
+        "Backspace" => KeyCode::Backspace,
+        // Terminals report Shift+Tab as a key of its own.
+        "Tab" if shift => {
+            shift = false;
+            KeyCode::BackTab
+        }
+        "Tab" => KeyCode::Tab,
+        "Space" => KeyCode::Char(' '),
+        // In brackets, a character needs Ctrl or Alt; shifted, it's its capital.
+        _ if (ctrl || alt) && !shift => {
+            let c = character(name)?;
+            KeyCode::Char(if ctrl { c.to_ascii_lowercase() } else { c })
+        }
+        _ => return None,
+    };
+    Some(Key {
+        code,
+        shift,
+        ctrl,
+        alt,
+    })
 }
 
 /// Convert a config keybinding value into an `Action`.
@@ -202,6 +244,9 @@ pub fn parse_action(
             "jump_bottom" => Some(Action::JumpBottom),
 
             "quit" => Some(Action::Quit),
+            "clear_filter" => Some(Action::ClearFilter),
+            "back" => Some(Action::Back),
+            "forward" => Some(Action::Forward),
             "help" => Some(Action::Help),
             "filter" => Some(Action::Filter),
             "refresh_selected" => Some(Action::RefreshSelected),
@@ -239,23 +284,17 @@ pub fn parse_action(
 
 /// Human-readable display string for a key, using config syntax.
 pub fn key_display(key: &Key) -> String {
-    if key.shift && key.code == KeyCode::Enter {
-        return "<S-Enter>".into();
-    }
-    match &key.code {
-        KeyCode::Enter => "<Enter>".into(),
-        KeyCode::Esc => "<Esc>".into(),
-        KeyCode::Backspace => "<Backspace>".into(),
-        KeyCode::Tab => "<Tab>".into(),
-        KeyCode::BackTab => "<S-Tab>".into(),
-        KeyCode::Left => "<Left>".into(),
-        KeyCode::Right => "<Right>".into(),
-        KeyCode::Up => "<Up>".into(),
-        KeyCode::Down => "<Down>".into(),
-        KeyCode::Char(' ') => "<Space>".into(),
-        KeyCode::Char(c) => c.to_string(),
-        code => format!("{code:?}"),
-    }
+    let (name, shift) = match &key.code {
+        KeyCode::BackTab => ("Tab".to_string(), true),
+        KeyCode::Char(' ') => ("Space".to_string(), key.shift),
+        KeyCode::Char(c) if !key.ctrl && !key.alt => return c.to_string(),
+        KeyCode::Char(c) => (c.to_string(), false),
+        code => (format!("{code:?}"), key.shift),
+    };
+    let ctrl = if key.ctrl { "C-" } else { "" };
+    let alt = if key.alt { "A-" } else { "" };
+    let shift = if shift { "S-" } else { "" };
+    format!("<{ctrl}{alt}{shift}{name}>")
 }
 
 impl Action {
@@ -267,7 +306,10 @@ impl Action {
             Action::JumpTop => "Jump to top".into(),
             Action::JumpBottom => "Jump to bottom".into(),
 
-            Action::Quit => "Quit (clears filter first)".into(),
+            Action::Quit => "Quit".into(),
+            Action::ClearFilter => "Clear the filter".into(),
+            Action::Back => "Back to the last view".into(),
+            Action::Forward => "Forward again".into(),
             Action::Help => "Toggle help".into(),
             Action::Filter => "Filter items".into(),
             Action::RefreshSelected => "Refresh this item".into(),
@@ -334,9 +376,12 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
 
         Action::NextSort => (2, 0, 0, ""),
         Action::Filter => (2, 2, 0, ""),
+        Action::ClearFilter => (2, 2, 1, ""),
         Action::NextView => (2, 3, 0, ""),
         Action::PreviousView => (2, 3, 1, ""),
         Action::SelectView => (2, 4, 0, ""),
+        Action::Back => (2, 4, 1, ""),
+        Action::Forward => (2, 4, 2, ""),
 
         Action::Help => (3, 0, 0, ""),
         Action::ShowErrors => (3, 1, 0, ""),
@@ -517,7 +562,6 @@ mod tests {
     #[test]
     fn parse_unknown_named_key() {
         assert_eq!(parse_key("<F5>"), None);
-        assert_eq!(parse_key("<C-r>"), None);
         assert_eq!(parse_key("<M-x>"), None);
     }
 
@@ -681,6 +725,31 @@ mod tests {
         assert_eq!(key_display(&KeyCode::Char('/').into()), "/");
     }
 
+    #[test]
+    fn modifiers_are_part_of_a_key() {
+        for name in [
+            "<C-c>",
+            "<A-f>",
+            "<C-A-x>",
+            "<S-Up>",
+            "<C-Space>",
+            "<C-[>",
+            "<",
+            ">",
+        ] {
+            assert_eq!(key_display(&parse_key(name).unwrap()), name);
+        }
+        let ctrl_shift = KeyEvent::new(
+            KeyCode::Char('P'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        assert_eq!(Some(Key::from(ctrl_shift)), parse_key("<C-p>"));
+        assert_ne!(parse_key("<C-p>"), parse_key("p"));
+        for wrong in ["<a>", "<S-a>", "<C->", "<C-pp>", "<>"] {
+            assert_eq!(parse_key(wrong), None, "{wrong}");
+        }
+    }
+
     // ── help_entries ─────────────────────────────────────────────────
 
     #[test]
@@ -703,10 +772,7 @@ mod tests {
         assert!(descs.contains(&"Navigate down"));
         assert!(descs.contains(&"Navigate up"));
         assert!(descs.contains(&"Choose view"));
-        assert!(
-            descs.contains(&"Quit (clears filter first)")
-                || descs.iter().any(|d| d.contains("Quit"))
-        );
+        assert!(descs.contains(&"Quit"));
     }
 
     #[test]
@@ -791,8 +857,8 @@ mod tests {
     #[test]
     fn shift_enter_is_its_own_key() {
         let shifted = Key {
-            code: KeyCode::Enter,
             shift: true,
+            ..KeyCode::Enter.into()
         };
         assert_eq!(parse_key("<S-Enter>"), Some(shifted));
         assert_eq!(key_display(&shifted), "<S-Enter>");

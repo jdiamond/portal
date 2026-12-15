@@ -56,9 +56,19 @@ struct Listing {
     indices: HashMap<String, usize>,
 }
 
+/// What to restore on returning to a view.
+#[derive(Debug, Default)]
+pub(crate) struct Place {
+    pub filter: String,
+    /// The item the cursor was moved to, if it was.
+    pub cursor: Option<String>,
+}
+
 pub struct View {
     /// The view file it came from.
     pub file: String,
+    /// Where the user was when they last left.
+    pub(crate) place: Place,
     pub name: String,
     pub table: TableConfig,
     pub search_fields: Vec<String>,
@@ -209,6 +219,7 @@ impl View {
             scoring: None,
             env,
             file: String::new(),
+            place: Place::default(),
             name: config.name,
             table: config.table,
             search_fields,

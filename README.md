@@ -472,7 +472,11 @@ shows which one you're on, such as "2 of 3".
 A view runs its commands the first time you show it, and keeps its results while
 you're elsewhere.
 
-Press `/` to filter the active view's search fields. Press `Esc` to clear.
+`[` goes back to the file you came from, and `]` forward again. Each view keeps
+your filter and cursor until you return to it.
+
+Press `/` to filter the active view's search fields, and `Enter` to keep the
+filter. `Esc` or `Ctrl+C` clears it. `q` quits.
 
 ## Keybindings
 
@@ -491,6 +495,10 @@ Global keys:
 "j" = "navigate_down"
 "<Down>" = "navigate_down"
 "v" = "select_view"
+"[" = "back"
+"]" = "forward"
+"<Esc>" = "clear_filter"
+"<C-c>" = "clear_filter"
 "r" = "refresh_selected"
 "R" = "refresh"
 "s" = "next_sort"
@@ -502,8 +510,16 @@ Global keys:
 "o" = { shell = "open .", mode = "background" }
 ```
 
-Key notation: single chars (`j`, `q`) or angle-bracket names (`<Enter>`,
-`<S-Enter>`, `<Esc>`, `<Down>`).
+Key notation: a character (`j`, `q`, `[`) or a name in angle brackets (`<Enter>`,
+`<Esc>`, `<Left>`, `<Right>`, `<Up>`, `<Down>`, `<Backspace>`, `<Tab>`,
+`<Space>`). `C-` adds Ctrl and `A-` adds Alt, as in `<C-u>` and `<A-x>`, and
+`S-` adds Shift to a name. Terminals don't deliver every combination: many send
+`Ctrl+I` as `Tab` and `Ctrl+M` as `Enter`, some need a setting to send Alt, and
+only some can tell `<S-Enter>` from `<Enter>`.
+
+While you're typing a filter, characters are text. A key bound to
+`clear_filter` still works there if it isn't one, such as `<Esc>` or `<C-u>`.
+The menus have fixed keys: `Esc` or `Ctrl+C` closes them.
 
 ### Shell modes
 
