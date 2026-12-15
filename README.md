@@ -37,8 +37,9 @@ portal            # or `p`, see shell integration
 portal stickr     # one match jumps straight there; several open the list
 ```
 
-The `repos` view lists `~/code/*`, `~/code/GitHub/*/*`, and `~/dotfiles`, git
-repositories or not. It needs `git` and `jq`.
+By default, the `repos` view lists every directory matching `~/code/*`,
+`~/code/GitHub/*/*`, or `~/dotfiles`, including ones that aren't Git
+repositories. It needs `git` and `jq`.
 
 | Key | Action in `repos` |
 |---|---|
