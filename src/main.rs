@@ -82,10 +82,8 @@ fn main() -> Result<()> {
             args.view.as_deref(),
         )?;
         let matches = run_list(&config, filter)?;
-        for name in matches {
-            println!("{}", name);
-        }
-        return Ok(());
+        let lines: String = matches.iter().map(|name| format!("{name}\n")).collect();
+        return print_all(&lines);
     }
 
     if let Some(shell) = &args.init {
