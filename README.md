@@ -3,11 +3,10 @@
 A terminal UI for lists you define with shell commands: browse them, filter
 them, and act on what you pick.
 
-Everything Portal lists comes from a **view**, which says what the items are,
-what to show about them, and what you can do with them. Two ship with it:
-[`repos`](config/views/repos.toml), your local directories and their Git status,
-and [`npm-global`](config/views/npm-global.toml), your outdated global npm
-packages.
+Everything Portal lists comes from a **view**, a few lines of TOML that say what
+the items are, what to show about them, and what you can do with them. Out of the
+box it lists the directories below you. The rest is up to you, with some views
+to copy from.
 
 Portal tries to do no work you haven't asked for, on the network or on disk:
 
@@ -37,9 +36,57 @@ portal            # or `p`, see shell integration
 portal stickr     # one match jumps straight there; several open the list
 ```
 
-By default, the `repos` view lists every directory matching `~/code/*`,
-`~/code/GitHub/*/*`, or `~/dotfiles`, including ones that aren't Git
-repositories. It needs `git` and `jq`.
+With no config, Portal shows the [`dirs`](config/views/dirs.toml) view: every
+directory below the one you're in, leaving out hidden ones, `node_modules`,
+`target`, and `~/Library`. `Enter` goes to the selected one (which needs
+[shell integration](#shell-integration)), `s` sorts by frecency (with zoxide) or
+by name, and `Tab` shows the examples.
+
+To leave out other directories, set them in `~/.config/portal/config.toml`:
+
+```toml
+[views.dirs.vars]
+skip = ["node_modules", "target", "~/Library", "vendor"]
+```
+
+## A view of your own
+
+A view needs a command that lists things. Give it an action and you have
+something useful. Save this as `~/.config/portal/views/hosts.toml` to connect to
+the hosts in your SSH config:
+
+```toml
+[views.hosts]
+default_action = "connect"
+
+[views.hosts.source]
+command = '''awk '$1 == "Host" && $2 !~ /[*?]/ { print $2 }' "$HOME/.ssh/config"'''
+
+[views.hosts.actions]
+connect = { run = "ssh {{name}}", mode = "handoff" }
+```
+
+Views can also have columns filled in by a second command, sorts, and keys of
+their own, all described below.
+
+## Examples
+
+The `examples` view lists the views that come with Portal. `Enter` reads one,
+and `i` copies it to `~/.config/portal/views/`, where it's yours to change. It
+loads the next time Portal starts. A copy doesn't change when Portal is updated;
+to follow Portal's version instead, list `builtin:NAME` in
+[`view_files`](#adding-views).
+
+| Example | Lists | Needs |
+|---|---|---|
+| [`dirs`](config/views/dirs.toml) | Directories below the current one | |
+| [`repos`](config/views/repos.toml) | Directories and their Git status | `git`, `jq` |
+| [`npm-global`](config/views/npm-global.toml) | Outdated global npm packages, upgraded with `u` | `npm`, `jq` |
+
+### `repos`
+
+It lists the directories in the folder you start Portal in, whether or not
+they're Git repositories.
 
 | Key | Action in `repos` |
 |---|---|
@@ -52,7 +99,7 @@ repositories. It needs `git` and `jq`.
 | `l` | Open Lazygit |
 | `s` | Sort by frecency or by name |
 
-To list different directories, set them in
+To see the same repositories from anywhere, list where they are in
 `~/.config/portal/config.toml`:
 
 ```toml
@@ -70,21 +117,27 @@ pattern before the first `*`.
 ```toml
 view_files = [
     "builtin:repos",     # ships with Portal, so it updates when Portal does
-    "builtin:npm-global",
     "views/*.toml",      # relative to the config file
     "~/work/portal/*.toml",
+    "builtin:examples",
 ]
 ```
 
-Entries load in order, which is also the `Tab` order, and Portal starts on the
-first view. A `*` matches within one file or directory name, and matches are
-sorted by name. Without `view_files`, Portal loads `builtin:repos` and
-`views/*.toml`, so you can add a view by dropping a file into
-`~/.config/portal/views/`. Setting `view_files` replaces that list.
+The order is the `Tab` order, and Portal starts on the first view. A `*` matches
+within one file or directory name, and matches are sorted by name. Without
+`view_files`, the list is:
 
-`npm-global` upgrades the selected package with `u`. The global keys and theme
-they sit on are in [`config/defaults.toml`](config/defaults.toml). All of these
-are embedded in the binary, so editing them takes effect after `just install`.
+```toml
+view_files = ["views/*.toml", "builtin:dirs", "builtin:examples"]
+```
+
+So you can add a view by dropping a file into `~/.config/portal/views/`, and
+Portal starts on yours, or on `dirs` if you have none. Setting `view_files`
+replaces that list.
+
+The global keys and theme are in [`config/defaults.toml`](config/defaults.toml).
+Those and the `builtin:` views are embedded in the binary, so editing them in
+this repository takes effect after `just install`.
 
 A view file holds one or more `[views.NAME]` tables and nothing else. You can
 also write them in `config.toml`. Quote a name that has spaces:
@@ -110,7 +163,7 @@ resolved beside it.
 ## Customizing views
 
 Every definition of a view with the same name is merged into one, so a change
-only needs to say what differs. In `config.toml`:
+only needs to say what differs. With `repos` loaded, in `config.toml`:
 
 ```toml
 [views.repos.vars]
@@ -136,9 +189,10 @@ help = "Fast-forward"       # change one setting of an action
 
 Definitions apply in this order, later ones winning:
 
-1. Files listed in `view_files`, in order, then `--view-file` files.
-2. Files among those whose names end in `.local.toml`.
-3. `config.toml`.
+1. `builtin:` views, so your files override them wherever they're listed.
+2. Files listed in `view_files`, in order, then `--view-file` files.
+3. Files among those whose names end in `.local.toml`.
+4. `config.toml`.
 
 Small changes fit in `config.toml`. For larger ones, or to tweak a view file you
 share with others without editing it, use a `.local.toml` file beside it, such
@@ -158,7 +212,12 @@ command = 'printf "%s\n" "$names"'
 ```
 
 Values are single-line strings, numbers, booleans, or lists of them. `PATH`,
-`HOME`, `IFS`, `ITEM`, and `ITEM_NAME` can't be used as names.
+`HOME`, `IFS`, `ITEM`, `ITEM_NAME`, `PORTAL`, and `PORTAL_CONFIG_DIR` can't be
+used as names.
+
+Portal sets the last two for every view: the path of the running `portal`, and
+the folder of its config file. The `examples` view uses them with `portal
+--list-examples` and `portal --print-example NAME`.
 
 ## Sources
 
@@ -426,7 +485,7 @@ Values are `"fg [on bg] [modifiers]"` — colors from ratatui's named,
 hex, or indexed set; modifiers: `bold`, `dim`, `italic`, `underline`,
 `reversed`, `crossed_out`. Omitted keys keep the built-in default.
 
-## Views
+## Switching views
 
 If you define more than one view, press `Tab` to cycle between them or `v` to
 open the view picker. Only the starting view loads at launch. Another view runs
@@ -486,7 +545,7 @@ both `p` and `portal`. Completions run the starting view's source (`portal
 --list`) and match the same `search_fields` as filtering, so `p po<TAB>` can
 complete to `p code/portal`.
 
-Press `Enter` on a repo and portal writes the `open` command, with the repo's path filled in, to the handoff file and quits. The wrapper `source`s it and you land in the repo. Without the wrapper there is no handoff file, so Portal just quits. Arguments to `p` are forwarded to portal:
+Press `Enter` on a directory and portal writes the `open` command, with the path filled in, to the handoff file and quits. The wrapper `source`s it and you land there. Without the wrapper there is no handoff file, so Portal just quits. Arguments to `p` are forwarded to portal:
 
 ```bash
 p proto    # launch portal pre-filtered to "proto"

@@ -1,0 +1,60 @@
+# The `examples` view: the views that come with Portal. `Enter` reads one, and
+# `i` copies it into your config folder, where it's yours to change. Portal sets
+# `PORTAL` to its own path and `PORTAL_CONFIG_DIR` to your config folder.
+[views.examples]
+default_action = "read"
+search_fields = ["name", "description"]
+
+[views.examples.source]
+format = "tsv"
+fields = ["name", "description"]
+key_field = "name"
+command = '"$PORTAL" --list-examples'
+
+[views.examples.details]
+command = '''
+if [ -e "$PORTAL_CONFIG_DIR"/views/{{name}}.toml ]; then
+  echo '{"status": "installed"}'
+else
+  echo '{"status": null}'
+fi
+'''
+
+[views.examples.table]
+show_header = true
+
+[[views.examples.table.columns]]
+header = "Name"
+elements = ["name"]
+width = "auto"
+
+[[views.examples.table.columns]]
+header = "What it lists"
+elements = ["description"]
+width = "fill"
+
+[[views.examples.table.columns]]
+header = "Status"
+elements = [{ selector = "status", empty_value = "" }]
+width = 9
+
+[views.examples.actions]
+# `-+F` keeps `less` open on a file that fits on one screen.
+read = { run = '"$PORTAL" --print-example {{name}} | less -+F', mode = "foreground", help = "Read it" }
+
+# Never overwrites: an existing file may hold your changes.
+[views.examples.actions.install]
+mode = "background"
+refresh = "details"
+help = "Copy to your views folder"
+run = '''
+file="$PORTAL_CONFIG_DIR"/views/{{name}}.toml
+if [ -e "$file" ]; then
+  echo "$file already exists" >&2
+  exit 1
+fi
+mkdir -p "$PORTAL_CONFIG_DIR"/views && "$PORTAL" --print-example {{name}} > "$file"
+'''
+
+[views.examples.keybindings]
+"i" = "install"

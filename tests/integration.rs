@@ -1,4 +1,4 @@
-//! Runs the shell commands of the embedded `repos` view against real git
+//! Runs the shell commands of the embedded `repos` and `dirs` views against real git
 //! repositories in a temporary home directory.
 
 use std::path::{Path, PathBuf};
@@ -76,6 +76,26 @@ impl Home {
         self.run("cd other && echo two >> file && git commit -qam two && git push -q");
     }
 
+    /// Run a view's command from a directory, with the settings Portal passes.
+    fn sh_in(&self, directory: &Path, script: &str, view: &ViewConfig) -> String {
+        let output = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .current_dir(directory)
+            .envs(view.env().unwrap())
+            .env("HOME", self.0.path())
+            // The shell reports the directory it is in, not an inherited one.
+            .env_remove("PWD")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{script}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
     /// The rows the source lists when `dirs` is set to these patterns.
     fn list(&self, dirs: &str) -> Vec<Value> {
         let script = format!("dirs='{dirs}'\n{}", view().source.command);
@@ -100,12 +120,23 @@ impl Home {
     }
 }
 
-/// The view a fresh install starts on.
-fn view() -> ViewConfig {
+/// The view a fresh install starts on, or the one this config puts first.
+fn loaded(config: &str) -> ViewConfig {
     let temp = tempfile::tempdir().unwrap();
     let config_path = temp.path().join("config.toml");
-    std::fs::write(&config_path, "").unwrap();
+    std::fs::write(&config_path, config).unwrap();
     Config::load(Some(config_path)).unwrap().active_view()
+}
+
+/// The repo view, listing directories in the places a test creates them.
+fn view() -> ViewConfig {
+    loaded(
+        r#"
+view_files = ["builtin:repos"]
+[views.repos.vars]
+dirs = ["~/code/*", "~/code/GitHub/*/*", "~/dotfiles"]
+"#,
+    )
 }
 
 fn fill(command: &str, path: &Path) -> String {
@@ -113,8 +144,111 @@ fn fill(command: &str, path: &Path) -> String {
 }
 
 #[test]
-fn an_empty_config_starts_on_the_repo_view() {
-    assert_eq!(view().name, "repos");
+fn an_empty_config_starts_on_the_dirs_view() {
+    assert_eq!(loaded("").name, "dirs");
+}
+
+#[test]
+fn the_dirs_view_lists_everything_below_the_current_directory() {
+    let home = Home::new();
+    for path in [
+        "a/deep/nested",
+        "a/.hidden/inside",
+        "a/node_modules/package",
+        "Library/inside",
+        "b/Library",
+        "with space",
+    ] {
+        std::fs::create_dir_all(home.path(path)).unwrap();
+    }
+
+    let output = home.sh_in(&home.path(""), &loaded("").source.command, &loaded(""));
+    let mut names: Vec<&str> = output
+        .lines()
+        .map(|line| line.split_once('\t').unwrap().1)
+        .collect();
+    // Shallow directories lead.
+    assert!(!names[0].contains('/'));
+    names.sort();
+    names.dedup();
+
+    assert_eq!(
+        names,
+        [
+            "a",
+            "a/deep",
+            "a/deep/nested",
+            "b",
+            "b/Library",
+            "code",
+            "with space"
+        ]
+    );
+}
+
+#[test]
+fn the_repo_view_lists_the_current_directory_by_default() {
+    let home = Home::new();
+    home.repo("work/project");
+    std::fs::create_dir(home.path("work/plain")).unwrap();
+    let view = loaded("view_files = [\"builtin:repos\"]");
+
+    let output = home.sh_in(&home.path("work"), &view.source.command, &view);
+    let rows: Vec<Value> = output
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["name"], "project");
+    assert_eq!(rows[1]["is_git"], true);
+    assert!(rows[1]["path"].as_str().unwrap().ends_with("/work/project"));
+    assert!(rows[1]["path"].as_str().unwrap().starts_with('/'));
+}
+
+#[test]
+fn the_examples_view_copies_a_view_without_overwriting() {
+    let home = Home::new();
+    let config_path = home.path("portal/config.toml");
+    std::fs::create_dir(home.path("portal")).unwrap();
+    std::fs::write(&config_path, "").unwrap();
+    let mut view = Config::load(Some(config_path.clone()))
+        .unwrap()
+        .view_configs()
+        .into_iter()
+        .find(|view| view.name == "examples")
+        .unwrap();
+    // Under test, the running executable isn't Portal.
+    for (name, value) in &mut view.portal_env {
+        if name == "PORTAL" {
+            *value = env!("CARGO_BIN_EXE_portal").into();
+        }
+    }
+    let run = |command: &str| {
+        let command = command.replace("{{name}}", "'repos'");
+        home.sh_in(&home.path(""), &command, &view)
+    };
+
+    let listed = run(&view.source.command);
+    let names: Vec<&str> = listed
+        .lines()
+        .map(|line| line.split_once('\t').unwrap().0)
+        .collect();
+    assert_eq!(names, ["dirs", "repos", "npm-global"]);
+
+    let details = &view.details.as_ref().unwrap().command;
+    assert_eq!(run(details).trim(), r#"{"status": null}"#);
+    run(&view.actions["install"].run);
+    assert_eq!(run(details).trim(), r#"{"status": "installed"}"#);
+
+    // The copy is a view Portal loads, and installing again leaves it alone.
+    let installed = home.path("portal/views/repos.toml");
+    let loaded = Config::load(Some(config_path)).unwrap();
+    assert_eq!(loaded.active_view().name, "repos");
+    std::fs::write(&installed, "changed").unwrap();
+    let again = format!("! ( {} )", view.actions["install"].run);
+    run(&again);
+    assert_eq!(std::fs::read_to_string(&installed).unwrap(), "changed");
 }
 
 #[test]

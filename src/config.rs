@@ -48,16 +48,55 @@ enum BindingOrUnbound {
 }
 
 /// What loads when the config doesn't list `view_files`.
-const DEFAULT_VIEW_FILES: [&str; 2] = ["builtin:repos", "views/*.toml"];
+/// Your own views come first, so Portal starts on one if you have any.
+const DEFAULT_VIEW_FILES: [&str; 3] = ["views/*.toml", "builtin:dirs", "builtin:examples"];
+
+struct Builtin {
+    name: &'static str,
+    description: &'static str,
+    contents: &'static str,
+}
 
 /// Views that ship with Portal, loaded only when `view_files` names them.
-const BUILTIN_VIEWS: [(&str, &str); 2] = [
-    ("repos", include_str!("../config/views/repos.toml")),
-    (
-        "npm-global",
-        include_str!("../config/views/npm-global.toml"),
-    ),
+const BUILTIN_VIEWS: [Builtin; 4] = [
+    Builtin {
+        name: "dirs",
+        description: "Directories below the current one",
+        contents: include_str!("../config/views/dirs.toml"),
+    },
+    Builtin {
+        name: "repos",
+        description: "Directories and their Git status (needs git and jq)",
+        contents: include_str!("../config/views/repos.toml"),
+    },
+    Builtin {
+        name: "npm-global",
+        description: "Outdated global npm packages (needs npm and jq)",
+        contents: include_str!("../config/views/npm-global.toml"),
+    },
+    Builtin {
+        name: "examples",
+        description: "These views, to read or copy",
+        contents: include_str!("../config/views/examples.toml"),
+    },
 ];
+
+/// The name and description of each view worth copying.
+pub fn examples() -> impl Iterator<Item = (&'static str, &'static str)> {
+    BUILTIN_VIEWS
+        .iter()
+        .filter(|view| view.name != "examples")
+        .map(|view| (view.name, view.description))
+}
+
+/// The view file behind a built-in view.
+pub fn builtin_view(name: &str) -> Result<&'static str> {
+    if let Some(view) = BUILTIN_VIEWS.iter().find(|view| view.name == name) {
+        return Ok(view.contents);
+    }
+    let names = BUILTIN_VIEWS.map(|view| view.name).join(", ");
+    anyhow::bail!("there is no built-in view `{name}`; the built-ins are {names}");
+}
 
 /// One named presentation backed by a single source.
 #[derive(Debug, Deserialize, Clone)]
@@ -93,6 +132,9 @@ pub struct ViewConfig {
     /// Optional per-item command run after a command source has listed its items.
     #[serde(default)]
     pub details: Option<ViewDetailsConfig>,
+    /// What Portal tells the view's commands about itself.
+    #[serde(skip)]
+    pub portal_env: Vec<(String, String)>,
 }
 
 /// One ordering of a view's items: by a field, or by a command's scores.
@@ -394,8 +436,8 @@ impl Config {
     }
 
     /// Layers, each merging into the last: the embedded defaults, the listed
-    /// view files, any `--view-file`, the listed `*.local.toml` files, and
-    /// finally the config file.
+    /// built-in views, the listed view files, any `--view-file`, the listed
+    /// `*.local.toml` files, and finally the config file.
     pub fn load_with_view_files(
         path_override: Option<PathBuf>,
         view_files: &[PathBuf],
@@ -440,6 +482,10 @@ impl Config {
             layers.push(Layer::new(views, path.display().to_string())?);
         }
         config.views = build_views(layers)?;
+        let portal_env = portal_env(&path)?;
+        for view in &mut config.views {
+            view.portal_env = portal_env.clone();
+        }
 
         config.validate()?;
         config.check_view_references()?;
@@ -617,11 +663,7 @@ impl Layer {
 /// The layers behind one `view_files` entry, one per file.
 fn load_listed_views(entry: &str, directory: &std::path::Path) -> Result<Vec<Layer>> {
     if let Some(name) = entry.strip_prefix("builtin:") {
-        let Some((_, contents)) = BUILTIN_VIEWS.iter().find(|(builtin, _)| *builtin == name) else {
-            let names = BUILTIN_VIEWS.map(|(builtin, _)| builtin).join(", ");
-            anyhow::bail!("there is no built-in view `{name}`; the built-ins are {names}");
-        };
-        return Ok(vec![parse_view_file(contents, entry)?]);
+        return Ok(vec![parse_view_file(builtin_view(name)?, entry)?]);
     }
 
     let path = match entry.strip_prefix("~/") {
@@ -664,8 +706,17 @@ fn parse_view_file(contents: &str, origin: &str) -> Result<Layer> {
     Ok(layer)
 }
 
-/// Merge the layers into views, in the order each name first appears.
-fn build_views(layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
+/// Merge the layers into views, in the order each name first appears. A
+/// built-in view is a default, so files override it wherever it is listed.
+fn build_views(mut layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
+    let mut order: Vec<String> = Vec::new();
+    for name in layers.iter().flat_map(|layer| layer.views.keys()) {
+        if !order.contains(name) {
+            order.push(name.clone());
+        }
+    }
+    layers.sort_by_key(|layer| !layer.origin.starts_with("builtin:"));
+
     let mut merged = toml::Table::new();
     let mut origins: HashMap<String, Vec<String>> = HashMap::new();
     for layer in layers {
@@ -692,9 +743,10 @@ fn build_views(layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
         }
     }
 
-    merged
+    order
         .into_iter()
-        .map(|(name, view)| {
+        .map(|name| {
+            let view = merged.remove(&name).expect("every name was merged");
             let toml::Value::Table(mut view) = view else {
                 unreachable!("only tables are merged");
             };
@@ -776,7 +828,8 @@ impl ViewConfig {
     /// The view's `vars` as environment variables. A list becomes one entry per
     /// line, since the environment holds only text.
     pub fn env(&self) -> Result<Vec<(String, String)>> {
-        self.vars
+        let vars = self
+            .vars
             .iter()
             .map(|(name, value)| {
                 let path = format!("views.{}.vars.{name}", self.name);
@@ -793,13 +846,35 @@ impl ViewConfig {
                 };
                 Ok((name.clone(), value))
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok([self.portal_env.clone(), vars].concat())
     }
+}
+
+/// Where this Portal and its config are, for commands that manage views.
+fn portal_env(config_path: &std::path::Path) -> Result<Vec<(String, String)>> {
+    let executable = std::env::current_exe().context("finding the portal executable")?;
+    let config_path = std::path::absolute(config_path)
+        .with_context(|| format!("resolving {}", config_path.display()))?;
+    let directory = config_path.parent().unwrap_or(&config_path);
+    Ok(vec![
+        ("PORTAL".into(), executable.display().to_string()),
+        ("PORTAL_CONFIG_DIR".into(), directory.display().to_string()),
+    ])
 }
 
 /// A shell identifier that commands don't already depend on.
 fn is_variable_name(name: &str) -> bool {
-    !["PATH", "HOME", "IFS", "ITEM", "ITEM_NAME"].contains(&name)
+    let taken = [
+        "PATH",
+        "HOME",
+        "IFS",
+        "ITEM",
+        "ITEM_NAME",
+        "PORTAL",
+        "PORTAL_CONFIG_DIR",
+    ];
+    !taken.contains(&name)
         && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
@@ -1163,7 +1238,7 @@ run = "new"
         assert_eq!(pull.mode, ShellMode::Background);
         assert_eq!(view.actions["drop"].run, "drop");
         assert_eq!(
-            view.env().unwrap(),
+            view.env().unwrap()[view.portal_env.len()..],
             [("roots".into(), "c".into()), ("depth".into(), "2".into())]
         );
     }
@@ -1313,7 +1388,7 @@ drop = false
     #[test]
     fn mistakes_in_a_view_are_errors() {
         let error = |toml: &str| {
-            let (_temp, path) = config_dir(toml);
+            let (_temp, path) = config_dir(&format!("view_files = [\"builtin:repos\"]\n{toml}"));
             format!("{:#}", Config::load(Some(path)).unwrap_err())
         };
 
@@ -1332,14 +1407,14 @@ drop = false
     }
 
     #[test]
-    fn a_config_without_view_files_loads_the_repo_view_and_views_directory() {
+    fn without_view_files_your_views_lead_the_built_in_ones() {
         let (temp, path) = config_dir("[theme]\nheader = \"red\"\n");
         std::fs::create_dir(temp.path().join("views")).unwrap();
         std::fs::write(temp.path().join("views/mine.toml"), view_toml("mine")).unwrap();
 
         let config = Config::load(Some(path)).unwrap();
 
-        assert_eq!(names(&config), ["repos", "mine"]);
+        assert_eq!(names(&config), ["mine", "dirs", "examples"]);
         assert_eq!(config.theme["header"], "red");
     }
 
@@ -1410,8 +1485,8 @@ drop = false
 
         let config = Config::load(Some(path)).unwrap();
 
-        assert_eq!(names(&config), ["repos", "notes"]);
-        assert_eq!(config.views[1].source.command, "printf note");
+        assert_eq!(names(&config), ["dirs", "examples", "notes"]);
+        assert_eq!(config.views[2].source.command, "printf note");
     }
 
     #[test]
@@ -1422,8 +1497,7 @@ drop = false
         std::fs::write(
             &base_config,
             r#"
-[dirs]
-includes = ["~/code/*"]
+view_files = ["builtin:repos"]
 "#,
         )
         .unwrap();
@@ -1445,16 +1519,17 @@ includes = ["~/code/*"]
             &[
                 ("views/20-second.toml", source("second", "printf second")),
                 ("views/10-first.toml", source("first", "printf first")),
-                ("views/00-repos.toml", source("repos", "printf changed")),
+                ("views/00-dirs.toml", source("dirs", "printf changed")),
                 ("views/notes.txt", "not a view".into()),
             ],
         );
 
         let config = Config::load(Some(path)).unwrap();
 
-        assert_eq!(names(&config), ["repos", "first", "second"]);
+        assert_eq!(names(&config), ["dirs", "first", "second", "examples"]);
+        // A file overrides a built-in, even one listed after it.
         assert_eq!(config.views[0].source.command, "printf changed");
-        assert!(config.views[0].details.is_some(), "the rest of repos stays");
+        assert!(config.views[0].sorts.len() == 2, "the rest of dirs stays");
     }
 
     #[test]

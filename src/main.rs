@@ -1,4 +1,5 @@
 /// Entry point: parse args, load config, launch TUI.
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -15,7 +16,7 @@ use portal::view::View;
 #[command(
     name = "portal",
     version,
-    about = "TUI picker for directories and other lists"
+    about = "A terminal UI for views defined by shell commands"
 )]
 struct Args {
     /// File to write a shell script to on handoff (for shell `source` integration).
@@ -45,12 +46,30 @@ struct Args {
     /// Print shell init snippet (zsh) for eval.
     #[arg(long, value_name = "SHELL")]
     init: Option<String>,
+
+    /// List the views that come with Portal, with what each one lists.
+    #[arg(long)]
+    list_examples: bool,
+
+    /// Print the file of a view that comes with Portal.
+    #[arg(long, value_name = "NAME")]
+    print_example: Option<String>,
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
 
-    // Early-exit paths — no TUI needed.
+    // Early-exit paths — no TUI needed. These two don't read the config, so a
+    // broken one doesn't get in their way.
+    if args.list_examples {
+        let lines: String = config::examples()
+            .map(|(name, description)| format!("{name}\t{description}\n"))
+            .collect();
+        return print_all(&lines);
+    }
+    if let Some(name) = &args.print_example {
+        return print_all(config::builtin_view(name)?);
+    }
     if let Some(filter) = &args.list {
         let filter = if filter.is_empty() {
             None
@@ -88,6 +107,14 @@ fn main() -> Result<()> {
         let mut app = app::App::new(config, handoff_file, args.filter);
         app.run().await
     })
+}
+
+/// Write to stdout, not minding a reader that stops early.
+fn print_all(text: &str) -> Result<()> {
+    match std::io::stdout().write_all(text.as_bytes()) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 // ── --list ────────────────────────────────────────────────────────────

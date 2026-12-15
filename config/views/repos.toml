@@ -1,14 +1,17 @@
-# Built-in view `builtin:repos`: local directories and their git status.
-# Requires git and jq.
+# The `repos` view: directories and their git status. Requires git and jq.
 [views.repos]
 search_fields = ["search_name"]
 default_action = "open"
 default_sort = "frecency"
 
-# The directories to list. `~` and `*` are expanded; hidden directories need a
-# pattern starting with `.`. To change them, set this in your config.toml.
+# The directories to list: by default, those in the folder you started Portal
+# in. `~` and `*` are expanded; hidden directories need a pattern starting with
+# `.`. To list the same ones from anywhere, set this in your config.toml:
+#
+#   [views.repos.vars]
+#   dirs = ["~/code/*", "~/dotfiles"]
 [views.repos.vars]
-dirs = ["~/code/*", "~/code/GitHub/*/*", "~/dotfiles"]
+dirs = ["*"]
 
 # Lists the directories. Keep this quick: a direct jump waits for it.
 # A row's name is its path below the part of the pattern before the first `*`.
@@ -29,9 +32,12 @@ printf '%s\n' "$dirs" | while IFS= read -r pattern; do
   IFS=
   for repo in $pattern; do
     [ -d "$repo" ] || continue
+    name=${repo#"$base"}
+    # A relative pattern starts from the current directory.
+    case $repo in /*) ;; *) repo=${PWD%/}/$repo ;; esac
     is_git=false
     [ -e "$repo/.git" ] && is_git=true
-    printf '%s\t%s\t%s\t%s\n' "$repo" "${repo#"$base"}" "${repo#"$HOME"/}" "$is_git"
+    printf '%s\t%s\t%s\t%s\n' "$repo" "$name" "${repo#"$HOME"/}" "$is_git"
   done
 done | LC_ALL=C sort -u | jq -Rc '
   split("\t")

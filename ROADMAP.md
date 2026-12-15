@@ -38,8 +38,9 @@ Never general expressions in element config.
 ### view-themes — Per-view colors
 
 `[theme]` is global, so a view file can't bring the colors its elements refer
-to. Let a view carry theme keys that override the global ones, merging the way
-keybindings do. `row-styles` is more useful with this.
+to, and the colors `repos` uses sit in the global defaults. Let a view carry
+theme keys that override the global ones, merging the way keybindings do.
+`row-styles` is more useful with this.
 
 ### jump — Go to an item without narrowing the list
 
@@ -54,10 +55,18 @@ An action mode that captures stdout and shows it in a scrollable popup, for
 things like `git log` or `npm view`. A foreground action piped to a pager does
 much of this today.
 
-### view-cookbook — Example views
+### view-cookbook — More example views
 
-A few views to copy (containers, Kubernetes contexts, environment variables).
-They also test whether the view format can express them.
+Ones where a row has a status to show or something to do to it: Git worktrees,
+SSH hosts, and outdated Homebrew packages first; then Git branches, containers,
+and `just` recipes. Not plain searches, such as shell history, where fzf and
+television are better.
+
+### view-downloads — Views from the network
+
+Once the repository is published, the `examples` view could list and fetch views
+from it. A view runs shell commands, so reading one before installing it has to
+stay easy.
 
 ### subviews — Moving between views with a selection
 
@@ -108,16 +117,11 @@ Source, details, and sort commands have no terminal, so they can't prompt. If a
 view ever needs to, let its source use the terminal before the interface opens,
 which is when a prompt can be answered.
 
-### bundled-views — Where the built-in views live
-
-`repos` and `npm-global` are embedded in the binary, which hides them and means
-editing one needs a reinstall. Options to weigh: keep that and add a command
-that prints a built-in so it can be copied; write them into the config
-directory on first run; or install them as data files beside the binary.
-
 ## Done
 
 - `views` — items are fields from shell commands, described in TOML
+- `bundled-views` — `dirs` is the default view; the others are examples, read and
+  copied from the `examples` view
 - `view-overlays` — `[views.NAME]` definitions merge; `false` removes
 - `view-keybindings` — per-view keys, listed by view in `?`
 - `default-action` — views own `Enter`, with an action menu on `a`

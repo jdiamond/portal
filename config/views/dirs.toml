@@ -1,0 +1,49 @@
+# The `dirs` view: every directory below the one you started Portal in. Hidden
+# directories are left out.
+[views.dirs]
+default_action = "open"
+default_sort = "frecency"
+search_fields = ["name"]
+
+# Other directories to leave out, with everything in them. A name leaves out
+# every directory called that; `~/name` leaves out only that one.
+[views.dirs.vars]
+skip = ["node_modules", "target", "~/Library"]
+
+[views.dirs.source]
+format = "tsv"
+fields = ["id", "name"]
+key_field = "id"
+command = '''
+# Keep `*` literal, and split only between entries.
+set -f
+IFS='
+'
+set -- -name '.?*'
+for entry in $skip; do
+  case $entry in
+    # Matched as a directory, so it doesn't matter which path leads there.
+    "~/"*) if [ -e "$HOME/${entry#??}" ]; then set -- "$@" -o -samefile "$HOME/${entry#??}"; fi ;;
+    *) set -- "$@" -o -name "$entry" ;;
+  esac
+done
+# The two shallowest levels are listed first, so they lead any unscored list.
+# The last pass repeats them, and Portal drops the repeats.
+for depth in 1 2 999; do
+  find "$PWD" -mindepth 1 -maxdepth "$depth" \( "$@" \) -prune -o -type d -print |
+    LC_ALL=C sort
+done | awk -v root="${PWD%/}/" '{ print $0 "\t" substr($0, length(root) + 1); fflush() }'
+'''
+
+# `s` cycles through these. `frecency` puts the directories you use most first.
+[views.dirs.sorts.name]
+field = "name"
+
+# Without zoxide nothing is scored, and the list keeps its order.
+[views.dirs.sorts.frecency]
+command = 'command -v zoxide >/dev/null || exit 0; zoxide query --list --score'
+order = "desc"
+
+[views.dirs.actions]
+# Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
+open = { run = 'if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi', mode = "handoff", help = "Go to directory" }

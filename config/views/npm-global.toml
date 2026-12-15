@@ -1,5 +1,4 @@
-# Built-in view `builtin:npm-global`: outdated global npm packages.
-# Requires npm and jq.
+# The `npm-global` view: outdated global npm packages. Requires npm and jq.
 [views.npm-global]
 search_fields = ["name"]
 
