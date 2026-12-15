@@ -466,7 +466,8 @@ hex, or indexed set; modifiers: `bold`, `dim`, `italic`, `underline`,
 
 Press `v` to open another view: type to narrow the list, move with the arrow
 keys, and press `Enter`. It lists every view file found and the built-in ones.
-`Tab` and `Shift+Tab` move between the views in the open file.
+`Tab` and `Shift+Tab` move between the views in the open file, and the title
+shows which one you're on, such as "2 of 3".
 
 A view runs its commands the first time you show it, and keeps its results while
 you're elsewhere.
@@ -521,7 +522,8 @@ eval "$(portal --init zsh)"
 This defines a `p()` wrapper function and sets up fuzzy tab completions for
 both `p` and `portal`. Completions run the starting view's source (`portal
 --list`) and match the same `search_fields` as filtering, so `p po<TAB>` can
-complete to `p code/portal`.
+complete to `p code/portal`. After `-v` they complete view names, or files once
+what you've typed looks like a path.
 
 Press `Enter` on a directory and portal writes the `open` command, with the path filled in, to the handoff file and quits. The wrapper `source`s it and you land there. Without the wrapper there is no handoff file, so Portal just quits. Arguments to `p` are forwarded to portal:
 

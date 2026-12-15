@@ -146,6 +146,13 @@ impl App {
         }
     }
 
+    /// Which of the open file's views is on screen, and how many it has, if
+    /// there's more than one to move between.
+    pub(crate) fn view_position(&self) -> Option<(usize, usize)> {
+        let file = &self.open_files[self.open_file];
+        (file.tabs.len() > 1).then_some((file.current + 1, file.tabs.len()))
+    }
+
     /// The current filter text.
     pub fn filter_text(&self) -> &str {
         self.filter_textarea.lines()[0].as_str()
@@ -2424,9 +2431,11 @@ command = "true"
             &[("git", "branches worktrees remotes"), ("other", "other")],
         );
         assert_eq!(app.view.name, "branches");
+        assert!(crate::ui::view_title(&app, 0, "").contains("branches · 1 of 3"));
 
         press_all(&mut app, &[KeyCode::Tab, KeyCode::Tab]);
         assert_eq!(app.view.name, "remotes");
+        assert!(crate::ui::view_title(&app, 0, "").contains("remotes · 3 of 3"));
         press_all(&mut app, &[KeyCode::Tab]);
         assert_eq!(app.view.name, "branches");
 

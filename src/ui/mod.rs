@@ -84,22 +84,17 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
 }
 
 pub(crate) fn view_title(app: &crate::app::App, count: usize, suffix: &str) -> String {
-    if !app.filtering && app.filter_text().is_empty() {
-        format!(
-            " Portal — {} {}{} ",
-            app.view.items.len(),
-            app.view.name,
-            suffix
-        )
+    let total = app.view.items.len();
+    let count = if !app.filtering && app.filter_text().is_empty() {
+        total.to_string()
     } else {
-        format!(
-            " Portal — {} / {} {}{} ",
-            count,
-            app.view.items.len(),
-            app.view.name,
-            suffix
-        )
-    }
+        format!("{count} / {total}")
+    };
+    let position = match app.view_position() {
+        Some((position, views)) => format!(" · {position} of {views}"),
+        None => String::new(),
+    };
+    format!(" Portal — {count} {}{suffix}{position} ", app.view.name)
 }
 
 /// Draw the status bar (always visible).

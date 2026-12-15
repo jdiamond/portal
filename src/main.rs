@@ -40,6 +40,10 @@ struct Args {
     #[arg(long, value_name = "QUERY")]
     list: Option<String>,
 
+    /// List the views there are to open.
+    #[arg(long)]
+    list_views: bool,
+
     /// Print shell init snippet (zsh) for eval.
     #[arg(long, value_name = "SHELL")]
     init: Option<String>,
@@ -76,6 +80,16 @@ fn main() -> Result<()> {
         let config = config::Config::load_view(args.config, args.view.as_deref())?;
         let matches = run_list(&config, filter)?;
         let lines: String = matches.iter().map(|name| format!("{name}\n")).collect();
+        return print_all(&lines);
+    }
+
+    if args.list_views {
+        let config = config::Config::load_view(args.config, args.view.as_deref())?;
+        let lines: String = config
+            .available()?
+            .iter()
+            .map(|name| format!("{name}\n"))
+            .collect();
         return print_all(&lines);
     }
 
@@ -172,8 +186,38 @@ p() {
 }
 
 _portal_complete() {
+    # Pass on the options that change which config and view are listed.
+    local -a opts
+    local i value
+    for (( i = 2; i < CURRENT - 1; i++ )); do
+        case $words[i] in
+            -c|--config|-v|--view)
+                value=${(Q)words[i+1]}
+                opts+=($words[i] ${value/#\~/$HOME})
+                (( i++ ))
+                ;;
+        esac
+    done
+
+    case $words[CURRENT-1] in
+        -v|--view)
+            # A view's name, unless what's typed looks like a path to one.
+            if [[ $PREFIX != (*/*|\~*|.*) ]]; then
+                local -a views
+                views=(${(f)"$(portal $opts --list-views 2>/dev/null)"})
+                compadd -a views && return
+            fi
+            _files -g '*.toml'
+            return
+            ;;
+        -c|--config)
+            _files -g '*.toml'
+            return
+            ;;
+    esac
+
     local -a items
-    items=(${(f)"$(portal --list="$PREFIX" 2>/dev/null)"})
+    items=(${(f)"$(portal $opts --list="$PREFIX" 2>/dev/null)"})
     compstate[insert]='menu'
     compadd -U -V portal -a items
 }
