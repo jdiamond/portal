@@ -29,7 +29,7 @@ I wanted a slightly different set of features, and Portal is what came out.
 ## Quick start
 
 ```bash
-cargo install --path .
+cargo install --locked --git https://github.com/jdiamond/portal
 portal            # your default view; or `p`, see shell integration
 portal stickr     # one match jumps straight there; several open the list
 portal -v repos   # another view, by name
