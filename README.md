@@ -83,9 +83,9 @@ Your copy replaces the built-in one, and doesn't change when Portal is updated.
 
 ### `repos`
 
-It lists the directories in the folder you start Portal in, whether or not
-they're Git repositories. To start on it every time, set `default_view = "repos"`
-in `~/.config/portal/config.toml`.
+It searches `~` (up to `max_depth = 4`, skipping common non-repo and macOS user
+folders) for Git repositories. To start on it every time, set
+`default_view = "repos"` in `~/.config/portal/config.toml`.
 
 | Key | Action in `repos` |
 |---|---|
@@ -98,16 +98,17 @@ in `~/.config/portal/config.toml`.
 | `l` | Open Lazygit |
 | `s` | Sort by frecency or by name |
 
-To see the same repositories from anywhere, list where they are in
+To narrow where it searches (and shorten row names to paths relative to those
+roots), configure `roots`, `max_depth`, or `skip` in
 `~/.config/portal/config.toml`:
 
 ```toml
 [views.repos.vars]
-dirs = ["~/code/*", "~/work/*/*", "~/worktrees/*/*", "~/dotfiles"]
+roots = ["~/code", "~/work", "~/dotfiles"]
 ```
 
-`~` and `*` are expanded, and a row's name is its path below the part of the
-pattern before the first `*`.
+`~` is expanded, and a row's name is its path relative to the root it was found
+under.
 
 ## View files
 
@@ -149,7 +150,7 @@ To change a view without editing its file, say only what differs. In
 
 ```toml
 [views.repos.vars]
-dirs = ["~/src/*"]
+roots = ["~/src"]
 
 [views.repos.actions]
 lazygit = false             # remove an action and its keys
@@ -406,7 +407,6 @@ The `repos` view provides these fields:
 | `name` | Short display name |
 | `search_name` | Path relative to home |
 | `path` | Full path |
-| `is_git` | Boolean: the directory is a repository |
 | `branch` | Current branch or detached HEAD hash |
 | `upstream` | Upstream ref (e.g. `origin/main`) |
 | `ahead` / `behind` | Commit count vs upstream (empty when 0 or no upstream) |

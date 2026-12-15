@@ -96,9 +96,9 @@ impl Home {
         String::from_utf8(output.stdout).unwrap()
     }
 
-    /// The rows the source lists when `dirs` is set to these patterns.
-    fn list(&self, dirs: &str) -> Vec<Value> {
-        let script = format!("dirs='{dirs}'\n{}", view().source.command);
+    /// The rows the source lists when `roots` is set to these paths.
+    fn list(&self, roots: &str) -> Vec<Value> {
+        let script = format!("roots='{roots}'\n{}", view().source.command);
         self.run(&script)
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
@@ -128,13 +128,13 @@ fn loaded(config: &str) -> ViewConfig {
     Config::load(Some(config_path)).unwrap().active_view()
 }
 
-/// The repo view, listing directories in the places a test creates them.
+/// The repo view, listing repositories in the places a test creates them.
 fn view() -> ViewConfig {
     loaded(
         r#"
 default_view = "repos"
 [views.repos.vars]
-dirs = ["~/code/*", "~/code/GitHub/*/*", "~/dotfiles"]
+roots = ["~/code", "~/dotfiles"]
 "#,
     )
 }
@@ -187,9 +187,11 @@ fn the_dirs_view_lists_everything_below_the_current_directory() {
 }
 
 #[test]
-fn the_repo_view_lists_the_current_directory_by_default() {
+fn the_repo_view_lists_git_repos_under_home_by_default() {
     let home = Home::new();
     home.repo("work/project");
+    home.repo("Desktop/ignored");
+    home.repo(".nvm/ignored");
     std::fs::create_dir(home.path("work/plain")).unwrap();
     let view = loaded("default_view = \"repos\"");
 
@@ -199,11 +201,10 @@ fn the_repo_view_lists_the_current_directory_by_default() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
 
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1]["name"], "project");
-    assert_eq!(rows[1]["is_git"], true);
-    assert!(rows[1]["path"].as_str().unwrap().ends_with("/work/project"));
-    assert!(rows[1]["path"].as_str().unwrap().starts_with('/'));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "work/project");
+    assert!(rows[0]["path"].as_str().unwrap().ends_with("/work/project"));
+    assert!(rows[0]["path"].as_str().unwrap().starts_with('/'));
 }
 
 #[test]
@@ -247,7 +248,7 @@ fn the_examples_view_copies_a_view_without_overwriting() {
 }
 
 #[test]
-fn source_lists_directories_with_short_names() {
+fn source_lists_git_repos_with_names_relative_to_root() {
     let home = Home::new();
     home.repo("code/zeta");
     home.repo("code/GitHub/org/project");
@@ -264,33 +265,24 @@ fn source_lists_directories_with_short_names() {
 
     let summary: Vec<_> = rows
         .iter()
-        .map(|row| {
-            (
-                row["search_name"].clone(),
-                row["name"].clone(),
-                row["is_git"].clone(),
-            )
-        })
+        .map(|row| (row["search_name"].clone(), row["name"].clone()))
         .collect();
     assert_eq!(
         summary,
         [
-            (json!("code/GitHub"), json!("GitHub"), json!(false)),
             (
                 json!("code/GitHub/org/project"),
-                json!("org/project"),
-                json!(true)
+                json!("GitHub/org/project")
             ),
-            (json!("code/plain"), json!("plain"), json!(false)),
-            (json!("code/zeta"), json!("zeta"), json!(true)),
-            (json!("dotfiles"), json!("dotfiles"), json!(true)),
+            (json!("code/zeta"), json!("zeta")),
+            (json!("dotfiles"), json!("dotfiles")),
         ]
     );
-    assert_eq!(rows[3]["path"], json!(home.path("code/zeta")));
+    assert_eq!(rows[1]["path"], json!(home.path("code/zeta")));
 }
 
 #[test]
-fn source_expands_whatever_patterns_it_is_given() {
+fn source_expands_roots_with_spaces_and_skips_missing() {
     let home = Home::new();
     for directory in [
         "work space/client one/app",
@@ -298,13 +290,19 @@ fn source_expands_whatever_patterns_it_is_given() {
         "notes",
         "elsewhere/tool",
     ] {
-        std::fs::create_dir_all(home.path(directory)).unwrap();
+        home.repo(directory);
     }
+    std::fs::create_dir(home.path("work space/plain")).unwrap();
     let outside = tempfile::tempdir().unwrap();
-    std::fs::create_dir(outside.path().join("vendored")).unwrap();
+    let vendored = outside.path().join("vendored");
+    std::fs::create_dir(&vendored).unwrap();
+    home.run(&format!(
+        "cd '{}' && git init -q --initial-branch=main",
+        vendored.display()
+    ));
 
     let rows = home.list(&format!(
-        "~/work space/*/*\n~/notes\n~/elsewhere/t*\n~/missing/*\n{}/*\n~/notes",
+        "~/work space\n~/notes\n~/elsewhere\n~/missing\n{}\n~/notes",
         outside.path().display()
     ));
 
@@ -427,18 +425,6 @@ fn details_name_a_detached_head() {
         details["branch"],
         json!(format!("(HEAD detached at {})", hash.trim()))
     );
-}
-
-#[test]
-fn a_plain_directory_has_no_details_and_actions_skip_it() {
-    let home = Home::new();
-    let plain = home.path("code/plain");
-    std::fs::create_dir(&plain).unwrap();
-
-    assert_eq!(home.details(&plain), Value::Null);
-    for name in ["fetch", "fetch_all", "pull", "pull_all"] {
-        assert!(home.action(name, &plain).status.success(), "{name}");
-    }
 }
 
 #[test]

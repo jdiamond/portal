@@ -129,7 +129,7 @@ default_view = "repos"
 view_files = ["todos.toml"]
 
 [views.repos.vars]
-dirs = ["~/code/*", "~/work/*/*", "~/worktrees/*/*"]
+roots = ["~/code", "~/work", "~/worktrees"]
 EOF
 
 # A second view, to show that a view is only a few lines of TOML.

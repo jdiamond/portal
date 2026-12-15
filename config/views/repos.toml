@@ -1,47 +1,84 @@
-# The `repos` view: directories and their git status. Requires git and jq.
+# The `repos` view: Git repositories and their status. Requires git and jq.
 [views.repos]
 search_fields = ["search_name"]
 default_action = "open"
 default_sort = "frecency"
 
-# The directories to list: by default, those in the folder you started Portal
-# in. `~` and `*` are expanded; hidden directories need a pattern starting with
-# `.`. To list the same ones from anywhere, set this in your config.toml:
+[views.repos.vars]
+# Root directories to search for Git repositories. `~` is expanded, and a
+# row's name is its path relative to the root it was found under.
 #
 #   [views.repos.vars]
-#   dirs = ["~/code/*", "~/dotfiles"]
-[views.repos.vars]
-dirs = ["*"]
+#   roots = ["~/GitHub", "~/work"]
+roots = ["~"]
 
-# Lists the directories. Keep this quick: a direct jump waits for it.
-# A row's name is its path below the part of the pattern before the first `*`.
+# Maximum directory depth under each root to look for `.git`.
+# 4 covers ~/dir/owner/repo/.git from `~`.
+max_depth = 4
+
+# Directories to skip while searching. A bare name or glob skips every
+# matching directory (`.?*` skips hidden directories such as `.nvm` or `.cache`);
+# `~/...` skips only that path from $HOME.
+# Desktop, Documents, and Downloads are skipped by default to keep searches fast
+# and avoid macOS folder permission prompts; override `skip` in config.toml if
+# you want to include them or hidden directories.
+skip = [
+  ".?*",
+  "node_modules",
+  "target",
+  "~/Library",
+  "~/Desktop",
+  "~/Documents",
+  "~/Downloads",
+]
+
+# Lists Git repositories. Keep this quick: a direct jump waits for it.
 [views.repos.source]
 format = "jsonl"
 key_field = "id"
 command = '''
-printf '%s\n' "$dirs" | while IFS= read -r pattern; do
-  case $pattern in
-    "~") pattern=$HOME ;;
-    "~"/*) pattern=$HOME/${pattern#??} ;;
+# Keep `*` literal, and split only between entries.
+set -f
+IFS='
+'
+set --
+for entry in $skip; do
+  case $entry in
+    "~/"*) [ -e "$HOME/${entry#??}" ] && set -- "$@" -o -samefile "$HOME/${entry#??}" ;;
+    *) set -- "$@" -o -name "$entry" ;;
   esac
-  case $pattern in
-    *"*"*) base=${pattern%%"*"*}; base=${base%/*}/ ;;
-    *) base=$HOME/ ;;
+done
+# Drop the leading `-o` if any skip entries were added.
+if [ $# -gt 0 ]; then shift; fi
+
+for root in $roots; do
+  case $root in
+    "~") root=$HOME ;;
+    "~"/*) root=$HOME/${root#??} ;;
+    /*) ;;
+    .) root=${PWD%/} ;;
+    *) root=${PWD%/}/$root ;;
   esac
-  # Expand the pattern without splitting it at spaces.
-  IFS=
-  for repo in $pattern; do
-    [ -d "$repo" ] || continue
-    name=${repo#"$base"}
-    # A relative pattern starts from the current directory.
-    case $repo in /*) ;; *) repo=${PWD%/}/$repo ;; esac
-    is_git=false
-    [ -e "$repo/.git" ] && is_git=true
-    printf '%s\t%s\t%s\t%s\n' "$repo" "$name" "${repo#"$HOME"/}" "$is_git"
+  root=${root%/}
+  [ -n "$root" ] || root=/
+  [ -d "$root" ] || continue
+
+  if [ $# -gt 0 ]; then
+    find "$root" -mindepth 1 -maxdepth "$max_depth" -name .git \( -type d -o -type f \) -prune -print -o \( "$@" \) -prune 2>/dev/null
+  else
+    find "$root" -mindepth 1 -maxdepth "$max_depth" -name .git \( -type d -o -type f \) -prune -print 2>/dev/null
+  fi | while IFS= read -r git_dir; do
+    repo=${git_dir%/.git}
+    if [ "$repo" = "$root" ]; then
+      name=${repo##*/}
+    else
+      name=${repo#"$root"/}
+    fi
+    printf '%s\t%s\t%s\n' "$repo" "$name" "${repo#"$HOME"/}"
   done
 done | LC_ALL=C sort -u | jq -Rc '
   split("\t")
-  | {id: .[0], path: .[0], name: .[1], search_name: .[2], is_git: (.[3] == "true")}
+  | {id: .[0], path: .[0], name: .[1], search_name: .[2]}
 '
 '''
 
@@ -143,15 +180,14 @@ header = "Stash"
 elements = ["stash"]
 width = "pct:8"
 
-# Directories without a .git are listed too, so each git action skips them.
 [views.repos.actions]
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to directory" }
-fetch = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", refresh = "details", help = "Fetch selected repo" }
-fetch_all = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", all = true, refresh = "details", help = "Fetch shown repos" }
-pull = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", refresh = "details", help = "Pull selected repo" }
+fetch = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", refresh = "details", help = "Fetch selected repo" }
+fetch_all = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", all = true, refresh = "details", help = "Fetch shown repos" }
+pull = { run = 'git -C {{path}} pull --ff-only --quiet', mode = "background", refresh = "details", help = "Pull selected repo" }
 # Pulling everything skips branches that have no upstream to pull from.
-pull_all = { run = '[ -e {{path}}/.git ] || exit 0; git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", all = true, refresh = "details", help = "Pull shown repos" }
+pull_all = { run = 'git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", all = true, refresh = "details", help = "Pull shown repos" }
 lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "Open Lazygit" }
 
 [views.repos.keybindings]
