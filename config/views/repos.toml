@@ -189,6 +189,7 @@ pull = { run = 'git -C {{path}} pull --ff-only --quiet', mode = "background", re
 # Pulling everything skips branches that have no upstream to pull from.
 pull_all = { run = 'git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", all = true, refresh = "details", help = "Pull shown repos" }
 lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "Open Lazygit" }
+yazi = { run = "yazi", mode = "foreground", refresh = "details", help = "Open Yazi" }
 
 [views.repos.keybindings]
 "f" = "fetch"
@@ -196,3 +197,4 @@ lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "O
 "p" = "pull"
 "P" = "pull_all"
 "l" = "lazygit"
+"y" = "yazi"

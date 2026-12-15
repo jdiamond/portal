@@ -1738,7 +1738,7 @@ format = "jsonl"
         assert_eq!(view.source.format, SourceFormat::Jsonl);
         assert_eq!(view.table.columns.len(), 5);
         assert!(view.details.is_some());
-        for name in ["fetch", "fetch_all", "pull", "pull_all", "lazygit"] {
+        for name in ["fetch", "fetch_all", "pull", "pull_all", "lazygit", "yazi"] {
             assert_eq!(view.actions[name].refresh, Refresh::Details, "{name}");
         }
     }
