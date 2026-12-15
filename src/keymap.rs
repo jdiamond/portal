@@ -70,7 +70,9 @@ pub enum Action {
     Reload,
     ShowErrors,
     NextSort,
+    /// The next view in the open file.
     NextView,
+    PreviousView,
     SelectView,
     /// Run whatever the view names as its default.
     DefaultAction,
@@ -149,8 +151,9 @@ impl From<KeyEvent> for Key {
 /// Parse a yazi-style key string.
 ///
 /// Supported: `a`-`z`, `A`-`Z`, `0`-`9`, and named keys: `<Enter>`, `<Esc>`,
-/// `<Left>`, `<Right>`, `<Up>`, `<Down>`, `<Backspace>`, `<Tab>`, `<Space>`, and
-/// `<S-Enter>`, which only some terminals can tell apart from `<Enter>`.
+/// `<Left>`, `<Right>`, `<Up>`, `<Down>`, `<Backspace>`, `<Tab>`, `<S-Tab>`,
+/// `<Space>`, and `<S-Enter>`, which only some terminals can tell apart from
+/// `<Enter>`.
 pub fn parse_key(raw: &str) -> Option<Key> {
     if raw == "<S-Enter>" {
         return Some(Key {
@@ -171,6 +174,8 @@ fn parse_code(raw: &str) -> Option<KeyCode> {
         "<Down>" => Some(KeyCode::Down),
         "<Backspace>" => Some(KeyCode::Backspace),
         "<Tab>" => Some(KeyCode::Tab),
+        // Terminals report Shift+Tab as a key of its own.
+        "<S-Tab>" => Some(KeyCode::BackTab),
         "<Space>" => Some(KeyCode::Char(' ')),
         s if s.len() == 1 => {
             let c = s.chars().next().unwrap();
@@ -205,6 +210,7 @@ pub fn parse_action(
             "show_errors" => Some(Action::ShowErrors),
             "next_sort" => Some(Action::NextSort),
             "next_view" => Some(Action::NextView),
+            "previous_view" => Some(Action::PreviousView),
             "select_view" => Some(Action::SelectView),
             "default_action" => Some(Action::DefaultAction),
             "action_menu" => Some(Action::ActionMenu),
@@ -241,6 +247,7 @@ pub fn key_display(key: &Key) -> String {
         KeyCode::Esc => "<Esc>".into(),
         KeyCode::Backspace => "<Backspace>".into(),
         KeyCode::Tab => "<Tab>".into(),
+        KeyCode::BackTab => "<S-Tab>".into(),
         KeyCode::Left => "<Left>".into(),
         KeyCode::Right => "<Right>".into(),
         KeyCode::Up => "<Up>".into(),
@@ -268,7 +275,8 @@ impl Action {
             Action::Reload => "Reload everything".into(),
             Action::ShowErrors => "Show error log".into(),
             Action::NextSort => "Next sort".into(),
-            Action::NextView => "Next view".into(),
+            Action::NextView => "Next view in this file".into(),
+            Action::PreviousView => "Previous view in this file".into(),
             Action::SelectView => "Choose view".into(),
             Action::DefaultAction => "Run the default action".into(),
             Action::ActionMenu => "Choose an action".into(),
@@ -327,6 +335,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::NextSort => (2, 0, 0, ""),
         Action::Filter => (2, 2, 0, ""),
         Action::NextView => (2, 3, 0, ""),
+        Action::PreviousView => (2, 3, 1, ""),
         Action::SelectView => (2, 4, 0, ""),
 
         Action::Help => (3, 0, 0, ""),

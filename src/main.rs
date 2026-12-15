@@ -27,12 +27,9 @@ struct Args {
     #[arg(short, long)]
     config: Option<PathBuf>,
 
-    /// Add views from a TOML file for this run; repeatable.
-    #[arg(long = "view-file", value_name = "FILE")]
-    view_files: Vec<PathBuf>,
-
-    /// Start on this configured view (defaults to the first view-file view).
-    #[arg(long, value_name = "NAME")]
+    /// Open a view: the name of a view file, or a path to one. Defaults to the
+    /// config's `default_view`, or else `dirs`.
+    #[arg(short, long, value_name = "VIEW")]
     view: Option<String>,
 
     /// Pre-filter items on startup; a single match runs Enter directly.
@@ -76,11 +73,7 @@ fn main() -> Result<()> {
         } else {
             Some(filter.as_str())
         };
-        let config = config::Config::load_with_view_files(
-            args.config,
-            &args.view_files,
-            args.view.as_deref(),
-        )?;
+        let config = config::Config::load_view(args.config, args.view.as_deref())?;
         let matches = run_list(&config, filter)?;
         let lines: String = matches.iter().map(|name| format!("{name}\n")).collect();
         return print_all(&lines);
@@ -91,8 +84,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let config =
-        config::Config::load_with_view_files(args.config, &args.view_files, args.view.as_deref())?;
+    let config = config::Config::load_view(args.config, args.view.as_deref())?;
     let handoff_file = args.handoff;
 
     // Build tokio runtime and run the TUI.
@@ -201,9 +193,10 @@ mod tests {
     fn listing(source: &str) -> config::Config {
         let tmp = TempDir::new().unwrap();
         let config_path = tmp.path().join("config.toml");
+        fs::write(&config_path, "default_view = \"mine.toml\"\n").unwrap();
         fs::write(
-            &config_path,
-            format!("view_files = []\n[views.repos.source]\ncommand = \"{source}\"\n"),
+            tmp.path().join("mine.toml"),
+            format!("[views.mine.source]\ncommand = \"{source}\"\n"),
         )
         .unwrap();
         config::Config::load(Some(config_path)).unwrap()

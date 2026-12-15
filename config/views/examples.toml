@@ -1,5 +1,5 @@
 # The `examples` view: the views that come with Portal. `Enter` reads one, and
-# `i` copies it into your config folder, where it's yours to change. Portal sets
+# `i` copies it into your config folder, where your copy replaces it. Portal sets
 # `PORTAL` to its own path and `PORTAL_CONFIG_DIR` to your config folder.
 [views.examples]
 default_action = "read"

@@ -15,7 +15,7 @@ use crossterm::event::{
 };
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::config::{Config, DetailsLoad};
+use crate::config::{Config, DetailsLoad, ViewConfig};
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, CommandConfig, Key, Refresh, ShellMode};
 use crate::menu::{ActionMenu, MenuEntry, MenuOutcome, MenuTarget};
@@ -46,28 +46,37 @@ struct PendingSpawn {
     item_name: String,
 }
 
+/// A view file that has been opened.
+struct OpenFile {
+    name: String,
+    /// Its views, in the order written, which is the order `Tab` goes through.
+    tabs: Vec<String>,
+    /// The one last shown.
+    current: usize,
+}
+
 // ── App ───────────────────────────────────────────────────────────────
 
 pub struct App {
     pub config: Config,
     pub(crate) theme: Theme,
     pub view: View,
+    /// Every other view of the files opened so far.
     other_views: Vec<View>,
+    open_files: Vec<OpenFile>,
+    open_file: usize,
     pub(crate) selected: usize,
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
     pub running: bool,
     pub filtering: bool,
     pub show_help: bool,
-    pub show_view_picker: bool,
     pub menu: Option<ActionMenu>,
     pub show_errors: bool,
     /// Ring buffer of recent errors: (item name, message).
     pub errors: VecDeque<(String, String)>,
     pending_spawn: Option<PendingSpawn>,
     keymap: HashMap<Key, Action>,
-    view_names: Vec<String>,
-    view_picker_selected: usize,
     /// Set once the user moves the cursor; until then it stays on the top row
     /// while source items stream in.
     selection_moved: bool,
@@ -98,13 +107,10 @@ impl App {
         initial_filter: Option<String>,
     ) -> Self {
         let theme = Theme::from_config(&config.theme);
-        let view_configs = config.view_configs();
-        let view_names = view_configs.iter().map(|view| view.name.clone()).collect();
-        let mut view_configs = view_configs.into_iter().map(View::from_config);
-        let view = view_configs
-            .next()
-            .expect("config always resolves to at least one view");
-        let other_views = view_configs.collect();
+        let open_file = OpenFile::new(&config.file, &config.view_configs());
+        let mut views = views_of(&config.file, config.view_configs());
+        let view = views.remove(0);
+        let other_views = views;
         let keymap = keymap_for_view(&config, &view);
         let mut filter_textarea =
             ratatui_textarea::TextArea::new(vec![initial_filter.unwrap_or_default()]);
@@ -114,12 +120,13 @@ impl App {
             theme,
             view,
             other_views,
+            open_files: vec![open_file],
+            open_file: 0,
             selected: 0,
             filter_textarea,
             handoff_file,
             running: true,
             show_help: false,
-            show_view_picker: false,
             menu: None,
             rows_on_screen: Cell::new(0),
             cursor: None,
@@ -132,8 +139,6 @@ impl App {
             errors: VecDeque::new(),
             pending_spawn: None,
             keymap,
-            view_names,
-            view_picker_selected: 0,
             selection_moved: false,
             fuzzy_matcher: FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths()),
             fuzzy_buf: Vec::new(),
@@ -615,16 +620,6 @@ impl App {
         if let Some(menu) = &self.menu {
             ui::popup::action_menu(frame, area, menu, &self.theme);
         }
-        if self.show_view_picker {
-            ui::popup::view_picker(
-                frame,
-                area,
-                &self.view_names,
-                self.active_view_index(),
-                self.view_picker_selected,
-                &self.theme,
-            );
-        }
     }
 
     fn footer_text(&self) -> Option<String> {
@@ -719,10 +714,6 @@ impl App {
             self.handle_menu_key(key);
             return;
         }
-        if self.show_view_picker {
-            self.handle_view_picker_key(key.code);
-            return;
-        }
         if self.show_help {
             self.show_help = false;
             return;
@@ -784,7 +775,8 @@ impl App {
                 self.after_filter_change();
             }
             Some(Action::NextSort) => self.next_sort(),
-            Some(Action::NextView) => self.next_view(),
+            Some(Action::NextView) => self.cycle_view(1),
+            Some(Action::PreviousView) => self.cycle_view(-1),
             Some(Action::SelectView) => self.open_view_picker(),
             Some(Action::RefreshSelected) => self.refresh_selected(),
             Some(Action::Refresh) => self.refresh(),
@@ -945,6 +937,10 @@ impl App {
                 self.menu = None;
                 self.load_view();
             }
+            MenuOutcome::Run(MenuTarget::View(name)) => {
+                self.menu = None;
+                self.open_view(&name);
+            }
             MenuOutcome::Run(MenuTarget::Command(command)) => {
                 let item = self.menu.take().map(|menu| menu.item);
                 // A reload may have dropped the item the menu was opened for.
@@ -956,62 +952,83 @@ impl App {
         }
     }
 
-    fn next_view(&mut self) {
-        if self.view_names.len() < 2 {
-            return;
-        }
-        let next = (self.active_view_index() + 1) % self.view_names.len();
-        self.select_view(next);
+    /// Move through the views of the open file.
+    fn cycle_view(&mut self, delta: isize) {
+        let file = &self.open_files[self.open_file];
+        let count = file.tabs.len() as isize;
+        let next = (file.current as isize + delta).rem_euclid(count) as usize;
+        self.show_view(self.open_file, next);
     }
 
+    /// Offer every view there is to open, narrowed by typing.
     fn open_view_picker(&mut self) {
-        if self.view_names.len() < 2 {
+        let mut names = match self.config.available() {
+            Ok(names) => names,
+            Err(error) => return self.report("views".into(), error),
+        };
+        // A file opened by its path is listed too, to get back to it.
+        names.extend(self.open_files.iter().map(|file| file.name.clone()));
+        names.sort();
+        names.dedup();
+
+        let current = &self.open_files[self.open_file].name;
+        let selected = names.iter().position(|name| name == current);
+        let entries = names
+            .into_iter()
+            .map(|name| MenuEntry {
+                keys: if &name == current {
+                    "(current)".into()
+                } else {
+                    String::new()
+                },
+                target: MenuTarget::View(name.clone()),
+                label: name,
+            })
+            .collect();
+        let mut menu = ActionMenu::new(String::new(), "Views".into(), entries);
+        menu.selected = selected.unwrap_or_default();
+        self.menu = Some(menu);
+    }
+
+    /// Show a view file, loading it the first time.
+    fn open_view(&mut self, name: &str) {
+        if let Some(file) = self.open_files.iter().position(|file| file.name == name) {
+            self.show_view(file, self.open_files[file].current);
             return;
         }
-        self.view_picker_selected = self.active_view_index();
-        self.show_view_picker = true;
-    }
-
-    fn handle_view_picker_key(&mut self, key: KeyCode) {
-        match key {
-            KeyCode::Esc => self.show_view_picker = false,
-            KeyCode::Enter => {
-                self.show_view_picker = false;
-                self.select_view(self.view_picker_selected);
+        match self.config.open(name) {
+            Ok((name, configs)) => {
+                self.open_files.push(OpenFile::new(&name, &configs));
+                self.other_views.extend(views_of(&name, configs));
+                self.show_view(self.open_files.len() - 1, 0);
             }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.view_picker_selected = self.view_picker_selected.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.view_picker_selected =
-                    (self.view_picker_selected + 1).min(self.view_names.len() - 1);
-            }
-            _ => {}
+            Err(error) => self.report(name.into(), error),
         }
     }
 
-    fn active_view_index(&self) -> usize {
-        self.view_names
+    fn report(&mut self, name: String, error: anyhow::Error) {
+        self.push_error(name, format!("{error:#}"));
+        self.show_errors = true;
+    }
+
+    /// Put a view of an open file on screen.
+    fn show_view(&mut self, file: usize, tab: usize) {
+        self.open_file = file;
+        self.open_files[file].current = tab;
+        let open = &self.open_files[file];
+        let (file, name) = (&open.name, &open.tabs[tab]);
+        // Not found when it's already on screen.
+        let Some(other) = self
+            .other_views
             .iter()
-            .position(|name| name == &self.view.name)
-            .unwrap_or_default()
-    }
-
-    fn select_view(&mut self, index: usize) {
-        let Some(name) = self.view_names.get(index) else {
+            .position(|view| &view.file == file && &view.name == name)
+        else {
             return;
         };
-        if name == &self.view.name {
-            return;
-        }
-        let Some(other_index) = self.other_views.iter().position(|view| &view.name == name) else {
-            return;
-        };
-        let next = self.other_views.remove(other_index);
+        let next = self.other_views.remove(other);
         let current = std::mem::replace(&mut self.view, next);
         self.other_views.push(current);
         self.keymap = keymap_for_view(&self.config, &self.view);
-        self.view_picker_selected = index;
         if self.view.status_tx.is_none() {
             self.load_view();
         } else {
@@ -1282,6 +1299,28 @@ fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, Hash
         }
     }
     keymaps
+}
+
+impl OpenFile {
+    fn new(name: &str, views: &[ViewConfig]) -> Self {
+        Self {
+            name: name.into(),
+            tabs: views.iter().map(|view| view.name.clone()).collect(),
+            current: 0,
+        }
+    }
+}
+
+/// The views of an opened file.
+fn views_of(file: &str, configs: Vec<ViewConfig>) -> Vec<View> {
+    configs
+        .into_iter()
+        .map(|config| {
+            let mut view = View::from_config(config);
+            view.file = file.into();
+            view
+        })
+        .collect()
 }
 
 /// The keys in effect for a view: its own take precedence over global ones.
@@ -2355,81 +2394,94 @@ command = "true"
         assert_eq!(app.keymap.get(&q), Some(&Action::Quit));
     }
 
+    /// A config folder with these view files, loaded.
+    fn app_with(config: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, App) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("views")).unwrap();
+        for (name, views) in files {
+            let toml: String = views
+                .split_whitespace()
+                .map(|view| format!("[views.{view}.source]\ncommand = \"printf {view}\"\n"))
+                .collect();
+            std::fs::write(temp.path().join(format!("views/{name}.toml")), toml).unwrap();
+        }
+        let path = temp.path().join("config.toml");
+        std::fs::write(&path, config).unwrap();
+        let app = App::new(Config::load(Some(path)).unwrap(), None, None);
+        (temp, app)
+    }
+
+    fn press_all(app: &mut App, keys: &[KeyCode]) {
+        for key in keys {
+            app.handle_key(KeyEvent::from(*key));
+        }
+    }
+
     #[tokio::test]
-    async fn view_picker_opens_navigates_selects_and_cancels() {
-        let config = Config::from_str(
-            r#"
-[views.alpha]
-[views.alpha.source]
-command = "printf alpha"
-
-[views.beta]
-[views.beta.source]
-command = "printf beta"
-
-[views.gamma]
-[views.gamma.source]
-command = "printf gamma"
-
-[keybindings]
-"v" = "select_view"
-"<Tab>" = "next_view"
-"j" = "navigate_down"
-"k" = "navigate_up"
-"#,
-        )
-        .unwrap();
-        let mut app = App::new(config, None, None);
-
-        app.handle_key(KeyEvent::new(
-            KeyCode::Char('v'),
-            crossterm::event::KeyModifiers::NONE,
-        ));
-        assert!(app.show_view_picker);
-        assert_eq!(app.view_picker_selected, 0);
-
-        app.handle_key(KeyEvent::new(
-            KeyCode::Down,
-            crossterm::event::KeyModifiers::NONE,
-        ));
-        app.handle_key(KeyEvent::new(
-            KeyCode::Down,
-            crossterm::event::KeyModifiers::NONE,
-        ));
-        assert_eq!(app.view_picker_selected, 2);
-        app.handle_key(KeyEvent::new(
-            KeyCode::Enter,
-            crossterm::event::KeyModifiers::NONE,
-        ));
-        assert!(!app.show_view_picker);
-        assert_eq!(app.view.name, "gamma");
-
-        app.handle_key(KeyEvent::new(
-            KeyCode::Tab,
-            crossterm::event::KeyModifiers::NONE,
-        ));
-        assert_eq!(
-            app.view.name, "alpha",
-            "Tab should keep cycling in config order"
+    async fn tab_goes_through_the_views_of_the_open_file_only() {
+        let (_temp, mut app) = app_with(
+            "default_view = \"git\"\n",
+            &[("git", "branches worktrees remotes"), ("other", "other")],
         );
+        assert_eq!(app.view.name, "branches");
+
+        press_all(&mut app, &[KeyCode::Tab, KeyCode::Tab]);
+        assert_eq!(app.view.name, "remotes");
+        press_all(&mut app, &[KeyCode::Tab]);
+        assert_eq!(app.view.name, "branches");
 
         app.handle_key(KeyEvent::new(
-            KeyCode::Char('v'),
-            crossterm::event::KeyModifiers::NONE,
+            KeyCode::BackTab,
+            crossterm::event::KeyModifiers::SHIFT,
         ));
-        app.handle_key(KeyEvent::new(
-            KeyCode::Down,
-            crossterm::event::KeyModifiers::NONE,
-        ));
-        app.handle_key(KeyEvent::new(
-            KeyCode::Esc,
-            crossterm::event::KeyModifiers::NONE,
-        ));
-        assert!(!app.show_view_picker);
-        assert_eq!(
-            app.view.name, "alpha",
-            "Esc should cancel without switching"
+        assert_eq!(app.view.name, "remotes");
+    }
+
+    #[tokio::test]
+    async fn the_picker_opens_another_file_and_returns_to_the_same_view() {
+        let (_temp, mut app) = app_with(
+            "default_view = \"git\"\n",
+            &[("git", "branches worktrees"), ("other", "other")],
         );
+        press_all(&mut app, &[KeyCode::Tab]);
+
+        press_all(&mut app, &[KeyCode::Char('v')]);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.visible()[menu.selected].label, "git");
+        press_all(
+            &mut app,
+            &[KeyCode::Char('o'), KeyCode::Char('t'), KeyCode::Enter],
+        );
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.name, "other");
+        press_all(&mut app, &[KeyCode::Tab]);
+        assert_eq!(app.view.name, "other", "the file has one view");
+
+        press_all(&mut app, &[KeyCode::Char('v')]);
+        press_all(
+            &mut app,
+            &[KeyCode::Char('g'), KeyCode::Char('i'), KeyCode::Enter],
+        );
+        assert_eq!(app.view.name, "worktrees");
+
+        press_all(&mut app, &[KeyCode::Char('v'), KeyCode::Down, KeyCode::Esc]);
+        assert_eq!(app.view.name, "worktrees", "Esc cancels");
+    }
+
+    #[tokio::test]
+    async fn a_view_that_cannot_open_is_reported() {
+        let (temp, mut app) = app_with("default_view = \"git\"\n", &[("git", "branches")]);
+        std::fs::write(temp.path().join("views/broken.toml"), "not toml [").unwrap();
+
+        press_all(
+            &mut app,
+            &[KeyCode::Char('v'), KeyCode::Char('b'), KeyCode::Char('r')],
+        );
+        press_all(&mut app, &[KeyCode::Char('o'), KeyCode::Enter]);
+
+        assert_eq!(app.view.name, "branches");
+        assert!(app.show_errors);
+        assert_eq!(app.errors.len(), 1);
     }
 
     #[tokio::test]

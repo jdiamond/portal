@@ -125,7 +125,8 @@ for _ in 1 2 3 4 5; do zoxide add "$CODE/frontend-app"; done
 # ── Config ───────────────────────────────────────────────────────────
 
 cat >"$DEMO_DIR/config.toml" <<'EOF'
-view_files = ["builtin:repos", "todos.toml"]
+default_view = "repos"
+view_files = ["todos.toml"]
 
 [views.repos.vars]
 dirs = ["~/code/*", "~/work/*/*", "~/worktrees/*/*"]
@@ -207,9 +208,17 @@ key Escape 0.8
 key a 2
 key Escape 0.8
 
-# Another view.
-key Tab 2.5
-key Tab 1
+# Another view, and back.
+key v 1
+for letter in t o d o; do
+    key "$letter" 0.15
+done
+key Enter 2.5
+key v 1
+for letter in r e p o; do
+    key "$letter" 0.15
+done
+key Enter 1.5
 
 key '?' 2.5
 key '?' 0.8

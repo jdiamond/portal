@@ -15,9 +15,7 @@ Portal tries to do no work you haven't asked for, on the network or on disk:
   one instead, or all of them.
 - A sort's command runs only while you're using that sort.
 - Cancelling a command also stops everything it started.
-- Portal makes no network calls of its own. A view's commands do what they say:
-  `repos` uses the network only when you fetch or pull, and `npm-global` asks
-  the registry when you open or reload it.
+- Actions run only when you invoke them.
 
 ## Why
 
@@ -32,15 +30,16 @@ I wanted a slightly different set of features, and Portal is what came out.
 
 ```bash
 cargo install --path .
-portal            # or `p`, see shell integration
+portal            # your default view; or `p`, see shell integration
 portal stickr     # one match jumps straight there; several open the list
+portal -v repos   # another view, by name
 ```
 
 With no config, Portal shows the [`dirs`](config/views/dirs.toml) view: every
 directory below the one you're in, leaving out hidden ones, `node_modules`,
 `target`, and `~/Library`. `Enter` goes to the selected one (which needs
 [shell integration](#shell-integration)), `s` sorts by frecency (with zoxide) or
-by name, and `Tab` shows the examples.
+by name, and `v` opens another view.
 
 To leave out other directories, set them in `~/.config/portal/config.toml`:
 
@@ -52,8 +51,8 @@ skip = ["node_modules", "target", "~/Library", "vendor"]
 ## A view of your own
 
 A view needs a command that lists things. Give it an action and you have
-something useful. Save this as `~/.config/portal/views/hosts.toml` to connect to
-the hosts in your SSH config:
+something useful. Save this as `~/.config/portal/views/hosts.toml`, then run
+`portal -v hosts` to connect to the hosts in your SSH config:
 
 ```toml
 [views.hosts]
@@ -71,11 +70,10 @@ their own, all described below.
 
 ## Examples
 
-The `examples` view lists the views that come with Portal. `Enter` reads one,
-and `i` copies it to `~/.config/portal/views/`, where it's yours to change. It
-loads the next time Portal starts. A copy doesn't change when Portal is updated;
-to follow Portal's version instead, list `builtin:NAME` in
-[`view_files`](#adding-views).
+These views are built in, so `portal -v repos` works as it is. To change one,
+copy it: the `examples` view (`portal -v examples`, or `v` and type its name)
+lists them, `Enter` reads one, and `i` copies it to `~/.config/portal/views/`.
+Your copy replaces the built-in one, and doesn't change when Portal is updated.
 
 | Example | Lists | Needs |
 |---|---|---|
@@ -86,7 +84,8 @@ to follow Portal's version instead, list `builtin:NAME` in
 ### `repos`
 
 It lists the directories in the folder you start Portal in, whether or not
-they're Git repositories.
+they're Git repositories. To start on it every time, set `default_view = "repos"`
+in `~/.config/portal/config.toml`.
 
 | Key | Action in `repos` |
 |---|---|
@@ -110,60 +109,43 @@ dirs = ["~/code/*", "~/work/*/*", "~/worktrees/*/*", "~/dotfiles"]
 `~` and `*` are expanded, and a row's name is its path below the part of the
 pattern before the first `*`.
 
-## Adding views
+## View files
 
-`view_files` in `~/.config/portal/config.toml` says which views to load:
+A view file is TOML holding one or more `[views.NAME]` tables and nothing else.
+Its file name is what you open it by: `views/git.toml` in your config folder is
+`portal -v git`. Portal reads one view file at a time.
 
-```toml
-view_files = [
-    "builtin:repos",     # ships with Portal, so it updates when Portal does
-    "views/*.toml",      # relative to the config file
-    "~/work/portal/*.toml",
-    "builtin:examples",
-]
-```
-
-The order is the `Tab` order, and Portal starts on the first view. A `*` matches
-within one file or directory name, and matches are sorted by name. Without
-`view_files`, the list is:
+A file with several views is a set of related ones, such as branches, worktrees,
+and remotes. Portal shows the first; `Tab` and `Shift+Tab` go through the rest,
+in the order written. Quote a name that has spaces: `[views."git dirs".source]`.
 
 ```toml
-view_files = ["views/*.toml", "builtin:dirs", "builtin:examples"]
+# ~/.config/portal/config.toml
+default_view = "git"                          # without it, `dirs`
+view_files = ["views/*.toml", "~/work/portal/*.toml"]
 ```
 
-So you can add a view by dropping a file into `~/.config/portal/views/`, and
-Portal starts on yours, or on `dirs` if you have none. Setting `view_files`
-replaces that list.
+`view_files` says where to look, and is `["views/*.toml"]` if you don't set it.
+Paths are relative to the config file, and a `*` matches within one file or
+directory name. When two files have the same name, the first one found wins, and
+any of them wins over a built-in view.
 
-The global keys and theme are in [`config/defaults.toml`](config/defaults.toml).
-Those and the `builtin:` views are embedded in the binary, so editing them in
-this repository takes effect after `just install`.
-
-A view file holds one or more `[views.NAME]` tables and nothing else. You can
-also write them in `config.toml`. Quote a name that has spaces:
-`[views."git dirs".source]`.
-
-To try a view without listing it:
+A path opens a file that isn't in those places:
 
 ```bash
-portal --view-file path/to/view.toml
+portal -v path/to/view.toml
+alias deploys='portal -v "$HOME/.config/portal/adhoc/deploys.toml"'
 ```
 
-This adds the file's views for one run and starts on its first. Repeat
-`--view-file` to add more, or use `--view NAME` to choose where to start. For a
-rarely used view, make an alias:
-
-```bash
-alias deploys='portal --view-file "$HOME/.config/portal/adhoc/deploys.toml"'
-```
-
-`--config PATH` uses another config file, and relative `view_files` entries are
-resolved beside it.
+`--config PATH` uses another config file. The global keys and theme are in
+[`config/defaults.toml`](config/defaults.toml). Those and the built-in views are
+embedded in the binary, so editing them in this repository takes effect after
+`just install`.
 
 ## Customizing views
 
-Every definition of a view with the same name is merged into one, so a change
-only needs to say what differs. With `repos` loaded, in `config.toml`:
+To change a view without editing its file, say only what differs. In
+`config.toml`:
 
 ```toml
 [views.repos.vars]
@@ -180,23 +162,18 @@ help = "Fast-forward"       # change one setting of an action
 "P" = false                 # remove one
 ```
 
+These apply when the file you open has a view of that name, and are ignored
+otherwise, so check the spelling if a change seems to do nothing. To tie changes
+to one file, or to add to a file you share with others, put them in a
+`.local.toml` file of the same name, such as `views/repos.local.toml`. That works
+for built-in views too.
+
 - Tables merge key by key. Other values, including lists (such as
   `table.columns`) and scripts, are replaced whole.
 - `false` removes an action, a sort, a key (global keys too), `default_action`,
   `default_sort`, or `details`.
-- A name that matches no loaded view defines a new one, which needs a
-  `source.command`.
 
-Definitions apply in this order, later ones winning:
-
-1. `builtin:` views, so your files override them wherever they're listed.
-2. Files listed in `view_files`, in order, then `--view-file` files.
-3. Files among those whose names end in `.local.toml`.
-4. `config.toml`.
-
-Small changes fit in `config.toml`. For larger ones, or to tweak a view file you
-share with others without editing it, use a `.local.toml` file beside it, such
-as `views/repos.local.toml`.
+The view file applies first, then its `.local.toml`, then `config.toml`.
 
 ### Variables
 
@@ -487,11 +464,12 @@ hex, or indexed set; modifiers: `bold`, `dim`, `italic`, `underline`,
 
 ## Switching views
 
-If you define more than one view, press `Tab` to cycle between them or `v` to
-open the view picker. Only the starting view loads at launch. Another view runs
-its commands the first time you show it, and keeps its results while you're
-elsewhere. In the picker, use `j`/`k` or the arrow keys, then press
-`Enter` to switch or `Esc` to cancel.
+Press `v` to open another view: type to narrow the list, move with the arrow
+keys, and press `Enter`. It lists every view file found and the built-in ones.
+`Tab` and `Shift+Tab` move between the views in the open file.
+
+A view runs its commands the first time you show it, and keeps its results while
+you're elsewhere.
 
 Press `/` to filter the active view's search fields. Press `Esc` to clear.
 

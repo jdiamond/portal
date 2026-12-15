@@ -62,11 +62,20 @@ SSH hosts, and outdated Homebrew packages first; then Git branches, containers,
 and `just` recipes. Not plain searches, such as shell history, where fzf and
 television are better.
 
-### view-downloads — Views from the network
+### view-downloads — Views from the network (next)
 
-Once the repository is published, the `examples` view could list and fetch views
-from it. A view runs shell commands, so reading one before installing it has to
-stay easy.
+The `examples` view reads an index from the repository with `curl`: a JSON
+object per line with each view's file name, title, description, and the programs
+it needs. It shows whether your copy is installed or differs, and can read,
+install, or diff one. The address is a setting, so a `file://` one works before
+the repository is published. Then only `dirs` and `examples` stay built in.
+
+Later: trying a view without installing it, and fetching the version that
+matches the running Portal.
+
+### view-keys — Keys that open a view
+
+Bind a key to a view, such as `1` for `repos`, for the few used most.
 
 ### subviews — Moving between views with a selection
 
@@ -77,7 +86,8 @@ A key on an item opens another view that takes something from it:
 - a directory's files, then a view of one file through `bat` or a hex dump.
 
 This amounts to views that take parameters, plus a way back. Decide how values
-are passed in and returned before building any of it.
+are passed in and returned before building any of it. Views that only sit side
+by side, without passing anything, can share a file today.
 
 ### hints — Key hints along the bottom
 
@@ -120,8 +130,10 @@ which is when a prompt can be answered.
 ## Done
 
 - `views` — items are fields from shell commands, described in TOML
-- `bundled-views` — `dirs` is the default view; the others are examples, read and
-  copied from the `examples` view
+- `bundled-views` — `dirs` is the default view; the others are built in, and the
+  `examples` view reads and copies them
+- `one-view-file` — Portal opens one view file at a time, by name; `Tab` goes
+  through the views in it
 - `view-overlays` — `[views.NAME]` definitions merge; `false` removes
 - `view-keybindings` — per-view keys, listed by view in `?`
 - `default-action` — views own `Enter`, with an action menu on `a`

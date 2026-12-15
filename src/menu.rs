@@ -1,4 +1,5 @@
-/// The list of actions for the selected item, narrowed by typing.
+/// A list to choose from, narrowed by typing: the actions for the selected item,
+/// or the views to open.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::Matcher;
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
@@ -20,6 +21,8 @@ pub enum MenuTarget {
     Command(CommandConfig),
     /// Built in, so a view can be reloaded while a filter is on.
     Reload,
+    /// Open a view file.
+    View(String),
 }
 
 /// What a key press in the menu asks for.
@@ -31,9 +34,9 @@ pub enum MenuOutcome {
 
 #[derive(Debug)]
 pub struct ActionMenu {
-    /// The item the actions apply to.
+    /// The item the actions apply to, or what the list is of.
     pub title: String,
-    /// Its ID, so a reload can't move the actions onto another item.
+    /// The item's ID, so a reload can't move the actions onto another one.
     pub item: String,
     entries: Vec<MenuEntry>,
     pub query: String,

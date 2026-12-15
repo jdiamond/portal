@@ -120,7 +120,7 @@ impl Home {
     }
 }
 
-/// The view a fresh install starts on, or the one this config puts first.
+/// The view this config starts on; a fresh install's, if it's empty.
 fn loaded(config: &str) -> ViewConfig {
     let temp = tempfile::tempdir().unwrap();
     let config_path = temp.path().join("config.toml");
@@ -132,7 +132,7 @@ fn loaded(config: &str) -> ViewConfig {
 fn view() -> ViewConfig {
     loaded(
         r#"
-view_files = ["builtin:repos"]
+default_view = "repos"
 [views.repos.vars]
 dirs = ["~/code/*", "~/code/GitHub/*/*", "~/dotfiles"]
 "#,
@@ -191,7 +191,7 @@ fn the_repo_view_lists_the_current_directory_by_default() {
     let home = Home::new();
     home.repo("work/project");
     std::fs::create_dir(home.path("work/plain")).unwrap();
-    let view = loaded("view_files = [\"builtin:repos\"]");
+    let view = loaded("default_view = \"repos\"");
 
     let output = home.sh_in(&home.path("work"), &view.source.command, &view);
     let rows: Vec<Value> = output
@@ -212,12 +212,8 @@ fn the_examples_view_copies_a_view_without_overwriting() {
     let config_path = home.path("portal/config.toml");
     std::fs::create_dir(home.path("portal")).unwrap();
     std::fs::write(&config_path, "").unwrap();
-    let mut view = Config::load(Some(config_path.clone()))
-        .unwrap()
-        .view_configs()
-        .into_iter()
-        .find(|view| view.name == "examples")
-        .unwrap();
+    let config = Config::load_view(Some(config_path.clone()), Some("examples")).unwrap();
+    let mut view = config.views[0].clone();
     // Under test, the running executable isn't Portal.
     for (name, value) in &mut view.portal_env {
         if name == "PORTAL" {
@@ -241,10 +237,9 @@ fn the_examples_view_copies_a_view_without_overwriting() {
     run(&view.actions["install"].run);
     assert_eq!(run(details).trim(), r#"{"status": "installed"}"#);
 
-    // The copy is a view Portal loads, and installing again leaves it alone.
+    // The copy opens by name, and installing again leaves it alone.
     let installed = home.path("portal/views/repos.toml");
-    let loaded = Config::load(Some(config_path)).unwrap();
-    assert_eq!(loaded.active_view().name, "repos");
+    assert!(config.open("repos").is_ok());
     std::fs::write(&installed, "changed").unwrap();
     let again = format!("! ( {} )", view.actions["install"].run);
     run(&again);

@@ -57,6 +57,8 @@ struct Listing {
 }
 
 pub struct View {
+    /// The view file it came from.
+    pub file: String,
     pub name: String,
     pub table: TableConfig,
     pub search_fields: Vec<String>,
@@ -206,6 +208,7 @@ impl View {
             scored: HashSet::new(),
             scoring: None,
             env,
+            file: String::new(),
             name: config.name,
             table: config.table,
             search_fields,
