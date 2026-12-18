@@ -42,12 +42,72 @@ to, and the colors `repos` uses sit in the global defaults. Let a view carry
 theme keys that override the global ones, merging the way keybindings do.
 `row-styles` is more useful with this.
 
-### jump — Go to an item without narrowing the list
+### incremental-search — Search without narrowing the list
 
-Filtering hides what doesn't match. A jump would keep the whole list and move
-the cursor to the first match as you type, highlighting the matched characters,
-with next and previous keys. Substring matching with smart case. No on-screen
-jump labels to type, in the manner of EasyMotion.
+Filtering hides what doesn't match. Search keeps the whole list and moves the
+cursor to the first match as you type, highlighting the matched characters.
+`?` searches backward, and `n`/`N` move to the next and previous matches; they
+do nothing before there is a search. `/` Enter or `?` Enter with an empty input
+clears the search and its highlights; Escape cancels the prompt without changing
+the active search. Substring matching with smart case. No on-screen search
+labels to type, in the manner of EasyMotion.
+
+If `/` becomes search, the filter needs another key. Candidates are `=` (free in
+the defaults and every built-in view) and `&` (as in less). Until then `/` stays
+filter.
+
+### startup-action — Let the startup filter run its own action
+
+The positional argument is a startup filter: it always narrows the list, best
+fuzzy match first. When it leaves exactly one item, the source finished without
+errors, and the view's `startup_action` is a `handoff` action, run it without
+starting the TUI. Zero or several matches open the TUI with the filter applied,
+cursor on the best match, prompt not in editing mode. `startup_action` defaults
+to `default_action` when unset; `false` removes it; names are validated like
+`default_action`.
+
+```toml
+[views.repos]
+startup_action = "open"   # optional; false disables
+```
+
+### startup-default — Default startup_action for views that set none
+
+Top-level `startup_action` is a boolean default for views whose own
+`startup_action` is unset after all overlays. Absent means run `default_action`;
+`false` means off by default, with views opting in by naming an action. Boolean
+only, since action names are view-scoped.
+
+### startup-veto — Turn the startup shortcut off everywhere
+
+A global-only property (`disable_startup_action = true` or
+`no_startup_action = true`) ignores every view's `startup_action`, so one setting
+reliably disables the shortcut without auditing views. A CLI flag
+(`--no-startup` or similar) does the same for one run while still applying the
+positional filter. Precedence: CLI flag, global veto, per-view `startup_action`
+(view file, `.override.toml`, config overlay), global default, `default_action`.
+
+### handoff-warning — Warn when a handoff has no shell wrapper
+
+When a handoff action runs with no `--handoff`, don't quit or run the command.
+Stay in the TUI and show an error naming the shell integration
+(`eval "$(portal --init zsh)"`). The startup single-match path doesn't shortcut
+without `--handoff`; it opens the TUI with the filter applied and the warning
+showing.
+
+### overlay-suffix — Rename `.local.toml` to `.override.toml`
+
+Update sidecar discovery in `open()` by name and by path, the filter in
+`available()` that hides overlay files, tests, and docs. Keep the one-level
+magic sidecar; no config key.
+
+### hidden-views — Hide a view with a view property
+
+`hidden = true` on `[views.NAME]`, false by default; `false` unhides through
+overlays. Hidden views are skipped by `v` and resolution and by `Tab`/`Shift+Tab`;
+when every view in a file is hidden, the file is hidden too. Hiding a built-in
+is `[views.npm-global] hidden = true` in `config.toml`. The built-in views list
+gets a "show hidden" toggle.
 
 ### view-output — Show a command's output
 
@@ -133,6 +193,43 @@ sort doesn't have this problem.
 Source, details, and sort commands have no terminal, so they can't prompt. If a
 view ever needs to, let its source use the terminal before the interface opens,
 which is when a prompt can be answered.
+
+### readme-sync — Correct stale and duplicated README facts
+
+- `Design`: "No built-in data sources" is false; say the core has none and the
+  bundled views are ordinary view files embedded as defaults.
+- The `repos` key table omits `y` (Yazi).
+- Don't present lazygit, zoxide, yazi, jq, or npm as Portal requirements; state
+  each view's needs where the view is described and in `--list-examples`.
+- Document `e` (`show_errors`).
+- Move shell integration into Quick start; keep the detail section below.
+- Replace "startup query" with "startup filter"; document `startup_action` and
+  the single-match rule, including what multiple matches show.
+- Replace `.local.toml` with `.override.toml`.
+- Deduplicate the keybinding list vs `config/defaults.toml`, shell modes vs
+  handoff, and Install vs Quick start.
+
+### docs-split — Short README plus reference docs
+
+After `readme-sync`, split the README into a short front door: what it is,
+install, quick start with shell integration, one custom view, and links. Move
+the reference material into `docs/` files for the view schema, config, and
+shell integration; a cookbook can follow. Add the animated demo near the top of
+the new README, either an animated GIF/WebP committed to the repository (convert
+`demo/portal-demo.cast`, e.g. with `agg`) or the asciinema.org SVG preview linked
+to the cast.
+
+### error-status — Make errors visible without knowing `e`
+
+Most errors already auto-open the popup; `e` reopens the log. Add a visible hint
+when errors exist, such as "2 errors · e to show", so `e` isn't hidden knowledge.
+Overlaps `hints` and `bars`; a minimal version can land earlier.
+
+### examples-view-name — Decide whether `examples` gets a better name
+
+`examples` is awkward for a list of built-in views. Candidates are `builtin`,
+`library`, and `catalog`; avoid `views`, which collides with the `v` picker and
+`views-view`. The name may fall out of `views-view`.
 
 ## Done
 
