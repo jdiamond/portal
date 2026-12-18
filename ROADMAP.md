@@ -42,20 +42,6 @@ to, and the colors `repos` uses sit in the global defaults. Let a view carry
 theme keys that override the global ones, merging the way keybindings do.
 `row-styles` is more useful with this.
 
-### incremental-search — Search without narrowing the list
-
-Filtering hides what doesn't match. Search keeps the whole list and moves the
-cursor to the first match as you type, highlighting the matched characters.
-`?` searches backward, and `n`/`N` move to the next and previous matches; they
-do nothing before there is a search. `/` Enter or `?` Enter with an empty input
-clears the search and its highlights; Escape cancels the prompt without changing
-the active search. Substring matching with smart case. No on-screen search
-labels to type, in the manner of EasyMotion.
-
-If `/` becomes search, the filter needs another key. Candidates are `=` (free in
-the defaults and every built-in view) and `&` (as in less). Until then `/` stays
-filter.
-
 ### startup-action — Let the startup filter run its own action
 
 The positional argument is a startup filter: it always narrows the list, best
@@ -233,6 +219,9 @@ Overlaps `hints` and `bars`; a minimal version can land earlier.
 
 ## Done
 
+- `incremental-search` — search keeps the whole list, moves to the first match
+  as you type, and highlights matches; `/` searches forward, `?` backward, `n`/`N`
+  step between matches, and filtering moved to `=`
 - `views` — items are fields from shell commands, described in TOML
 - `bundled-views` — `dirs` is the default view; the others are built in, and the
   `examples` view reads and copies them

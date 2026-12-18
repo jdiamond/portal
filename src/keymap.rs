@@ -68,6 +68,14 @@ pub enum Action {
     Forward,
     Help,
     Filter,
+    /// Start an incremental search forward from the cursor.
+    Search,
+    /// Start an incremental search backward from the cursor.
+    SearchBackward,
+    /// Move to the next match of the active search.
+    SearchNext,
+    /// Move to the previous match of the active search.
+    SearchPrevious,
     RefreshSelected,
     /// Reload the view, or only refresh the filtered rows if a filter is on.
     Refresh,
@@ -249,6 +257,10 @@ pub fn parse_action(
             "forward" => Some(Action::Forward),
             "help" => Some(Action::Help),
             "filter" => Some(Action::Filter),
+            "search" | "search_forward" => Some(Action::Search),
+            "search_backward" => Some(Action::SearchBackward),
+            "search_next" | "next_match" => Some(Action::SearchNext),
+            "search_previous" | "previous_match" => Some(Action::SearchPrevious),
             "refresh_selected" => Some(Action::RefreshSelected),
             "refresh" => Some(Action::Refresh),
             "reload" => Some(Action::Reload),
@@ -312,6 +324,10 @@ impl Action {
             Action::Forward => "Forward again".into(),
             Action::Help => "Toggle help".into(),
             Action::Filter => "Filter items".into(),
+            Action::Search => "Search forward".into(),
+            Action::SearchBackward => "Search backward".into(),
+            Action::SearchNext => "Next match".into(),
+            Action::SearchPrevious => "Previous match".into(),
             Action::RefreshSelected => "Refresh this item".into(),
             Action::Refresh => "Reload, or refresh filtered rows".into(),
             Action::Reload => "Reload everything".into(),
@@ -375,8 +391,12 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         }
 
         Action::NextSort => (2, 0, 0, ""),
-        Action::Filter => (2, 2, 0, ""),
-        Action::ClearFilter => (2, 2, 1, ""),
+        Action::Filter => (2, 1, 0, ""),
+        Action::ClearFilter => (2, 1, 1, ""),
+        Action::Search => (2, 2, 0, ""),
+        Action::SearchBackward => (2, 2, 1, ""),
+        Action::SearchNext => (2, 2, 2, ""),
+        Action::SearchPrevious => (2, 2, 3, ""),
         Action::NextView => (2, 3, 0, ""),
         Action::PreviousView => (2, 3, 1, ""),
         Action::SelectView => (2, 4, 0, ""),
@@ -588,6 +608,10 @@ mod tests {
             ("quit", Action::Quit),
             ("help", Action::Help),
             ("filter", Action::Filter),
+            ("search", Action::Search),
+            ("search_backward", Action::SearchBackward),
+            ("search_next", Action::SearchNext),
+            ("search_previous", Action::SearchPrevious),
             ("next_sort", Action::NextSort),
             ("next_view", Action::NextView),
             ("select_view", Action::SelectView),
@@ -797,6 +821,18 @@ mod tests {
     }
 
     // ── build_keymap ─────────────────────────────────────────────────
+
+    #[test]
+    fn defaults_bind_search_filter_and_help() {
+        let map = default_keymap();
+        let action = |c| map.get(&Key::from(KeyCode::Char(c))).cloned();
+        assert_eq!(action('/'), Some(Action::Search));
+        assert_eq!(action('?'), Some(Action::SearchBackward));
+        assert_eq!(action('n'), Some(Action::SearchNext));
+        assert_eq!(action('N'), Some(Action::SearchPrevious));
+        assert_eq!(action('='), Some(Action::Filter));
+        assert_eq!(action('h'), Some(Action::Help));
+    }
 
     #[test]
     fn build_keymap_defaults_present() {

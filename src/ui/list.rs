@@ -26,14 +26,20 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     let columns = &app.view.table.columns;
 
-    // Phase 1: pre-compute cell lines for visible rows.
+    // Phase 1: pre-compute cell lines for visible rows, highlighting search
+    // matches in each visible cell.
+    let search = app.search_text();
+    let highlight = app.theme().style("search");
     let cell_lines: Vec<Vec<ratatui::text::Line>> = indices
         .iter()
         .filter_map(|&i| app.view.items.get(i))
         .map(|item| {
             columns
                 .iter()
-                .map(|col| ui::render_column(col, item, app.theme()))
+                .map(|col| {
+                    let line = ui::render_column(col, item, app.theme());
+                    ui::highlight_line(line, search, highlight)
+                })
                 .collect()
         })
         .collect();

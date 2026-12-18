@@ -36,6 +36,20 @@ const CURSOR_REST: Duration = Duration::from_millis(150);
 /// How long a footer notice stays.
 const NOTICE: Duration = Duration::from_secs(3);
 
+/// Which way an incremental search looks from the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchDirection {
+    Forward,
+    Backward,
+}
+
+/// The active search before a prompt opened, restored when it is cancelled.
+struct SearchPromptState {
+    query: String,
+    selected: usize,
+    selection_moved: bool,
+}
+
 /// A command to spawn in an item's directory, suspending the TUI.
 struct PendingSpawn {
     cwd: Option<PathBuf>,
@@ -70,9 +84,12 @@ pub struct App {
     forward: Vec<usize>,
     pub(crate) selected: usize,
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
+    pub search_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
     pub running: bool,
     pub filtering: bool,
+    pub searching: bool,
+    pub search_direction: SearchDirection,
     pub show_help: bool,
     pub menu: Option<ActionMenu>,
     pub show_errors: bool,
@@ -101,6 +118,10 @@ pub struct App {
     fuzzy_buf: Vec<char>,
     /// Cached indices of the items to show, in order.
     filtered_cache: Vec<usize>,
+    /// The committed or being-previewed incremental search query.
+    search_query: String,
+    /// What to restore when the search prompt is cancelled.
+    search_prompt: Option<SearchPromptState>,
 }
 
 impl App {
@@ -116,6 +137,7 @@ impl App {
         let other_views = views;
         let keymap = keymap_for_view(&config, &view);
         let filter_textarea = filter_input(&theme, initial_filter.unwrap_or_default());
+        let search_textarea = filter_input(&theme, String::new());
         Self {
             config,
             theme,
@@ -127,6 +149,7 @@ impl App {
             forward: Vec::new(),
             selected: 0,
             filter_textarea,
+            search_textarea,
             handoff_file,
             running: true,
             show_help: false,
@@ -139,6 +162,8 @@ impl App {
             leave_warned: None,
             show_errors: false,
             filtering: false,
+            searching: false,
+            search_direction: SearchDirection::Forward,
             errors: VecDeque::new(),
             pending_spawn: None,
             keymap,
@@ -146,6 +171,8 @@ impl App {
             fuzzy_matcher: FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths()),
             fuzzy_buf: Vec::new(),
             filtered_cache: Vec::new(),
+            search_query: String::new(),
+            search_prompt: None,
         }
     }
 
@@ -159,6 +186,11 @@ impl App {
     /// The current filter text.
     pub fn filter_text(&self) -> &str {
         self.filter_textarea.lines()[0].as_str()
+    }
+
+    /// The active incremental search query, empty when there is none.
+    pub fn search_text(&self) -> &str {
+        &self.search_query
     }
 
     /// The selected list index.
@@ -595,7 +627,7 @@ impl App {
 
         ui::list::draw(frame, main_area, self);
 
-        let dynamic_text = if self.filtering {
+        let dynamic_text = if self.filtering || self.searching {
             None
         } else {
             self.footer_text()
@@ -738,6 +770,120 @@ impl App {
         self.after_filter_change();
     }
 
+    fn start_search(&mut self, direction: SearchDirection) {
+        self.searching = true;
+        self.search_direction = direction;
+        self.search_prompt = Some(SearchPromptState {
+            query: self.search_query.clone(),
+            selected: self.selected,
+            selection_moved: self.selection_moved,
+        });
+        self.search_textarea = filter_input(&self.theme, String::new());
+    }
+
+    /// Preview the typed search from where the prompt opened, without narrowing
+    /// the list.
+    fn update_search_preview(&mut self) {
+        let input = self.search_textarea.lines()[0].to_string();
+        self.search_query = input.clone();
+        let Some(saved) = self.search_prompt.as_ref() else {
+            return;
+        };
+        let (origin, origin_moved) = (saved.selected, saved.selection_moved);
+        if input.is_empty() {
+            self.selected = origin;
+            self.selection_moved = origin_moved;
+            return;
+        }
+        let direction = self.search_direction;
+        if let Some(index) = self.find_search_match(&input, Some(origin), direction, true) {
+            self.selected = index;
+            self.selection_moved = true;
+        } else {
+            self.selected = origin;
+            self.selection_moved = origin_moved;
+        }
+    }
+
+    fn finish_search_prompt(&mut self) {
+        self.searching = false;
+        self.search_prompt = None;
+        let input = self.search_textarea.lines()[0].to_string();
+        if input.is_empty() {
+            self.search_query.clear();
+        } else {
+            self.search_query = input;
+        }
+        self.search_textarea = filter_input(&self.theme, String::new());
+    }
+
+    fn cancel_search_prompt(&mut self) {
+        self.searching = false;
+        let Some(saved) = self.search_prompt.take() else {
+            return;
+        };
+        self.search_query = saved.query;
+        self.selected = saved.selected;
+        self.selection_moved = saved.selection_moved;
+        self.search_textarea = filter_input(&self.theme, String::new());
+    }
+
+    /// First item matching `query` from `from_item` in `direction`, optionally
+    /// including the starting row itself. Matches only the rows the list shows.
+    fn find_search_match(
+        &self,
+        query: &str,
+        from_item: Option<usize>,
+        direction: SearchDirection,
+        include_start: bool,
+    ) -> Option<usize> {
+        let indices = &self.filtered_cache;
+        let len = indices.len();
+        if len == 0 || query.is_empty() {
+            return None;
+        }
+        let from_pos = from_item.and_then(|item| indices.iter().position(|&index| index == item));
+        let matches = |index: usize| {
+            self.view.items.get(index).is_some_and(|item| {
+                ui::item_matches_search(&self.view.table.columns, item, &self.theme, query)
+            })
+        };
+        match direction {
+            SearchDirection::Forward => {
+                let start = match (from_pos, include_start) {
+                    (Some(pos), true) => pos,
+                    (Some(pos), false) => (pos + 1) % len,
+                    (None, _) => 0,
+                };
+                (0..len)
+                    .map(|offset| indices[(start + offset) % len])
+                    .find(|&index| matches(index))
+            }
+            SearchDirection::Backward => {
+                let start = match (from_pos, include_start) {
+                    (Some(pos), true) => pos,
+                    (Some(pos), false) => (pos + len - 1) % len,
+                    (None, _) => len - 1,
+                };
+                (0..len)
+                    .map(|offset| indices[(start + len - offset) % len])
+                    .find(|&index| matches(index))
+            }
+        }
+    }
+
+    /// Move to the next or previous match of the active search, wrapping around.
+    fn step_search(&mut self, direction: SearchDirection) {
+        if self.search_query.is_empty() {
+            return;
+        }
+        let query = self.search_query.clone();
+        if let Some(index) = self.find_search_match(&query, Some(self.selected), direction, false) {
+            self.selected = index;
+            self.selection_moved = true;
+        }
+    }
+
     fn handle_key(&mut self, key: KeyEvent) {
         if self.menu.is_some() {
             self.handle_menu_key(key);
@@ -749,6 +895,24 @@ impl App {
         }
         if self.show_errors {
             self.show_errors = false;
+            return;
+        }
+
+        if self.searching {
+            let text = matches!(key.code, KeyCode::Char(_))
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+            if key.code == KeyCode::Esc
+                || (!text && self.action_for(key) == Some(Action::ClearFilter))
+            {
+                self.cancel_search_prompt();
+            } else if key.code == KeyCode::Enter {
+                self.finish_search_prompt();
+            } else {
+                self.search_textarea.input(key);
+                self.update_search_preview();
+            }
             return;
         }
 
@@ -799,6 +963,10 @@ impl App {
                 self.filtering = true;
                 self.after_filter_change();
             }
+            Some(Action::Search) => self.start_search(SearchDirection::Forward),
+            Some(Action::SearchBackward) => self.start_search(SearchDirection::Backward),
+            Some(Action::SearchNext) => self.step_search(SearchDirection::Forward),
+            Some(Action::SearchPrevious) => self.step_search(SearchDirection::Backward),
             Some(Action::NextSort) => self.next_sort(),
             Some(Action::NextView) => self.cycle_view(1),
             Some(Action::PreviousView) => self.cycle_view(-1),
@@ -1070,6 +1238,7 @@ impl App {
         };
         self.view.place = Place {
             filter: self.filter_text().to_string(),
+            search: self.search_query.clone(),
             cursor: self
                 .view
                 .items
@@ -1082,8 +1251,16 @@ impl App {
         self.other_views.push(current);
         self.keymap = keymap_for_view(&self.config, &self.view);
 
-        let Place { filter, cursor } = std::mem::take(&mut self.view.place);
+        let Place {
+            filter,
+            search,
+            cursor,
+        } = std::mem::take(&mut self.view.place);
         self.filter_textarea = filter_input(&self.theme, filter);
+        self.search_query = search;
+        self.searching = false;
+        self.search_prompt = None;
+        self.search_textarea = filter_input(&self.theme, String::new());
         self.selected = 0;
         self.selection_moved = false;
         if self.view.status_tx.is_none() {
@@ -2550,7 +2727,7 @@ default_view = "git"
 [keybindings]
 "j" = "navigate_down"
 "q" = "quit"
-"/" = "filter"
+"=" = "filter"
 "<Esc>" = "clear_filter"
 "<C-c>" = "clear_filter"
 "[" = "back"
@@ -2570,7 +2747,7 @@ default_view = "git"
     #[tokio::test]
     async fn the_filter_is_cleared_by_its_binding_and_quit_only_quits() {
         let (_temp, mut app) = app_with(BOUND, &[("git", "branches")]);
-        let keys = [KeyCode::Char('/'), KeyCode::Char('q'), KeyCode::Char('x')];
+        let keys = [KeyCode::Char('='), KeyCode::Char('q'), KeyCode::Char('x')];
 
         press_all(&mut app, &keys);
         assert_eq!(app.filter_text(), "qx", "typed characters are text");
@@ -2600,7 +2777,7 @@ default_view = "git"
         press_all(
             &mut app,
             &[
-                KeyCode::Char('/'),
+                KeyCode::Char('='),
                 KeyCode::Char('t'),
                 KeyCode::Enter,
                 KeyCode::Char('j'),
@@ -2965,8 +3142,134 @@ command = "printf package"
         assert_eq!(app.filtered_indices(), [0usize]);
     }
 
+    /// An app using the embedded defaults over a simple list of named items.
+    fn searchable_app(names: &[&str]) -> App {
+        let config = Config::from_str(&format!(
+            "{}\n[views.v.source]\ncommand = \"true\"\n",
+            include_str!("../config/defaults.toml")
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        for name in names {
+            let mut item = Item::new(*name);
+            item.set_value("name", serde_json::Value::String((*name).into()));
+            app.view.items.push(item);
+        }
+        app.recompute_cache();
+        app
+    }
+
+    fn type_keys(app: &mut App, text: &str) {
+        for ch in text.chars() {
+            press(app, KeyCode::Char(ch));
+        }
+    }
+
     #[test]
-    fn filter_preserves_text_on_second_slash() {
+    fn slash_starts_an_empty_incremental_search_without_narrowing_the_list() {
+        let mut app = searchable_app(&["one", "two", "three", "four"]);
+        press(&mut app, KeyCode::Char('/'));
+        assert!(app.searching);
+        assert_eq!(app.search_textarea.lines()[0], "");
+        assert_eq!(app.selected, 0);
+
+        type_keys(&mut app, "th");
+
+        assert_eq!(app.search_text(), "th");
+        assert_eq!(app.selected, 2, "the cursor moves to the first match");
+        assert_eq!(shown(&app), ["one", "two", "three", "four"]);
+
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.searching);
+        assert_eq!(app.search_text(), "th");
+        assert_eq!(app.selected, 2);
+
+        press(&mut app, KeyCode::Char('/'));
+        assert!(app.searching);
+        assert_eq!(app.search_textarea.lines()[0], "");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.search_text(), "");
+    }
+
+    #[test]
+    fn question_mark_searches_backward_from_the_cursor() {
+        let mut app = searchable_app(&["one", "two", "three"]);
+        app.selected = 2;
+        app.selection_moved = true;
+
+        press(&mut app, KeyCode::Char('?'));
+        assert_eq!(app.search_direction, SearchDirection::Backward);
+        type_keys(&mut app, "o");
+
+        assert_eq!(app.selected, 1, "found two above three");
+    }
+
+    #[test]
+    fn next_and_previous_move_between_matches_and_wrap() {
+        let mut app = searchable_app(&["one", "two", "three", "stone"]);
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('N'));
+        assert_eq!(app.selected, 0, "nothing happens before a search");
+
+        press(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "o");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.selected, 0);
+
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.selected, 1);
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.selected, 3);
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.selected, 0, "n wraps to the first match");
+        press(&mut app, KeyCode::Char('N'));
+        assert_eq!(app.selected, 3, "N wraps to the last match");
+        press(&mut app, KeyCode::Char('N'));
+        assert_eq!(app.selected, 1);
+    }
+
+    #[test]
+    fn escape_cancels_the_search_prompt_without_changing_the_active_search() {
+        let mut app = searchable_app(&["one", "two", "three"]);
+        press(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "t");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.search_text(), app.selected), ("t", 1));
+
+        press(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "th");
+        assert_eq!((app.search_text(), app.selected), ("th", 2));
+        press(&mut app, KeyCode::Esc);
+
+        assert!(!app.searching);
+        assert_eq!((app.search_text(), app.selected), ("t", 1));
+    }
+
+    #[test]
+    fn search_is_a_smart_case_substring_not_a_fuzzy_match() {
+        let mut app = searchable_app(&["Alpha", "beta", "ALPINE"]);
+        press(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "alp");
+        assert_eq!(app.search_text(), "alp");
+        assert_eq!(app.selected, 0);
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "ALP");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.selected, 2, "uppercase query is case-sensitive");
+
+        press(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "ap");
+        assert_eq!(app.search_text(), "ap");
+        assert_eq!(
+            app.selected, 2,
+            "substring only: none of these contain ap, so the cursor stays"
+        );
+    }
+
+    #[test]
+    fn filter_preserves_text_on_second_key() {
         let mut app = app_with_repos(&[
             ("alpha", "/code/alpha"),
             ("beta", "/code/beta"),
@@ -2975,7 +3278,7 @@ command = "printf package"
         app.filter_textarea = ratatui_textarea::TextArea::new(vec!["alpha".into()]);
         app.recompute_cache();
 
-        let key = KeyEvent::new(KeyCode::Char('/'), crossterm::event::KeyModifiers::NONE);
+        let key = KeyEvent::new(KeyCode::Char('='), crossterm::event::KeyModifiers::NONE);
         app.handle_key(key);
 
         assert!(app.filtering, "should enter filtering mode");

@@ -60,6 +60,8 @@ struct Listing {
 #[derive(Debug, Default)]
 pub(crate) struct Place {
     pub filter: String,
+    /// The active incremental search query, if any.
+    pub search: String,
     /// The item the cursor was moved to, if it was.
     pub cursor: Option<String>,
 }

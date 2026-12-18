@@ -6,11 +6,13 @@ pub mod theme;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::config::ColumnDef;
 use crate::item::Item;
+use crate::search;
 use crate::ui::theme::Theme;
 
 /// Render a column: join all non-empty elements with the column's `joiner`
@@ -97,6 +99,81 @@ pub(crate) fn view_title(app: &crate::app::App, count: usize, suffix: &str) -> S
     format!(" Portal — {count} {}{suffix}{position} ", app.view.name)
 }
 
+/// The visible text of a rendered line.
+pub(crate) fn line_text(line: &Line) -> String {
+    line.spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+/// Re-style the spans of a rendered line where an active search matches them.
+pub(crate) fn highlight_line(line: Line<'static>, query: &str, highlight: Style) -> Line<'static> {
+    if query.is_empty() {
+        return line;
+    }
+    let ranges = search::match_ranges(&line_text(&line), query);
+    if ranges.is_empty() {
+        return line;
+    }
+    let mut chars: Vec<(char, Style)> = Vec::new();
+    for span in &line.spans {
+        for ch in span.content.chars() {
+            chars.push((ch, span.style));
+        }
+    }
+    let mut matched = vec![false; chars.len()];
+    for (start, end) in ranges {
+        for flag in &mut matched[start..end] {
+            *flag = true;
+        }
+    }
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut buf = String::new();
+    let mut buf_style: Option<Style> = None;
+    for ((ch, base), is_match) in chars.into_iter().zip(matched) {
+        let style = if is_match {
+            base.patch(highlight)
+        } else {
+            base
+        };
+        if let Some(current) = buf_style
+            && current != style
+        {
+            if !buf.is_empty() {
+                spans.push(Span::styled(std::mem::take(&mut buf), current));
+            }
+            buf_style = Some(style);
+        } else if buf_style.is_none() {
+            buf_style = Some(style);
+        }
+        buf.push(ch);
+    }
+    if let Some(style) = buf_style
+        && !buf.is_empty()
+    {
+        spans.push(Span::styled(buf, style));
+    }
+    let mut out = Line::from(spans);
+    out.alignment = line.alignment;
+    out.style = line.style;
+    out
+}
+
+/// Whether an item's visible row text contains the search query (smart case).
+pub(crate) fn item_matches_search(
+    columns: &[ColumnDef],
+    item: &Item,
+    theme: &Theme,
+    query: &str,
+) -> bool {
+    !query.is_empty()
+        && columns.iter().any(|column| {
+            let line = render_column(column, item, theme);
+            search::contains(&line_text(&line), query)
+        })
+}
+
 /// Draw the status bar (always visible).
 pub fn render_status_bar(
     frame: &mut Frame,
@@ -104,6 +181,21 @@ pub fn render_status_bar(
     app: &crate::app::App,
     dynamic_text: Option<&str>,
 ) {
+    if app.searching {
+        let label_text = match app.search_direction {
+            crate::app::SearchDirection::Forward => "Search: ",
+            crate::app::SearchDirection::Backward => "Search backward: ",
+        };
+        let layout = Layout::horizontal([
+            Constraint::Length(label_text.len() as u16),
+            Constraint::Min(1),
+        ])
+        .split(area);
+        let label = Paragraph::new(label_text).style(app.theme.style("footer"));
+        frame.render_widget(label, layout[0]);
+        frame.render_widget(&app.search_textarea, layout[1]);
+        return;
+    }
     if app.filtering {
         let layout = Layout::horizontal([
             Constraint::Length("Filter: ".len() as u16),
@@ -119,6 +211,9 @@ pub fn render_status_bar(
     let mut parts = Vec::new();
     if !app.filter_text().is_empty() {
         parts.push(format!("Filter: {}", app.filter_text()));
+    }
+    if !app.search_text().is_empty() {
+        parts.push(format!("Search: {}", app.search_text()));
     }
     if let Some(text) = dynamic_text {
         parts.push(text.to_string());
@@ -150,6 +245,32 @@ mod tests {
     use super::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn highlight_line_styles_only_matched_characters() {
+        let base = Style::default().fg(ratatui::style::Color::Red);
+        let highlight = Style::default()
+            .fg(ratatui::style::Color::Black)
+            .bg(ratatui::style::Color::Yellow);
+        let line = Line::from(Span::styled("alpha beta", base));
+        let out = highlight_line(line, "ph", highlight);
+        let rendered: String = out.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(rendered, "alpha beta");
+        let marked: String = out
+            .spans
+            .iter()
+            .filter(|span| span.style.bg == Some(ratatui::style::Color::Yellow))
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(marked, "ph");
+        let plain: String = out
+            .spans
+            .iter()
+            .filter(|span| span.style.fg == Some(ratatui::style::Color::Red))
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(plain, "ala beta");
+    }
 
     #[test]
     fn centered_message_is_centered_both_ways() {

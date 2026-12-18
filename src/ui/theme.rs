@@ -67,6 +67,13 @@ fn default_styles() -> HashMap<String, Style> {
     );
     m.insert("stash".into(), Style::default().fg(Color::Blue));
     m.insert("stale".into(), Style::default().add_modifier(Modifier::DIM));
+    m.insert(
+        "search".into(),
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Yellow)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+    );
     m
 }
 

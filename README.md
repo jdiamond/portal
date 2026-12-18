@@ -256,7 +256,8 @@ JSONL records with the same key update the same item; a `null` value clears that
 field.
 
 A view can set `search_fields` to choose which fields fuzzy filtering searches;
-otherwise it searches `name`.
+otherwise it searches `name`. Incremental search (`/` and `?`) instead matches
+the text shown in the row as a substring with smart case.
 
 ## Item details
 
@@ -347,7 +348,7 @@ run in the `path` directory when an item has one.
 | `all = true` | Run once for each visible item (background only) |
 | `refresh = true` | Rerun the view's source afterwards (foreground only) |
 | `refresh = "details"` | Rerun details for the items it ran on |
-| `help` | Label in the action menu and `?` popup |
+| `help` | Label in the action menu and `h` popup |
 
 See [`config/views/npm-global.toml`](config/views/npm-global.toml) for a complete view.
 
@@ -456,6 +457,7 @@ even = "darkgray"
 conflict = "red bold"
 stash = "blue"
 stale = "dim"      # rows showing values from before a refresh
+search = "black on yellow bold underline"  # incremental search matches
 ```
 
 Values are `"fg [on bg] [modifiers]"` — colors from ratatui's named,
@@ -473,14 +475,22 @@ A view runs its commands the first time you show it, and keeps its results while
 you're elsewhere.
 
 `[` goes back to the file you came from, and `]` forward again. Each view keeps
-your filter and cursor until you return to it.
+your filter, search, and cursor until you return to it.
 
-Press `/` to filter the active view's search fields, and `Enter` to keep the
+Press `/` to search forward incrementally, or `?` to search backward. Search
+matches substrings with smart case (case-insensitive unless the query contains
+an uppercase letter), keeps the whole list, moves the cursor to the first match
+as you type, and highlights matched characters. `n` and `N` move to the next and
+previous match. `Enter` keeps the search; `Enter` on an empty prompt clears the
+search and its highlights, and `Esc` cancels the prompt without changing the
+active search.
+
+Press `=` to filter the active view's search fields, and `Enter` to keep the
 filter. `Esc` or `Ctrl+C` clears it. `q` quits.
 
 ## Keybindings
 
-Press `?` in the TUI to see the keys in effect. A view's keys are listed under
+Press `h` in the TUI to see the keys in effect. A view's keys are listed under
 its name.
 
 There are two levels, with the same syntax. A view's `[views.NAME.keybindings]` apply
@@ -502,11 +512,17 @@ Global keys:
 "r" = "refresh_selected"
 "R" = "refresh"
 "s" = "next_sort"
+"/" = "search"
+"?" = "search_backward"
+"n" = "search_next"
+"N" = "search_previous"
+"=" = "filter"
+"h" = "help"
 "q" = "quit"
 "<Enter>" = "default_action"
 "a" = "action_menu"
 "l" = { shell = "lazygit", mode = "foreground" }
-"n" = { shell = "nvim .", mode = "foreground" }
+"m" = { shell = "nvim .", mode = "foreground" }
 "o" = { shell = "open .", mode = "background" }
 ```
 
@@ -517,9 +533,11 @@ Key notation: a character (`j`, `q`, `[`) or a name in angle brackets (`<Enter>`
 `Ctrl+I` as `Tab` and `Ctrl+M` as `Enter`, some need a setting to send Alt, and
 only some can tell `<S-Enter>` from `<Enter>`.
 
-While you're typing a filter, characters are text. A key bound to
-`clear_filter` still works there if it isn't one, such as `<Esc>` or `<C-u>`.
-The menus have fixed keys: `Esc` or `Ctrl+C` closes them.
+While you're typing a filter or search query, characters are text. In the
+filter prompt, a key bound to `clear_filter` still works if it isn't a
+character, such as `<Esc>` or `<C-u>`. In the search prompt, `Esc` cancels the
+prompt and restores the active search, while `Enter` commits it. The menus have
+fixed keys: `Esc` or `Ctrl+C` closes them.
 
 ### Shell modes
 

@@ -4,6 +4,7 @@ pub mod item;
 pub mod keymap;
 pub mod menu;
 pub mod process;
+pub mod search;
 pub mod sort;
 pub mod ui;
 
