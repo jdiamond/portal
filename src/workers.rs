@@ -9,7 +9,7 @@ use tokio::process::Command;
 
 use crate::item::Item;
 use crate::process;
-use crate::updates::{self, UpdateSender};
+use crate::updates::UpdateSender;
 use crate::view::{StatusUpdate, parse_details};
 
 /// Max concurrent per-item details commands.
@@ -52,7 +52,7 @@ pub(crate) fn spawn_action_workers(
             };
             queued.fetch_sub(1, Ordering::Relaxed);
             // The count is on screen while leaving is being confirmed.
-            updates::wake();
+            tx.wake();
             let id = target.id.clone();
             let name = target.item_name.clone();
             let error = run_action(target)

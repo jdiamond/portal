@@ -20,7 +20,7 @@ use crate::item::Item;
 use crate::keymap::{CommandConfig, KeyBindingConfig};
 use crate::process;
 use crate::sort;
-use crate::updates::{self, UpdateSender};
+use crate::updates::{self, UpdateSender, Wake};
 
 /// Something a view's background work reports.
 #[derive(Debug, Clone)]
@@ -104,6 +104,8 @@ pub struct View {
     /// What the current load reports on. Replacing it cancels the old load.
     pub(crate) status_tx: Option<UpdateSender>,
     pub(crate) status_rx: Option<UnboundedReceiver<StatusUpdate>>,
+    /// What wakes the main loop, which every view of an app shares.
+    pub(crate) wake: Wake,
     /// What actions report on, which lasts as long as the view.
     pub(crate) action_tx: UpdateSender,
     pub(crate) action_rx: UnboundedReceiver<StatusUpdate>,
@@ -200,6 +202,11 @@ fn upsert(items: &mut Vec<Item>, indices: &mut HashMap<String, usize>, mut patch
 
 impl View {
     pub fn from_config(config: ViewConfig) -> Self {
+        Self::with_wake(config, Wake::default())
+    }
+
+    /// A view that wakes the main loop it's shown by when it has news.
+    pub fn with_wake(config: ViewConfig, wake: Wake) -> Self {
         let env = config.env().expect("vars are validated when loaded");
         let search_fields = if config.search_fields.is_empty() {
             vec!["name".into()]
@@ -210,8 +217,9 @@ impl View {
             Some(name) => config.sorts.get_index_of(name),
             None => (!config.sorts.is_empty()).then_some(0),
         };
-        let (action_tx, action_rx) = updates::channel();
+        let (action_tx, action_rx) = updates::channel(&wake);
         Self {
+            wake,
             action_tx,
             action_rx,
             details_running: HashSet::new(),
@@ -368,7 +376,7 @@ impl View {
 
     /// Run the source to completion, for callers that need the whole list.
     pub async fn load_items(&mut self) -> Result<()> {
-        let (tx, mut rx) = updates::channel();
+        let (tx, mut rx) = updates::channel(&self.wake);
         self.start_source(tx)?;
         while let Some(update) = rx.recv().await {
             match update {

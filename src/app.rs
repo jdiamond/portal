@@ -13,7 +13,7 @@ use crossterm::event::{
     self, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use ratatui::backend::CrosstermBackend;
 use ratatui::{Frame, Terminal};
 
@@ -25,7 +25,7 @@ use crate::search::SearchDirection;
 use crate::ui;
 use crate::ui::sync::SyncWriter;
 use crate::ui::theme::Theme;
-use crate::updates;
+use crate::updates::{self, Wake};
 use crate::view::{Place, StatusUpdate, View};
 use crate::workers;
 
@@ -144,7 +144,8 @@ impl App {
         let theme_name = config.theme_name().to_string();
         let theme = Theme::resolve(&config.themes, &theme_name);
         let open_file = OpenFile::new(&config.file, &config.view_configs());
-        let mut views = views_of(&config.file, config.view_configs());
+        let wake = Wake::default();
+        let mut views = views_of(&config.file, config.view_configs(), &wake);
         let view = views.remove(0);
         let other_views = views;
         let keymap = keymap_for_view(&config, &view);
@@ -314,19 +315,34 @@ impl App {
             }
 
             let stream = events.as_mut().expect("the events are open");
-            let deadline = self.next_wake();
-            tokio::select! {
-                event = stream.next() => match event {
-                    Some(event) => self.handle_event(event?),
-                    // The terminal went away.
-                    None => break,
-                },
-                _ = updates::woken() => {}
-                _ = sleep_for(deadline) => {}
+            if !self.wait_for_something(stream).await? {
+                // The terminal went away.
+                break;
             }
         }
 
         Ok(())
+    }
+
+    /// Sleep until something needs attention: an event, which is handled, an
+    /// update from a command, or the moment something on screen changes by
+    /// itself. With none of those it sleeps for good, using nothing. Returns
+    /// false once the events have ended.
+    async fn wait_for_something<S>(&mut self, events: &mut S) -> Result<bool>
+    where
+        S: Stream<Item = std::io::Result<Event>> + Unpin,
+    {
+        let deadline = self.next_wake();
+        let wake = self.view.wake.clone();
+        tokio::select! {
+            event = events.next() => match event {
+                Some(event) => self.handle_event(event?),
+                None => return Ok(false),
+            },
+            _ = wake.woken() => {}
+            _ = sleep_for(deadline) => {}
+        }
+        Ok(true)
     }
 
     fn handle_event(&mut self, event: Event) {
@@ -1407,7 +1423,8 @@ impl App {
             None => match self.config.open(name) {
                 Ok((name, configs)) => {
                     self.open_files.push(OpenFile::new(&name, &configs));
-                    self.other_views.extend(views_of(&name, configs));
+                    let wake = self.view.wake.clone();
+                    self.other_views.extend(views_of(&name, configs, &wake));
                     self.open_files.len() - 1
                 }
                 Err(error) => return self.report(name.into(), error),
@@ -1730,7 +1747,7 @@ fn start_view_source(view: &mut View) -> Result<()> {
     view.stale.clear();
     view.expire_scores();
 
-    let (tx, rx) = updates::channel();
+    let (tx, rx) = updates::channel(&view.wake);
     view.status_tx = Some(tx.clone());
     view.status_rx = Some(rx);
 
@@ -1788,11 +1805,11 @@ fn filter_input(theme: &Theme, text: String) -> ratatui_textarea::TextArea<'stat
 }
 
 /// The views of an opened file.
-fn views_of(file: &str, configs: Vec<ViewConfig>) -> Vec<View> {
+fn views_of(file: &str, configs: Vec<ViewConfig>, wake: &Wake) -> Vec<View> {
     configs
         .into_iter()
         .map(|config| {
-            let mut view = View::from_config(config);
+            let mut view = View::with_wake(config, wake.clone());
             view.file = file.into();
             view
         })
@@ -2385,7 +2402,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
             1,
             HashMap::from([("/c".into(), 1.0), ("/b".into(), 2.0), ("/a".into(), 0.5)]),
         );
-        let (tx, rx) = updates::channel();
+        let (tx, rx) = updates::channel(&app.view.wake);
         app.view.status_rx = Some(rx);
         let arrive = |app: &mut App, path: &str| {
             let mut item = Item::new(path);
@@ -3005,7 +3022,7 @@ default_view = "git"
             app.view.upsert_item(Item::new(id));
         }
         // Stands in for a load, so that returning doesn't start one.
-        app.view.status_tx = Some(updates::channel().0);
+        app.view.status_tx = Some(updates::channel(&app.view.wake).0);
         app.recompute_cache();
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.view.items[app.selected].id, "two");
@@ -3518,7 +3535,7 @@ command = "printf package"
             item.set_value("name", serde_json::Value::String(id.into()));
             app.view.upsert_item(item);
         }
-        app.view.status_tx = Some(updates::channel().0);
+        app.view.status_tx = Some(updates::channel(&app.view.wake).0);
         app.recompute_cache();
 
         app.selected = 2;
@@ -3939,5 +3956,110 @@ command = "printf package"
             assert!(app.status_text().is_some(), "{name} shows in the status");
             assert!(app.next_wake().is_some(), "{name} doesn't wake the app");
         }
+    }
+
+    // ── waiting ──────────────────────────────────────────────────────
+
+    use futures_util::stream;
+
+    type NoEvents = stream::Pending<std::io::Result<Event>>;
+
+    fn no_events() -> NoEvents {
+        stream::pending()
+    }
+
+    /// How long the wait is given, in tests that expect it to end.
+    const PROMPTLY: Duration = Duration::from_secs(2);
+
+    #[tokio::test]
+    async fn an_idle_app_sleeps_instead_of_ticking() {
+        let mut app = themed_app();
+        let mut events = no_events();
+
+        // Another test's update can wake this one now and then, but a loop
+        // that ticks, even at 100ms, would come back a few times in this.
+        let mut returned = 0;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(600) {
+            let left = Duration::from_millis(600).saturating_sub(started.elapsed());
+            if tokio::time::timeout(left, app.wait_for_something(&mut events))
+                .await
+                .is_ok()
+            {
+                returned += 1;
+            }
+        }
+        assert!(returned <= 3, "woke {returned} times with nothing to do");
+    }
+
+    #[tokio::test]
+    async fn an_update_from_a_command_wakes_the_app_at_once() {
+        let mut app = themed_app();
+        let (tx, _rx) = updates::channel(&app.view.wake);
+        tx.send(StatusUpdate::SourceFinished { error: None })
+            .unwrap();
+
+        let woke = tokio::time::timeout(PROMPTLY, app.wait_for_something(&mut no_events())).await;
+        assert!(woke.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_spinner_wakes_the_app_for_each_step() {
+        let mut app = themed_app();
+        app.view.loading = true;
+
+        let started = Instant::now();
+        let woke = tokio::time::timeout(PROMPTLY, app.wait_for_something(&mut no_events())).await;
+        assert!(woke.is_ok());
+        assert!(
+            started.elapsed() <= Duration::from_millis(SPINNER_STEP_MS + 100),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_message_wakes_the_app_when_it_ends() {
+        let mut app = themed_app();
+        let almost_over = Instant::now() - NOTICE + Duration::from_millis(150);
+        app.notice = Some(("Refreshing".into(), almost_over));
+
+        let started = Instant::now();
+        let woke = tokio::time::timeout(PROMPTLY, app.wait_for_something(&mut no_events())).await;
+        assert!(woke.is_ok());
+        assert!(started.elapsed() <= Duration::from_millis(500));
+        assert!(app.take_redraw(), "the screen changes once it's over");
+    }
+
+    #[tokio::test]
+    async fn a_key_is_handled_and_the_screen_is_redrawn() {
+        let mut app = themed_app();
+        app.take_redraw();
+        let mut events = stream::iter([Ok(Event::Key(KeyEvent::from(KeyCode::Char('t'))))]);
+
+        assert!(app.wait_for_something(&mut events).await.unwrap());
+        assert!(app.menu.is_some(), "the theme picker opened");
+        assert!(app.take_redraw());
+    }
+
+    #[tokio::test]
+    async fn a_resize_redraws_and_other_events_do_not() {
+        let mut app = themed_app();
+        app.take_redraw();
+
+        let mut events = stream::iter([Ok(Event::FocusGained)]);
+        assert!(app.wait_for_something(&mut events).await.unwrap());
+        assert!(!app.take_redraw());
+
+        let mut events = stream::iter([Ok(Event::Resize(80, 24))]);
+        assert!(app.wait_for_something(&mut events).await.unwrap());
+        assert!(app.take_redraw());
+    }
+
+    #[tokio::test]
+    async fn the_wait_ends_with_the_events() {
+        let mut app = themed_app();
+        let mut events = stream::iter(Vec::<std::io::Result<Event>>::new());
+        assert!(!app.wait_for_something(&mut events).await.unwrap());
     }
 }
