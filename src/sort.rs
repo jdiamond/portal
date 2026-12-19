@@ -56,22 +56,33 @@ fn field_key<'a>(item: &'a Item, field: &str) -> Option<SortKey<'a>> {
     }
 }
 
+/// Read one line of a score command's output: a number, whitespace, then an
+/// item ID, the shape `zoxide query --list --score` and `du` print.
+pub fn parse_score_line(
+    line: &str,
+    number: usize,
+    scores: &mut HashMap<String, f64>,
+) -> Result<()> {
+    let line = line.trim_start();
+    if line.is_empty() {
+        return Ok(());
+    }
+    let (score, id) = line
+        .split_once(char::is_whitespace)
+        .with_context(|| format!("line {number}: expected a score and an ID"))?;
+    let score = score
+        .parse()
+        .with_context(|| format!("line {number}: `{score}` is not a number"))?;
+    scores.insert(id.trim_start().to_string(), score);
+    Ok(())
+}
+
 /// Read a score command's output: a number, whitespace, then an item ID on each
 /// line, the shape `zoxide query --list --score` and `du` print.
 pub fn parse_scores(output: &str) -> Result<HashMap<String, f64>> {
     let mut scores = HashMap::new();
     for (number, line) in output.lines().enumerate() {
-        let line = line.trim_start();
-        if line.is_empty() {
-            continue;
-        }
-        let (score, id) = line
-            .split_once(char::is_whitespace)
-            .with_context(|| format!("line {}: expected a score and an ID", number + 1))?;
-        let score = score
-            .parse()
-            .with_context(|| format!("line {}: `{score}` is not a number", number + 1))?;
-        scores.insert(id.trim_start().to_string(), score);
+        parse_score_line(line, number + 1, &mut scores)?;
     }
     Ok(scores)
 }

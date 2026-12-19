@@ -3,12 +3,20 @@
 /// started. With no terminal there, a command that tries to prompt fails.
 use std::collections::BTreeSet;
 use std::io;
-use std::process::{Output, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, ProcessSession};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
+
+/// How much of a command's stderr is kept for error messages.
+pub(crate) const STDERR_LIMIT: usize = 8 * 1024;
+/// Largest source or score line read into memory.
+pub(crate) const LINE_LIMIT: usize = 64 * 1024;
+/// Largest details output read into memory before parsing JSON.
+pub(crate) const DETAILS_LIMIT: usize = 1024 * 1024;
 
 /// The sessions still running, by process group.
 static RUNNING: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
@@ -66,13 +74,145 @@ pub(crate) fn spawn(mut command: Command) -> io::Result<(Box<dyn ChildWrapper>, 
     Ok((child, Group(group)))
 }
 
-/// Run a command to completion and collect what it printed.
-pub(crate) async fn output(mut command: Command) -> io::Result<Output> {
+/// A finished command's status and bounded output.
+pub(crate) struct Captured {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr: Vec<u8>,
+}
+
+/// Run a command to completion, keeping a bounded prefix of stdout and a
+/// bounded tail of stderr.
+pub(crate) async fn capture(mut command: Command, stdout_limit: usize) -> io::Result<Captured> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (child, group) = spawn(command)?;
-    let output = Box::into_pin(child.wait_with_output()).await?;
+    let (mut child, group) = spawn(command)?;
+    let stdout = child.stdout().take().expect("piped stdout");
+    let stderr = child.stderr().take().expect("piped stderr");
+    let (stdout, stderr) = tokio::join!(
+        read_capped(stdout, stdout_limit),
+        read_tail(stderr, STDERR_LIMIT),
+    );
+    let (stdout, stdout_truncated) = stdout?;
+    let stderr = stderr?;
+    let status = child.wait().await?;
     group.finished();
-    Ok(output)
+    Ok(Captured {
+        status,
+        stdout,
+        stdout_truncated,
+        stderr,
+    })
+}
+
+/// Run a command whose stdout is discarded, keeping a bounded tail of stderr.
+pub(crate) async fn discard_stdout(mut command: Command) -> io::Result<(ExitStatus, Vec<u8>)> {
+    command.stdout(Stdio::null()).stderr(Stdio::piped());
+    let (mut child, group) = spawn(command)?;
+    let stderr = child.stderr().take().expect("piped stderr");
+    let stderr = read_tail(stderr, STDERR_LIMIT).await?;
+    let status = child.wait().await?;
+    group.finished();
+    Ok((status, stderr))
+}
+
+/// Read `reader` to the end, keeping only its last `limit` bytes.
+pub(crate) async fn read_tail<R: AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+) -> io::Result<Vec<u8>> {
+    let mut tail = Vec::with_capacity(limit.min(8192));
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(tail);
+        }
+        if n >= limit {
+            tail.clear();
+            tail.extend_from_slice(&buf[n - limit..n]);
+        } else {
+            tail.extend_from_slice(&buf[..n]);
+            if tail.len() > limit {
+                let excess = tail.len() - limit;
+                tail.copy_within(excess.., 0);
+                tail.truncate(limit);
+            }
+        }
+    }
+}
+
+/// Read `reader` to the end, keeping only its first `limit` bytes, and say
+/// whether anything beyond them was discarded.
+pub(crate) async fn read_capped<R: AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+) -> io::Result<(Vec<u8>, bool)> {
+    let mut kept = Vec::with_capacity(limit.min(8192));
+    let mut truncated = false;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            return Ok((kept, truncated));
+        }
+        if kept.len() < limit {
+            let take = (limit - kept.len()).min(n);
+            kept.extend_from_slice(&buf[..take]);
+            truncated |= take < n;
+        } else {
+            truncated = true;
+        }
+    }
+}
+
+/// Read one line, without a trailing newline, as long as it is at most `limit`
+/// bytes. Returns `None` at end of input.
+pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> io::Result<Option<String>> {
+    let mut bytes = Vec::with_capacity(limit.min(8192));
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        let newline = available.iter().position(|&byte| byte == b'\n');
+        let chunk = newline.map_or(available.len(), |position| position + 1);
+        let terminator = match newline {
+            Some(position) if position > 0 && available[position - 1] == b'\r' => 2,
+            Some(_) => 1,
+            None => 0,
+        };
+        let content = chunk - terminator;
+        if bytes.len() + content > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("line exceeds {limit} bytes"),
+            ));
+        }
+        bytes.extend_from_slice(&available[..chunk]);
+        reader.consume(chunk);
+        if newline.is_some() {
+            break;
+        }
+    }
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    String::from_utf8(bytes).map(Some).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        )
+    })
 }
 
 /// A signal that ends Portal doesn't reach other sessions, so kill them first
@@ -126,7 +266,7 @@ mod tests {
             .arg("-c")
             .arg("sleep 30 & echo $! > \"$FILE\"; wait")
             .env("FILE", &file);
-        let task = tokio::spawn(async move { output(command).await });
+        let task = tokio::spawn(async move { capture(command, DETAILS_LIMIT).await });
         let read = || std::fs::read_to_string(&file).unwrap_or_default();
         eventually(|| read().ends_with('\n')).await;
         let sleep: i32 = read().trim().parse().unwrap();
@@ -136,5 +276,53 @@ mod tests {
 
         eventually(|| !alive(sleep)).await;
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_tail_keeps_only_the_end() {
+        let tail = read_tail(&b"abcdef"[..], 3).await.unwrap();
+        assert_eq!(tail, b"def");
+
+        let tail = read_tail(&b"abcdef"[..], 10).await.unwrap();
+        assert_eq!(tail, b"abcdef");
+    }
+
+    #[tokio::test]
+    async fn read_capped_keeps_only_the_start_and_flags_truncation() {
+        let (kept, truncated) = read_capped(&b"abcdef"[..], 3).await.unwrap();
+        assert_eq!(kept, b"abc");
+        assert!(truncated);
+
+        let (kept, truncated) = read_capped(&b"abcdef"[..], 6).await.unwrap();
+        assert_eq!(kept, b"abcdef");
+        assert!(!truncated);
+    }
+
+    #[tokio::test]
+    async fn read_bounded_line_reads_lines_up_to_the_limit() {
+        let mut reader = tokio::io::BufReader::new(&b"alpha\r\n\nbeta"[..]);
+        assert_eq!(
+            read_bounded_line(&mut reader, 5).await.unwrap().as_deref(),
+            Some("alpha")
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 0).await.unwrap().as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 4).await.unwrap().as_deref(),
+            Some("beta")
+        );
+        assert_eq!(read_bounded_line(&mut reader, 4).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn read_bounded_line_rejects_a_line_over_the_limit() {
+        let mut reader = tokio::io::BufReader::new(&b"abcdef\n"[..]);
+        let error = read_bounded_line(&mut reader, 5).await.unwrap_err();
+        assert!(
+            error.to_string().contains("exceeds 5 bytes"),
+            "got: {error}"
+        );
     }
 }

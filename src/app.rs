@@ -2564,6 +2564,20 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
         assert!(message.contains("broken"), "got: {message}");
     }
 
+    #[tokio::test]
+    async fn details_output_over_the_limit_is_reported_without_parsing() {
+        let details = format!("yes x | head -c {}", crate::process::DETAILS_LIMIT + 1);
+        let (mut app, _temp) = details_app("echo alpha", &details, None);
+        finish_source(&mut app).await;
+
+        app.schedule_details();
+        finish_operations(&mut app).await;
+
+        assert_eq!(app.view.items[0].field("branch"), Some(&FieldValue::Empty));
+        let (_, message) = app.errors.back().unwrap();
+        assert!(message.contains("details output exceeds"), "got: {message}");
+    }
+
     /// Drain updates until `done`, giving up after a few seconds.
     async fn drain_until(app: &mut App, done: impl Fn(&App) -> bool) {
         for _ in 0..600 {
@@ -2622,6 +2636,22 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
 
         drain_until(&mut app, |app| !app.errors.is_empty()).await;
         assert_eq!(app.errors[0], ("alpha".to_string(), "nope".to_string()));
+    }
+
+    #[tokio::test]
+    async fn background_action_ignores_large_stdout() {
+        let (mut app, _temp) = details_app_with(
+            "echo alpha",
+            "true",
+            None,
+            "\"m\" = \"big\"\n\n[views.listed.actions]\nbig = { run = 'dd if=/dev/zero bs=1024 count=200 2>/dev/null', mode = \"background\" }",
+        );
+        finish_source(&mut app).await;
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+
+        drain_until(&mut app, |app| !app.view.is_busy()).await;
+        assert!(app.errors.is_empty(), "got: {:?}", app.errors);
     }
 
     #[tokio::test]

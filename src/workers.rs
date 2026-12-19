@@ -81,11 +81,11 @@ async fn run_action(target: ActionTarget) -> Result<()> {
     if let Some(cwd) = target.cwd.filter(|path| path.is_dir()) {
         command.current_dir(cwd);
     }
-    let output = command.output().await?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let (status, stderr) = process::discard_stdout(command).await?;
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
         if stderr.is_empty() {
-            bail!("exited with {}", output.status);
+            bail!("exited with {status}");
         }
         bail!("{stderr}");
     }
@@ -140,10 +140,13 @@ async fn run_details(target: DetailsTarget) -> Result<Option<Item>> {
     if let Some(cwd) = target.cwd.filter(|path| path.is_dir()) {
         command.current_dir(cwd);
     }
-    let output = process::output(command).await?;
+    let output = process::capture(command, process::DETAILS_LIMIT).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         bail!("details command exited with {}: {stderr}", output.status);
+    }
+    if output.stdout_truncated {
+        bail!("details output exceeds {} bytes", process::DETAILS_LIMIT);
     }
     parse_details(&target.item_id, &String::from_utf8_lossy(&output.stdout))
 }

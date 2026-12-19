@@ -9,7 +9,7 @@ use nucleo_matcher::pattern::Atom;
 use nucleo_matcher::{Matcher, Utf32Str};
 use process_wrap::tokio::ChildWrapper;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::BufReader;
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::AbortHandle;
@@ -127,13 +127,43 @@ pub struct View {
 
 async fn run_scores(command: &str, env: Vec<(String, String)>) -> Result<HashMap<String, f64>> {
     let mut shell = Command::new("/bin/sh");
-    shell.arg("-c").arg(command).envs(env).stdin(Stdio::null());
-    let output = process::output(shell).await?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        bail!("command exited with {}: {stderr}", output.status);
+    shell
+        .arg("-c")
+        .arg(command)
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (mut child, group) = process::spawn(shell)?;
+    let stdout = child.stdout().take().expect("piped score stdout");
+    let stderr = child.stderr().take().expect("piped score stderr");
+    let stderr_reader =
+        tokio::spawn(async move { process::read_tail(stderr, process::STDERR_LIMIT).await });
+    let mut reader = BufReader::new(stdout);
+    let mut scores = HashMap::new();
+    let mut line_number = 0;
+    loop {
+        let line = match process::read_bounded_line(&mut reader, process::LINE_LIMIT).await {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(error) => bail!("reading score output: {error}"),
+        };
+        line_number += 1;
+        sort::parse_score_line(&line, line_number, &mut scores)?;
     }
-    sort::parse_scores(&String::from_utf8_lossy(&output.stdout))
+    let status = child.wait().await;
+    let stderr = stderr_reader
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+        .unwrap_or_default();
+    group.finished();
+    let status = status?;
+    if !status.success() {
+        bail!("command exited with {status}: {stderr}");
+    }
+    Ok(scores)
 }
 
 /// Send each item a source command prints, returning what went wrong, if
@@ -145,15 +175,13 @@ async fn read_source(
     tx: &UpdateSender,
 ) -> Option<String> {
     let stdout = child.stdout().take().expect("piped source stdout");
-    let mut stderr = child.stderr().take().expect("piped source stderr");
-    let stderr_reader = tokio::spawn(async move {
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).await.map(|_| bytes)
-    });
-    let mut reader = BufReader::new(stdout).lines();
+    let stderr = child.stderr().take().expect("piped source stderr");
+    let stderr_reader =
+        tokio::spawn(async move { process::read_tail(stderr, process::STDERR_LIMIT).await });
+    let mut reader = BufReader::new(stdout);
     let mut line_number = 0;
     loop {
-        let line = match reader.next_line().await {
+        let line = match process::read_bounded_line(&mut reader, process::LINE_LIMIT).await {
             Ok(Some(line)) => line,
             Ok(None) => break,
             Err(error) => return Some(format!("reading source output: {error}")),
@@ -701,6 +729,59 @@ command = "echo source-failed >&2; exit 1"
         let error = view.load_items().await.unwrap_err();
 
         assert!(error.to_string().contains("source-failed"));
+    }
+
+    #[tokio::test]
+    async fn command_view_rejects_a_source_line_over_the_limit() {
+        let config = Config::from_str(&format!(
+            r#"
+[views.big]
+[views.big.source]
+command = '''awk 'BEGIN {{ for (i = 0; i < {limit}; i++) printf("%c", 97) }}' '''
+"#,
+            limit = process::LINE_LIMIT + 1
+        ))
+        .unwrap();
+        let mut view = View::from_config(config.active_view());
+
+        let error = view.load_items().await.unwrap_err().to_string();
+
+        assert!(error.contains("line exceeds"), "got: {error}");
+    }
+
+    #[tokio::test]
+    async fn source_error_keeps_only_the_tail_of_stderr() {
+        let config = Config::from_str(&format!(
+            r#"
+[views.noisy]
+[views.noisy.source]
+command = '''awk 'BEGIN {{ printf("START") > "/dev/stderr"; for (i = 0; i < {}; i++) printf("x") > "/dev/stderr"; printf("TAIL") > "/dev/stderr"; exit 1 }}' '''
+"#,
+            process::STDERR_LIMIT * 2
+        ))
+        .unwrap();
+        let mut view = View::from_config(config.active_view());
+
+        let error = view.load_items().await.unwrap_err().to_string();
+
+        assert!(error.contains("TAIL"), "got: {error}");
+        assert!(!error.contains("START"), "got: {error}");
+        assert!(error.len() < process::STDERR_LIMIT + 200, "got: {error}");
+    }
+
+    #[tokio::test]
+    async fn score_command_rejects_a_line_over_the_limit() {
+        let command = format!(
+            "awk 'BEGIN {{ for (i = 0; i < {}; i++) printf(\"%c\", 97) }}'",
+            process::LINE_LIMIT + 1
+        );
+
+        let error = run_scores(&command, Vec::new())
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("line exceeds"), "got: {error}");
     }
 
     #[tokio::test]

@@ -329,15 +329,6 @@ hint such as `2 config warnings · e to show` (sharing the indicator from
 fallback in effect. Keep them across view switches by carrying them on
 `Config` and per-view load results.
 
-### bounded-output — Bound memory for command output
-
-No command may accumulate unbounded output in memory. Background actions don't
-use stdout: send it to `Stdio::null()`. Keep a bounded tail of stderr for error
-messages instead of `read_to_end`, cap details output before parsing JSON and
-cap an individual source line, and stream score output line by line. Capturing
-output to a capped file may be a way to keep full output for debugging, but the
-requirement is a memory bound, not a logging feature.
-
 ### split-tests — Move large test modules out of their source files
 
 Put the tests of `app.rs`, `config.rs`, and `keymap.rs` in child `tests.rs`
@@ -402,6 +393,9 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 - `handoff-warning` — a handoff without `--handoff` or with an unwritable file
   warns in the TUI instead of quitting; startup single matches open the TUI with
   the filter and warning
+- `bounded-output` — command output is bounded: stderr keeps a tail, source and
+  score lines are capped and scores stream line by line, details output is
+  capped before parsing, and background actions discard stdout
 
 ## Rejected (don't re-litigate)
 
