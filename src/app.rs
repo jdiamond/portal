@@ -743,7 +743,9 @@ impl App {
 
     fn after_filter_change(&mut self) {
         self.recompute_cache();
-        self.jump_top();
+        if !self.filtered_cache.contains(&self.selected) {
+            self.jump_top();
+        }
     }
 
     /// What a key is bound to. A shifted key with no binding of its own acts as
@@ -3443,6 +3445,32 @@ command = "printf package"
         set_both(&mut app);
         press(&mut app, KeyCode::Char('y'));
         assert_eq!((app.filter_text(), app.search_text()), ("t", ""));
+    }
+
+    #[test]
+    fn typing_a_filter_keeps_the_cursor_while_the_selected_item_matches() {
+        let mut app = searchable_app(&["alpha", "beta", "omega"]);
+        press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('j')]);
+        assert_eq!(app.view.items[app.list_selected()].id, "omega");
+
+        press(&mut app, KeyCode::Char('='));
+        type_keys(&mut app, "a");
+
+        assert_eq!(app.filter_text(), "a", "all three match");
+        assert_eq!(
+            app.view.items[app.list_selected()].id,
+            "omega",
+            "the cursor stays on the matching selected item"
+        );
+
+        press(&mut app, KeyCode::Backspace);
+        type_keys(&mut app, "ph");
+        assert_eq!(app.filter_text(), "ph");
+        assert_eq!(
+            app.view.items[app.list_selected()].id,
+            "alpha",
+            "only alpha matches, so the cursor moves to it"
+        );
     }
 
     #[test]
