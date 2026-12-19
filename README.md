@@ -486,7 +486,9 @@ direction it ran (up after `?`), and `N` reverses it. `Enter` keeps the search;
 cancels the prompt without changing the active search.
 
 Press `=` to filter the active view's search fields, and `Enter` to keep the
-filter. `Esc` or `Ctrl+C` clears it. `q` quits.
+filter. `Esc` or `Ctrl+C` clears the filter and any active search. `clear_filter`
+and `clear_search` are also bindable if you want them cleared separately. `q`
+quits.
 
 ## Keybindings
 
@@ -507,8 +509,8 @@ Global keys:
 "v" = "select_view"
 "[" = "back"
 "]" = "forward"
-"<Esc>" = "clear_filter"
-"<C-c>" = "clear_filter"
+"<Esc>" = "clear"
+"<C-c>" = "clear"
 "r" = "refresh_selected"
 "R" = "refresh"
 "s" = "next_sort"
@@ -534,7 +536,7 @@ Key notation: a character (`j`, `q`, `[`) or a name in angle brackets (`<Enter>`
 only some can tell `<S-Enter>` from `<Enter>`.
 
 While you're typing a filter or search query, characters are text. In the
-filter prompt, a key bound to `clear_filter` still works if it isn't a
+filter prompt, a key bound to `clear` or `clear_filter` still works if it isn't a
 character, such as `<Esc>` or `<C-u>`. In the search prompt, `Esc` cancels the
 prompt and restores the active search, while `Enter` commits it. The menus have
 fixed keys: `Esc` or `Ctrl+C` closes them.

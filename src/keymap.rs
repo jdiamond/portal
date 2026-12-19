@@ -61,7 +61,10 @@ pub enum Action {
     JumpTop,
     JumpBottom,
     Quit,
+    /// Clear the filter and any active search.
+    Clear,
     ClearFilter,
+    ClearSearch,
     /// The view file opened before this one.
     Back,
     /// The one `Back` came from.
@@ -252,7 +255,9 @@ pub fn parse_action(
             "jump_bottom" => Some(Action::JumpBottom),
 
             "quit" => Some(Action::Quit),
+            "clear" => Some(Action::Clear),
             "clear_filter" => Some(Action::ClearFilter),
+            "clear_search" => Some(Action::ClearSearch),
             "back" => Some(Action::Back),
             "forward" => Some(Action::Forward),
             "help" => Some(Action::Help),
@@ -319,7 +324,9 @@ impl Action {
             Action::JumpBottom => "Jump to bottom".into(),
 
             Action::Quit => "Quit".into(),
+            Action::Clear => "Clear the filter and search".into(),
             Action::ClearFilter => "Clear the filter".into(),
+            Action::ClearSearch => "Clear the search".into(),
             Action::Back => "Back to the last view".into(),
             Action::Forward => "Forward again".into(),
             Action::Help => "Toggle help".into(),
@@ -392,11 +399,13 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
 
         Action::NextSort => (2, 0, 0, ""),
         Action::Filter => (2, 1, 0, ""),
-        Action::ClearFilter => (2, 1, 1, ""),
+        Action::Clear => (2, 1, 1, ""),
+        Action::ClearFilter => (2, 1, 2, ""),
         Action::Search => (2, 2, 0, ""),
         Action::SearchBackward => (2, 2, 1, ""),
         Action::SearchNext => (2, 2, 2, ""),
         Action::SearchPrevious => (2, 2, 3, ""),
+        Action::ClearSearch => (2, 2, 4, ""),
         Action::NextView => (2, 3, 0, ""),
         Action::PreviousView => (2, 3, 1, ""),
         Action::SelectView => (2, 4, 0, ""),
@@ -608,6 +617,9 @@ mod tests {
             ("quit", Action::Quit),
             ("help", Action::Help),
             ("filter", Action::Filter),
+            ("clear", Action::Clear),
+            ("clear_filter", Action::ClearFilter),
+            ("clear_search", Action::ClearSearch),
             ("search", Action::Search),
             ("search_backward", Action::SearchBackward),
             ("search_next", Action::SearchNext),
@@ -832,6 +844,14 @@ mod tests {
         assert_eq!(action('N'), Some(Action::SearchPrevious));
         assert_eq!(action('='), Some(Action::Filter));
         assert_eq!(action('h'), Some(Action::Help));
+        assert_eq!(map.get(&Key::from(KeyCode::Esc)), Some(&Action::Clear));
+        assert_eq!(
+            map.values()
+                .filter(|a| matches!(a, Action::ClearFilter | Action::ClearSearch))
+                .count(),
+            0,
+            "single-purpose clear actions stay unbound by default"
+        );
     }
 
     #[test]

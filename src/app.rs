@@ -765,6 +765,11 @@ impl App {
         self.after_filter_change();
     }
 
+    fn clear_search(&mut self) {
+        self.search_query.clear();
+        self.search_direction = SearchDirection::Forward;
+    }
+
     fn start_search(&mut self, direction: SearchDirection) {
         self.searching = true;
         self.search_prompt = Some(SearchPromptState {
@@ -901,7 +906,11 @@ impl App {
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
             if key.code == KeyCode::Esc
-                || (!text && self.action_for(key) == Some(Action::ClearFilter))
+                || (!text
+                    && matches!(
+                        self.action_for(key),
+                        Some(Action::Clear | Action::ClearFilter | Action::ClearSearch)
+                    ))
             {
                 self.cancel_search_prompt();
             } else if key.code == KeyCode::Enter {
@@ -919,7 +928,12 @@ impl App {
                 && !key
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-            if !text && self.action_for(key) == Some(Action::ClearFilter) {
+            if !text
+                && matches!(
+                    self.action_for(key),
+                    Some(Action::Clear | Action::ClearFilter)
+                )
+            {
                 self.filtering = false;
                 self.clear_filter();
             } else if key.code == KeyCode::Enter {
@@ -938,11 +952,18 @@ impl App {
                     self.running = false;
                 }
             }
+            Some(Action::Clear) => {
+                self.clear_search();
+                if !self.filter_text().is_empty() {
+                    self.clear_filter();
+                }
+            }
             Some(Action::ClearFilter) => {
                 if !self.filter_text().is_empty() {
                     self.clear_filter();
                 }
             }
+            Some(Action::ClearSearch) => self.clear_search(),
             Some(Action::Back) => self.go_back(),
             Some(Action::Forward) => self.go_forward(),
             Some(Action::NavigateDown) => self.move_selection(1),
@@ -3340,6 +3361,53 @@ command = "printf package"
             app.selected, 2,
             "substring only: none of these contain ap, so the cursor stays"
         );
+    }
+
+    #[test]
+    fn escape_and_ctrl_c_clear_filter_and_search() {
+        let mut app = searchable_app(&["one", "two", "three"]);
+        let set_both = |app: &mut App| {
+            press(app, KeyCode::Char('='));
+            type_keys(app, "t");
+            press(app, KeyCode::Enter);
+            press(app, KeyCode::Char('/'));
+            type_keys(app, "o");
+            press(app, KeyCode::Enter);
+            assert_eq!((app.filter_text(), app.search_text()), ("t", "o"));
+        };
+
+        set_both(&mut app);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((app.filter_text(), app.search_text()), ("", ""));
+
+        set_both(&mut app);
+        ctrl(&mut app, 'c');
+        assert_eq!((app.filter_text(), app.search_text()), ("", ""));
+    }
+
+    #[test]
+    fn clear_filter_and_clear_search_actions_only_clear_their_own_state() {
+        let mut app = searchable_app(&["one", "two", "three"]);
+        app.keymap
+            .insert(Key::from(KeyCode::Char('x')), Action::ClearFilter);
+        app.keymap
+            .insert(Key::from(KeyCode::Char('y')), Action::ClearSearch);
+        let set_both = |app: &mut App| {
+            press(app, KeyCode::Char('='));
+            type_keys(app, "t");
+            press(app, KeyCode::Enter);
+            press(app, KeyCode::Char('/'));
+            type_keys(app, "o");
+            press(app, KeyCode::Enter);
+        };
+
+        set_both(&mut app);
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!((app.filter_text(), app.search_text()), ("", "o"));
+
+        set_both(&mut app);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!((app.filter_text(), app.search_text()), ("t", ""));
     }
 
     #[test]
