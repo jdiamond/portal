@@ -983,10 +983,7 @@ impl App {
                     self.show_errors = true;
                 }
             }
-            Some(Action::Filter) => {
-                self.filtering = true;
-                self.after_filter_change();
-            }
+            Some(Action::Filter) => self.filtering = true,
             Some(Action::Search) => self.start_search(SearchDirection::Forward),
             Some(Action::SearchBackward) => self.start_search(SearchDirection::Backward),
             Some(Action::SearchNext) => self.step_search(self.search_direction),
@@ -3446,6 +3443,18 @@ command = "printf package"
         set_both(&mut app);
         press(&mut app, KeyCode::Char('y'));
         assert_eq!((app.filter_text(), app.search_text()), ("t", ""));
+    }
+
+    #[test]
+    fn opening_the_filter_prompt_keeps_the_cursor_in_place() {
+        let mut app = searchable_app(&["one", "two", "three"]);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.view.items[app.list_selected()].id, "two");
+
+        press(&mut app, KeyCode::Char('='));
+
+        assert!(app.filtering);
+        assert_eq!(app.view.items[app.list_selected()].id, "two");
     }
 
     #[test]
