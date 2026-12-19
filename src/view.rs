@@ -473,6 +473,12 @@ impl View {
         cells
     }
 
+    /// Drop every item's cells, so the next ask works them out again.
+    #[cfg(test)]
+    pub(crate) fn forget_cells(&self) {
+        self.cell_cache.borrow_mut().clear();
+    }
+
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.item_indices.get(id).copied()
     }

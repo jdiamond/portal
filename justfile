@@ -21,6 +21,10 @@ clippy:
 test:
     cargo test
 
+# Time drawing and searching rows (release build; compare runs before and after a change)
+perf:
+    cargo test --release --lib perf -- --ignored --nocapture
+
 # Auto-fix clippy warnings then format
 fix:
     cargo clippy --fix --lib --allow-dirty
