@@ -442,7 +442,10 @@ the item doesn't have, or hasn't loaded, is `null`, so `item.branch` never fails
 for want of one; there is no separate loading state. Because CEL is strict,
 conditions must be booleans (`value != null ? ...`, not `value ? ...`; a `null`
 or missing flag is not `false`, so write `value == true`) and joining a number
-to text needs `string(value)`. Portal adds two functions, since CEL has no
+to text needs `string(value)`. Arithmetic needs both sides to be the same
+type, so `item.size * 2` fails when `size` is a decimal such as `1.5`: write
+`item.size * 2.0`, or convert with `double(...)` or `int(...)`. Comparisons mix
+them freely. JSON whole numbers are ints. Portal adds two functions, since CEL has no
 `printf`:
 
 | Function | Result |

@@ -166,7 +166,8 @@ impl Expression {
             }
         }
         for function in references.functions() {
-            let operator = function.starts_with(['_', '@', '!']);
+            // Operators are named like `_+_`, `-_`, `!_` and `@in`.
+            let operator = !function.starts_with(|c: char| c.is_alphabetic());
             if !operator && !HELPERS.contains(&function) && ENV.function(function).is_none() {
                 anyhow::bail!("{path}: there is no function `{function}`");
             }
@@ -547,6 +548,69 @@ mod tests {
             ),
             "big"
         );
+    }
+
+    /// What an expression gives for an item, or `None` if it failed.
+    fn try_text(source: &str, item: &Item) -> Option<String> {
+        let (rendered, reports) = render(&element(source, None, None), item);
+        reports.is_empty().then_some(rendered.text)
+    }
+
+    #[test]
+    fn ints_and_doubles_compare_but_do_not_mix_in_arithmetic() {
+        let item = item(&[
+            ("i", Value::from(3)),
+            ("f", Value::from(1.5)),
+            ("whole", Value::from(3.0)),
+        ]);
+        // As in CEL itself, arithmetic needs both sides the same type.
+        for mixed in [
+            "{item.f + 1}",
+            "{item.i + item.f}",
+            "{item.i / 2.0}",
+            "{item.whole + 1}",
+        ] {
+            assert_eq!(try_text(mixed, &item), None, "{mixed}");
+        }
+        // Comparisons mix, and `double` and `int` convert.
+        for (source, expected) in [
+            ("{item.f + 1.0}", "2.5"),
+            ("{double(item.i) + item.f}", "4.5"),
+            ("{double(item.i) / 2.0}", "1.5"),
+            ("{item.i / 2}", "1"),
+            ("{int(item.f * 2.0)}", "3"),
+            ("{item.f > 1}", "true"),
+            ("{item.i > 1.5}", "true"),
+            ("{item.i == 3.0}", "true"),
+            ("{-item.f}", "-1.5"),
+            ("{item.i % 2}", "1"),
+        ] {
+            assert_eq!(
+                try_text(source, &item).as_deref(),
+                Some(expected),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_null_is_equal_to_nothing_and_ordered_against_nothing() {
+        let item = item(&[("n", Value::Null)]);
+        assert_eq!(try_text("{item.n == 0}", &item).as_deref(), Some("false"));
+        assert_eq!(
+            try_text("{item.n != null}", &item).as_deref(),
+            Some("false")
+        );
+        // Everything that needs a number or a boolean fails on null.
+        for source in [
+            "{item.n > 0}",
+            "{item.n && true}",
+            "{!item.n}",
+            "{false || item.n}",
+            "{item.n ? 1 : 2}",
+        ] {
+            assert_eq!(try_text(source, &item), None, "{source}");
+        }
     }
 
     #[test]
