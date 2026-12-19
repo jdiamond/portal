@@ -112,6 +112,11 @@ pub struct App {
     leave_warned: Option<Instant>,
     /// Something to tell the user for a moment.
     notice: Option<(String, Instant)>,
+    /// Something happened since the screen was last drawn.
+    redraw: bool,
+    /// The status text the screen last showed. It's where time passing shows,
+    /// as a spinner turns or a message expires.
+    drawn_status: Option<String>,
     /// Fuzzy matching engine (from nucleo-matcher).
     fuzzy_matcher: FuzzyMatcher,
     /// Scratch buffer for UTF-32 encoding of matched strings.
@@ -161,6 +166,8 @@ impl App {
             cursor: None,
             requested: None,
             notice: None,
+            redraw: true,
+            drawn_status: None,
             queued_actions: Arc::default(),
             leave_warned: None,
             show_errors: false,
@@ -249,7 +256,9 @@ impl App {
 
     async fn run_event_loop(&mut self, terminal: &mut AppTerminal, enhanced: bool) -> Result<()> {
         while self.running {
-            terminal.draw(|frame| self.draw(frame))?;
+            if self.take_redraw() {
+                terminal.draw(|frame| self.draw(frame))?;
+            }
             self.drain_status();
             self.schedule_details();
 
@@ -273,6 +282,7 @@ impl App {
                     _ => {}
                 }
                 *terminal = open_terminal(enhanced);
+                self.redraw = true;
                 match spawn.refresh {
                     Refresh::View => self.load_view(),
                     Refresh::Details => {
@@ -287,16 +297,32 @@ impl App {
                 continue;
             }
 
-            // Non-blocking poll: 10ms cap so status drains frequently.
-            if event::poll(Duration::from_millis(10))?
-                && let Event::Key(key) = event::read()?
-                && key.kind == KeyEventKind::Press
-            {
-                self.handle_key(key);
+            // Non-blocking poll: 10ms cap so status drains frequently. Nothing
+            // is drawn for a pass where nothing happened.
+            if event::poll(Duration::from_millis(10))? {
+                match event::read()? {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
+                    Event::Resize(..) => self.redraw = true,
+                    _ => {}
+                }
             }
         }
 
         Ok(())
+    }
+
+    /// Whether the screen is out of date, which only draws if it is: a frame
+    /// costs rebuilding the screen, and whatever it sends over the wire, even
+    /// when nothing on it moved.
+    ///
+    /// What changes without anything happening is the status text, so it's
+    /// compared; every other change comes from a key, a resize, an update from
+    /// a command, or an error, each of which says so.
+    fn take_redraw(&mut self) -> bool {
+        let status = self.status_text();
+        let changed = std::mem::take(&mut self.redraw) || status != self.drawn_status;
+        self.drawn_status = status;
+        changed
     }
 
     /// With an initial query, hold the TUI until the source has listed
@@ -337,6 +363,8 @@ impl App {
         if wanted.is_empty() {
             return;
         }
+        // Rows show a placeholder while their details are fetched.
+        self.redraw = true;
         for (name, message) in spawn_details(&mut self.view, wanted) {
             self.push_error(name, message);
         }
@@ -491,6 +519,7 @@ impl App {
         let mut active_items_changed = false;
         let mut active_rows_replaced = false;
         let mut source_failed = false;
+        let mut received = false;
         for (view_index, view) in std::iter::once(&mut self.view)
             .chain(&mut self.other_views)
             .enumerate()
@@ -506,6 +535,7 @@ impl App {
                 let Some(update) = update else {
                     break;
                 };
+                received = true;
                 match update {
                     StatusUpdate::Scores { sort, result } => {
                         if view.scoring.as_ref().is_some_and(|(run, _)| *run == sort) {
@@ -589,6 +619,7 @@ impl App {
             let stale: Vec<usize> = stale.iter().filter_map(|id| view.index_of(id)).collect();
             view.mark_stale(stale);
         }
+        self.redraw |= received;
         if active_items_changed {
             let kept = selected_id.as_deref().and_then(|id| self.view.index_of(id));
             if active_rows_replaced && let Some(index) = kept {
@@ -630,12 +661,7 @@ impl App {
 
         ui::list::draw(frame, main_area, self);
 
-        let dynamic_text = if self.filtering || self.searching {
-            None
-        } else {
-            self.footer_text()
-        };
-        ui::render_status_bar(frame, status_area, self, dynamic_text.as_deref());
+        ui::render_status_bar(frame, status_area, self, self.status_text().as_deref());
 
         if self.show_help {
             let (global, own) = keymaps_for_view(&self.config, &self.view);
@@ -665,6 +691,16 @@ impl App {
         }
         if let Some(menu) = &self.menu {
             ui::popup::action_menu(frame, area, menu, &self.theme);
+        }
+    }
+
+    /// What the status bar says besides the filter and search, which are
+    /// shown instead while one is being typed.
+    fn status_text(&self) -> Option<String> {
+        if self.filtering || self.searching {
+            None
+        } else {
+            self.footer_text()
         }
     }
 
@@ -904,6 +940,7 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
+        self.redraw = true;
         if self.menu.is_some() {
             self.handle_menu_key(key);
             return;
@@ -1531,6 +1568,7 @@ impl App {
     }
 
     fn push_error(&mut self, name: String, message: String) {
+        self.redraw = true;
         self.errors.push_back((name, message));
         if self.errors.len() > 100 {
             self.errors.pop_front();
@@ -3660,5 +3698,71 @@ command = "printf package"
         for (x, y) in [(0, 0), (29, 5), (15, 3)] {
             assert_eq!(buffer[(x, y)].bg, base, "at {x},{y}");
         }
+    }
+
+    // ── redrawing ────────────────────────────────────────────────────
+
+    #[test]
+    fn a_new_app_draws_once_and_then_waits() {
+        let mut app = themed_app();
+        assert!(app.take_redraw());
+        assert!(!app.take_redraw());
+        assert!(!app.take_redraw());
+    }
+
+    #[test]
+    fn a_key_press_a_resize_or_an_error_asks_for_a_redraw() {
+        let mut app = themed_app();
+        app.take_redraw();
+
+        // Even a key that does nothing, which the app can't tell from outside.
+        app.handle_key(KeyEvent::from(KeyCode::F(12)));
+        assert!(app.take_redraw());
+        assert!(!app.take_redraw());
+
+        app.push_error("x".into(), "failed".into());
+        assert!(app.take_redraw());
+        assert!(!app.take_redraw());
+    }
+
+    #[test]
+    fn a_message_that_expires_asks_for_a_redraw() {
+        let mut app = themed_app();
+        app.take_redraw();
+
+        app.notice = Some(("Refreshing".into(), Instant::now()));
+        assert!(app.take_redraw(), "the message appeared");
+        assert!(!app.take_redraw());
+
+        let long_ago = Instant::now() - NOTICE - Duration::from_secs(1);
+        app.notice = Some(("Refreshing".into(), long_ago));
+        assert!(app.take_redraw(), "the message went away");
+        assert!(!app.take_redraw());
+    }
+
+    #[test]
+    fn the_status_text_stands_in_for_what_is_hidden_while_typing() {
+        let mut app = themed_app();
+        app.notice = Some(("Refreshing".into(), Instant::now()));
+        app.take_redraw();
+
+        // A message under a prompt isn't on screen, so its expiry isn't news.
+        app.filtering = true;
+        assert!(app.take_redraw(), "the prompt replaced the message");
+        app.notice = None;
+        assert!(!app.take_redraw());
+    }
+
+    #[tokio::test]
+    async fn updates_from_a_command_ask_for_a_redraw_and_silence_does_not() {
+        let mut app = sorted_app("");
+        app.take_redraw();
+
+        finish_source(&mut app).await;
+        assert!(app.take_redraw(), "the rows arrived");
+
+        app.drain_status();
+        app.schedule_details();
+        assert!(!app.take_redraw(), "nothing came in");
     }
 }
