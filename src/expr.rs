@@ -108,9 +108,15 @@ impl Element {
     /// passed to `report` with the path of the field, and shows as a marker
     /// where text was expected; this never fails.
     pub fn evaluate(&self, item: &Item, report: &mut impl FnMut(&str, &str)) -> Rendered {
+        self.evaluate_in(&mut Row::new(item, &[self]), report)
+    }
+
+    /// As `evaluate`, for an element of a row that shares what its expressions
+    /// need of the item.
+    pub fn evaluate_in(&self, row: &mut Row, report: &mut impl FnMut(&str, &str)) -> Rendered {
         let value = match &self.selector {
-            Text::Literal(name) => field_value(item, name),
-            Text::Expression(expression) => match expression.evaluate(item, None) {
+            Text::Literal(name) => field_value(row.item, name),
+            Text::Expression(expression) => match expression.evaluate(row, None) {
                 Ok(value) => value,
                 Err(message) => return error_marker(&expression.path, &message, report),
             },
@@ -118,7 +124,7 @@ impl Element {
         let text = match &self.format {
             None => natural(&value),
             Some(Text::Literal(text)) => text.clone(),
-            Some(Text::Expression(expression)) => match expression.evaluate(item, Some(&value)) {
+            Some(Text::Expression(expression)) => match expression.evaluate(row, Some(&value)) {
                 Ok(result) => natural(&result),
                 Err(message) => return error_marker(&expression.path, &message, report),
             },
@@ -126,7 +132,7 @@ impl Element {
         let class = match &self.class {
             None => String::new(),
             Some(Text::Literal(class)) => class.clone(),
-            Some(Text::Expression(expression)) => match expression.evaluate(item, Some(&value)) {
+            Some(Text::Expression(expression)) => match expression.evaluate(row, Some(&value)) {
                 Ok(Cel::String(class)) => class.to_string(),
                 Ok(Cel::Null) => String::new(),
                 Ok(other) => {
@@ -202,30 +208,69 @@ impl Expression {
         })
     }
 
-    fn evaluate(&self, item: &Item, value: Option<&Cel>) -> Result<Cel, String> {
-        let mut context = Context::with_env(ENV.clone());
-        add_helpers(&mut context);
-        context.add_variable_from_value("item", self.item_value(item));
+    fn evaluate(&self, row: &mut Row, value: Option<&Cel>) -> Result<Cel, String> {
+        let context = row.context();
         if let Some(value) = value {
             context.add_variable_from_value("value", value.clone());
         }
         self.program
-            .execute(&context)
+            .execute(context)
             .map_err(|error| error.to_string())
     }
+}
 
-    /// The item as a map. A field it lacks but the expression names is `null`.
-    fn item_value(&self, item: &Item) -> Cel {
-        let mut fields: HashMap<Key, Cel> = HashMap::new();
-        for name in &self.fields {
-            fields.insert(Key::from(name.as_str()), Cel::Null);
+/// An item prepared for evaluating all of a row's elements. What an expression
+/// needs of the item is built the first time one asks, and shared by the rest.
+pub struct Row<'a> {
+    item: &'a Item,
+    /// Fields that expressions of the row name, which read `null` if missing.
+    named: Vec<&'a str>,
+    context: Option<Context<'static, 'static>>,
+}
+
+impl<'a> Row<'a> {
+    /// A row of `item` that will be shown with `elements`.
+    pub fn new(item: &'a Item, elements: &[&'a Element]) -> Self {
+        let mut named = Vec::new();
+        for element in elements {
+            let texts = [
+                Some(&element.selector),
+                element.format.as_ref(),
+                element.class.as_ref(),
+            ];
+            for text in texts.into_iter().flatten() {
+                if let Text::Expression(expression) = text {
+                    named.extend(expression.fields.iter().map(String::as_str));
+                }
+            }
         }
-        fields.insert(Key::from("id"), Cel::String(Arc::new(item.id.clone())));
-        for (name, value) in item.fields() {
-            fields.insert(Key::from(name), field_to_cel(value));
+        Self {
+            item,
+            named,
+            context: None,
         }
-        Cel::Map(Map {
-            map: Arc::new(fields),
+    }
+
+    /// The CEL context with `item` bound, made on first use.
+    fn context(&mut self) -> &mut Context<'static, 'static> {
+        self.context.get_or_insert_with(|| {
+            let mut fields: HashMap<Key, Cel> = HashMap::new();
+            for name in &self.named {
+                fields.insert(Key::from(*name), Cel::Null);
+            }
+            fields.insert(Key::from("id"), Cel::String(Arc::new(self.item.id.clone())));
+            for (name, value) in self.item.fields() {
+                fields.insert(Key::from(name), field_to_cel(value));
+            }
+            let mut context = Context::with_env(ENV.clone());
+            add_helpers(&mut context);
+            context.add_variable_from_value(
+                "item",
+                Cel::Map(Map {
+                    map: Arc::new(fields),
+                }),
+            );
+            context
         })
     }
 }
@@ -442,6 +487,24 @@ mod tests {
         let (rendered, reports) = render(element, item);
         assert!(reports.is_empty(), "unexpected errors: {reports:?}");
         rendered.text
+    }
+
+    #[test]
+    fn the_elements_of_a_row_share_the_item_and_each_gets_its_own_value() {
+        let item = item(&[("a", Value::from(1)), ("b", Value::from(2))]);
+        let first = element("a", Some("{value + 10}"), None);
+        let second = element(
+            "b",
+            Some("{string(value) + (item.missing == null ? \"!\" : \"?\")}"),
+            None,
+        );
+        let third = element("{item.a + item.b}", None, None);
+        let mut row = Row::new(&item, &[&first, &second, &third]);
+        let mut texts = Vec::new();
+        for element in [&first, &second, &third, &first] {
+            texts.push(element.evaluate_in(&mut row, &mut |_, _| {}).text);
+        }
+        assert_eq!(texts, ["11", "2!", "3", "11"]);
     }
 
     #[test]

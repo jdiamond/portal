@@ -313,19 +313,6 @@ hint such as `2 config warnings · e to show` (sharing the indicator from
 fallback in effect. Keep them across view switches by carrying them on
 `Config` and per-view load results.
 
-### eval-cost — Make one evaluation cheaper
-
-Each element evaluation builds a CEL context, registers `fixed` and `truncate`,
-and turns all of the item's fields into a CEL map, cloning every string, so a
-row converts its item once per element. Build the `item` value once per row and
-share it across the row's elements, register the helpers once in the shared
-environment (`Env::add_overload_with`) and bind `value` without copying. Measure
-with `just perf`: "fill cells" is the cost of evaluating every row, about 25 µs
-a row (250 ms for 10,000 items). Since cells are cached per item and only the
-rows on screen are prepared, this now matters for the first search of a large
-list ("search, no cells"), for a reload that changes every item, and for a
-list that fills while you scroll.
-
 ### split-tests — Move large test modules out of their source files
 
 Put the tests of `app.rs`, `config.rs`, and `keymap.rs` in child `tests.rs`
@@ -414,6 +401,11 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   shown since the rows last changed: they grow as wider rows scroll into view
   and don't shrink back, so columns don't shift with every step. Searching
   compares each cell's text without building lines. `just perf` times it
+- `eval-cost` — a row's elements share one CEL context: the item is converted
+  and the helpers are registered once per row, not once per expression, and
+  `value` is bound by sharing the value. Evaluating 10,000 items went from about
+  230 ms to about 46 ms (about 4.6 µs a row, from 23 µs). Registering the
+  helpers per row costs nothing measurable, so they stay out of the environment
 
 ## Rejected (don't re-litigate)
 

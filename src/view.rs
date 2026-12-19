@@ -19,7 +19,7 @@ use tokio::task::AbortHandle;
 use crate::config::{
     DetailsLoad, SortConfig, SourceFormat, TableConfig, ViewConfig, ViewSourceConfig,
 };
-use crate::expr::{Rendered, Reports};
+use crate::expr::{Element, Rendered, Reports, Row};
 use crate::item::Item;
 use crate::keymap::{CommandConfig, KeyBindingConfig};
 use crate::process;
@@ -454,6 +454,13 @@ impl View {
         {
             return cells.clone();
         }
+        let elements: Vec<&Element> = self
+            .table
+            .columns
+            .iter()
+            .flat_map(|column| &column.elements)
+            .collect();
+        let mut row = Row::new(item, &elements);
         let cells: Vec<Vec<Rendered>> = self
             .table
             .columns
@@ -463,7 +470,9 @@ impl View {
                     .elements
                     .iter()
                     .map(|element| {
-                        element.evaluate(item, &mut |path, message| reports.report(path, message))
+                        element.evaluate_in(&mut row, &mut |path, message| {
+                            reports.report(path, message)
+                        })
                     })
                     .collect()
             })
