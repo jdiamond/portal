@@ -140,7 +140,7 @@ async fn run_details(target: DetailsTarget) -> Result<Option<Item>> {
     if let Some(cwd) = target.cwd.filter(|path| path.is_dir()) {
         command.current_dir(cwd);
     }
-    let output = process::output(&mut command).await?;
+    let output = process::output(command).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         bail!("details command exited with {}: {stderr}", output.status);

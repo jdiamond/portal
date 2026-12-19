@@ -10,6 +10,9 @@ just one of them.
 - Opinions go in the default config, where they can be overridden. Nothing in
   `src/` should know about Git, repositories, or any other view's subject.
 - Backwards compatibility isn't a concern yet.
+- Portal has no `unsafe` code, and `Cargo.toml` forbids it. If something seems to
+  need it, stop and tell the owner what and why, with the safe crate that could
+  do it. Don't change the lint.
 - `ROADMAP.md` lists what's open and what was rejected.
 
 Before committing after code changes, run `just` to check formatting, linting,

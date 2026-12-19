@@ -7,9 +7,10 @@ use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
 use nucleo_matcher::pattern::Atom;
 use nucleo_matcher::{Matcher, Utf32Str};
+use process_wrap::tokio::ChildWrapper;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::AbortHandle;
 
@@ -125,7 +126,7 @@ pub struct View {
 async fn run_scores(command: &str, env: Vec<(String, String)>) -> Result<HashMap<String, f64>> {
     let mut shell = Command::new("/bin/sh");
     shell.arg("-c").arg(command).envs(env).stdin(Stdio::null());
-    let output = process::output(&mut shell).await?;
+    let output = process::output(shell).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         bail!("command exited with {}: {stderr}", output.status);
@@ -136,13 +137,13 @@ async fn run_scores(command: &str, env: Vec<(String, String)>) -> Result<HashMap
 /// Send each item a source command prints, returning what went wrong, if
 /// anything. Returning early kills the command.
 async fn read_source(
-    mut child: Child,
+    mut child: Box<dyn ChildWrapper>,
     group: process::Group,
     source: &ViewSourceConfig,
     tx: &UpdateSender,
 ) -> Option<String> {
-    let stdout = child.stdout.take().expect("piped source stdout");
-    let mut stderr = child.stderr.take().expect("piped source stderr");
+    let stdout = child.stdout().take().expect("piped source stdout");
+    let mut stderr = child.stderr().take().expect("piped source stderr");
     let stderr_reader = tokio::spawn(async move {
         let mut bytes = Vec::new();
         stderr.read_to_end(&mut bytes).await.map(|_| bytes)
@@ -358,8 +359,7 @@ impl View {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let (child, group) =
-            process::spawn(&mut command).context("starting the view source command")?;
+        let (child, group) = process::spawn(command).context("starting the view source command")?;
         let source = self.source.clone();
 
         tokio::spawn(async move {

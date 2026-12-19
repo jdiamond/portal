@@ -6,7 +6,8 @@ use std::io;
 use std::process::{Output, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use tokio::process::{Child, Command};
+use process_wrap::tokio::{ChildWrapper, CommandWrap, ProcessSession};
+use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 
 /// The sessions still running, by process group.
@@ -38,21 +39,26 @@ impl Drop for Group {
 }
 
 fn kill(group: i32) {
-    // SAFETY: killpg takes plain integers and touches no memory of ours.
-    unsafe {
-        libc::killpg(group, libc::SIGKILL);
+    if let Some(group) = rustix::process::Pid::from_raw(group) {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
     }
 }
 
-pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
-    // SAFETY: setsid is async-signal-safe, as code between fork and exec must be.
-    unsafe {
-        command.pre_exec(|| match libc::setsid() {
-            -1 => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        });
-    }
-    let child = command.kill_on_drop(true).spawn()?;
+/// Start a command in a session of its own.
+///
+/// A session keeps a command from reaching the terminal, so one that tries to
+/// prompt fails instead of drawing over Portal. It also makes the command the
+/// leader of a group that can be killed as a whole. Starting a command in a
+/// session needs `setsid` between `fork` and `exec`, which is only possible
+/// with `unsafe` code. The standard library's safe `Command::setsid` isn't
+/// stable yet (<https://github.com/rust-lang/rust/issues/105376>), so
+/// `process-wrap` does it (<https://github.com/watchexec/process-wrap>). Once
+/// that is stable, it can go: use `setsid` on the command instead.
+pub(crate) fn spawn(mut command: Command) -> io::Result<(Box<dyn ChildWrapper>, Group)> {
+    command.kill_on_drop(true);
+    let mut command = CommandWrap::from(command);
+    command.wrap(ProcessSession);
+    let child = command.spawn()?;
     let group = child.id().map(|id| id as i32);
     if let Some(group) = group {
         running().insert(group);
@@ -61,10 +67,10 @@ pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
 }
 
 /// Run a command to completion and collect what it printed.
-pub(crate) async fn output(command: &mut Command) -> io::Result<Output> {
+pub(crate) async fn output(mut command: Command) -> io::Result<Output> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let (child, group) = spawn(command)?;
-    let output = child.wait_with_output().await?;
+    let output = Box::into_pin(child.wait_with_output()).await?;
     group.finished();
     Ok(output)
 }
@@ -83,11 +89,8 @@ pub fn kill_on_signals() -> io::Result<()> {
             for &group in running().iter() {
                 kill(group);
             }
-            // SAFETY: restoring a signal's default and raising it is sound.
-            unsafe {
-                libc::signal(kind.as_raw_value(), libc::SIG_DFL);
-                libc::raise(kind.as_raw_value());
-            }
+            // Restores the signal's default and raises it.
+            let _ = signal_hook::low_level::emulate_default_handler(kind.as_raw_value());
         });
     }
     Ok(())
@@ -99,8 +102,9 @@ mod tests {
     use std::time::Duration;
 
     fn alive(process: i32) -> bool {
-        // SAFETY: signal 0 only asks whether the process exists.
-        unsafe { libc::kill(process, 0) == 0 }
+        // Signal 0 only asks whether the process exists.
+        rustix::process::Pid::from_raw(process)
+            .is_some_and(|process| rustix::process::test_kill_process(process).is_ok())
     }
 
     async fn eventually(done: impl Fn() -> bool) {
@@ -122,7 +126,7 @@ mod tests {
             .arg("-c")
             .arg("sleep 30 & echo $! > \"$FILE\"; wait")
             .env("FILE", &file);
-        let task = tokio::spawn(async move { output(&mut command).await });
+        let task = tokio::spawn(async move { output(command).await });
         let read = || std::fs::read_to_string(&file).unwrap_or_default();
         eventually(|| read().ends_with('\n')).await;
         let sleep: i32 = read().trim().parse().unwrap();

@@ -5,6 +5,13 @@ edition = "2024"
 description = "A terminal UI for views defined by shell commands"
 license = "MIT"
 
+# Portal has no `unsafe` code of its own, and this keeps it that way. If you
+# think you need some, stop and ask the owner: the usual answer is a
+# well-known crate that wraps it (see how `src/process.rs` uses `process-wrap`).
+# `forbid` can't be overridden with `#[allow]`; changing this line is the choice.
+[lints.rust]
+unsafe_code = "forbid"
+
 [dev-dependencies]
 tempfile = "3"
 
@@ -20,6 +27,8 @@ serde_json = "1"
 dirs = "7"
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
-libc = "0.2"
+rustix = { version = "1", features = ["process"] }
+signal-hook = { version = "0.3", default-features = false }
 nucleo-matcher = "0.3"
 ratatui-textarea = "0.9.2"
+process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-session"] }
