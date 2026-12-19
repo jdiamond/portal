@@ -15,20 +15,20 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     let indices = app.filtered_indices();
-    let suffix = app
-        .view
-        .sort_name()
-        .map(|name| format!(" ({name})"))
-        .unwrap_or_default();
 
     let theme = app.theme();
-    let block = frame_block(app.border())
+    let border = app.border();
+    let mut block = frame_block(border)
         .border_style(theme.style("border"))
-        .padding(padding(app.border()))
+        .padding(padding(border))
         .title(Line::styled(
-            framed_title(app.border(), &title(app, indices.len(), &suffix)),
+            framed_title(border, &title(app, indices.len())),
             theme.style("title"),
         ));
+    if let Some(sort) = ui::sort_title(app) {
+        block = block
+            .title(Line::styled(framed_sort(border, &sort), theme.style("muted")).right_aligned());
+    }
 
     // The frame, and the header if there is one, take from the rows that fit.
     let inside = block.inner(area).height;
@@ -127,8 +127,17 @@ fn framed_title(border: Border, title: &str) -> String {
     }
 }
 
-pub(crate) fn title(app: &App, count: usize, suffix: &str) -> String {
-    ui::view_title(app, count, suffix)
+/// The sort's room, the same but the other way round.
+fn framed_sort(border: Border, sort: &str) -> String {
+    match border {
+        Border::Full | Border::Rounded => format!(" {sort} "),
+        Border::Top => format!(" {sort}"),
+        Border::None => sort.to_string(),
+    }
+}
+
+pub(crate) fn title(app: &App, count: usize) -> String {
+    ui::view_title(app, count)
 }
 
 #[cfg(test)]
@@ -150,23 +159,23 @@ mod tests {
     #[test]
     fn title_when_filtering_shows_ratio() {
         let app = make_app(true, "abc");
-        let t = title(&app, 3, "");
-        assert!(t.contains("3 / 0 repos"), "got: {t}");
+        let t = title(&app, 3);
+        assert!(t.contains("repos · 3 / 0"), "got: {t}");
     }
 
     #[test]
     fn title_when_idle_shows_total() {
         let app = make_app(false, "");
-        let t = title(&app, 0, "");
-        assert!(t.contains("0 repos"), "got: {t}");
+        let t = title(&app, 0);
+        assert!(t.contains("repos · 0"), "got: {t}");
         assert!(!t.contains('/'), "should not show ratio, got: {t}");
     }
 
     #[test]
     fn title_with_active_filter_shows_ratio() {
         let app = make_app(false, "xyz");
-        let t = title(&app, 5, "");
-        assert!(t.contains("5 / 0 repos"), "got: {t}");
+        let t = title(&app, 5);
+        assert!(t.contains("repos · 5 / 0"), "got: {t}");
     }
 
     /// The header line of a view with two content-sized columns.
@@ -215,7 +224,9 @@ width = "auto"
             .map(|b| format!("border = \"{b}\"\n"))
             .unwrap_or_default();
         let config = Config::from_str(&format!(
-            "{setting}[views.things.source]\ncommand = \"true\"\n"
+            "{setting}[views.things]\ntitle = \"Things\"\n\
+             [views.things.source]\ncommand = \"true\"\n\
+             [views.things.sorts.name]\nfield = \"name\"\ntitle = \"A to Z\"\n"
         ))
         .unwrap();
         let mut app = App::new(config, None, None);
@@ -225,13 +236,13 @@ width = "auto"
             app.view.items.push(item);
         }
         app.recompute_cache();
-        let mut terminal = Terminal::new(TestBackend::new(14, height)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(30, height)).unwrap();
         terminal
             .draw(|frame| draw(frame, frame.area(), &app))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let lines = (0..height)
-            .map(|y| (0..14).map(|x| buffer[(x, y)].symbol()).collect())
+            .map(|y| (0..30).map(|x| buffer[(x, y)].symbol()).collect())
             .collect();
         (lines, app.rows_on_screen.get())
     }
@@ -239,21 +250,21 @@ width = "auto"
     #[test]
     fn a_table_is_framed_as_the_border_setting_says() {
         let (full, rows) = screen(None, 6);
-        assert_eq!(full[0], "┌ 3 things ──┐");
-        assert_eq!(full[1], "│ a          │");
+        assert_eq!(full[0], "┌ Things · 3 ── sort: A to Z ┐");
+        assert_eq!(full[1], "│ a                          │");
         assert_eq!(rows, 4);
 
         let (rounded, _) = screen(Some("rounded"), 6);
-        assert_eq!(rounded[0], "╭ 3 things ──╮");
+        assert_eq!(rounded[0], "╭ Things · 3 ── sort: A to Z ╮");
 
         let (top, rows) = screen(Some("top"), 6);
-        assert_eq!(top[0], "3 things ─────");
-        assert_eq!(top[1], "a             ");
+        assert_eq!(top[0], "Things · 3 ────── sort: A to Z");
+        assert_eq!(top[1], format!("{:<30}", "a"));
         assert_eq!(rows, 5);
 
         let (none, rows) = screen(Some("none"), 6);
-        assert_eq!(none[0], "3 things      ");
-        assert_eq!(none[1], "a             ");
+        assert_eq!(none[0], "Things · 3        sort: A to Z");
+        assert_eq!(none[1], format!("{:<30}", "a"));
         assert_eq!(rows, 5);
     }
 
@@ -285,9 +296,27 @@ width = "auto"
     }
 
     #[test]
-    fn title_includes_suffix() {
+    fn a_title_is_the_views_name_unless_it_says_otherwise() {
         let app = make_app(false, "");
-        let t = title(&app, 0, " (name)");
-        assert!(t.contains("(name)"), "got: {t}");
+        assert_eq!(title(&app, 0), "repos · 0");
+        let config = Config::from_str(
+            "[views.repos]\ntitle = \"Repositories\"\n[views.repos.source]\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        assert_eq!(title(&App::new(config, None, None), 0), "Repositories · 0");
+    }
+
+    #[test]
+    fn a_sort_is_called_by_its_name_unless_it_has_a_title() {
+        let config = Config::from_str(
+            "[views.v.source]\ncommand = \"true\"\n\
+             [views.v.sorts.name]\nfield = \"name\"\n\
+             [views.v.sorts.used]\ncommand = \"x\"\ntitle = \"most used\"\n",
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: name"));
+        app.view.active_sort = Some(1);
+        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: most used"));
     }
 }

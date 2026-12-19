@@ -162,26 +162,18 @@ the filter, the status, or else key hints. A bar would be a list of named pieces
 chosen in config, including counts over the items, such as "3 behind" or "5
 dirty": the number of items with a given field set.
 
-### view-names — A display name and a noun for each view
-
-The title is `{count} {view name}`, which reads well for `32 repos` and badly for
-`14 npm-global`, because the name is the file's or table's name, not a word for
-the things counted. A view could have a display name apart from its name, and a
-noun for its items, or fall back to something generic such as "items".
-
 ### title-format — A format string for the title
 
-The title would be the view's name, a separator (a `·`, or a style of its own),
-then a subtitle the view writes as a format string with values such as the count,
-the visible count, the sort, and the view's place among the views in its file.
-That place is `2 of 3` today, which doesn't say what it counts and may not need
-showing: the name changes when you press `Tab`, and the `views` hint appears when
-there is more than one.
+The title bar is fixed: the view's `title`, a `·`, the count, and on the right the
+sort. A view could write its own as a format string with values such as the
+count, the visible count, and the sort, already formatted (`3 / 32` while
+filtering), so no conditionals are needed. Commands already take `{{field}}`
+placeholders, so those would look familiar, under their own names to keep them
+from item fields.
 
-Open question: what the format language is. Commands already take `{{field}}`
-placeholders, which only substitute. Counts over the items (see `bars`) and
-choices such as "plural or not" need expressions. CEL is an option, with a Rust
-implementation to weigh for size and upkeep against a few fixed keywords.
+Open question: whether anything needs more than substitution. Counts over the
+items (see `bars`) do, and CEL is an option for that, with a Rust implementation
+to weigh for size and upkeep. Don't build it for the title alone.
 
 ### translations — Portal's own words in other languages
 
@@ -302,9 +294,12 @@ Overlaps `bars`; a minimal version can land earlier.
 - `hints` — a dim line along the bottom shows what you can press, read from the
   live keymap, until the status bar has something to say
 - `borders` — `border = "full" | "rounded" | "top" | "none"`, set for every
-  table and overridden by a view; `top` by default. The title (the count, sort
-  and place among the views) has its own `title` class, and `selected` is only a
-  background so rows keep their colors
+  table and overridden by a view; `top` by default. The title bar has its own
+  `title` class, and `selected` is only a background so rows keep their colors
+- `view-names` — a view and each of its sorts can set a `title`, shown in the
+  title bar in place of its name; the sort is right-aligned as `sort: most used`,
+  and the view's place among the views is gone (the `views` hint says there are
+  several)
 - `fetch-pull-errors`, `structured-ahead-behind`, `kill-fetch-column`,
   `kill-tree-view`
 

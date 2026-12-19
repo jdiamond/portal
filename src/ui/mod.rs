@@ -86,18 +86,20 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
     }
 }
 
-pub(crate) fn view_title(app: &crate::app::App, count: usize, suffix: &str) -> String {
+/// The left of the title bar: what the view is called and how many items it shows.
+pub(crate) fn view_title(app: &crate::app::App, count: usize) -> String {
     let total = app.view.items.len();
     let count = if !app.filtering && app.filter_text().is_empty() {
         total.to_string()
     } else {
         format!("{count} / {total}")
     };
-    let position = match app.view_position() {
-        Some((position, views)) => format!(" · {position} of {views}"),
-        None => String::new(),
-    };
-    format!("{count} {}{suffix}{position}", app.view.name)
+    format!("{} · {count}", app.view.title)
+}
+
+/// The right of the title bar: the sort in effect, if the view has any.
+pub(crate) fn sort_title(app: &crate::app::App) -> Option<String> {
+    app.view.sort_title().map(|title| format!("sort: {title}"))
 }
 
 /// The visible text of a rendered line.

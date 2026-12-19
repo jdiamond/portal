@@ -2935,11 +2935,11 @@ command = "true"
             &[("git", "branches worktrees remotes"), ("other", "other")],
         );
         assert_eq!(app.view.name, "branches");
-        assert!(crate::ui::view_title(&app, 0, "").contains("branches · 1 of 3"));
+        assert_eq!(app.view_position(), Some((1, 3)));
 
         press_all(&mut app, &[KeyCode::Tab, KeyCode::Tab]);
         assert_eq!(app.view.name, "remotes");
-        assert!(crate::ui::view_title(&app, 0, "").contains("remotes · 3 of 3"));
+        assert_eq!(app.view_position(), Some((3, 3)));
         press_all(&mut app, &[KeyCode::Tab]);
         assert_eq!(app.view.name, "branches");
 
