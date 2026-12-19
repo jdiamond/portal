@@ -313,6 +313,35 @@ hint such as `2 config warnings · e to show` (sharing the indicator from
 fallback in effect. Keep them across view switches by carrying them on
 `Config` and per-view load results.
 
+### cell-cache — Evaluate an item's cells once, until the item changes
+
+Every redraw and every search step evaluates each element's expressions again,
+though a cell's text and class depend only on the item's fields and the view's
+config. Measured in a release build with the `repos` columns (10 elements per
+row): about 27 µs a row, so a screenful costs about 1.5 ms but searching 10,000
+items costs about 270 ms (about 6× that in a debug build).
+
+Cache each item's cells (text and class per element, not styles, so a theme
+change needs no refresh) and read them everywhere rows are prepared: drawing,
+searching, and anything else that needs a row's text. An item's fields change
+in a few places (`set_field`, `merge_fields_from`, a reload replacing the list),
+so give `Item` a revision that every change bumps, and keep the cache beside the
+items, keyed by ID and tagged with the revision it was made from. Filling
+lazily means only rows that are drawn or searched ever evaluate, so this also
+covers evaluating only the page on screen. The first search of a large list
+still evaluates every row once. Errors are reported where a cell is filled, so
+they are still told once.
+
+### eval-cost — Make one evaluation cheaper
+
+Each element evaluation builds a CEL context, registers `fixed` and `truncate`,
+and turns all of the item's fields into a CEL map, cloning every string, so a
+row converts its item once per element. Build the `item` value once per row and
+share it across the row's elements, register the helpers once in the shared
+environment (`Env::add_overload_with`) and bind `value` without copying. Measure
+before and after with the `repos` columns over 10,000 items; do this after
+`cell-cache`, since it makes each fill, and so the first search, faster.
+
 ### split-tests — Move large test modules out of their source files
 
 Put the tests of `app.rs`, `config.rs`, and `keymap.rs` in child `tests.rs`
