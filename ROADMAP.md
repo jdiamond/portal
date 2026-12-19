@@ -205,6 +205,60 @@ An action, perhaps with a default key, that steps through `full`, `rounded`,
 All four toggles last for the session at first, like the theme picker. Keeping
 them is the same question as `theme-persistence`.
 
+### picker-titles — Show titles in the pickers and the help
+
+The view picker lists names. It should show titles. The help popup's section
+heading ("repos view") needn't name the view at all: the section is the keys that
+apply only in the view on screen, so "This view" or "Only in this view" will do.
+
+The picker lists view files, and a file can hold several views (`Tab` moves
+between them), so a file needs a title. A view file holds only `[views.NAME]`
+tables today, so a title for the file would be a top-level `title` key, a
+deliberate exception. Without one, a file takes the title of its first view, so
+a file with one view (nearly all of them) sets it once; and without that, its
+name.
+
+### theme-titles — Titles for themes, and the default first
+
+The theme picker sorts by name, so `default` lands after every `catppuccin-*`.
+Put it first, and give themes titles to show ("Catppuccin Mocha") while the name
+stays what `--theme` and `theme` take.
+
+A theme's keys are its classes, and `title` is a class, so a theme's own title
+can't be called `title`. Choose another key, or move the classes under their own
+table.
+
+### view-sources — Your views and the built-in ones in the picker
+
+The picker lists your view files and the built-in views together by name, so a
+built-in one sits among yours and a file of yours with a built-in's name hides it
+without saying so. Sort them out: tabs for yours, the built-in ones, and all,
+so that a view seen once can still be found after you write your first. Also say
+which a name is.
+
+### sort-picker — Choose a sort from a list
+
+`s` (`next_sort`) cycles, which is slow with several sorts. Add `select_sort`
+beside `select_view` and `select_theme`, a picker listing the sorts by title
+with the one in use marked, bound to `S` by default. Decide whether to keep both
+keys.
+
+**Unsorted.** A sort is applied on top of the items, and without one they are in
+the order the source printed them. A view with sorts always has one in effect
+today, and cycling only goes around them, so nothing gets back. Add an action
+that takes the sort off, named `unsort`. It isn't `clear_sort`:
+`Esc` is `clear`, and neither it nor `clear` touches the sort. Unsorted isn't an
+entry in the picker or a step in the cycle. In that state the right of the title
+bar is empty, not "sort: none", and `s` goes to the view's first sort.
+
+**Starting state.** A view without `default_sort` starts unsorted, where
+today it starts on its first sort. A `default_sort` must name a sort in the file,
+as it does now. A view author who wants a sort sets one.
+
+Where a view has no sorts, `s` and `S` say so in the status bar ("This view has
+no sorts") and do nothing. A view with one sort has little to pick from. Choosing
+the sort already in effect shouldn't run its score command again.
+
 ### glyphs — Say what a blank means
 
 A plain directory and a repository without an upstream both show blank cells.
