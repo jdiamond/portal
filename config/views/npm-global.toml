@@ -37,22 +37,22 @@ show_header = true
 
 [[views.npm-global.table.columns]]
 header = "Package"
-elements = ["name"]
+selector = "name"
 width = "auto"
 
 [[views.npm-global.table.columns]]
 header = "Current"
-elements = ["current"]
+selector = "current"
 width = "auto"
 
 [[views.npm-global.table.columns]]
 header = "Wanted"
-elements = ["wanted"]
+selector = "wanted"
 width = "auto"
 
 [[views.npm-global.table.columns]]
 header = "Latest"
-elements = ["latest"]
+selector = "latest"
 width = "auto"
 
 [views.npm-global.actions]

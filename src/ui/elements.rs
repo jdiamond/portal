@@ -1,219 +1,125 @@
-/// Render row elements by looking up fields on generic items.
-use ratatui::text::Span;
-use serde_json::Value;
+/// Render row elements: evaluate each one against its item and style the text.
+use std::cell::RefCell;
+use std::collections::HashSet;
 
-use crate::config::ElementDef;
-use crate::item::{FieldValue, Item};
+use ratatui::text::Span;
+
+use crate::expr::Element;
+use crate::item::Item;
 use crate::ui::theme::Theme;
 
-/// Render one element to styled spans: look up → pick state text → wrap in
-/// prefix/suffix → style. Empty state text compacts the element away.
-pub fn render_element(def: &ElementDef, item: &Item, theme: &Theme) -> Vec<Span<'static>> {
-    let Some(value) = item.field(def.selector()) else {
-        return Vec::new();
-    };
-    let text = match value {
-        FieldValue::Loading => def.loading_value().unwrap_or("").to_string(),
-        FieldValue::Empty => def.empty_value().unwrap_or("").to_string(),
-        FieldValue::Value(Value::Bool(false)) => def.empty_value().unwrap_or("").to_string(),
-        FieldValue::Value(value) => def
-            .value()
-            .map(str::to_string)
-            .unwrap_or_else(|| natural_text(value)),
-    };
-    if text.is_empty() {
-        return Vec::new();
-    }
-
-    let style = def
-        .class()
-        .map(|class| theme.style(class))
-        .unwrap_or_default();
-    let mut spans = Vec::new();
-    if let Some(prefix) = def.prefix().filter(|p| !p.is_empty()) {
-        spans.push(Span::styled(prefix.to_string(), style));
-    }
-    spans.push(Span::styled(text, style));
-    if let Some(suffix) = def.suffix().filter(|s| !s.is_empty()) {
-        spans.push(Span::styled(suffix.to_string(), style));
-    }
-    spans
+/// Mistakes found in element expressions while rows are prepared, each told
+/// once: a row is prepared again for every redraw and search.
+#[derive(Debug, Default)]
+pub struct Reports {
+    told: RefCell<HashSet<String>>,
+    fresh: RefCell<Vec<String>>,
 }
 
-fn natural_text(value: &Value) -> String {
-    match value {
-        Value::String(value) => value.clone(),
-        Value::Number(value) => value.to_string(),
-        // Boolean fields are presence indicators. Configure `value` to show a
-        // glyph; without one, a present boolean compacts away.
-        Value::Bool(_) | Value::Null => String::new(),
-        Value::Array(_) | Value::Object(_) => value.to_string(),
+impl Reports {
+    /// Note a mistake in the field written at `path`, unless it's been noted.
+    pub fn report(&self, path: &str, message: &str) {
+        if self.told.borrow_mut().insert(path.to_string()) {
+            self.fresh.borrow_mut().push(format!("{path}: {message}"));
+        }
     }
+
+    /// The mistakes noted since the last call.
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.fresh.borrow_mut())
+    }
+}
+
+/// Render one element to styled spans. Text that works out empty compacts the
+/// element away.
+pub fn render_element(
+    element: &Element,
+    item: &Item,
+    theme: &Theme,
+    reports: &Reports,
+) -> Vec<Span<'static>> {
+    let rendered = element.evaluate(item, &mut |path, message| reports.report(path, message));
+    if rendered.text.is_empty() {
+        return Vec::new();
+    }
+    let style = if rendered.class.is_empty() {
+        Default::default()
+    } else {
+        theme.style(&rendered.class)
+    };
+    vec![Span::styled(rendered.text, style)]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ElementConfig;
+    use serde_json::Value;
 
-    fn item_with(selector: &str, value: FieldValue) -> Item {
-        let mut item = Item::new("item-1");
-        item.set_field(selector, value);
-        item
-    }
-
-    fn full(selector: &str) -> ElementDef {
-        ElementDef::Full(Box::new(ElementConfig {
-            selector: selector.into(),
-            class: None,
-            prefix: None,
-            suffix: None,
-            value: None,
-            empty_value: None,
-            loading_value: None,
-        }))
+    fn element(selector: &str, format: Option<&str>, class: Option<&str>) -> Element {
+        Element::compile(selector, format, class, "test").unwrap()
     }
 
     fn text_of(spans: &[Span]) -> String {
         spans.iter().map(|span| span.content.as_ref()).collect()
     }
 
-    #[test]
-    fn renders_natural_value_from_any_field() {
-        let item = item_with("owner", FieldValue::Value(Value::String("jdiamond".into())));
-        let spans = render_element(&full("owner"), &item, &Theme::default());
-        assert_eq!(text_of(&spans), "jdiamond");
+    fn render(element: &Element, item: &Item) -> Vec<Span<'static>> {
+        render_element(element, item, &Theme::default(), &Reports::default())
     }
 
     #[test]
-    fn renders_numeric_fields() {
-        let item = item_with("count", FieldValue::Value(Value::from(12)));
-        let spans = render_element(&full("count"), &item, &Theme::default());
-        assert_eq!(text_of(&spans), "12");
-    }
-
-    #[test]
-    fn prefix_suffix_wrap_value() {
-        let mut def = full("ahead");
-        let ElementDef::Full(config) = &mut def else {
-            unreachable!()
-        };
-        config.prefix = Some("↑".into());
-        config.suffix = Some(" commits".into());
-        let item = item_with("ahead", FieldValue::Value(Value::from(4)));
-        let spans = render_element(&def, &item, &Theme::default());
-        assert_eq!(text_of(&spans), "↑4 commits");
-    }
-
-    #[test]
-    fn loading_value_renders_while_loading() {
-        let mut def = full("branch");
-        let ElementDef::Full(config) = &mut def else {
-            unreachable!()
-        };
-        config.loading_value = Some("...".into());
-        let item = item_with("branch", FieldValue::Loading);
-        let spans = render_element(&def, &item, &Theme::default());
-        assert_eq!(text_of(&spans), "...");
-    }
-
-    #[test]
-    fn empty_value_renders_for_known_empty_field() {
-        let mut def = full("upstream");
-        let ElementDef::Full(config) = &mut def else {
-            unreachable!()
-        };
-        config.empty_value = Some("no upstream".into());
-        let item = item_with("upstream", FieldValue::Empty);
-        let spans = render_element(&def, &item, &Theme::default());
-        assert_eq!(text_of(&spans), "no upstream");
-    }
-
-    #[test]
-    fn empty_value_never_renders_while_field_is_loading() {
-        let mut def = full("upstream");
-        let ElementDef::Full(config) = &mut def else {
-            unreachable!()
-        };
-        config.empty_value = Some("no upstream".into());
-        let item = item_with("upstream", FieldValue::Loading);
-        let spans = render_element(&def, &item, &Theme::default());
-        assert!(spans.is_empty());
-    }
-
-    #[test]
-    fn missing_field_renders_nothing() {
-        let item = Item::new("item-1");
-        let spans = render_element(&full("unknown"), &item, &Theme::default());
-        assert!(spans.is_empty());
-    }
-
-    #[test]
-    fn missing_field_does_not_render_empty_placeholder() {
-        let mut def = full("unknown");
-        let ElementDef::Full(config) = &mut def else {
-            unreachable!()
-        };
-        config.empty_value = Some("missing".into());
-        let item = Item::new("item-1");
-        let spans = render_element(&def, &item, &Theme::default());
-        assert!(spans.is_empty());
-    }
-
-    #[test]
-    fn empty_string_value_compacts_away() {
-        let mut def = full("upstream");
-        let ElementDef::Full(config) = &mut def else {
-            unreachable!()
-        };
-        config.value = Some(String::new());
-        let item = item_with(
-            "upstream",
-            FieldValue::Value(Value::String("origin/main".into())),
+    fn renders_the_value_of_any_field() {
+        let mut item = Item::new("item-1");
+        item.set_value("owner", Value::String("jdiamond".into()));
+        item.set_value("count", Value::from(12));
+        assert_eq!(
+            text_of(&render(&element("owner", None, None), &item)),
+            "jdiamond"
         );
-        let spans = render_element(&def, &item, &Theme::default());
-        assert!(spans.is_empty());
+        assert_eq!(text_of(&render(&element("count", None, None), &item)), "12");
     }
 
     #[test]
-    fn boolean_glyph_comes_from_config() {
-        let mut def = full("even");
-        let ElementDef::Full(config) = &mut def else {
-            unreachable!()
-        };
-        config.value = Some("—".into());
-        config.empty_value = Some("no".into());
-        let item = item_with("even", FieldValue::Value(Value::Bool(true)));
-        let spans = render_element(&def, &item, &Theme::default());
-        assert_eq!(text_of(&spans), "—");
-
-        let spans = render_element(&full("even"), &item, &Theme::default());
-        assert!(spans.is_empty());
-
-        let absent = item_with("even", FieldValue::Value(Value::Bool(false)));
-        let spans = render_element(&def, &absent, &Theme::default());
-        assert_eq!(text_of(&spans), "no");
+    fn a_missing_field_renders_nothing() {
+        let item = Item::new("item-1");
+        assert!(render(&element("unknown", None, None), &item).is_empty());
     }
 
     #[test]
-    fn shorthand_selector_looks_up_same_named_field() {
-        let def = ElementDef::Shorthand("stash".into());
-        let item = item_with("stash", FieldValue::Value(Value::from(3)));
-        let spans = render_element(&def, &item, &Theme::default());
-        assert_eq!(text_of(&spans), "3");
+    fn an_empty_format_removes_the_element() {
+        let mut item = Item::new("item-1");
+        item.set_value("even", Value::Bool(false));
+        let element = element("even", Some(r#"{value == true ? "—" : ""}"#), None);
+        assert!(render(&element, &item).is_empty());
     }
 
     #[test]
     fn an_element_is_styled_by_its_class_and_by_nothing_else() {
-        let item = item_with("ahead", FieldValue::Value(Value::String("3".into())));
-        let plain = render_element(&full("ahead"), &item, &Theme::default());
+        let mut item = Item::new("item-1");
+        item.set_value("ahead", Value::from(3));
+        let plain = render(&element("ahead", None, None), &item);
         assert_eq!(plain[0].style, ratatui::style::Style::default());
 
-        let ElementDef::Full(mut config) = full("ahead") else {
-            unreachable!()
-        };
-        config.class = Some("warning".into());
-        let spans = render_element(&ElementDef::Full(config), &item, &Theme::default());
+        let spans = render(&element("ahead", None, Some("warning")), &item);
         assert_eq!(spans[0].style.fg, Some(ratatui::style::Color::Yellow));
+
+        let by_value = element("ahead", None, Some(r#"{value > 2 ? "warning" : ""}"#));
+        let spans = render(&by_value, &item);
+        assert_eq!(spans[0].style.fg, Some(ratatui::style::Color::Yellow));
+    }
+
+    #[test]
+    fn a_failing_expression_renders_a_marker_and_is_reported_once() {
+        let item = Item::new("item-1");
+        let reports = Reports::default();
+        let element = element("{item.a + 1}", None, None);
+        for _ in 0..3 {
+            let spans = render_element(&element, &item, &Theme::default(), &reports);
+            assert_eq!(text_of(&spans), crate::expr::ERROR_MARKER);
+        }
+        let told = reports.take();
+        assert_eq!(told.len(), 1, "got: {told:?}");
+        assert!(told[0].starts_with("test.selector: "), "got: {told:?}");
+        assert!(reports.take().is_empty());
     }
 }

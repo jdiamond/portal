@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use ratatui::layout::Constraint;
 
+use crate::expr::Element;
 use crate::keymap::{CommandConfig, KeyBindingConfig, Refresh, ShellMode, parse_action, parse_key};
 
 #[derive(Debug, Default)]
@@ -375,27 +376,56 @@ impl Default for TableConfig {
 
 /// A view without a table of its own shows just the item names.
 fn default_table() -> TableConfig {
-    TableConfig {
+    let mut table = TableConfig {
         show_header: false,
         column_spacing: default_column_spacing(),
         border: None,
         columns: vec![ColumnDef {
-            elements: vec![ElementDef::Shorthand("name".into())],
+            selector: Some("name".into()),
+            format: None,
+            class: None,
+            element_tables: None,
+            elements: Vec::new(),
             header: None,
             width: WidthDef::Dynamic("fill".into()),
             align: ColumnAlign::Left,
             joiner: None,
         }],
+    };
+    table
+        .compile("the default table")
+        .expect("the default table compiles");
+    table
+}
+
+impl TableConfig {
+    /// Compile every column's expressions. `path` says where the table is.
+    pub(crate) fn compile(&mut self, path: &str) -> Result<()> {
+        for (index, column) in self.columns.iter_mut().enumerate() {
+            column.compile(&format!("{path}.columns[{index}]"))?;
+        }
+        Ok(())
     }
 }
 
-/// A single column definition in a view's table.
+/// A single column definition in a view's table. It shows either one element,
+/// written as the column's own `selector`, `format` and `class`, or several in
+/// `elements`.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ColumnDef {
-    /// Elements to render in this column, joined with `joiner`.
-    #[serde(default)]
-    pub elements: Vec<ElementDef>,
+    /// The one element's field: the field name, or an expression in curlies.
+    selector: Option<String>,
+    /// How the one element reads: text, or an expression in curlies.
+    format: Option<String>,
+    /// The one element's theme class: its name, or an expression in curlies.
+    class: Option<String>,
+    /// Several elements, each a table with its own `selector`.
+    #[serde(rename = "elements")]
+    element_tables: Option<Vec<ElementConfig>>,
+    /// What the above compile to, once the config is loaded.
+    #[serde(skip)]
+    pub elements: Vec<Element>,
     /// Column header text. Required when `table.show_header` is true.
     pub header: Option<String>,
     /// Column width specifier.
@@ -403,77 +433,64 @@ pub struct ColumnDef {
     /// Text alignment within the column.
     #[serde(default)]
     pub align: ColumnAlign,
-    /// String joining adjacent elements (default: a single space).
+    /// String joining adjacent elements of `elements` (default: a space).
     pub joiner: Option<String>,
 }
 
-/// A row element: shorthand (plain selector name) or a full inline table.
+/// One of a column's `elements`.
 #[derive(Debug, Deserialize, Clone)]
-#[serde(untagged)]
-pub enum ElementDef {
-    /// Plain selector name, e.g. `"branch"`.
-    Shorthand(String),
-    /// Full element config.
-    Full(Box<ElementConfig>),
-}
-
-/// Full element configuration. All fields optional except `selector`.
-#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct ElementConfig {
-    /// Selector name, resolved against the element registry.
+    /// The raw value: a field name, or an expression in curlies.
     pub selector: String,
-    /// The theme class that styles the whole span (default: none).
+    /// What to show for the value: text, or an expression in curlies.
+    /// By default the value itself.
+    pub format: Option<String>,
+    /// The theme class that styles it: a name, or an expression in curlies.
     pub class: Option<String>,
-    /// Text prepended to the value.
-    pub prefix: Option<String>,
-    /// Text appended to the value.
-    pub suffix: Option<String>,
-    /// Literal replacement for the natural value (`""` suppresses it).
-    pub value: Option<String>,
-    /// Rendered when the selector is known-absent (default: nothing).
-    pub empty_value: Option<String>,
-    /// Rendered while the worker hasn't reported (default: nothing).
-    pub loading_value: Option<String>,
 }
 
-impl ElementDef {
-    pub fn selector(&self) -> &str {
-        match self {
-            ElementDef::Shorthand(s) => s,
-            ElementDef::Full(c) => &c.selector,
-        }
-    }
-
-    fn full(&self) -> Option<&ElementConfig> {
-        match self {
-            ElementDef::Shorthand(_) => None,
-            ElementDef::Full(c) => Some(c),
-        }
-    }
-
-    /// The theme class that styles this element, if it names one.
-    pub fn class(&self) -> Option<&str> {
-        self.full().and_then(|c| c.class.as_deref())
-    }
-
-    pub fn prefix(&self) -> Option<&str> {
-        self.full().and_then(|c| c.prefix.as_deref())
-    }
-
-    pub fn suffix(&self) -> Option<&str> {
-        self.full().and_then(|c| c.suffix.as_deref())
-    }
-
-    pub fn value(&self) -> Option<&str> {
-        self.full().and_then(|c| c.value.as_deref())
-    }
-
-    pub fn empty_value(&self) -> Option<&str> {
-        self.full().and_then(|c| c.empty_value.as_deref())
-    }
-
-    pub fn loading_value(&self) -> Option<&str> {
-        self.full().and_then(|c| c.loading_value.as_deref())
+impl ColumnDef {
+    fn compile(&mut self, path: &str) -> Result<()> {
+        let direct = self.selector.is_some() || self.format.is_some() || self.class.is_some();
+        self.elements = match (&self.element_tables, &self.selector) {
+            (Some(_), _) if direct => anyhow::bail!(
+                "{path}: give the column either its own `selector`, `format` and `class`, or `elements`, not both"
+            ),
+            (Some(tables), _) => {
+                if tables.is_empty() {
+                    anyhow::bail!("{path}.elements: needs at least one element");
+                }
+                tables
+                    .iter()
+                    .enumerate()
+                    .map(|(index, table)| {
+                        Element::compile(
+                            &table.selector,
+                            table.format.as_deref(),
+                            table.class.as_deref(),
+                            &format!("{path}.elements[{index}]"),
+                        )
+                    })
+                    .collect::<Result<_>>()?
+            }
+            (None, Some(selector)) => {
+                if self.joiner.is_some() {
+                    anyhow::bail!("{path}.joiner: only joins `elements`");
+                }
+                vec![Element::compile(
+                    selector,
+                    self.format.as_deref(),
+                    self.class.as_deref(),
+                    path,
+                )?]
+            }
+            (None, None) if direct => {
+                anyhow::bail!("{path}: `format` and `class` need a `selector`")
+            }
+            (None, None) => anyhow::bail!("{path}: needs a `selector`, or `elements`"),
+        };
+        Ok(())
     }
 }
 
@@ -996,9 +1013,13 @@ fn build_views(layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
                 anyhow::bail!("view `{name}` (from {from}) needs a `source.command`");
             }
             view.insert("name".into(), toml::Value::String(name.clone()));
-            toml::Value::Table(view)
+            let mut view: ViewConfig = toml::Value::Table(view)
                 .try_into()
-                .with_context(|| format!("view `{name}` (from {from})"))
+                .with_context(|| format!("view `{name}` (from {from})"))?;
+            view.table
+                .compile(&format!("views.{name}.table"))
+                .with_context(|| format!("view `{name}` (from {from})"))?;
+            Ok(view)
         })
         .collect()
 }
@@ -1323,43 +1344,148 @@ mode = "background"
         assert!(result.is_err());
     }
 
-    #[test]
-    fn parse_element_shorthand_and_full() {
-        let toml = r#"
+    /// A view with one column, written as `column`.
+    fn column_config(column: &str) -> Result<Config> {
+        Config::from_str(&format!(
+            r#"
 [views.repos.source]
 command = "true"
 
+[views.repos.table]
+show_header = false
+
 [[views.repos.table.columns]]
-header = "Repo"
-joiner = ""
-elements = [
-  "name",
-  { selector = "branch", loading_value = "..." },
-  { selector = "ahead", prefix = "↑", suffix = " commits", class = "warning", value = "x", empty_value = "none" },
-]
 width = "fill"
-"#;
-        let cfg = Config::from_str(toml).unwrap();
-        let col = &cfg.views[0].table.columns[0];
-        assert_eq!(col.joiner.as_deref(), Some(""));
-        assert_eq!(col.elements.len(), 3);
+{column}
+"#
+        ))
+    }
 
-        let short = &col.elements[0];
-        assert_eq!(short.selector(), "name");
-        assert_eq!(short.class(), None);
-        assert_eq!(short.loading_value(), None);
+    /// What a column's elements show for an item.
+    fn cell(column: &ColumnDef, item: &crate::item::Item) -> Vec<String> {
+        column
+            .elements
+            .iter()
+            .map(|element| element.evaluate(item, &mut |_, _| {}).text)
+            .collect()
+    }
 
-        let branch = &col.elements[1];
-        assert_eq!(branch.selector(), "branch");
-        assert_eq!(branch.loading_value(), Some("..."));
+    #[test]
+    fn a_column_is_one_element_written_directly() {
+        let config = column_config(
+            r#"selector = "ahead"
+format = '{value != null ? "↑" + string(value) : ""}'
+class = "warning""#,
+        )
+        .unwrap();
+        let column = &config.views[0].table.columns[0];
+        let mut item = crate::item::Item::new("a");
+        item.set_value("ahead", serde_json::Value::from(2));
+        assert_eq!(cell(column, &item), ["↑2"]);
+    }
 
-        let ahead = &col.elements[2];
-        assert_eq!(ahead.selector(), "ahead");
-        assert_eq!(ahead.prefix(), Some("↑"));
-        assert_eq!(ahead.suffix(), Some(" commits"));
-        assert_eq!(ahead.class(), Some("warning"));
-        assert_eq!(ahead.value(), Some("x"));
-        assert_eq!(ahead.empty_value(), Some("none"));
+    #[test]
+    fn a_column_is_several_elements_with_a_joiner() {
+        let config = column_config(
+            r#"joiner = ""
+elements = [
+  { selector = "name" },
+  { selector = "branch", format = '{"@" + value}', class = "warning" },
+]"#,
+        )
+        .unwrap();
+        let column = &config.views[0].table.columns[0];
+        assert_eq!(column.joiner.as_deref(), Some(""));
+        let mut item = crate::item::Item::new("a");
+        item.set_value("name", serde_json::Value::from("repo"));
+        item.set_value("branch", serde_json::Value::from("main"));
+        assert_eq!(cell(column, &item), ["repo", "@main"]);
+    }
+
+    #[test]
+    fn a_column_cannot_be_both_one_element_and_several() {
+        let error = column_config(
+            r#"selector = "name"
+elements = [{ selector = "branch" }]"#,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("views.repos.table.columns[0]"),
+            "got: {error:#}"
+        );
+        assert!(format!("{error:#}").contains("not both"), "got: {error:#}");
+    }
+
+    #[test]
+    fn a_column_needs_a_selector_or_elements() {
+        let error = column_config(r#"class = "info""#).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("need a `selector`"),
+            "got: {error:#}"
+        );
+        let error = column_config("align = \"left\"").unwrap_err();
+        assert!(
+            format!("{error:#}").contains("needs a `selector`"),
+            "got: {error:#}"
+        );
+        let error = column_config("elements = []").unwrap_err();
+        assert!(
+            format!("{error:#}").contains("at least one element"),
+            "got: {error:#}"
+        );
+    }
+
+    #[test]
+    fn a_joiner_only_joins_elements() {
+        let error = column_config("selector = \"name\"\njoiner = \" \"").unwrap_err();
+        assert!(
+            format!("{error:#}").contains("columns[0].joiner"),
+            "got: {error:#}"
+        );
+    }
+
+    #[test]
+    fn every_element_needs_a_selector_and_nothing_old_is_accepted() {
+        for column in [
+            r#"elements = ["name"]"#,
+            r#"elements = [{ format = "x" }]"#,
+            r#"elements = [{ selector = "a", value = "x" }]"#,
+            r#"elements = [{ selector = "a", prefix = "x" }]"#,
+            r#"elements = [{ selector = "a", empty_value = "x" }]"#,
+            r#"elements = [{ selector = "a", loading_value = "x" }]"#,
+            r#"selector = "a"
+value = "x""#,
+        ] {
+            assert!(column_config(column).is_err(), "accepted: {column}");
+        }
+    }
+
+    #[test]
+    fn expression_errors_name_the_view_column_and_element() {
+        let error = column_config(
+            r#"elements = [
+  { selector = "name" },
+  { selector = "branch", format = '{value +}' },
+]"#,
+        )
+        .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("views.repos.table.columns[0].elements[1].format"),
+            "got: {message}"
+        );
+
+        let error = column_config(r#"selector = "{item.a.nope(1)}""#).unwrap_err();
+        assert!(
+            format!("{error:#}")
+                .contains("views.repos.table.columns[0].selector: there is no function `nope`"),
+            "got: {error:#}"
+        );
+        let error = column_config(r#"selector = "{value}""#).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("no variable `value`"),
+            "got: {error:#}"
+        );
     }
 
     #[test]
@@ -1371,7 +1497,7 @@ width = "fill"
 command = "true"
 
 [[views.repos.table.columns]]
-elements = ["name"]
+selector = "name"
 width = "fill"
 "#;
         let result = Config::from_str(toml);
@@ -1391,7 +1517,7 @@ command = "true"
 show_header = false
 
 [[views.repos.table.columns]]
-elements = ["name"]
+selector = "name"
 width = "fill"
 "#;
         assert!(Config::from_str(toml).is_ok());
@@ -1416,6 +1542,55 @@ width = "fill"
     fn shipped(name: &str) -> ViewConfig {
         let layer = parse_view_file(super::builtin_view(name).unwrap(), name).unwrap();
         build_views(vec![layer]).unwrap().remove(0)
+    }
+
+    #[test]
+    fn every_shipped_view_compiles() {
+        for view in BUILTIN_VIEWS {
+            let table = shipped(view.name).table;
+            assert!(!table.columns.is_empty(), "{} has no columns", view.name);
+            assert!(
+                table
+                    .columns
+                    .iter()
+                    .all(|column| !column.elements.is_empty())
+            );
+        }
+    }
+
+    #[test]
+    fn repos_columns_show_details_as_they_arrive() {
+        use serde_json::Value;
+        let columns = shipped("repos").table.columns;
+        let row = |item: &crate::item::Item| -> Vec<String> {
+            columns
+                .iter()
+                .map(|column| {
+                    cell(column, item)
+                        .into_iter()
+                        .filter(|text| !text.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect()
+        };
+
+        let mut item = crate::item::Item::new("r");
+        item.set_value("name", Value::from("portal"));
+        assert_eq!(row(&item), ["portal", "...", "", "", ""]);
+
+        item.set_value("branch", Value::from("main"));
+        item.set_value("ahead", Value::from(2));
+        item.set_empty("behind");
+        item.set_value("even", Value::Bool(false));
+        item.set_value("staged", Value::Bool(true));
+        item.set_value("modified", Value::Bool(false));
+        item.set_value("stash", Value::from(3));
+        assert_eq!(row(&item), ["portal", "main", "↑2", "S", "3"]);
+
+        item.set_empty("ahead");
+        item.set_value("even", Value::Bool(true));
+        assert_eq!(row(&item)[2], "—");
     }
 
     /// A config directory holding `config.toml` and these other files.
@@ -1867,7 +2042,9 @@ drop = false
 
         let table = &config.views[0].table;
         assert!(!table.show_header);
-        assert_eq!(table.columns[0].elements[0].selector(), "name");
+        let mut item = crate::item::Item::new("a");
+        item.set_value("name", serde_json::Value::from("alpha"));
+        assert_eq!(cell(&table.columns[0], &item), ["alpha"]);
     }
 
     #[test]

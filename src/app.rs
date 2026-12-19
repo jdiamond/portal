@@ -108,6 +108,8 @@ pub struct App {
     selection_moved: bool,
     /// How many rows fit, as of the last draw.
     pub(crate) rows_on_screen: Cell<usize>,
+    /// Mistakes in element expressions, found while preparing rows.
+    pub(crate) reports: ui::elements::Reports,
     /// The item under the cursor, and since when.
     cursor: Option<(String, Instant)>,
     /// An item whose refresh was asked for, so it needn't wait for the cursor.
@@ -170,6 +172,7 @@ impl App {
             show_help: false,
             menu: None,
             rows_on_screen: Cell::new(0),
+            reports: ui::elements::Reports::default(),
             cursor: None,
             requested: None,
             notice: None,
@@ -320,6 +323,7 @@ impl App {
 
             if self.take_redraw() {
                 terminal.draw(|frame| self.draw(frame))?;
+                self.collect_reports();
                 // Now that the rows on screen are known, more may be wanted.
                 continue;
             }
@@ -676,11 +680,6 @@ impl App {
                                 errors.push((name, message));
                             }
                         }
-                        // A command that failed or omitted a field must not
-                        // leave its loading placeholder behind.
-                        if let Some(index) = index {
-                            view.items[index].settle_loading();
-                        }
                         if !view.is_busy() {
                             view.operations_done_at = Some(SystemTime::now());
                         }
@@ -1004,7 +1003,13 @@ impl App {
         let from_pos = from_item.and_then(|item| indices.iter().position(|&index| index == item));
         let matches = |index: usize| {
             self.view.items.get(index).is_some_and(|item| {
-                ui::item_matches_search(&self.view.table.columns, item, &self.theme, query)
+                ui::item_matches_search(
+                    &self.view.table.columns,
+                    item,
+                    &self.theme,
+                    &self.reports,
+                    query,
+                )
             })
         };
         match direction {
@@ -1686,6 +1691,14 @@ impl App {
         self.view.items.get(self.selected).map(|_| self.selected)
     }
 
+    /// Move the mistakes found in element expressions to the error list.
+    pub(crate) fn collect_reports(&mut self) {
+        for message in self.reports.take() {
+            let name = self.view.name.clone();
+            self.push_error(name, message);
+        }
+    }
+
     fn push_error(&mut self, name: String, message: String) {
         self.redraw = true;
         self.errors.push_back((name, message));
@@ -1710,7 +1723,6 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
     let (Some(template), Some(tx)) = (view.details.clone(), view.status_tx.clone()) else {
         return errors;
     };
-    let loading_fields = view.loading_fields();
     let mut targets = Vec::new();
     for index in indices {
         let Some(item) = view.items.get_mut(index) else {
@@ -1727,15 +1739,9 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
                     command,
                     cwd: item_path(item),
                 });
-                for field in &loading_fields {
-                    if item.field(field).is_none() {
-                        item.set_loading(field);
-                    }
-                }
             }
             Err(error) => {
                 view.stale.remove(&item.id);
-                item.settle_loading();
                 errors.push((item.display_name().to_string(), error.to_string()));
             }
         }
@@ -1759,14 +1765,7 @@ fn finish(running: &mut HashMap<String, usize>, id: &str) -> bool {
 
 fn start_view_source(view: &mut View) -> Result<()> {
     // Details from the last load are cancelled; actions carry on.
-    let cancelled: Vec<String> = view.details_running.drain().collect();
-    for index in cancelled
-        .iter()
-        .filter_map(|id| view.index_of(id))
-        .collect::<Vec<_>>()
-    {
-        view.items[index].settle_loading();
-    }
+    view.details_running.clear();
     view.begin_listing();
     view.operations_done_at = None;
     view.loading = true;
@@ -1886,7 +1885,6 @@ fn interpolate_command(command: &str, item: &Item) -> Result<String> {
 fn template_value(field: &str, value: Option<&FieldValue>) -> Result<String> {
     match value {
         None => anyhow::bail!("selected item has no field `{field}`"),
-        Some(FieldValue::Loading) => anyhow::bail!("item field `{field}` is still loading"),
         Some(FieldValue::Empty) => Ok(String::new()),
         Some(FieldValue::Value(serde_json::Value::String(value))) => Ok(value.clone()),
         Some(FieldValue::Value(serde_json::Value::Number(value))) => Ok(value.to_string()),
@@ -2492,7 +2490,7 @@ command = '''{details}'''
 show_header = false
 
 [[views.listed.table.columns]]
-elements = ["name", {{ selector = "branch", loading_value = "..." }}]
+elements = [{{ selector = "name" }}, {{ selector = "branch" }}]
 width = "fill"
 
 [commands]
@@ -2540,10 +2538,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
         finish_source(&mut app).await;
 
         app.schedule_details();
-        assert_eq!(
-            app.view.items[0].field("branch"),
-            Some(&FieldValue::Loading)
-        );
+        assert_eq!(app.view.items[0].field("branch"), None);
         finish_operations(&mut app).await;
 
         let branches: Vec<_> = app.view.items.iter().map(|i| i.text("branch")).collect();
@@ -2551,14 +2546,14 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
     }
 
     #[tokio::test]
-    async fn failed_details_report_the_item_and_stop_loading() {
+    async fn failed_details_report_the_item_and_leave_its_fields_alone() {
         let (mut app, _temp) = details_app("echo alpha", "echo broken >&2; exit 3", None);
         finish_source(&mut app).await;
 
         app.schedule_details();
         finish_operations(&mut app).await;
 
-        assert_eq!(app.view.items[0].field("branch"), Some(&FieldValue::Empty));
+        assert_eq!(app.view.items[0].field("branch"), None);
         let (name, message) = app.errors.back().unwrap();
         assert_eq!(name, "alpha");
         assert!(message.contains("broken"), "got: {message}");
@@ -2573,7 +2568,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
         app.schedule_details();
         finish_operations(&mut app).await;
 
-        assert_eq!(app.view.items[0].field("branch"), Some(&FieldValue::Empty));
+        assert_eq!(app.view.items[0].field("branch"), None);
         let (_, message) = app.errors.back().unwrap();
         assert!(message.contains("details output exceeds"), "got: {message}");
     }
@@ -2956,21 +2951,14 @@ change = { run = "exit 0" }
     }
 
     #[test]
-    fn action_field_placeholders_report_unknown_or_loading_fields() {
-        let mut item = Item::new("pkg-1");
-        item.set_loading("latest");
+    fn action_field_placeholders_report_unknown_fields() {
+        let item = Item::new("pkg-1");
 
         assert!(
             interpolate_command("upgrade {{unknown}}", &item)
                 .unwrap_err()
                 .to_string()
                 .contains("no field")
-        );
-        assert!(
-            interpolate_command("upgrade {{latest}}", &item)
-                .unwrap_err()
-                .to_string()
-                .contains("still loading")
         );
     }
 

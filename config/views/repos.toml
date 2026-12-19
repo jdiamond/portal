@@ -149,37 +149,43 @@ show_header = true
 
 [[views.repos.table.columns]]
 header = "Name"
-elements = ["name"]
+selector = "name"
 width = "auto"
 
+# Details haven't arrived while a field is `null`, so the branch shows "..."
+# until they do.
 [[views.repos.table.columns]]
 header = "Branch"
-elements = [{ selector = "branch", loading_value = "..." }]
+selector = "branch"
+format = '{value != null ? value : "..."}'
 width = "pct:20"
 
+# A count is `null` when it is zero or there is no upstream.
 [[views.repos.table.columns]]
 header = "Ahead/Behind"
-elements = [
-  { selector = "ahead", prefix = "↑", class = "warning" },
-  { selector = "behind", prefix = "↓", class = "error" },
-  { selector = "even", value = "—", class = "muted" },
-]
 width = "pct:12"
+elements = [
+  { selector = "ahead", format = '{value != null ? "↑" + string(value) : ""}', class = "warning" },
+  { selector = "behind", format = '{value != null ? "↓" + string(value) : ""}', class = "error" },
+  { selector = "even", format = '{value == true ? "—" : ""}', class = "muted" },
+]
 
+# The flags are `true` or `false` once details arrive, and `null` before.
 [[views.repos.table.columns]]
 header = "Dirty"
 joiner = ""
-elements = [
-  { selector = "staged", value = "S" },
-  { selector = "modified", value = "M" },
-  { selector = "untracked", value = "U" },
-  { selector = "conflict", value = "!", class = "critical" },
-]
 width = "pct:8"
+elements = [
+  { selector = "staged", format = '{value == true ? "S" : ""}' },
+  { selector = "modified", format = '{value == true ? "M" : ""}' },
+  { selector = "untracked", format = '{value == true ? "U" : ""}' },
+  { selector = "conflict", format = '{value == true ? "!" : ""}', class = "critical" },
+]
 
 [[views.repos.table.columns]]
 header = "Stash"
-elements = [{ selector = "stash", class = "info" }]
+selector = "stash"
+class = "info"
 width = "pct:8"
 
 [views.repos.actions]

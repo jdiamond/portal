@@ -153,12 +153,12 @@ show_header = true
 
 [[views.todos.table.columns]]
 header = "Where"
-elements = ["id"]
+selector = "id"
 width = "auto"
 
 [[views.todos.table.columns]]
 header = "What"
-elements = ["text"]
+selector = "text"
 width = "fill"
 EOF
 

@@ -17,51 +17,6 @@ in this file's Git history.
 
 ## Open
 
-### element-expressions — CEL expressions in view elements
-
-Let views present raw item data with CEL. An element's string properties are
-either static literals or one whole-field expression wrapped in curlies,
-React-style; no mixing text and expressions in one field. Expressions reference
-fields through `item`; missing fields are `null`.
-
-```toml
-selector = "{item.branch}"             # or static: "branch"
-format = '{value != null ? value : "…"}'
-class = '{value == "major" ? "error" : "success"}'
-```
-
-- `selector` (required): static field name or expression for the raw value.
-  Expressions reference `item`; static is the field name.
-- `format`: static display text or expression. The expression sees `item` and
-  `value` (the selector's raw result); its result is naturally formatted.
-  `null` and empty strings render nothing. There is no truthiness or "present"
-  rule: `0`, `false`, and empty collections render naturally; expressions map
-  booleans to glyphs or hide them with a ternary.
-- `class`: static theme class or expression returning a class name or `""`.
-  `format` and `class` share the same bindings.
-- A column is either one element's fields directly (`selector`, `format`,
-  `class`) or an `elements` array of full element tables, each needing a
-  `selector`; not both. `joiner` applies only to `elements`. No string element
-  shorthand.
-- Remove `value`, `empty_value`, `loading_value`, `prefix`, `suffix`, and the
-  per-field loading tracking. Missing and loading fields both read as `null`;
-  show nothing until a value arrives unless an expression chooses otherwise.
-  Stale details keep their old values until replaced, and `stale` styling stays
-  separate. Expose no loading flag to expressions.
-- Compile expressions at config load and report errors with the view, column,
-  and element path. Evaluate during row preparation, not inside draw: runtime
-  errors render an error marker and log once, while drawing stays infallible.
-  This row-preparation seam is independent of the visible-window work;
-  expressions can land first.
-- Add small formatting helpers to the CEL context when needed (such as `fixed`
-  and `truncate`); CEL has no printf-style formatting. Conditions require
-  booleans and concatenation needs explicit `string(value)` for non-strings.
-- Migrate `repos.toml`: prefix arrows become `format` expressions, the branch
-  placeholder becomes a null check, dirty flags become
-  `format = 'value ? "S" : ""'`, and status colors use `class` expressions.
-  Remove the no-op `empty_value = ""` in `examples.toml` and update README and
-  tests.
-
 ### theme-persistence — Remember the theme picked with `t`
 
 The picker lasts for the session. Save the choice by setting `theme` in
@@ -191,7 +146,7 @@ placeholders, so those would look familiar, under their own names to keep them
 from item fields.
 
 Open question: whether anything needs more than substitution. Counts over the
-items (see `bars`) do. CEL expressions are coming for elements (see
+items (see `bars`) do. CEL expressions now run in elements (see
 `element-expressions`); reuse that engine rather than adding another format
 language. Don't build it for the title alone.
 
@@ -282,7 +237,8 @@ the sort already in effect shouldn't run its score command again.
 ### glyphs — Say what a blank means
 
 A plain directory and a repository without an upstream both show blank cells.
-Choose default `empty_value` texts for them.
+Choose default `format` expressions for them. Details that report nothing and
+details still on the way both read as `null`, so a blank can't tell them apart.
 
 ### worktrees — Worktree awareness
 
@@ -424,6 +380,14 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 - `bounded-output` — command output is bounded: stderr keeps a tail, source and
   score lines are capped and scores stream line by line, details output is
   capped before parsing, and background actions discard stdout
+- `element-expressions` — an element's `selector`, `format`, and `class` are each
+  literal text or one whole-field CEL expression in curlies (`'{value != null ?
+  value : "…"}'`), compiled at load with the view, column, and element in
+  errors and evaluated while rows are prepared; a failure shows `⚠` and is
+  listed once. A column is one element's fields or an `elements` array, not
+  both. Missing and not-yet-loaded fields read as `null`, replacing `value`,
+  `empty_value`, `loading_value`, `prefix`, `suffix`, and per-field loading
+  tracking. `fixed` and `truncate` are the helpers
 
 ## Rejected (don't re-litigate)
 

@@ -49,7 +49,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             columns
                 .iter()
                 .map(|col| {
-                    let line = ui::render_column(col, item, app.theme());
+                    let line = ui::render_column(col, item, app.theme(), &app.reports);
                     ui::highlight_line(line, search, highlight)
                 })
                 .collect()
@@ -190,12 +190,12 @@ command = "true"
 
 [[views.v.table.columns]]
 header = "One"
-elements = ["name"]
+selector = "name"
 width = "auto"
 
 [[views.v.table.columns]]
 header = "Two"
-elements = ["name"]
+selector = "name"
 width = "auto"
 "#
         ))
@@ -216,6 +216,45 @@ width = "auto"
     fn columns_are_two_cells_apart_unless_the_view_says_otherwise() {
         assert_eq!(header_line(""), "│ One  Two         │");
         assert_eq!(header_line("column_spacing = 1"), "│ One Two          │");
+    }
+
+    #[test]
+    fn a_failing_expression_shows_a_marker_and_one_error_however_often_it_draws() {
+        let config = Config::from_str(
+            r#"
+[views.v.source]
+command = "true"
+
+[views.v.table]
+show_header = false
+
+[[views.v.table.columns]]
+selector = "{item.count + 1}"
+width = "fill"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        app.view.items.push(crate::item::Item::new("x"));
+        app.recompute_cache();
+        let mut terminal = Terminal::new(TestBackend::new(40, 4)).unwrap();
+        for _ in 0..3 {
+            terminal
+                .draw(|frame| draw(frame, frame.area(), &app))
+                .unwrap();
+            app.collect_reports();
+        }
+
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..40).map(|x| buffer[(x, 1)].symbol()).collect();
+        assert!(row.contains(crate::expr::ERROR_MARKER), "got: {row}");
+        assert_eq!(app.errors.len(), 1);
+        let (name, message) = &app.errors[0];
+        assert_eq!(name, "v");
+        assert!(
+            message.starts_with("views.v.table.columns[0].selector: "),
+            "got: {message}"
+        );
     }
 
     /// The first rows of the screen for a view with a few items.

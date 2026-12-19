@@ -1,5 +1,6 @@
 pub mod app;
 pub mod config;
+pub mod expr;
 pub mod item;
 pub mod keymap;
 pub mod menu;

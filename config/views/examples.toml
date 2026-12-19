@@ -26,17 +26,17 @@ show_header = true
 
 [[views.examples.table.columns]]
 header = "Name"
-elements = ["name"]
+selector = "name"
 width = "auto"
 
 [[views.examples.table.columns]]
 header = "What it lists"
-elements = ["description"]
+selector = "description"
 width = "fill"
 
 [[views.examples.table.columns]]
 header = "Status"
-elements = [{ selector = "status", empty_value = "" }]
+selector = "status"
 width = 9
 
 [views.examples.actions]

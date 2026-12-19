@@ -1,0 +1,622 @@
+/// CEL expressions in view elements.
+///
+/// A string field of an element is either literal text or one expression
+/// wrapped in curlies, as in `"{item.branch}"`. Text and expressions don't mix.
+/// Expressions are compiled when the config loads and evaluated while rows are
+/// prepared, so a mistake in one is a config error or a marker in the row.
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+
+use anyhow::Result;
+use cel::objects::{Key, Map};
+use cel::{Context, Env, ExecutionError, Program, Value as Cel};
+use serde_json::Value;
+
+use crate::item::{FieldValue, Item};
+
+/// The functions Portal adds to CEL's own, since CEL has no `printf`.
+const HELPERS: [&str; 2] = ["fixed", "truncate"];
+
+/// What a row shows in place of text it couldn't work out.
+pub const ERROR_MARKER: &str = "⚠";
+
+/// The theme class of the error marker.
+const ERROR_CLASS: &str = "error";
+
+/// CEL's standard environment, built once: building it is slow.
+static ENV: LazyLock<Arc<Env>> = LazyLock::new(|| Arc::new(Env::stdlib()));
+
+/// A string field of an element.
+#[derive(Debug, Clone)]
+enum Text {
+    Literal(String),
+    Expression(Expression),
+}
+
+#[derive(Debug, Clone)]
+struct Expression {
+    program: Arc<Program>,
+    /// Where it was written, for error messages: `views.repos.table...format`.
+    path: String,
+    /// The item fields it names, which read as `null` when the item lacks them.
+    fields: Vec<String>,
+}
+
+/// The text and class an element works out for an item.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Rendered {
+    pub text: String,
+    /// A theme class, or `""` for none.
+    pub class: String,
+}
+
+/// One piece of a cell: the `selector` that finds a raw value, the `format` that
+/// turns it into text, and the `class` that styles it.
+#[derive(Debug, Clone)]
+pub struct Element {
+    selector: Text,
+    format: Option<Text>,
+    class: Option<Text>,
+}
+
+impl Element {
+    /// Compile an element's fields. `path` says where they were written.
+    pub fn compile(
+        selector: &str,
+        format: Option<&str>,
+        class: Option<&str>,
+        path: &str,
+    ) -> Result<Self> {
+        if selector.trim().is_empty() {
+            anyhow::bail!("{path}.selector: cannot be empty");
+        }
+        Ok(Self {
+            selector: Text::compile(selector, &format!("{path}.selector"), false)?,
+            format: format
+                .map(|text| Text::compile(text, &format!("{path}.format"), true))
+                .transpose()?,
+            class: class
+                .map(|text| Text::compile(text, &format!("{path}.class"), true))
+                .transpose()?,
+        })
+    }
+
+    /// Work out what the element shows for an item. Whatever goes wrong is
+    /// passed to `report` with the path of the field, and shows as a marker
+    /// where text was expected; this never fails.
+    pub fn evaluate(&self, item: &Item, report: &mut impl FnMut(&str, &str)) -> Rendered {
+        let value = match &self.selector {
+            Text::Literal(name) => field_value(item, name),
+            Text::Expression(expression) => match expression.evaluate(item, None) {
+                Ok(value) => value,
+                Err(message) => return error_marker(&expression.path, &message, report),
+            },
+        };
+        let text = match &self.format {
+            None => natural(&value),
+            Some(Text::Literal(text)) => text.clone(),
+            Some(Text::Expression(expression)) => match expression.evaluate(item, Some(&value)) {
+                Ok(result) => natural(&result),
+                Err(message) => return error_marker(&expression.path, &message, report),
+            },
+        };
+        let class = match &self.class {
+            None => String::new(),
+            Some(Text::Literal(class)) => class.clone(),
+            Some(Text::Expression(expression)) => match expression.evaluate(item, Some(&value)) {
+                Ok(Cel::String(class)) => class.to_string(),
+                Ok(Cel::Null) => String::new(),
+                Ok(other) => {
+                    report(
+                        &expression.path,
+                        &format!("must give a class name or \"\", not {}", natural(&other)),
+                    );
+                    String::new()
+                }
+                Err(message) => {
+                    report(&expression.path, &message);
+                    String::new()
+                }
+            },
+        };
+        Rendered { text, class }
+    }
+}
+
+fn error_marker(path: &str, message: &str, report: &mut impl FnMut(&str, &str)) -> Rendered {
+    report(path, message);
+    Rendered {
+        text: ERROR_MARKER.into(),
+        class: ERROR_CLASS.into(),
+    }
+}
+
+impl Text {
+    /// Literal text, or the expression inside one pair of curlies spanning it.
+    fn compile(source: &str, path: &str, allow_value: bool) -> Result<Self> {
+        let Some(inner) = source
+            .strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'))
+        else {
+            return Ok(Text::Literal(source.to_string()));
+        };
+        Expression::compile(inner, path, allow_value).map(Text::Expression)
+    }
+}
+
+impl Expression {
+    fn compile(source: &str, path: &str, allow_value: bool) -> Result<Self> {
+        if source.trim().is_empty() {
+            anyhow::bail!("{path}: the expression between the curlies is empty");
+        }
+        let program = Program::compile(source).map_err(|error| {
+            let error = error.to_string();
+            anyhow::anyhow!("{path}: {}", error.trim())
+        })?;
+        let references = program.references();
+        for variable in references.variables() {
+            let known = variable == "item" || (allow_value && variable == "value");
+            if !known {
+                let names = if allow_value {
+                    "`item` and `value`"
+                } else {
+                    "`item`"
+                };
+                anyhow::bail!("{path}: there is no variable `{variable}`; use {names}");
+            }
+        }
+        for function in references.functions() {
+            let operator = function.starts_with(['_', '@', '!']);
+            if !operator && !HELPERS.contains(&function) && ENV.function(function).is_none() {
+                anyhow::bail!("{path}: there is no function `{function}`");
+            }
+        }
+        Ok(Self {
+            program: Arc::new(program),
+            path: path.to_string(),
+            fields: item_fields(source),
+        })
+    }
+
+    fn evaluate(&self, item: &Item, value: Option<&Cel>) -> Result<Cel, String> {
+        let mut context = Context::with_env(ENV.clone());
+        add_helpers(&mut context);
+        context.add_variable_from_value("item", self.item_value(item));
+        if let Some(value) = value {
+            context.add_variable_from_value("value", value.clone());
+        }
+        self.program
+            .execute(&context)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The item as a map. A field it lacks but the expression names is `null`.
+    fn item_value(&self, item: &Item) -> Cel {
+        let mut fields: HashMap<Key, Cel> = HashMap::new();
+        for name in &self.fields {
+            fields.insert(Key::from(name.as_str()), Cel::Null);
+        }
+        fields.insert(Key::from("id"), Cel::String(Arc::new(item.id.clone())));
+        for (name, value) in item.fields() {
+            fields.insert(Key::from(name), field_to_cel(value));
+        }
+        Cel::Map(Map {
+            map: Arc::new(fields),
+        })
+    }
+}
+
+/// The value a field name finds in an item: `null` when it has none.
+fn field_value(item: &Item, name: &str) -> Cel {
+    match item.field(name) {
+        Some(value) => field_to_cel(value),
+        None if name == "id" => Cel::String(Arc::new(item.id.clone())),
+        None => Cel::Null,
+    }
+}
+
+fn field_to_cel(field: &FieldValue) -> Cel {
+    match field {
+        FieldValue::Empty => Cel::Null,
+        FieldValue::Value(value) => json_to_cel(value),
+    }
+}
+
+/// JSON as CEL values, with every whole number an `int` so that arithmetic and
+/// comparisons between numbers work.
+fn json_to_cel(value: &Value) -> Cel {
+    match value {
+        Value::Null => Cel::Null,
+        Value::Bool(value) => Cel::Bool(*value),
+        Value::Number(number) => match (number.as_i64(), number.as_u64()) {
+            (Some(int), _) => Cel::Int(int),
+            (None, Some(uint)) => Cel::UInt(uint),
+            (None, None) => Cel::Float(number.as_f64().unwrap_or(f64::NAN)),
+        },
+        Value::String(text) => Cel::String(Arc::new(text.clone())),
+        Value::Array(items) => Cel::List(Arc::new(items.iter().map(json_to_cel).collect())),
+        Value::Object(fields) => Cel::Map(Map {
+            map: Arc::new(
+                fields
+                    .iter()
+                    .map(|(name, value)| (Key::from(name.as_str()), json_to_cel(value)))
+                    .collect(),
+            ),
+        }),
+    }
+}
+
+/// How a value reads as text: `null` is nothing, and everything else is itself.
+fn natural(value: &Cel) -> String {
+    match value {
+        Cel::Null => String::new(),
+        Cel::String(text) => text.to_string(),
+        Cel::Int(number) => number.to_string(),
+        Cel::UInt(number) => number.to_string(),
+        Cel::Float(number) => number.to_string(),
+        Cel::Bool(value) => value.to_string(),
+        Cel::Bytes(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        other => other
+            .json()
+            .map(|json| json.to_string())
+            .unwrap_or_else(|_| format!("{other:?}")),
+    }
+}
+
+fn add_helpers(context: &mut Context) {
+    context
+        .add_function(
+            "fixed",
+            |number: Cel, digits: i64| -> Result<Cel, ExecutionError> {
+                let number = match number {
+                    Cel::Int(number) => number as f64,
+                    Cel::UInt(number) => number as f64,
+                    Cel::Float(number) => number,
+                    other => {
+                        return Err(ExecutionError::function_error(
+                            "fixed",
+                            format!("needs a number, not {}", natural(&other)),
+                        ));
+                    }
+                };
+                let digits = usize::try_from(digits).map_err(|_| {
+                    ExecutionError::function_error("fixed", "digits cannot be negative")
+                })?;
+                Ok(Cel::String(Arc::new(format!("{number:.digits$}"))))
+            },
+        )
+        .expect("`fixed` is not a CEL function");
+    context
+        .add_function("truncate", |text: Arc<String>, max: i64| -> String {
+            let max = usize::try_from(max).unwrap_or(0);
+            if text.chars().count() <= max {
+                return text.to_string();
+            }
+            let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+            if max == 0 { kept } else { format!("{kept}…") }
+        })
+        .expect("`truncate` is not a CEL function");
+}
+
+/// The fields an expression reads off `item`: `item.name` and `item["name"]`.
+/// It looks at the source and not the syntax tree, so a name in a place that
+/// isn't an access only costs a `null` nobody reads.
+fn item_fields(source: &str) -> Vec<String> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut fields = Vec::new();
+    let mut at = 0;
+    // The last thing seen was a `.`, so the next name isn't a variable.
+    let mut after_dot = false;
+    while at < chars.len() {
+        let c = chars[at];
+        if c == '"' || c == '\'' {
+            at = skip_string(&chars, at);
+            after_dot = false;
+        } else if c.is_alphabetic() || c == '_' {
+            let (name, end) = word(&chars, at);
+            at = end;
+            if name == "item" && !after_dot {
+                at = item_access(&chars, at, &mut fields);
+            }
+            after_dot = false;
+        } else {
+            if !c.is_whitespace() {
+                after_dot = c == '.';
+            }
+            at += 1;
+        }
+    }
+    fields
+}
+
+/// Read `.name` or `["name"]` at `at`, returning where it ends.
+fn item_access(chars: &[char], at: usize, fields: &mut Vec<String>) -> usize {
+    let at = skip_space(chars, at);
+    match chars.get(at) {
+        Some('.') => {
+            let start = skip_space(chars, at + 1);
+            if chars
+                .get(start)
+                .is_some_and(|c| c.is_alphabetic() || *c == '_')
+            {
+                let (name, end) = word(chars, start);
+                fields.push(name);
+                return end;
+            }
+            at
+        }
+        Some('[') => {
+            let start = skip_space(chars, at + 1);
+            if matches!(chars.get(start), Some('"' | '\'')) {
+                let end = skip_string(chars, start);
+                if end >= start + 2 {
+                    fields.push(chars[start + 1..end - 1].iter().collect());
+                }
+                return end;
+            }
+            at
+        }
+        _ => at,
+    }
+}
+
+fn word(chars: &[char], at: usize) -> (String, usize) {
+    let end = chars[at..]
+        .iter()
+        .position(|c| !(c.is_alphanumeric() || *c == '_'))
+        .map_or(chars.len(), |length| at + length);
+    (chars[at..end].iter().collect(), end)
+}
+
+fn skip_space(chars: &[char], mut at: usize) -> usize {
+    while chars.get(at).is_some_and(|c| c.is_whitespace()) {
+        at += 1;
+    }
+    at
+}
+
+/// The end of the string literal that starts at `at`.
+fn skip_string(chars: &[char], at: usize) -> usize {
+    let quote = chars[at];
+    let mut end = at + 1;
+    while let Some(&c) = chars.get(end) {
+        end += 1;
+        if c == '\\' {
+            end += 1;
+        } else if c == quote {
+            break;
+        }
+    }
+    end.min(chars.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(fields: &[(&str, Value)]) -> Item {
+        let mut item = Item::new("item-1");
+        for (name, value) in fields {
+            item.set_value(*name, value.clone());
+        }
+        item
+    }
+
+    fn element(selector: &str, format: Option<&str>, class: Option<&str>) -> Element {
+        Element::compile(selector, format, class, "test").unwrap()
+    }
+
+    fn render(element: &Element, item: &Item) -> (Rendered, Vec<(String, String)>) {
+        let mut reports = Vec::new();
+        let rendered = element.evaluate(item, &mut |path, message| {
+            reports.push((path.to_string(), message.to_string()))
+        });
+        (rendered, reports)
+    }
+
+    fn text(element: &Element, item: &Item) -> String {
+        let (rendered, reports) = render(element, item);
+        assert!(reports.is_empty(), "unexpected errors: {reports:?}");
+        rendered.text
+    }
+
+    #[test]
+    fn a_literal_selector_names_a_field() {
+        let item = item(&[("branch", Value::from("main"))]);
+        assert_eq!(text(&element("branch", None, None), &item), "main");
+    }
+
+    #[test]
+    fn an_expression_selector_computes_the_value() {
+        let item = item(&[("branch", Value::from("main"))]);
+        let element = element(r#"{item.branch + "!"}"#, None, None);
+        assert_eq!(text(&element, &item), "main!");
+    }
+
+    #[test]
+    fn missing_and_null_fields_are_null_and_render_nothing() {
+        let item = item(&[("nothing", Value::Null)]);
+        assert_eq!(text(&element("missing", None, None), &item), "");
+        assert_eq!(text(&element("nothing", None, None), &item), "");
+        assert_eq!(text(&element("{item.missing}", None, None), &item), "");
+        let fallback = element("missing", Some(r#"{value != null ? value : "…"}"#), None);
+        assert_eq!(text(&fallback, &item), "…");
+    }
+
+    #[test]
+    fn zero_false_and_empty_collections_render_naturally() {
+        let item = item(&[
+            ("zero", Value::from(0)),
+            ("no", Value::Bool(false)),
+            ("list", Value::Array(vec![])),
+        ]);
+        assert_eq!(text(&element("zero", None, None), &item), "0");
+        assert_eq!(text(&element("no", None, None), &item), "false");
+        assert_eq!(text(&element("list", None, None), &item), "[]");
+        assert_eq!(text(&element("{item.zero}", None, None), &item), "0");
+    }
+
+    #[test]
+    fn an_empty_string_renders_nothing() {
+        let item = item(&[("empty", Value::from(""))]);
+        assert_eq!(text(&element("empty", None, None), &item), "");
+    }
+
+    #[test]
+    fn a_literal_format_is_the_text() {
+        let item = item(&[("even", Value::Bool(true))]);
+        assert_eq!(text(&element("even", Some("—"), None), &item), "—");
+    }
+
+    #[test]
+    fn a_format_expression_sees_item_and_value() {
+        let item = item(&[("ahead", Value::from(3)), ("name", Value::from("repo"))]);
+        let element = element(
+            "ahead",
+            Some(r#"{value > 0 ? "↑" + string(value) + " " + item.name : ""}"#),
+            None,
+        );
+        assert_eq!(text(&element, &item), "↑3 repo");
+        let none = item_with_ahead(0);
+        assert_eq!(text(&element, &none), "");
+    }
+
+    fn item_with_ahead(count: i64) -> Item {
+        item(&[("ahead", Value::from(count)), ("name", Value::from("repo"))])
+    }
+
+    #[test]
+    fn booleans_map_to_glyphs_with_explicit_conditions() {
+        let element = element("staged", Some(r#"{value == true ? "S" : ""}"#), None);
+        assert_eq!(text(&element, &item(&[("staged", Value::Bool(true))])), "S");
+        assert_eq!(text(&element, &item(&[("staged", Value::Bool(false))])), "");
+        // A field details haven't reported yet is null, which isn't `true`.
+        assert_eq!(text(&element, &Item::new("x")), "");
+    }
+
+    #[test]
+    fn a_class_is_literal_or_an_expression() {
+        let item = item(&[("major", Value::Bool(true))]);
+        let literal = element("major", Some("x"), Some("warning"));
+        assert_eq!(render(&literal, &item).0.class, "warning");
+
+        let expression = element(
+            "major",
+            None,
+            Some(r#"{value == true ? "error" : "success"}"#),
+        );
+        assert_eq!(render(&expression, &item).0.class, "error");
+        let minor = self::item(&[("major", Value::Bool(false))]);
+        assert_eq!(render(&expression, &minor).0.class, "success");
+        let blank = element("major", Some("x"), Some(r#"{value ? "error" : ""}"#));
+        assert_eq!(render(&blank, &item).0.class, "error");
+    }
+
+    #[test]
+    fn a_failing_expression_shows_a_marker_and_reports_where() {
+        let item = item(&[("n", Value::from(1))]);
+        let (rendered, reports) = render(&element("{item.n + \"a\"}", None, None), &item);
+        assert_eq!(rendered.text, ERROR_MARKER);
+        assert_eq!(rendered.class, "error");
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].0, "test.selector");
+
+        // A null where a boolean is needed is an error, not a quiet false.
+        let (rendered, reports) = render(&element("n", Some("{item.gone ? 1 : 2}"), None), &item);
+        assert_eq!(rendered.text, ERROR_MARKER);
+        assert_eq!(reports[0].0, "test.format");
+    }
+
+    #[test]
+    fn a_bad_class_reports_and_leaves_the_text() {
+        let item = item(&[("n", Value::from(1))]);
+        let (rendered, reports) = render(&element("n", None, Some("{value}")), &item);
+        assert_eq!(rendered.text, "1");
+        assert_eq!(rendered.class, "");
+        assert_eq!(reports[0].0, "test.class");
+    }
+
+    #[test]
+    fn whole_numbers_support_arithmetic() {
+        let item = item(&[("n", Value::from(3))]);
+        assert_eq!(text(&element("{item.n + 1}", None, None), &item), "4");
+        assert_eq!(
+            text(
+                &element("{item.n * 2 > 5 ? \"big\" : \"small\"}", None, None),
+                &item
+            ),
+            "big"
+        );
+    }
+
+    #[test]
+    fn id_reads_the_item_id_unless_a_field_says_otherwise() {
+        let item = Item::new("abc");
+        assert_eq!(text(&element("id", None, None), &item), "abc");
+        assert_eq!(text(&element("{item.id}", None, None), &item), "abc");
+    }
+
+    #[test]
+    fn helpers_format_numbers_and_shorten_text() {
+        let item = item(&[
+            ("size", Value::from(1.5)),
+            ("name", Value::from("abcdefgh")),
+        ]);
+        assert_eq!(
+            text(&element("{fixed(item.size, 2)}", None, None), &item),
+            "1.50"
+        );
+        assert_eq!(text(&element("{fixed(3, 1)}", None, None), &item), "3.0");
+        assert_eq!(
+            text(&element("{truncate(item.name, 5)}", None, None), &item),
+            "abcd…"
+        );
+        assert_eq!(
+            text(&element("{truncate(item.name, 20)}", None, None), &item),
+            "abcdefgh"
+        );
+    }
+
+    #[test]
+    fn standard_functions_work() {
+        let item = item(&[("name", Value::from("portal"))]);
+        let element = element(
+            "{item.name.startsWith(\"po\") ? item.name.size() : 0}",
+            None,
+            None,
+        );
+        assert_eq!(text(&element, &item), "6");
+    }
+
+    #[test]
+    fn compile_errors_name_the_field() {
+        let error = |selector: &str, format: Option<&str>| {
+            Element::compile(selector, format, None, "views.v.table.columns[0]")
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(error("{item.a +}", None).starts_with("views.v.table.columns[0].selector: "));
+        assert!(error("{}", None).contains("columns[0].selector: the expression"));
+        assert!(error("{other.a}", None).contains("no variable `other`"));
+        assert!(error("{value}", None).contains("no variable `value`"));
+        assert!(error("a", Some("{value + item.nope.bogus(1)}")).contains("no function `bogus`"));
+        assert!(error("", None).contains("selector: cannot be empty"));
+    }
+
+    #[test]
+    fn text_and_expressions_do_not_mix() {
+        // Not wrapped as a whole, so it is literal text.
+        let literal = Element::compile("a", Some("↑{value}"), None, "p").unwrap();
+        let item = item(&[("a", Value::from(1))]);
+        assert_eq!(text(&literal, &item), "↑{value}");
+        assert!(Element::compile("a", Some("{value} and {value}"), None, "p").is_err());
+    }
+
+    #[test]
+    fn it_finds_the_fields_an_expression_reads() {
+        assert_eq!(
+            item_fields(r#"item.a + item . b + item["c"] + "item.d" + other.item.e + item.f.g"#),
+            ["a", "b", "c", "f"]
+        );
+    }
+}

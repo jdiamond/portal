@@ -225,7 +225,7 @@ find "$HOME" -maxdepth 4 \
 show_header = false
 
 [[views.git-dirs.table.columns]]
-elements = ["name"]
+selector = "name"
 width = "fill"
 ```
 
@@ -293,8 +293,10 @@ load = "selected"
 | `"selected"` | The row under the cursor, once it rests there |
 | `"all"` | Every row, those on screen first |
 
-A column element's `loading_value` shows while details are on the way. Sorting
-by a field that details provide only orders the items fetched so far, so use
+A field details haven't reported yet reads as `null`, so a row shows nothing
+for it until its details arrive, unless an expression says otherwise (see
+[Columns](#columns)). A row keeps its old details until new ones replace them.
+Sorting by a field that details provide only orders the items fetched so far, so use
 `"all"` for such a view.
 
 ## Refreshing
@@ -399,8 +401,62 @@ While filtering, the best matches come first and the sort settles ties.
 
 ## Columns
 
-Each column holds a list of **elements**; every element renders one field of the
-item (or nothing: empty elements compact away and the joiner skips them).
+A column shows either one element, written in the column itself, or several in
+`elements`. An element has a `selector` that finds a raw value, a `format` that
+turns it into text, and a `class` that styles it:
+
+```toml
+[[views.repos.table.columns]]
+header = "Branch"
+selector = "branch"
+format = '{value != null ? value : "..."}'
+class = '{value == "main" ? "success" : ""}'
+width = "pct:20"
+
+[[views.repos.table.columns]]
+header = "Ahead/Behind"
+width = "pct:12"
+elements = [
+  { selector = "ahead", format = '{value != null ? "↑" + string(value) : ""}', class = "warning" },
+  { selector = "behind", format = '{value != null ? "↓" + string(value) : ""}', class = "error" },
+]
+```
+
+Each of the three is either **literal text** or **one expression**, written
+between curlies as a whole field: `"{item.branch}"` is an expression and
+`"branch"` is text. Text and expressions don't mix in one field, so build text
+inside the expression (`'{"↑" + string(value)}'`), not around it.
+
+- `selector` (required) is a field name, or an expression that gives the raw
+  value, such as `'{item.owner + "/" + item.name}'`.
+- `format` is the text to show: literal text, or an expression whose result is
+  shown as it is. Without one, the raw value is shown. `null` and `""` show
+  nothing, and the element drops out of the row, but `0`, `false`, and empty
+  lists show as themselves. Booleans have no text of their own: map them with
+  a condition, such as `'{value == true ? "S" : ""}'`.
+- `class` is a theme class, or an expression that gives one, or `""` for none.
+
+Expressions are [CEL](https://cel.dev). They see `item`, the item's fields as a
+map, and in `format` and `class` also `value`, the selector's raw result. A field
+the item doesn't have, or hasn't loaded, is `null`, so `item.branch` never fails
+for want of one; there is no separate loading state. Because CEL is strict,
+conditions must be booleans (`value != null ? ...`, not `value ? ...`; a `null`
+or missing flag is not `false`, so write `value == true`) and joining a number
+to text needs `string(value)`. Portal adds two functions, since CEL has no
+`printf`:
+
+| Function | Result |
+|---|---|
+| `fixed(number, digits)` | The number with that many decimals: `fixed(1.5, 2)` is `"1.50"` |
+| `truncate(text, max)` | The text cut to `max` characters, ending in `…` if it was cut |
+
+Expressions are checked when the view loads, and a mistake is reported with its
+place, such as `views.repos.table.columns[1].elements[0].format`. One that fails
+when a row is prepared shows `⚠` in the cell and is listed once in the errors
+(`e`), and the rest of the screen carries on.
+
+A column is one element or `elements`, not both. `joiner` is for `elements`
+only.
 
 The `repos` view provides these fields:
 
@@ -416,19 +472,7 @@ The `repos` view provides these fields:
 | `staged` / `modified` / `untracked` / `conflict` | Booleans from `git status` |
 | `stash` | Stash count (empty if 0) |
 
-Elements are a plain field name or a full table:
-
-```toml
-{ selector = "branch",       # required: the field
-  class = "warning",         # the theme class that styles it (default: none)
-  prefix = "", suffix = "",  # wrap the value
-  value = "",                # literal replacement (booleans' glyph; "" = hide)
-  empty_value = "",          # shown when known-absent (default: nothing)
-  loading_value = "..." }    # shown until details arrive (default: nothing)
-```
-
-Boolean fields have no natural text, so give them a `value` glyph or they render
-nothing. Column options: `header` (required when `show_header = true`), `joiner`
+Column options: `header` (required when `show_header = true`), `joiner`
 (default `" "`), `width`, `align`. Widths: `"auto"` (size to content), `"fill"`
 (remaining space), `"pct:N"`, `"min:N"`, `"max:N"`, or an exact integer.
 

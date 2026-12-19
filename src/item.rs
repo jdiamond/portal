@@ -3,10 +3,10 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-/// A field can be waiting on a source, known to be absent, or present.
+/// A field is known to be absent or present. A field nothing has reported is
+/// not in the item at all, and reads the same as an absent one.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldValue {
-    Loading,
     Empty,
     Value(Value),
 }
@@ -42,17 +42,11 @@ impl Item {
         self.set_field(name, FieldValue::Empty);
     }
 
-    pub fn set_loading(&mut self, name: impl Into<String>) {
-        self.set_field(name, FieldValue::Loading);
-    }
-
-    /// Treat every field still waiting on a source as absent.
-    pub fn settle_loading(&mut self) {
-        for value in self.fields.values_mut() {
-            if *value == FieldValue::Loading {
-                *value = FieldValue::Empty;
-            }
-        }
+    /// Every field the item has, in no particular order.
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &FieldValue)> {
+        self.fields
+            .iter()
+            .map(|(name, value)| (name.as_str(), value))
     }
 
     pub fn merge_fields_from(&mut self, patch: Item) {
@@ -87,7 +81,7 @@ impl Item {
             FieldValue::Value(value @ (Value::Array(_) | Value::Object(_))) => {
                 Some(value.to_string())
             }
-            FieldValue::Value(Value::Null) | FieldValue::Loading | FieldValue::Empty => None,
+            FieldValue::Value(Value::Null) | FieldValue::Empty => None,
         }
     }
 }

@@ -484,38 +484,16 @@ impl View {
         true
     }
 
-    /// Mark items' details out of date. Unless the view waits for the cursor,
-    /// columns still without a value show their loading placeholder.
+    /// Mark items' details out of date. Their old values stay until replaced.
     pub(crate) fn mark_stale(&mut self, indices: impl IntoIterator<Item = usize>) {
         if self.details.is_none() {
             return;
         }
-        let placeholders: Vec<String> = match self.details_load {
-            DetailsLoad::Selected => Vec::new(),
-            DetailsLoad::Visible | DetailsLoad::All => self.loading_fields(),
-        };
         for index in indices {
-            let Some(item) = self.items.get_mut(index) else {
-                continue;
-            };
-            for field in &placeholders {
-                if item.field(field).is_none() {
-                    item.set_loading(field);
-                }
+            if let Some(item) = self.items.get(index) {
+                self.stale.insert(item.id.clone());
             }
-            self.stale.insert(item.id.clone());
         }
-    }
-
-    /// The fields whose columns say they're loading.
-    pub(crate) fn loading_fields(&self) -> Vec<String> {
-        self.table
-            .columns
-            .iter()
-            .flat_map(|column| &column.elements)
-            .filter(|element| element.loading_value().is_some())
-            .map(|element| element.selector().to_string())
-            .collect()
     }
 
     /// Whether a row shows values that won't be refreshed until asked for.

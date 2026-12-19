@@ -18,11 +18,16 @@ use crate::ui::theme::Theme;
 
 /// Render a column: join all non-empty elements with the column's `joiner`
 /// (default: a space) and return a [`Line`] with the column's alignment.
-pub(crate) fn render_column(column: &ColumnDef, item: &Item, theme: &Theme) -> Line<'static> {
+pub(crate) fn render_column(
+    column: &ColumnDef,
+    item: &Item,
+    theme: &Theme,
+    reports: &elements::Reports,
+) -> Line<'static> {
     let joiner = column.joiner.as_deref().unwrap_or(" ");
     let mut spans: Vec<Span> = Vec::new();
     for element in &column.elements {
-        let element_spans = elements::render_element(element, item, theme);
+        let element_spans = elements::render_element(element, item, theme, reports);
         if element_spans.is_empty() {
             continue;
         }
@@ -168,11 +173,12 @@ pub(crate) fn item_matches_search(
     columns: &[ColumnDef],
     item: &Item,
     theme: &Theme,
+    reports: &elements::Reports,
     query: &str,
 ) -> bool {
     !query.is_empty()
         && columns.iter().any(|column| {
-            let line = render_column(column, item, theme);
+            let line = render_column(column, item, theme, reports);
             search::contains(&line_text(&line), query)
         })
 }
