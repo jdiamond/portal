@@ -13,7 +13,7 @@ just one of them.
 - Portal has no `unsafe` code, and `Cargo.toml` forbids it. If something seems to
   need it, stop and tell the owner what and why, with the safe crate that could
   do it. Don't change the lint.
-- `ROADMAP.md` lists what's open and what was rejected.
+- `BACKLOG.md` lists what's open and what was rejected.
 
 Before committing after code changes, run `just` to check formatting, linting,
 and tests. `just install` updates the installed binary, which embeds `config/`.
