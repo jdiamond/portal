@@ -158,9 +158,9 @@ width = "pct:20"
 [[views.repos.table.columns]]
 header = "Ahead/Behind"
 elements = [
-  { selector = "ahead", prefix = "↑" },
-  { selector = "behind", prefix = "↓" },
-  { selector = "even", value = "—" },
+  { selector = "ahead", prefix = "↑", class = "warning" },
+  { selector = "behind", prefix = "↓", class = "error" },
+  { selector = "even", value = "—", class = "muted" },
 ]
 width = "pct:12"
 
@@ -171,13 +171,13 @@ elements = [
   { selector = "staged", value = "S" },
   { selector = "modified", value = "M" },
   { selector = "untracked", value = "U" },
-  { selector = "conflict", value = "!" },
+  { selector = "conflict", value = "!", class = "critical" },
 ]
 width = "pct:8"
 
 [[views.repos.table.columns]]
 header = "Stash"
-elements = ["stash"]
+elements = [{ selector = "stash", class = "info" }]
 width = "pct:8"
 
 [views.repos.actions]

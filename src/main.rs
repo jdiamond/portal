@@ -32,6 +32,11 @@ struct Args {
     #[arg(short, long, value_name = "VIEW")]
     view: Option<String>,
 
+    /// Use a theme: one that comes with Portal, or one of yours.
+    /// Defaults to the config's `theme`, or else `default`.
+    #[arg(short, long, value_name = "THEME")]
+    theme: Option<String>,
+
     /// Pre-filter items on startup; a single match runs Enter directly.
     filter: Option<String>,
 
@@ -98,7 +103,10 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let config = config::Config::load_view(args.config, args.view.as_deref())?;
+    let mut config = config::Config::load_view(args.config, args.view.as_deref())?;
+    if let Some(theme) = &args.theme {
+        config.use_theme(theme)?;
+    }
     let handoff_file = args.handoff;
 
     // Build tokio runtime and run the TUI.

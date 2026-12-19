@@ -138,10 +138,10 @@ portal -v path/to/view.toml
 alias deploys='portal -v "$HOME/.config/portal/adhoc/deploys.toml"'
 ```
 
-`--config PATH` uses another config file. The global keys and theme are in
-[`config/defaults.toml`](config/defaults.toml). Those and the built-in views are
-embedded in the binary, so editing them in this repository takes effect after
-`just install`.
+`--config PATH` uses another config file. The global keys are in
+[`config/defaults.toml`](config/defaults.toml). Those, the built-in views, and
+the built-in [themes](#theme) are embedded in the binary, so editing them in
+this repository takes effect after `just install`.
 
 ## Customizing views
 
@@ -419,7 +419,7 @@ Elements are a plain field name or a full table:
 
 ```toml
 { selector = "branch",       # required: the field
-  style = "branch",          # theme key (default: the selector name)
+  class = "warning",         # the theme class that styles it (default: none)
   prefix = "", suffix = "",  # wrap the value
   value = "",                # literal replacement (booleans' glyph; "" = hide)
   empty_value = "",          # shown when known-absent (default: nothing)
@@ -441,28 +441,60 @@ column_spacing = 1
 
 ## Theme
 
-Semantic colors make the table scannable at a glance: behind = red,
-ahead = yellow, even = dim, conflicts = red bold, stash = blue.
-Customize any key in `~/.config/portal/config.toml`:
+A theme says how Portal looks: a style for each *class*. A view doesn't pick
+colors. It gives an element a class, as in `{ selector = "behind", class =
+"error" }`, and whichever theme is in use says what `error` looks like. Every
+theme styles the same classes, so every theme works with every view.
+
+| Class | What it styles |
+|---|---|
+| `selected`, `header`, `border`, `search`, `stale` | The row under the cursor, the table header, borders, search matches, and rows showing values from before a refresh |
+| `popup`, `status` | The help popup's border, and the status bar and its prompts |
+| `body` | The whole screen. Unset, it is your terminal's own colors |
+| `muted`, `accent` | Quiet and standout text |
+| `success`, `info`, `warning`, `error`, `critical` | What a value means, from good to bad |
+
+Press `t` to choose a theme. Each one is shown as you move through the list,
+`Enter` keeps it, and `Esc` goes back to the one you had. To use one every time,
+put its name in `~/.config/portal/config.toml`, or use `--theme NAME` once:
 
 ```toml
-[theme]
-selected = "black on cyan bold"
-header = "cyan bold"
-border = "darkgray"
-footer = "white"
-behind = "red"
-ahead = "yellow"
-even = "darkgray"
-conflict = "red bold"
-stash = "blue"
-stale = "dim"      # rows showing values from before a refresh
-search = "black on yellow bold underline"  # incremental search matches
+theme = "catppuccin-mocha"
 ```
 
-Values are `"fg [on bg] [modifiers]"` — colors from ratatui's named,
-hex, or indexed set; modifiers: `bold`, `dim`, `italic`, `underline`,
-`reversed`, `crossed_out`. Omitted keys keep the built-in default.
+`default` uses only your terminal's named colors, so it follows your terminal's
+palette and works anywhere. The `catppuccin-latte`, `catppuccin-frappe`,
+`catppuccin-macchiato`, and `catppuccin-mocha` themes ship too. They use hex
+colors, which need a terminal with 24-bit color. (macOS's Terminal.app doesn't
+have it.) They also paint the screen's background, which `body = ""` turns off.
+
+A theme is a `[themes.NAME]` table of `class = "style"`. A style is `"fg on bg
+modifiers"`: colors are names like `red` or `lightblue`, hex like `#ff0000`, or
+256-color numbers, and the modifiers are `bold`, `dim`, `italic`, `underline`,
+`reversed`, and `crossed_out`. A class a theme leaves out is styled the way the
+`default` theme styles it, and an empty style leaves a class unstyled.
+
+A theme can also have a `palette` of its own color names, which its styles use:
+
+```toml
+[themes.mine]
+selected = "base on mauve bold"
+error = "red"
+body = "text on base"
+
+[themes.mine.palette]
+base = "#1e1e2e"
+mauve = "#cba6f7"
+red = "#f38ba8"
+text = "#cdd6f4"
+```
+
+Themes can be in `config.toml`, or in files in `~/.config/portal/themes/` that
+hold any number of them. A theme with the name of one that ships with Portal, or
+of one defined earlier, changes it instead of replacing it. This makes
+`[themes.catppuccin-mocha]` with `critical = "red bold underline"` in your
+config a small tweak. The built-in themes are in
+[`config/themes/`](config/themes/).
 
 ## Switching views
 
@@ -508,6 +540,7 @@ Global keys:
 "j" = "navigate_down"
 "<Down>" = "navigate_down"
 "v" = "select_view"
+"t" = "select_theme"
 "[" = "back"
 "]" = "forward"
 "<Esc>" = "clear"

@@ -1,18 +1,6 @@
-# Global theme, commands, and keybindings embedded in the binary.
-# Override any of them in ~/.config/portal/config.toml. Views live in views/.
-
-[theme]
-selected = "black on cyan bold"
-header = "cyan bold"
-border = "darkgray"
-footer = "white"
-behind = "red"
-ahead = "yellow"
-even = "darkgray"
-conflict = "red bold"
-stash = "blue"
-stale = "dim"
-search = "black on yellow bold underline"
+# Global keybindings embedded in the binary.
+# Override any of them in ~/.config/portal/config.toml. Views live in views/,
+# and themes in themes/.
 
 [keybindings]
 "j" = "navigate_down"
@@ -33,6 +21,7 @@ search = "black on yellow bold underline"
 "<Tab>" = "next_view"
 "<S-Tab>" = "previous_view"
 "v" = "select_view"
+"t" = "select_theme"
 "/" = "search"
 "?" = "search_backward"
 "n" = "search_next"

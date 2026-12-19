@@ -10,7 +10,6 @@ use ratatui::widgets::{
 
 use crate::keymap::{self, Action, Key};
 use crate::menu::ActionMenu;
-use crate::ui;
 use crate::ui::theme::Theme;
 
 /// Show a help popup with keybindings from the live keymap.
@@ -21,6 +20,7 @@ pub fn help(
     global: &HashMap<Key, Action>,
     view: &HashMap<Key, Action>,
     default_action: Option<&str>,
+    theme: &Theme,
 ) {
     let sections = keymap::help_entries(view_name, global, view, default_action);
     let mut lines: Vec<String> = Vec::new();
@@ -44,7 +44,7 @@ pub fn help(
         width,
         height,
     );
-    frame.render_widget(Clear, popup_area);
+    clear(frame, popup_area, theme);
     let body = lines.join("\n");
 
     let paragraph = Paragraph::new(body)
@@ -53,7 +53,8 @@ pub fn help(
                 .borders(Borders::ALL)
                 .padding(Padding::new(1, 1, 0, 0))
                 .title(" Keybindings ")
-                .style(ui::theme::popup_border_style()),
+                .border_style(theme.style("popup"))
+                .title_style(theme.style("popup")),
         )
         .alignment(Alignment::Left)
         .wrap(Wrap { trim: true });
@@ -62,13 +63,13 @@ pub fn help(
 }
 
 /// Show an error log popup with recent errors.
-pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>) {
+pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>, theme: &Theme) {
     if errors.is_empty() {
         return;
     }
 
     let popup_area = centered_rect(60, 70, area);
-    frame.render_widget(Clear, popup_area);
+    clear(frame, popup_area, theme);
 
     let body: String = errors
         .iter()
@@ -88,7 +89,8 @@ pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>
                 .borders(Borders::ALL)
                 .padding(Padding::new(1, 1, 0, 0))
                 .title(" Errors (press any key to dismiss) ")
-                .style(ui::theme::error_border_style()),
+                .border_style(theme.style("error"))
+                .title_style(theme.style("error")),
         )
         .wrap(Wrap { trim: false });
 
@@ -100,7 +102,7 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
     let entries = menu.visible();
     let height = u16::try_from(entries.len().max(1) + 3).unwrap_or(u16::MAX);
     let popup_area = centered_rect_with_height(58, height, area);
-    frame.render_widget(Clear, popup_area);
+    clear(frame, popup_area, theme);
     let block = Block::default()
         .borders(Borders::ALL)
         .padding(Padding::new(1, 1, 0, 0))
@@ -119,7 +121,7 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
             if !entry.keys.is_empty() {
                 spans.push(Span::styled(
                     format!("  {}", entry.keys),
-                    theme.style("even"),
+                    theme.style("muted"),
                 ));
             }
             ListItem::new(Line::from(spans))
@@ -133,6 +135,13 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
         .highlight_style(theme.style("selected"))
         .highlight_symbol("› ");
     frame.render_stateful_widget(list, list_area, &mut state);
+}
+
+/// Blank a popup's area so what's under it doesn't show through, in the
+/// theme's colors for the screen.
+fn clear(frame: &mut Frame, area: Rect, theme: &Theme) {
+    frame.render_widget(Clear, area);
+    frame.render_widget(Block::default().style(theme.style("body")), area);
 }
 
 /// Compute a centered rectangle of given percentage size within `area`.

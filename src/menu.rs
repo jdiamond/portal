@@ -1,5 +1,5 @@
 /// A list to choose from, narrowed by typing: the actions for the selected item,
-/// or the views to open.
+/// the views to open, or the themes to use.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::Matcher;
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
@@ -23,6 +23,8 @@ pub enum MenuTarget {
     Reload,
     /// Open a view file.
     View(String),
+    /// Use a theme.
+    Theme(String),
 }
 
 /// What a key press in the menu asks for.
@@ -78,6 +80,11 @@ impl ActionMenu {
             .collect();
         scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         scored.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// The entry the cursor is on.
+    pub fn highlighted(&self) -> Option<&MenuEntry> {
+        self.visible().get(self.selected).copied()
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> MenuOutcome {

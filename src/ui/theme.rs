@@ -1,88 +1,56 @@
-/// Theme: colors and styling for the TUI.
-use std::collections::HashMap;
+/// Theme: the styles of the TUI's classes.
+use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::config::{DEFAULT_THEME, ThemeDef, builtin_themes};
+
 // ── Theme ────────────────────────────────────────────────────────────
 
-/// Resolved theme styles. Keyed by semantic name (e.g. `"behind"`, `"ahead"`).
-/// Built from defaults, overlaid with user config. Unknown keys return a
-/// default [`Style`] rather than panicking.
+/// A theme with its styles resolved. Keyed by class (`"selected"`, `"error"`).
+/// Unknown classes return a default [`Style`] rather than panicking.
 #[derive(Debug)]
 pub struct Theme {
     styles: HashMap<String, Style>,
 }
 
 impl Theme {
-    /// Build a theme from defaults, overlaying user-configured overrides.
-    pub fn from_config(user: &HashMap<String, String>) -> Self {
-        let mut styles = default_styles();
-        for (key, val) in user {
-            styles.insert(key.clone(), parse_style(val));
+    /// The theme called `name`. A class it doesn't style falls back to the
+    /// `default` theme, so a theme only has to say what it changes.
+    pub fn resolve(themes: &BTreeMap<String, ThemeDef>, name: &str) -> Self {
+        let mut styles = HashMap::new();
+        for layer in [DEFAULT_THEME, name] {
+            if let Some(theme) = themes.get(layer) {
+                for (class, style) in &theme.styles {
+                    styles.insert(class.clone(), parse_style(style, &theme.palette));
+                }
+            }
         }
         Self { styles }
     }
 
-    /// Look up a style by semantic name. Returns [`Style::default()`] for
-    /// unknown keys so the renderer never panics.
-    pub fn style(&self, name: &str) -> Style {
-        self.styles.get(name).copied().unwrap_or_default()
+    /// The style of a class. Returns [`Style::default()`] for unknown classes
+    /// so the renderer never panics.
+    pub fn style(&self, class: &str) -> Style {
+        self.styles.get(class).copied().unwrap_or_default()
     }
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Self {
-            styles: default_styles(),
-        }
+        Self::resolve(&builtin_themes(), DEFAULT_THEME)
     }
-}
-
-// ── Defaults ─────────────────────────────────────────────────────────
-
-fn default_styles() -> HashMap<String, Style> {
-    let mut m = HashMap::new();
-    m.insert(
-        "selected".into(),
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    );
-    m.insert(
-        "header".into(),
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    );
-    m.insert("border".into(), Style::default().fg(Color::DarkGray));
-    m.insert("footer".into(), Style::default().fg(Color::White));
-    m.insert("behind".into(), Style::default().fg(Color::Red));
-    m.insert("ahead".into(), Style::default().fg(Color::Yellow));
-    m.insert("even".into(), Style::default().fg(Color::DarkGray));
-    m.insert(
-        "conflict".into(),
-        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-    );
-    m.insert("stash".into(), Style::default().fg(Color::Blue));
-    m.insert("stale".into(), Style::default().add_modifier(Modifier::DIM));
-    m.insert(
-        "search".into(),
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Yellow)
-            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-    );
-    m
 }
 
 // ── Style parser ─────────────────────────────────────────────────────
 
 /// Parse a style string like `"black on cyan bold"` or `"red bold"`.
 /// Colors and modifiers are whitespace-separated; background is prefixed
-/// with `on`. Uses ratatui's built-in `Color::from_str`.
-fn parse_style(s: &str) -> Style {
+/// with `on`. A color is a name from the theme's palette, or else one of
+/// ratatui's: named, hex, or indexed.
+fn parse_style(s: &str, palette: &HashMap<String, String>) -> Style {
+    let color = |name: &str| Color::from_str(palette.get(name).map_or(name, String::as_str));
     let mut fg = None;
     let mut bg = None;
     let mut modifiers = Modifier::empty();
@@ -92,7 +60,7 @@ fn parse_style(s: &str) -> Style {
     while i < parts.len() {
         match parts[i] {
             "on" if i + 1 < parts.len() => {
-                if let Ok(color) = Color::from_str(parts[i + 1]) {
+                if let Ok(color) = color(parts[i + 1]) {
                     bg = Some(color);
                 }
                 i += 2;
@@ -135,7 +103,7 @@ fn parse_style(s: &str) -> Style {
             }
             other => {
                 if fg.is_none()
-                    && let Ok(color) = Color::from_str(other)
+                    && let Ok(color) = color(other)
                 {
                     fg = Some(color);
                 }
@@ -154,23 +122,13 @@ fn parse_style(s: &str) -> Style {
     style.add_modifier(modifiers)
 }
 
-// ── Legacy accessors (popups not yet using full theme) ───────────────
-
-pub fn popup_border_style() -> Style {
-    Style::default().fg(Color::Yellow)
-}
-
-pub fn error_border_style() -> Style {
-    Style::default().fg(Color::Red)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn parse_fg_only() {
-        let style = parse_style("red");
+        let style = parse_style("red", &HashMap::new());
         assert_eq!(style.fg, Some(Color::Red));
         assert!(style.bg.is_none());
         assert!(style.add_modifier.is_empty());
@@ -178,21 +136,21 @@ mod tests {
 
     #[test]
     fn parse_fg_bold() {
-        let style = parse_style("red bold");
+        let style = parse_style("red bold", &HashMap::new());
         assert_eq!(style.fg, Some(Color::Red));
         assert!(style.add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]
     fn parse_fg_on_bg() {
-        let style = parse_style("black on cyan");
+        let style = parse_style("black on cyan", &HashMap::new());
         assert_eq!(style.fg, Some(Color::Black));
         assert_eq!(style.bg, Some(Color::Cyan));
     }
 
     #[test]
     fn parse_fg_on_bg_bold() {
-        let style = parse_style("black on cyan bold");
+        let style = parse_style("black on cyan bold", &HashMap::new());
         assert_eq!(style.fg, Some(Color::Black));
         assert_eq!(style.bg, Some(Color::Cyan));
         assert!(style.add_modifier.contains(Modifier::BOLD));
@@ -200,27 +158,42 @@ mod tests {
 
     #[test]
     fn parse_dim() {
-        let style = parse_style("darkgray dim");
+        let style = parse_style("darkgray dim", &HashMap::new());
         assert_eq!(style.fg, Some(Color::DarkGray));
         assert!(style.add_modifier.contains(Modifier::DIM));
     }
 
     #[test]
     fn parse_italic() {
-        let style = parse_style("white italic");
+        let style = parse_style("white italic", &HashMap::new());
         assert!(style.add_modifier.contains(Modifier::ITALIC));
     }
 
     #[test]
     fn parse_hex_color() {
-        let style = parse_style("#ff0000");
+        let style = parse_style("#ff0000", &HashMap::new());
         assert_eq!(style.fg, Some(Color::Rgb(255, 0, 0)));
     }
 
     #[test]
     fn parse_indexed_color() {
-        let style = parse_style("42");
+        let style = parse_style("42", &HashMap::new());
         assert_eq!(style.fg, Some(Color::Indexed(42)));
+    }
+
+    fn themes(source: &str) -> BTreeMap<String, ThemeDef> {
+        let mut themes = builtin_themes();
+        let file: HashMap<String, ThemeDef> =
+            toml::from_str::<toml::Table>(source).unwrap()["themes"]
+                .clone()
+                .try_into()
+                .unwrap();
+        for (name, theme) in file {
+            let entry: &mut ThemeDef = themes.entry(name).or_default();
+            entry.palette.extend(theme.palette);
+            entry.styles.extend(theme.styles);
+        }
+        themes
     }
 
     #[test]
@@ -234,25 +207,85 @@ mod tests {
                 .add_modifier
                 .contains(Modifier::BOLD)
         );
+        assert_eq!(theme.style("body"), Style::default());
     }
 
     #[test]
-    fn theme_from_config_partial() {
-        let mut user = HashMap::new();
-        user.insert("behind".into(), "red bold".into());
-        user.insert("ahead".into(), "yellow".into());
-        let theme = Theme::from_config(&user);
-        // User overrides
-        assert_eq!(theme.style("behind").fg, Some(Color::Red));
-        assert!(theme.style("behind").add_modifier.contains(Modifier::BOLD));
-        assert_eq!(theme.style("ahead").fg, Some(Color::Yellow));
-        // Defaults preserved
+    fn every_built_in_theme_styles_every_class_of_the_default() {
+        let themes = builtin_themes();
+        let classes: Vec<&String> = themes[DEFAULT_THEME]
+            .styles
+            .keys()
+            .filter(|class| *class != "body")
+            .collect();
+        for (name, theme) in &themes {
+            for class in &classes {
+                assert!(
+                    theme.styles.contains_key(*class),
+                    "{name} doesn't style {class}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_falls_back_to_the_default_for_what_it_leaves_out() {
+        let themes = themes("[themes.mine]\nerror = \"magenta bold\"\n");
+        let theme = Theme::resolve(&themes, "mine");
+        assert_eq!(theme.style("error").fg, Some(Color::Magenta));
+        assert!(theme.style("error").add_modifier.contains(Modifier::BOLD));
         assert_eq!(theme.style("header").fg, Some(Color::Cyan));
-        assert!(theme.style("header").add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]
-    fn unknown_key_returns_default_style() {
+    fn a_palette_names_colors_for_the_styles_of_its_theme() {
+        let themes = themes(
+            "[themes.mine]\nselected = \"base on mauve bold\"\nwarning = \"yellow\"\n\
+             [themes.mine.palette]\nbase = \"#1e1e2e\"\nmauve = \"#cba6f7\"\n",
+        );
+        let theme = Theme::resolve(&themes, "mine");
+        assert_eq!(
+            theme.style("selected").fg,
+            Some(Color::Rgb(0x1e, 0x1e, 0x2e))
+        );
+        assert_eq!(
+            theme.style("selected").bg,
+            Some(Color::Rgb(0xcb, 0xa6, 0xf7))
+        );
+        // Not in the palette, so ratatui's yellow.
+        assert_eq!(theme.style("warning").fg, Some(Color::Yellow));
+        // The default theme's own styles don't see another theme's palette.
+        let default = Theme::resolve(&themes, DEFAULT_THEME);
+        assert_eq!(default.style("selected").bg, Some(Color::Cyan));
+    }
+
+    #[test]
+    fn a_palette_color_can_shadow_a_named_one() {
+        let themes =
+            themes("[themes.mine]\nerror = \"red\"\n[themes.mine.palette]\nred = \"#f38ba8\"\n");
+        let theme = Theme::resolve(&themes, "mine");
+        assert_eq!(theme.style("error").fg, Some(Color::Rgb(0xf3, 0x8b, 0xa8)));
+    }
+
+    #[test]
+    fn an_empty_style_leaves_a_class_unstyled() {
+        let themes = themes("[themes.catppuccin-mocha]\nbody = \"\"\n");
+        let theme = Theme::resolve(&themes, "catppuccin-mocha");
+        assert_eq!(theme.style("body"), Style::default());
+        // The rest of the built-in theme is still there.
+        assert_eq!(theme.style("error").fg, Some(Color::Rgb(0xf3, 0x8b, 0xa8)));
+    }
+
+    #[test]
+    fn the_catppuccin_flavors_paint_the_screen() {
+        let theme = Theme::resolve(&builtin_themes(), "catppuccin-mocha");
+        let body = theme.style("body");
+        assert_eq!(body.fg, Some(Color::Rgb(0xcd, 0xd6, 0xf4)));
+        assert_eq!(body.bg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
+    }
+
+    #[test]
+    fn unknown_class_returns_default_style() {
         let theme = Theme::default();
         let s = theme.style("nonexistent");
         assert_eq!(s, Style::default());

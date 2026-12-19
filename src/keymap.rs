@@ -90,6 +90,8 @@ pub enum Action {
     NextView,
     PreviousView,
     SelectView,
+    /// Choose a theme, seen as you move through them.
+    SelectTheme,
     /// Run whatever the view names as its default.
     DefaultAction,
     /// List the actions for the selected item.
@@ -274,6 +276,7 @@ pub fn parse_action(
             "next_view" => Some(Action::NextView),
             "previous_view" => Some(Action::PreviousView),
             "select_view" => Some(Action::SelectView),
+            "select_theme" => Some(Action::SelectTheme),
             "default_action" => Some(Action::DefaultAction),
             "action_menu" => Some(Action::ActionMenu),
             _ => commands.get(name).map(|c| Action::Shell {
@@ -343,6 +346,7 @@ impl Action {
             Action::NextView => "Next view in this file".into(),
             Action::PreviousView => "Previous view in this file".into(),
             Action::SelectView => "Choose view".into(),
+            Action::SelectTheme => "Choose theme".into(),
             Action::DefaultAction => "Run the default action".into(),
             Action::ActionMenu => "Choose an action".into(),
             Action::Shell {
@@ -411,6 +415,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::SelectView => (2, 4, 0, ""),
         Action::Back => (2, 4, 1, ""),
         Action::Forward => (2, 4, 2, ""),
+        Action::SelectTheme => (2, 4, 3, ""),
 
         Action::Help => (3, 0, 0, ""),
         Action::ShowErrors => (3, 1, 0, ""),
@@ -627,6 +632,7 @@ mod tests {
             ("next_sort", Action::NextSort),
             ("next_view", Action::NextView),
             ("select_view", Action::SelectView),
+            ("select_theme", Action::SelectTheme),
             ("refresh_selected", Action::RefreshSelected),
             ("refresh", Action::Refresh),
             ("reload", Action::Reload),

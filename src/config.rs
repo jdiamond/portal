@@ -3,7 +3,7 @@
 /// Views are `[views.NAME]` tables in view files, and Portal opens one file at
 /// a time. Its `NAME.local.toml` files and the config are laid over it: a later
 /// definition of a view merges into the earlier one.
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -21,9 +21,77 @@ pub struct Config {
     /// That file's name.
     pub file: String,
     pub keybindings: HashMap<String, KeyBindingConfig>,
-    pub theme: HashMap<String, String>,
+    /// The theme to use; `default` when none is chosen.
+    pub theme: Option<String>,
+    /// Every theme there is: the built-in ones, then those in theme files and
+    /// the config, merged by name.
+    pub themes: BTreeMap<String, ThemeDef>,
     pub commands: HashMap<String, CommandConfig>,
     library: Library,
+}
+
+/// What a theme without a name is called.
+pub const DEFAULT_THEME: &str = "default";
+
+/// A theme as written: a style for each class, and maybe a palette of color
+/// names for those styles to use.
+#[derive(Debug, Default, Deserialize, Clone, PartialEq)]
+pub struct ThemeDef {
+    #[serde(default)]
+    pub palette: HashMap<String, String>,
+    #[serde(flatten)]
+    pub styles: HashMap<String, String>,
+}
+
+impl ThemeDef {
+    /// Lay another definition of the same theme over this one.
+    fn merge(&mut self, other: ThemeDef) {
+        self.palette.extend(other.palette);
+        self.styles.extend(other.styles);
+    }
+}
+
+/// A theme file holds `[themes.NAME]` tables and nothing else.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeFile {
+    themes: HashMap<String, ThemeDef>,
+}
+
+/// Theme files that ship with Portal.
+const BUILTIN_THEME_FILES: [&str; 2] = [
+    include_str!("../config/themes/default.toml"),
+    include_str!("../config/themes/catppuccin.toml"),
+];
+
+/// Where theme files are, relative to the config file.
+const THEME_FILES: &str = "themes/*.toml";
+
+fn parse_theme_file(contents: &str, origin: &str) -> Result<HashMap<String, ThemeDef>> {
+    let file: ThemeFile = toml::from_str(contents).with_context(|| {
+        format!("parsing theme file {origin}: define themes as `[themes.NAME]` tables")
+    })?;
+    Ok(file.themes)
+}
+
+/// The themes that ship with Portal.
+pub fn builtin_themes() -> BTreeMap<String, ThemeDef> {
+    let mut themes = BTreeMap::new();
+    for (index, contents) in BUILTIN_THEME_FILES.iter().enumerate() {
+        let file = parse_theme_file(contents, &format!("builtin:{index}"))
+            .expect("the built-in themes parse");
+        merge_themes(&mut themes, file);
+    }
+    themes
+}
+
+fn merge_themes(
+    themes: &mut BTreeMap<String, ThemeDef>,
+    more: impl IntoIterator<Item = (String, ThemeDef)>,
+) {
+    for (name, theme) in more {
+        themes.entry(name).or_default().merge(theme);
+    }
 }
 
 /// Where view files are found, and what to lay over the one that's opened.
@@ -53,8 +121,12 @@ struct ConfigFile {
     views: Option<toml::Value>,
     #[serde(default)]
     keybindings: HashMap<String, BindingOrUnbound>,
+    /// The theme to use, by name.
     #[serde(default)]
-    theme: HashMap<String, String>,
+    theme: Option<String>,
+    /// Themes, and changes to the ones that ship with Portal.
+    #[serde(default)]
+    themes: HashMap<String, ThemeDef>,
     #[serde(default)]
     commands: HashMap<String, CommandConfig>,
 }
@@ -320,8 +392,8 @@ pub enum ElementDef {
 pub struct ElementConfig {
     /// Selector name, resolved against the element registry.
     pub selector: String,
-    /// Theme key for the whole span (default: the selector name).
-    pub style: Option<String>,
+    /// The theme class that styles the whole span (default: none).
+    pub class: Option<String>,
     /// Text prepended to the value.
     pub prefix: Option<String>,
     /// Text appended to the value.
@@ -349,11 +421,9 @@ impl ElementDef {
         }
     }
 
-    /// Theme key for this element: explicit `style`, else the selector name.
-    pub fn style_key(&self) -> &str {
-        self.full()
-            .and_then(|c| c.style.as_deref())
-            .unwrap_or_else(|| self.selector())
+    /// The theme class that styles this element, if it names one.
+    pub fn class(&self) -> Option<&str> {
+        self.full().and_then(|c| c.class.as_deref())
     }
 
     pub fn prefix(&self) -> Option<&str> {
@@ -484,9 +554,15 @@ impl Config {
         };
         let entries = user.view_files.take();
         let default_view = user.default_view.take();
+        let directory = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        for file in expand_glob(&directory.join(THEME_FILES))? {
+            let contents = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading theme file {}", file.display()))?;
+            let themes = parse_theme_file(&contents, &file.display().to_string())?;
+            merge_themes(&mut config.themes, themes);
+        }
         config.apply(user);
 
-        let directory = path.parent().unwrap_or(Path::new("")).to_path_buf();
         // A path in the config is relative to it, wherever Portal is run from.
         let default_view = default_view.map(|name| {
             if is_path(&name) && !name.starts_with("~/") {
@@ -503,6 +579,7 @@ impl Config {
             portal_env: portal_env(&path)?,
         };
         config.check_globals()?;
+        config.check_theme()?;
 
         let view = view.or(default_view.as_deref()).unwrap_or(DEFAULT_VIEW);
         (config.file, config.views) = config.open(view)?;
@@ -596,19 +673,47 @@ impl Config {
             }
         }
         self.commands.extend(file.commands);
-        self.theme.extend(file.theme);
+        if file.theme.is_some() {
+            self.theme = file.theme;
+        }
+        merge_themes(&mut self.themes, file.themes);
     }
 
-    /// A config on its own, without the embedded defaults or view files.
+    /// The name of the theme in use.
+    pub fn theme_name(&self) -> &str {
+        self.theme.as_deref().unwrap_or(DEFAULT_THEME)
+    }
+
+    /// Use another theme, which must exist.
+    pub fn use_theme(&mut self, name: &str) -> Result<()> {
+        self.theme = Some(name.to_string());
+        self.check_theme()
+    }
+
+    fn check_theme(&self) -> Result<()> {
+        let name = self.theme_name();
+        if !self.themes.contains_key(name) {
+            let names = self.themes.keys().cloned().collect::<Vec<_>>().join(", ");
+            anyhow::bail!("there is no theme `{name}`; the themes are {names}");
+        }
+        Ok(())
+    }
+
+    /// A config on its own, with the built-in themes, but without the embedded
+    /// defaults or view files.
     pub(crate) fn from_str(s: &str) -> Result<Self> {
         let mut file: ConfigFile = toml::from_str(s)?;
         let inline = file.views.take();
-        let mut config = Config::default();
+        let mut config = Config {
+            themes: builtin_themes(),
+            ..Config::default()
+        };
         config.apply(file);
         if let Some(views) = inline {
             config.views = build_views(vec![Layer::new(views, "config".into())?])?;
         }
         config.check_globals()?;
+        config.check_theme()?;
         config.check_views(&config.views)?;
         Ok(config)
     }
@@ -1197,7 +1302,7 @@ joiner = ""
 elements = [
   "name",
   { selector = "branch", loading_value = "..." },
-  { selector = "ahead", prefix = "↑", suffix = " commits", style = "ahead", value = "x", empty_value = "none" },
+  { selector = "ahead", prefix = "↑", suffix = " commits", class = "warning", value = "x", empty_value = "none" },
 ]
 width = "fill"
 "#;
@@ -1208,7 +1313,7 @@ width = "fill"
 
         let short = &col.elements[0];
         assert_eq!(short.selector(), "name");
-        assert_eq!(short.style_key(), "name");
+        assert_eq!(short.class(), None);
         assert_eq!(short.loading_value(), None);
 
         let branch = &col.elements[1];
@@ -1219,7 +1324,7 @@ width = "fill"
         assert_eq!(ahead.selector(), "ahead");
         assert_eq!(ahead.prefix(), Some("↑"));
         assert_eq!(ahead.suffix(), Some(" commits"));
-        assert_eq!(ahead.style_key(), "ahead");
+        assert_eq!(ahead.class(), Some("warning"));
         assert_eq!(ahead.value(), Some("x"));
         assert_eq!(ahead.empty_value(), Some("none"));
     }
@@ -1522,16 +1627,92 @@ drop = false
     }
 
     #[test]
+    fn the_built_in_themes_are_there_without_any_config() {
+        let (_temp, path) = config_with("", &[]);
+        let config = Config::load(Some(path)).unwrap();
+
+        assert_eq!(config.theme_name(), "default");
+        let names: Vec<&String> = config.themes.keys().collect();
+        assert_eq!(
+            names,
+            [
+                "catppuccin-frappe",
+                "catppuccin-latte",
+                "catppuccin-macchiato",
+                "catppuccin-mocha",
+                "default"
+            ]
+        );
+    }
+
+    #[test]
+    fn theme_files_add_themes_and_the_config_changes_them() {
+        let (_temp, path) = config_with(
+            "theme = \"mine\"\n[themes.mine]\nwarning = \"magenta\"\n",
+            &[
+                (
+                    "themes/mine.toml",
+                    "[themes.mine]\nerror = \"green\"\nwarning = \"blue\"\n\
+                     [themes.other]\nerror = \"cyan\"\n"
+                        .into(),
+                ),
+                (
+                    "themes/catppuccin.toml",
+                    "[themes.catppuccin-mocha]\nerror = \"white\"\n".into(),
+                ),
+            ],
+        );
+        let config = Config::load(Some(path)).unwrap();
+
+        assert_eq!(config.theme_name(), "mine");
+        // The config is laid over the file, which is laid over the built-in.
+        assert_eq!(config.themes["mine"].styles["error"], "green");
+        assert_eq!(config.themes["mine"].styles["warning"], "magenta");
+        assert!(config.themes.contains_key("other"));
+        let mocha = &config.themes["catppuccin-mocha"];
+        assert_eq!(mocha.styles["error"], "white");
+        assert_eq!(mocha.styles["warning"], "yellow");
+        assert_eq!(mocha.palette["base"], "#1e1e2e");
+    }
+
+    #[test]
+    fn a_theme_that_does_not_exist_is_an_error() {
+        let (_temp, path) = config_with("theme = \"nope\"\n", &[]);
+        let error = format!("{:#}", Config::load(Some(path.clone())).unwrap_err());
+        assert!(error.contains("there is no theme `nope`"), "{error}");
+        assert!(error.contains("catppuccin-mocha"), "{error}");
+
+        let (_temp, path) = config_with("", &[]);
+        let mut config = Config::load(Some(path)).unwrap();
+        assert!(config.use_theme("nope").is_err());
+        config.use_theme("catppuccin-latte").unwrap();
+        assert_eq!(config.theme_name(), "catppuccin-latte");
+    }
+
+    #[test]
+    fn a_theme_file_holds_themes_and_nothing_else() {
+        let (_temp, path) = config_with(
+            "",
+            &[("themes/odd.toml", "[views.x]\nname = \"x\"\n".into())],
+        );
+        let error = format!("{:#}", Config::load(Some(path)).unwrap_err());
+        assert!(error.contains("odd.toml"), "{error}");
+    }
+
+    #[test]
     fn an_empty_config_starts_on_dirs_whatever_is_installed() {
         let (_temp, path) = config_with(
-            "[theme]\nheader = \"red\"\n",
+            "[themes.default]\nheader = \"red\"\n",
             &[("views/aaa.toml", view_toml("aaa"))],
         );
 
         let config = Config::load(Some(path)).unwrap();
 
         assert_eq!(names(&config), ["dirs"]);
-        assert_eq!(config.theme["header"], "red");
+        let default = &config.themes["default"].styles;
+        assert_eq!(default["header"], "red");
+        // The rest of the built-in theme is still there.
+        assert_eq!(default["selected"], "black on cyan bold");
         assert_eq!(
             config.available().unwrap(),
             ["aaa", "dirs", "examples", "npm-global", "repos"]

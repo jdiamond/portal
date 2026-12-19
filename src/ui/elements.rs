@@ -25,7 +25,10 @@ pub fn render_element(def: &ElementDef, item: &Item, theme: &Theme) -> Vec<Span<
         return Vec::new();
     }
 
-    let style = theme.style(def.style_key());
+    let style = def
+        .class()
+        .map(|class| theme.style(class))
+        .unwrap_or_default();
     let mut spans = Vec::new();
     if let Some(prefix) = def.prefix().filter(|p| !p.is_empty()) {
         spans.push(Span::styled(prefix.to_string(), style));
@@ -62,7 +65,7 @@ mod tests {
     fn full(selector: &str) -> ElementDef {
         ElementDef::Full(Box::new(ElementConfig {
             selector: selector.into(),
-            style: None,
+            class: None,
             prefix: None,
             suffix: None,
             value: None,
@@ -198,5 +201,19 @@ mod tests {
         let item = item_with("stash", FieldValue::Value(Value::from(3)));
         let spans = render_element(&def, &item, &Theme::default());
         assert_eq!(text_of(&spans), "3");
+    }
+
+    #[test]
+    fn an_element_is_styled_by_its_class_and_by_nothing_else() {
+        let item = item_with("ahead", FieldValue::Value(Value::String("3".into())));
+        let plain = render_element(&full("ahead"), &item, &Theme::default());
+        assert_eq!(plain[0].style, ratatui::style::Style::default());
+
+        let ElementDef::Full(mut config) = full("ahead") else {
+            unreachable!()
+        };
+        config.class = Some("warning".into());
+        let spans = render_element(&ElementDef::Full(config), &item, &Theme::default());
+        assert_eq!(spans[0].style.fg, Some(ratatui::style::Color::Yellow));
     }
 }

@@ -2,6 +2,7 @@
 pub mod elements;
 pub mod list;
 pub mod popup;
+pub mod sync;
 pub mod theme;
 
 use ratatui::Frame;
@@ -193,7 +194,7 @@ pub fn render_status_bar(
             Constraint::Min(1),
         ])
         .split(area);
-        let label = Paragraph::new(label_text).style(app.theme.style("footer"));
+        let label = Paragraph::new(label_text).style(app.theme.style("status"));
         frame.render_widget(label, layout[0]);
         frame.render_widget(&app.search_textarea, layout[1]);
         return;
@@ -204,7 +205,7 @@ pub fn render_status_bar(
             Constraint::Min(1),
         ])
         .split(area);
-        let label = Paragraph::new("Filter: ").style(app.theme.style("footer"));
+        let label = Paragraph::new("Filter: ").style(app.theme.style("status"));
         frame.render_widget(label, layout[0]);
         frame.render_widget(&app.filter_textarea, layout[1]);
         return;
@@ -226,7 +227,7 @@ pub fn render_status_bar(
     }
     if !parts.is_empty() {
         let text = parts.join(" │ ");
-        let paragraph = Paragraph::new(text).style(app.theme.style("footer"));
+        let paragraph = Paragraph::new(text).style(app.theme.style("status"));
         frame.render_widget(paragraph, area);
     }
 }

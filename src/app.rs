@@ -13,7 +13,8 @@ use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use ratatui::{DefaultTerminal, Frame};
+use ratatui::backend::CrosstermBackend;
+use ratatui::{Frame, Terminal};
 
 use crate::config::{Config, DetailsLoad, ViewConfig};
 use crate::item::{FieldValue, Item};
@@ -21,6 +22,7 @@ use crate::keymap::{self, Action, CommandConfig, Key, Refresh, ShellMode};
 use crate::menu::{ActionMenu, MenuEntry, MenuOutcome, MenuTarget};
 use crate::search::SearchDirection;
 use crate::ui;
+use crate::ui::sync::SyncWriter;
 use crate::ui::theme::Theme;
 use crate::view::{Place, StatusUpdate, View};
 use crate::workers;
@@ -69,6 +71,9 @@ struct OpenFile {
 pub struct App {
     pub config: Config,
     pub(crate) theme: Theme,
+    /// The theme in use, and the one to return to if the picker is cancelled.
+    theme_name: String,
+    theme_before_picker: Option<String>,
     pub view: View,
     /// Every other view of the files opened so far.
     other_views: Vec<View>,
@@ -125,7 +130,8 @@ impl App {
         handoff_file: Option<PathBuf>,
         initial_filter: Option<String>,
     ) -> Self {
-        let theme = Theme::from_config(&config.theme);
+        let theme_name = config.theme_name().to_string();
+        let theme = Theme::resolve(&config.themes, &theme_name);
         let open_file = OpenFile::new(&config.file, &config.view_configs());
         let mut views = views_of(&config.file, config.view_configs());
         let view = views.remove(0);
@@ -136,6 +142,8 @@ impl App {
         Self {
             config,
             theme,
+            theme_name,
+            theme_before_picker: None,
             view,
             other_views,
             open_files: vec![open_file],
@@ -239,11 +247,7 @@ impl App {
         !self.running
     }
 
-    async fn run_event_loop(
-        &mut self,
-        terminal: &mut DefaultTerminal,
-        enhanced: bool,
-    ) -> Result<()> {
+    async fn run_event_loop(&mut self, terminal: &mut AppTerminal, enhanced: bool) -> Result<()> {
         while self.running {
             terminal.draw(|frame| self.draw(frame))?;
             self.drain_status();
@@ -612,6 +616,10 @@ impl App {
 
     fn draw(&self, frame: &mut Frame) {
         let area = frame.area();
+        frame.render_widget(
+            ratatui::widgets::Block::default().style(self.theme.style("body")),
+            area,
+        );
 
         let chunks = ratatui::layout::Layout::vertical([
             ratatui::layout::Constraint::Min(0),
@@ -649,10 +657,11 @@ impl App {
                 &global,
                 &own,
                 default.as_deref(),
+                &self.theme,
             );
         }
         if self.show_errors && !self.errors.is_empty() {
-            ui::popup::errors(frame, area, &self.errors);
+            ui::popup::errors(frame, area, &self.errors, &self.theme);
         }
         if let Some(menu) = &self.menu {
             ui::popup::action_menu(frame, area, menu, &self.theme);
@@ -994,6 +1003,7 @@ impl App {
             Some(Action::NextView) => self.cycle_view(1),
             Some(Action::PreviousView) => self.cycle_view(-1),
             Some(Action::SelectView) => self.open_view_picker(),
+            Some(Action::SelectTheme) => self.open_theme_picker(),
             Some(Action::RefreshSelected) => self.refresh_selected(),
             Some(Action::Refresh) => self.refresh(),
             Some(Action::Reload) => self.load_view(),
@@ -1146,9 +1156,14 @@ impl App {
         let Some(menu) = self.menu.as_mut() else {
             return;
         };
-        match menu.handle_key(key) {
+        let outcome = menu.handle_key(key);
+        if self.theme_before_picker.is_some() {
+            self.follow_theme_picker(&outcome);
+        }
+        match outcome {
             MenuOutcome::Stay => {}
             MenuOutcome::Close => self.menu = None,
+            MenuOutcome::Run(MenuTarget::Theme(_)) => self.menu = None,
             MenuOutcome::Run(MenuTarget::Reload) => {
                 self.menu = None;
                 self.load_view();
@@ -1204,6 +1219,73 @@ impl App {
         let mut menu = ActionMenu::new(String::new(), "Views".into(), entries);
         menu.selected = selected.unwrap_or_default();
         self.menu = Some(menu);
+    }
+
+    /// Offer every theme there is, and show each as the cursor reaches it.
+    /// Cancelling goes back to the theme in use.
+    fn open_theme_picker(&mut self) {
+        let entries: Vec<MenuEntry> = self
+            .config
+            .themes
+            .keys()
+            .map(|name| MenuEntry {
+                keys: if *name == self.theme_name {
+                    "(current)".into()
+                } else {
+                    String::new()
+                },
+                target: MenuTarget::Theme(name.clone()),
+                label: name.clone(),
+            })
+            .collect();
+        let selected = entries
+            .iter()
+            .position(|entry| entry.label == self.theme_name);
+        let mut menu = ActionMenu::new(String::new(), "Themes".into(), entries);
+        menu.selected = selected.unwrap_or_default();
+        self.menu = Some(menu);
+        self.theme_before_picker = Some(self.theme_name.clone());
+    }
+
+    /// Keep the screen in step with an open theme picker.
+    fn follow_theme_picker(&mut self, outcome: &MenuOutcome) {
+        match outcome {
+            MenuOutcome::Stay => {
+                let highlighted = self
+                    .menu
+                    .as_ref()
+                    .and_then(|menu| menu.highlighted())
+                    .and_then(|entry| match &entry.target {
+                        MenuTarget::Theme(name) => Some(name.clone()),
+                        _ => None,
+                    });
+                if let Some(name) = highlighted {
+                    self.use_theme(&name);
+                }
+            }
+            MenuOutcome::Close => {
+                if let Some(name) = self.theme_before_picker.take() {
+                    self.use_theme(&name);
+                }
+            }
+            MenuOutcome::Run(target) => {
+                self.theme_before_picker = None;
+                if let MenuTarget::Theme(name) = target {
+                    self.use_theme(name);
+                }
+            }
+        }
+    }
+
+    /// Show the screen in another theme.
+    fn use_theme(&mut self, name: &str) {
+        if name == self.theme_name {
+            return;
+        }
+        self.theme = Theme::resolve(&self.config.themes, name);
+        self.theme_name = name.to_string();
+        self.filter_textarea.set_style(self.theme.style("status"));
+        self.search_textarea.set_style(self.theme.style("status"));
     }
 
     /// Show a view file, loading it the first time.
@@ -1579,7 +1661,7 @@ impl OpenFile {
 /// The filter's input, ready to type at the end of `text`.
 fn filter_input(theme: &Theme, text: String) -> ratatui_textarea::TextArea<'static> {
     let mut input = ratatui_textarea::TextArea::new(vec![text]);
-    input.set_style(theme.style("footer"));
+    input.set_style(theme.style("status"));
     input.move_cursor(ratatui_textarea::CursorMove::End);
     input
 }
@@ -1669,10 +1751,16 @@ fn shell_command(
     process
 }
 
+/// The terminal Portal draws on, which shows each frame at once.
+type AppTerminal = Terminal<CrosstermBackend<SyncWriter<std::io::Stdout>>>;
+
 /// Start the TUI, asking the terminal to report keys such as Shift+Enter
 /// distinctly if it can.
-fn open_terminal(enhanced: bool) -> DefaultTerminal {
-    let terminal = ratatui::init();
+fn open_terminal(enhanced: bool) -> AppTerminal {
+    // Raw mode, the alternate screen, and restoring both if Portal panics.
+    drop(ratatui::init());
+    let terminal = Terminal::new(CrosstermBackend::new(SyncWriter::new(std::io::stdout())))
+        .expect("Failed to initialize terminal");
     if enhanced {
         let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
         let _ = crossterm::execute!(std::io::stdout(), PushKeyboardEnhancementFlags(flags));
@@ -3504,5 +3592,73 @@ command = "printf package"
             "alpha",
             "filter text should be preserved"
         );
+    }
+
+    // ── themes ───────────────────────────────────────────────────────
+
+    fn themed_app() -> App {
+        searchable_app(&["alpha"])
+    }
+
+    #[test]
+    fn the_theme_picker_shows_each_theme_as_the_cursor_reaches_it() {
+        let mut app = themed_app();
+        assert_eq!(app.theme_name, "default");
+
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.menu.as_ref().unwrap().title, "Themes");
+        // The list is alphabetical and starts on the theme in use.
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.theme_name, "catppuccin-mocha");
+        assert_eq!(
+            app.theme.style("selected").bg,
+            Some(ratatui::style::Color::Rgb(0xcb, 0xa6, 0xf7))
+        );
+
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert_eq!(app.theme_name, "catppuccin-mocha");
+    }
+
+    #[test]
+    fn cancelling_the_theme_picker_goes_back_to_the_theme_in_use() {
+        let mut app = themed_app();
+
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
+        assert_ne!(app.theme_name, "default");
+        press(&mut app, KeyCode::Esc);
+
+        assert!(app.menu.is_none());
+        assert_eq!(app.theme_name, "default");
+        assert_eq!(
+            app.theme.style("selected").bg,
+            Some(ratatui::style::Color::Cyan)
+        );
+    }
+
+    #[test]
+    fn a_theme_with_a_body_paints_the_whole_screen() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::style::Color;
+
+        let mut app = themed_app();
+        let screen = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            terminal.backend().buffer().clone()
+        };
+
+        // The default theme leaves the terminal's own colors.
+        assert_eq!(screen(&app)[(28, 5)].bg, Color::Reset);
+
+        app.use_theme("catppuccin-mocha");
+        let buffer = screen(&app);
+        let base = Color::Rgb(0x1e, 0x1e, 0x2e);
+        for (x, y) in [(0, 0), (29, 5), (15, 3)] {
+            assert_eq!(buffer[(x, y)].bg, base, "at {x},{y}");
+        }
     }
 }

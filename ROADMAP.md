@@ -17,30 +17,37 @@ in this file's Git history.
 
 ## Open
 
-### row-styles — Color by value
+### class-rules — Pick a class by value
 
 Let a view color things by what they say: in `npm-global`, a major version bump
-red and a minor one green; in `repos`, a conflicted row.
+`error` and a minor one `success`; in `repos`, a conflicted row `critical`.
 
-An element's color can't vary with its value today. A source can get close by
+An element's class can't vary with its value today. A source can get close by
 printing a different field per case (`latest_major`, `latest_minor`) and giving
-each element its own `style`. A row-level rule would set a base style when a
-field is set, first match winning, without overriding element colors:
+each element its own `class`. A row-level rule would set a base class when a
+field is set, first match winning, without overriding element classes:
 
 ```toml
-[[views.repos.table.row_styles]]
+[[views.repos.table.class_rules]]
 when = "conflict"     # a field name
-style = "conflict"    # a theme key
+class = "critical"    # a theme class
 ```
 
 Never general expressions in element config.
 
-### view-themes — Per-view colors
+### theme-persistence — Remember the theme picked with `t`
 
-`[theme]` is global, so a view file can't bring the colors its elements refer
-to, and the colors `repos` uses sit in the global defaults. Let a view carry
-theme keys that override the global ones, merging the way keybindings do.
-`row-styles` is more useful with this.
+The picker lasts for the session. Save the choice by setting `theme` in
+`config.toml` with `toml_edit`, which keeps comments and layout: replace the
+value if the key is there, and otherwise add it among the top-level keys, before
+the first table. Write through a symlink rather than replacing it, since the
+config is often a dotfile, and refuse to write a file that doesn't parse. Show
+when a theme came from `--theme` and not the config.
+
+### theme-colors — Hex colors on terminals without 24-bit color
+
+A hex color shows wrongly in macOS's Terminal.app. When `COLORTERM` isn't
+`truecolor` or `24bit`, round hex colors to the nearest of the 256 indexed ones.
 
 ### startup-action — Let the startup filter run its own action
 
@@ -237,6 +244,10 @@ Overlaps `hints` and `bars`; a minimal version can land earlier.
 - `refresh-on-exit` — an action's `refresh` reloads the view or its items'
   details when it finishes, such as after you quit Lazygit
 - `columns`, `theme`, `flat-elements` — configurable tables and colors
+- `themes` — a style for each class, in named themes that ship with Portal or
+  come from `themes/*.toml` and the config, with palettes, a fallback to
+  `default`, `--theme`, and a picker on `t` that previews as you move. Views
+  name a class on an element, and never a color
 - `fetch-pull-errors`, `structured-ahead-behind`, `kill-fetch-column`,
   `kill-tree-view`
 
@@ -256,6 +267,10 @@ Overlaps `hints` and `bars`; a minimal version can land earlier.
 - **Expressions or format strings in element config** — compose elements
   instead.
 - **Dimming rows by frecency** — old repositories don't warrant a gradient.
+
+- **Colors in views, or theme classes only a view knows** — a view names one of
+  the classes every theme styles, so every theme works with every view. To look
+  different somewhere, tweak the theme in the config.
 
 ## Facts worth keeping
 
