@@ -762,18 +762,12 @@ impl App {
 
     fn clear_filter(&mut self) {
         let had_filter = !self.filter_text().is_empty();
-        let selected_id = self
-            .view
-            .items
-            .get(self.selected)
-            .map(|item| item.id.clone());
         self.filter_textarea = filter_input(&self.theme, String::new());
         self.recompute_cache();
-        if had_filter && let Some(index) = selected_id.and_then(|id| self.view.index_of(&id)) {
-            self.selected = index;
+        if had_filter && self.filtered_cache.contains(&self.selected) {
             self.selection_moved = true;
         } else {
-            self.jump_top();
+            self.clamp_selection();
         }
     }
 
@@ -3392,6 +3386,19 @@ command = "printf package"
             "three",
             "the cursor stays on the item chosen through the filter"
         );
+    }
+
+    #[test]
+    fn clearing_without_a_filter_leaves_the_cursor_where_it_is() {
+        let mut app = searchable_app(&["one", "two", "three"]);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.view.items[app.list_selected()].id, "two");
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.view.items[app.list_selected()].id, "two");
+
+        app.clear_filter();
+        assert_eq!(app.view.items[app.list_selected()].id, "two");
     }
 
     #[test]
