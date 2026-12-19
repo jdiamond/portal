@@ -97,7 +97,7 @@ pub(crate) fn view_title(app: &crate::app::App, count: usize, suffix: &str) -> S
         Some((position, views)) => format!(" · {position} of {views}"),
         None => String::new(),
     };
-    format!(" {count} {}{suffix}{position} ", app.view.name)
+    format!("{count} {}{suffix}{position}", app.view.name)
 }
 
 /// The visible text of a rendered line.
@@ -232,10 +232,7 @@ pub fn render_status_bar(
             .map(|(key, what)| format!("{key} {what}"))
             .collect::<Vec<_>>()
             .join(" · ");
-        frame.render_widget(
-            Paragraph::new(format!(" {hints}")).style(app.theme.style("muted")),
-            area,
-        );
+        frame.render_widget(Paragraph::new(hints).style(app.theme.style("muted")), area);
         return;
     }
     let text = parts.join(" │ ");

@@ -24,9 +24,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let block = frame_block(app.border())
         .border_style(theme.style("border"))
-        .padding(Padding::new(1, 1, 0, 0))
+        .padding(padding(app.border()))
         .title(Line::styled(
-            title(app, indices.len(), &suffix),
+            framed_title(app.border(), &title(app, indices.len(), &suffix)),
             theme.style("title"),
         ));
 
@@ -104,6 +104,26 @@ fn frame_block(border: Border) -> Block<'static> {
         Border::Rounded => Block::bordered().border_type(BorderType::Rounded),
         Border::Top => Block::default().borders(Borders::TOP),
         Border::None => Block::default(),
+    }
+}
+
+/// Space between the frame and the cells. Without sides to the frame there is
+/// nothing to keep the cells from, so they run to the edges.
+fn padding(border: Border) -> Padding {
+    match border {
+        Border::Full | Border::Rounded => Padding::new(1, 1, 0, 0),
+        Border::Top | Border::None => Padding::ZERO,
+    }
+}
+
+/// The title with the room it needs: space from a box's corner, and from the
+/// line it sits on. Where nothing frames it, it starts at the edge like the
+/// cells under it.
+fn framed_title(border: Border, title: &str) -> String {
+    match border {
+        Border::Full | Border::Rounded => format!(" {title} "),
+        Border::Top => format!("{title} "),
+        Border::None => title.to_string(),
     }
 }
 
@@ -227,14 +247,32 @@ width = "auto"
         assert_eq!(rounded[0], "╭ 3 things ──╮");
 
         let (top, rows) = screen(Some("top"), 6);
-        assert_eq!(top[0], " 3 things ────");
-        assert_eq!(top[1], " a            ");
+        assert_eq!(top[0], "3 things ─────");
+        assert_eq!(top[1], "a             ");
         assert_eq!(rows, 5);
 
         let (none, rows) = screen(Some("none"), 6);
-        assert_eq!(none[0], " 3 things     ");
-        assert_eq!(none[1], " a            ");
+        assert_eq!(none[0], "3 things      ");
+        assert_eq!(none[1], "a             ");
         assert_eq!(rows, 5);
+    }
+
+    #[test]
+    fn without_sides_the_selected_row_runs_to_the_edge() {
+        let config =
+            Config::from_str("border = \"top\"\n[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let mut app = App::new(config, None, None);
+        let mut item = crate::item::Item::new("a");
+        item.set_value("name", serde_json::Value::String("a".into()));
+        app.view.items.push(item);
+        app.recompute_cache();
+        let mut terminal = Terminal::new(TestBackend::new(14, 4)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, frame.area(), &app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let selected = app.theme().style("selected").bg;
+        assert_eq!(buffer[(13, 1)].bg, selected.unwrap());
     }
 
     #[test]
