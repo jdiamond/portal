@@ -473,6 +473,12 @@ impl View {
         cells
     }
 
+    /// How many items have their cells worked out.
+    #[cfg(test)]
+    pub(crate) fn cells_ready(&self) -> usize {
+        self.cell_cache.borrow().len()
+    }
+
     /// Drop every item's cells, so the next ask works them out again.
     #[cfg(test)]
     pub(crate) fn forget_cells(&self) {

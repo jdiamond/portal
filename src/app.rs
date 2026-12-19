@@ -1,7 +1,7 @@
 /// Top-level App struct and event loop.
 ///
 /// Orchestrates: source → details → render → input.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -108,6 +108,9 @@ pub struct App {
     selection_moved: bool,
     /// How many rows fit, as of the last draw.
     pub(crate) rows_on_screen: Cell<usize>,
+    /// How wide each column's content has been, at the widest, since the rows
+    /// last changed, with the name of the view it is for.
+    auto_widths: RefCell<(String, Vec<usize>)>,
     /// Mistakes in element expressions, found while preparing rows.
     pub(crate) reports: crate::expr::Reports,
     /// The item under the cursor, and since when.
@@ -172,6 +175,7 @@ impl App {
             show_help: false,
             menu: None,
             rows_on_screen: Cell::new(0),
+            auto_widths: RefCell::default(),
             reports: crate::expr::Reports::default(),
             cursor: None,
             requested: None,
@@ -1004,7 +1008,7 @@ impl App {
         let matches = |index: usize| {
             self.view.items.get(index).is_some_and(|item| {
                 let cells = self.view.cells(item, &self.reports);
-                ui::item_matches_search(&self.view.table.columns, &cells, &self.theme, query)
+                ui::item_matches_search(&self.view.table.columns, &cells, query)
             })
         };
         match direction {
@@ -1565,7 +1569,23 @@ impl App {
         &self.filtered_cache
     }
 
+    /// The widest each column's content has been, counting these widths.
+    pub(crate) fn widest_content(&self, now: Vec<usize>) -> Vec<usize> {
+        let mut seen = self.auto_widths.borrow_mut();
+        if seen.0 != self.view.name {
+            *seen = (self.view.name.clone(), Vec::new());
+        }
+        seen.1.resize(now.len(), 0);
+        for (seen, now) in seen.1.iter_mut().zip(now) {
+            *seen = (*seen).max(now);
+        }
+        seen.1.clone()
+    }
+
     pub(crate) fn recompute_cache(&mut self) {
+        // The rows are about to change, so what was widest may not be.
+        self.auto_widths.get_mut().1.clear();
+
         // Collect (index, fuzzy_score) for all items. When the filter is empty
         // every item scores zero, so the view's sort decides the whole order.
         let mut scored: Vec<(usize, u16)>;

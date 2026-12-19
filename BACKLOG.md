@@ -313,18 +313,6 @@ hint such as `2 config warnings · e to show` (sharing the indicator from
 fallback in effect. Keep them across view switches by carrying them on
 `Config` and per-view load results.
 
-### visible-rows — Prepare only the rows on screen
-
-`ui::list::draw` builds a line for every filtered item on every redraw, not
-just the rows that fit, because `auto` columns size to the widest cell of all
-rows and the table is handed every row. Measured in a release build with the
-`repos` columns and cached cells, a redraw costs about 0.7 ms for 1,000 items
-and about 4.7 ms for 10,000, and the first draw of 10,000 items evaluates them
-all (about 250 ms). Build lines only for the window that shows, and size
-`auto` columns from it or from a cheap bound. Decide whether a column's width
-may change as you scroll. A search step also builds every row's line, about
-10 ms for 10,000 items; check cells' text without building lines.
-
 ### eval-cost — Make one evaluation cheaper
 
 Each element evaluation builds a CEL context, registers `fixed` and `truncate`,
@@ -332,10 +320,11 @@ and turns all of the item's fields into a CEL map, cloning every string, so a
 row converts its item once per element. Build the `item` value once per row and
 share it across the row's elements, register the helpers once in the shared
 environment (`Env::add_overload_with`) and bind `value` without copying. Measure
-before and after with the `repos` columns over 10,000 items. Cells are cached
-per item (see `cell-cache`), so this speeds each fill, and so the first draw of
-each row and the first search of a large list. Measured before the cache, a row
-took about 27 µs in a release build, so 10,000 items took about 270 ms.
+with `just perf`: "fill cells" is the cost of evaluating every row, about 25 µs
+a row (250 ms for 10,000 items). Since cells are cached per item and only the
+rows on screen are prepared, this now matters for the first search of a large
+list ("search, no cells"), for a reload that changes every item, and for a
+list that fills while you scroll.
 
 ### split-tests — Move large test modules out of their source files
 
@@ -418,6 +407,13 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   counter that never repeats, so a cached cell can't outlive its item's state.
   A reload drops the cells of items no longer listed. Drawing and searching read
   the same cells, and a mistake in an expression is still told once
+- `visible-rows` — drawing prepares only the rows on screen, computing the
+  window as Ratatui would scroll it, so a redraw no longer grows with the list
+  (about 0.14 ms for 10,000 items, from about 5 ms, and the first draw about
+  1.3 ms, from about 250 ms). `auto` columns are as wide as the widest content
+  shown since the rows last changed: they grow as wider rows scroll into view
+  and don't shrink back, so columns don't shift with every step. Searching
+  compares each cell's text without building lines. `just perf` times it
 
 ## Rejected (don't re-litigate)
 

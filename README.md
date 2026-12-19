@@ -476,7 +476,7 @@ The `repos` view provides these fields:
 | `stash` | Stash count (empty if 0) |
 
 Column options: `header` (required when `show_header = true`), `joiner`
-(default `" "`), `width`, `align`. Widths: `"auto"` (size to content), `"fill"`
+(default `" "`), `width`, `align`. Widths: `"auto"` (as wide as the widest content shown so far, so it grows as you scroll to wider rows and doesn't shrink back until the rows change), `"fill"`
 (remaining space), `"pct:N"`, `"min:N"`, `"max:N"`, or an exact integer.
 
 Columns are two cells apart. A view changes that with `column_spacing`, which

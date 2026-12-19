@@ -39,33 +39,48 @@ pub(crate) fn render_column(
     Line::from(spans).alignment(column.align.to_alignment())
 }
 
+/// The text of a column's cell, as [`render_column`] shows it.
+fn column_text(column: &ColumnDef, cells: &[Rendered]) -> String {
+    let joiner = column.joiner.as_deref().unwrap_or(" ");
+    let texts: Vec<&str> = cells
+        .iter()
+        .map(|rendered| rendered.text.as_str())
+        .filter(|text| !text.is_empty())
+        .collect();
+    texts.join(joiner)
+}
+
 /// Return the column's configured header as a [`Line`] with alignment.
 /// (Validated non-empty at config load when `table.show_header` is true.)
 pub(crate) fn column_header(column: &ColumnDef) -> Line<'static> {
     Line::from(column.header.clone().unwrap_or_default()).alignment(column.align.to_alignment())
 }
 
-/// Resolve final column widths, computing auto-sized columns from the widest
-/// rendered content across all visible rows (including headers).
-/// Columns without `auto` width pass through their config constraint unchanged.
-pub(crate) fn resolve_widths(
-    columns: &[ColumnDef],
-    header_lines: &[Line],
-    cell_lines: &[Vec<Line>],
-) -> Vec<Constraint> {
+/// How wide each column's header and cells are, at the widest.
+pub(crate) fn content_widths(header_lines: &[Line], cell_lines: &[Vec<Line>]) -> Vec<usize> {
+    (0..header_lines.len())
+        .map(|ci| {
+            cell_lines
+                .iter()
+                .filter_map(|row| row.get(ci))
+                .chain(header_lines.get(ci))
+                .map(line_width)
+                .max()
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
+/// Resolve final column widths: `auto` columns are as wide as `widest` says
+/// their content is (at least 3), and the others pass through their config
+/// constraint unchanged.
+pub(crate) fn resolve_widths(columns: &[ColumnDef], widest: &[usize]) -> Vec<Constraint> {
     columns
         .iter()
         .enumerate()
         .map(|(ci, col)| {
             if col.width.is_auto() {
-                let header_w = header_lines.get(ci).map(line_width).unwrap_or(0);
-                let max_cell_w = cell_lines
-                    .iter()
-                    .filter_map(|row| row.get(ci))
-                    .map(line_width)
-                    .max()
-                    .unwrap_or(0);
-                Constraint::Length((header_w.max(max_cell_w) as u16).max(3))
+                Constraint::Length((widest.get(ci).copied().unwrap_or(0) as u16).max(3))
             } else {
                 col.width.to_constraint()
             }
@@ -172,14 +187,13 @@ pub(crate) fn highlight_line(line: Line<'static>, query: &str, highlight: Style)
 pub(crate) fn item_matches_search(
     columns: &[ColumnDef],
     cells: &[Vec<Rendered>],
-    theme: &Theme,
     query: &str,
 ) -> bool {
     !query.is_empty()
-        && columns.iter().zip(cells).any(|(column, cells)| {
-            let line = render_column(column, cells, theme);
-            search::contains(&line_text(&line), query)
-        })
+        && columns
+            .iter()
+            .zip(cells)
+            .any(|(column, cells)| search::contains(&column_text(column, cells), query))
 }
 
 /// Status-bar label for the active search or prompt, with its direction arrow.

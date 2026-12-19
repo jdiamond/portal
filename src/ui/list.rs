@@ -38,11 +38,19 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     let columns = &app.view.table.columns;
 
-    // Phase 1: pre-compute cell lines for visible rows, highlighting search
-    // matches in each visible cell.
+    // Only the rows that show are prepared. Ratatui, given no offset, scrolls
+    // as far as it takes to show the selected row at the bottom, so do the same
+    // here and hand it just the window.
+    let height = app.rows_on_screen.get();
+    let selected_row = indices.iter().position(|&i| i == app.list_selected());
+    let start = selected_row.map_or(0, |row| (row + 1).saturating_sub(height.max(1)));
+    let window = &indices[start.min(indices.len())..(start + height).min(indices.len())];
+
+    // Phase 1: pre-compute cell lines for the rows in the window, highlighting
+    // search matches in each cell.
     let search = app.search_text();
     let highlight = app.theme().style("search");
-    let cell_lines: Vec<Vec<ratatui::text::Line>> = indices
+    let cell_lines: Vec<Vec<ratatui::text::Line>> = window
         .iter()
         .filter_map(|&i| app.view.items.get(i))
         .map(|item| {
@@ -61,13 +69,18 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let header_lines: Vec<ratatui::text::Line> =
         columns.iter().map(|col| ui::column_header(col)).collect();
 
-    // Phase 3: resolve widths (auto columns use max content width).
-    let widths = ui::resolve_widths(columns, &header_lines, &cell_lines);
+    // Phase 3: resolve widths. Auto columns fit the widest content that has been
+    // on screen, so they grow as you scroll to wider rows and never shrink back
+    // while you do, which would shift every column with each step.
+    let widths = ui::resolve_widths(
+        columns,
+        &app.widest_content(ui::content_widths(&header_lines, &cell_lines)),
+    );
 
     // Phase 4: build rows from pre-computed lines.
     let rows: Vec<Row> = cell_lines
         .into_iter()
-        .zip(indices)
+        .zip(window)
         .map(|(cells, &index)| {
             let row = Row::new(cells.into_iter().map(Cell::from));
             match app.view.items.get(index) {
@@ -79,9 +92,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
 
-    let selected_row = indices.iter().position(|&i| i == app.list_selected());
     let mut table_state = TableState::default();
-    table_state.select(selected_row);
+    table_state.select(selected_row.and_then(|row| row.checked_sub(start)));
 
     let mut table = Table::new(rows, widths)
         .column_spacing(app.view.table.column_spacing)
@@ -256,6 +268,101 @@ width = "fill"
             message.starts_with("views.v.table.columns[0].selector: "),
             "got: {message}"
         );
+    }
+
+    /// An app listing these names, in a table of two auto columns with headers.
+    fn named_app(names: &[String]) -> App {
+        let config = Config::from_str(
+            r#"
+[views.v.source]
+command = "true"
+
+[views.v.table]
+border = "none"
+
+[[views.v.table.columns]]
+header = "One"
+selector = "name"
+width = "auto"
+
+[[views.v.table.columns]]
+header = "Two"
+selector = "name"
+width = "auto"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        for name in names {
+            let mut item = crate::item::Item::new(name);
+            item.set_value("name", serde_json::Value::String(name.clone()));
+            app.view.items.push(item);
+        }
+        app.recompute_cache();
+        app
+    }
+
+    /// The text of each line of a screen `height` lines tall.
+    fn lines(app: &App, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(60, height)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, frame.area(), app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    fn numbered(count: usize) -> Vec<String> {
+        (0..count).map(|i| format!("item-{i:02}")).collect()
+    }
+
+    #[test]
+    fn only_the_rows_that_show_are_prepared_and_the_cursor_stays_in_view() {
+        let mut app = named_app(&numbered(50));
+        // The title line, the header, and four rows.
+        let screen = lines(&app, 6);
+        assert!(screen[2].starts_with("item-00"), "got: {screen:?}");
+        assert!(screen[5].starts_with("item-03"), "got: {screen:?}");
+        assert_eq!(app.view.cells_ready(), 4);
+
+        // A cursor past the bottom scrolls just far enough to show it there.
+        app.selected = 20;
+        let screen = lines(&app, 6);
+        assert!(screen[2].starts_with("item-17"), "got: {screen:?}");
+        assert!(screen[5].starts_with("item-20"), "got: {screen:?}");
+        assert_eq!(app.view.cells_ready(), 8);
+
+        // Moving up inside the window doesn't scroll it.
+        app.selected = 18;
+        let screen = lines(&app, 6);
+        assert!(screen[2].starts_with("item-15"), "got: {screen:?}");
+        assert!(screen[5].starts_with("item-18"), "got: {screen:?}");
+    }
+
+    #[test]
+    fn auto_columns_grow_as_wider_rows_show_and_do_not_shrink_when_they_leave() {
+        let mut names = numbered(10);
+        names[8] = "a-much-longer-name".into();
+        let mut app = named_app(&names);
+        // Four rows show at first, and none of them is the long one.
+        let narrow = lines(&app, 6)[1].clone();
+        assert_eq!(narrow.find("Two"), Some(9), "got: {narrow}");
+
+        app.selected = 8;
+        let wide = lines(&app, 6)[1].clone();
+        assert_eq!(wide.find("Two"), Some(20), "got: {wide}");
+
+        // Scrolling back to short names keeps the width, so nothing shifts.
+        app.selected = 3;
+        let back = lines(&app, 6)[1].clone();
+        assert_eq!(back.find("Two"), Some(20), "got: {back}");
+
+        // Until the rows change, which measures them again.
+        app.recompute_cache();
+        let measured = lines(&app, 6)[1].clone();
+        assert_eq!(measured.find("Two"), Some(9), "got: {measured}");
     }
 
     /// The first rows of the screen for a view with a few items.
