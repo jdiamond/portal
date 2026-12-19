@@ -17,23 +17,50 @@ in this file's Git history.
 
 ## Open
 
-### class-rules — Pick a class by value
+### element-expressions — CEL expressions in view elements
 
-Let a view color things by what they say: in `npm-global`, a major version bump
-`error` and a minor one `success`; in `repos`, a conflicted row `critical`.
-
-An element's class can't vary with its value today. A source can get close by
-printing a different field per case (`latest_major`, `latest_minor`) and giving
-each element its own `class`. A row-level rule would set a base class when a
-field is set, first match winning, without overriding element classes:
+Let views present raw item data with CEL. An element's string properties are
+either static literals or one whole-field expression wrapped in curlies,
+React-style; no mixing text and expressions in one field. Expressions reference
+fields through `item`; missing fields are `null`.
 
 ```toml
-[[views.repos.table.class_rules]]
-when = "conflict"     # a field name
-class = "critical"    # a theme class
+selector = "{item.branch}"             # or static: "branch"
+format = '{value != null ? value : "…"}'
+class = '{value == "major" ? "error" : "success"}'
 ```
 
-Never general expressions in element config.
+- `selector` (required): static field name or expression for the raw value.
+  Expressions reference `item`; static is the field name.
+- `format`: static display text or expression. The expression sees `item` and
+  `value` (the selector's raw result); its result is naturally formatted.
+  `null` and empty strings render nothing. There is no truthiness or "present"
+  rule: `0`, `false`, and empty collections render naturally; expressions map
+  booleans to glyphs or hide them with a ternary.
+- `class`: static theme class or expression returning a class name or `""`.
+  `format` and `class` share the same bindings.
+- A column is either one element's fields directly (`selector`, `format`,
+  `class`) or an `elements` array of full element tables, each needing a
+  `selector`; not both. `joiner` applies only to `elements`. No string element
+  shorthand.
+- Remove `value`, `empty_value`, `loading_value`, `prefix`, `suffix`, and the
+  per-field loading tracking. Missing and loading fields both read as `null`;
+  show nothing until a value arrives unless an expression chooses otherwise.
+  Stale details keep their old values until replaced, and `stale` styling stays
+  separate. Expose no loading flag to expressions.
+- Compile expressions at config load and report errors with the view, column,
+  and element path. Evaluate during row preparation, not inside draw: runtime
+  errors render an error marker and log once, while drawing stays infallible.
+  This row-preparation seam is independent of the visible-window work;
+  expressions can land first.
+- Add small formatting helpers to the CEL context when needed (such as `fixed`
+  and `truncate`); CEL has no printf-style formatting. Conditions require
+  booleans and concatenation needs explicit `string(value)` for non-strings.
+- Migrate `repos.toml`: prefix arrows become `format` expressions, the branch
+  placeholder becomes a null check, dirty flags become
+  `format = 'value ? "S" : ""'`, and status colors use `class` expressions.
+  Remove the no-op `empty_value = ""` in `examples.toml` and update README and
+  tests.
 
 ### theme-persistence — Remember the theme picked with `t`
 
@@ -164,8 +191,9 @@ placeholders, so those would look familiar, under their own names to keep them
 from item fields.
 
 Open question: whether anything needs more than substitution. Counts over the
-items (see `bars`) do, and CEL is an option for that, with a Rust implementation
-to weigh for size and upkeep. Don't build it for the title alone.
+items (see `bars`) do. CEL expressions are coming for elements (see
+`element-expressions`); reuse that engine rather than adding another format
+language. Don't build it for the title alone.
 
 ### translations — Portal's own words in other languages
 
@@ -410,8 +438,12 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   source command.
 - **A long-lived source that Portal sends requests to** — stateless commands are
   enough.
-- **Expressions or format strings in element config** — compose elements
-  instead.
+- **Row-level class rules (`class-rules`)** — whole-row tinting was too narrow;
+  `class` expressions on elements cover coloring by value, and composing
+  elements still covers styled pieces. See `element-expressions`.
+- **Element `empty_value`, `loading_value`, `prefix`, and `suffix`** —
+  expressions decide missing values and text formatting; see
+  `element-expressions`.
 - **Dimming rows by frecency** — old repositories don't warrant a gradient.
 
 - **Colors in views, or theme classes only a view knows** — a view names one of
