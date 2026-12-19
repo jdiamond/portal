@@ -483,7 +483,8 @@ an uppercase letter), keeps the whole list, moves the cursor to the first match
 as you type, and highlights matched characters. `n` repeats the search in the
 direction it ran (up after `?`), and `N` reverses it. `Enter` keeps the search;
 `Enter` on an empty prompt clears the search and its highlights, and `Esc`
-cancels the prompt without changing the active search.
+cancels the prompt without changing the active search. The status bar shows the
+active search with `↓` for forward or `↑` for backward.
 
 Press `=` to filter the active view's search fields, and `Enter` to keep the
 filter. `Esc` or `Ctrl+C` clears the filter and any active search. `clear_filter`

@@ -174,6 +174,11 @@ pub(crate) fn item_matches_search(
         })
 }
 
+/// Status-bar label for the active search or prompt, with its direction arrow.
+fn search_label(direction: crate::search::SearchDirection) -> String {
+    format!("Search {}: ", direction.arrow())
+}
+
 /// Draw the status bar (always visible).
 pub fn render_status_bar(
     frame: &mut Frame,
@@ -182,12 +187,9 @@ pub fn render_status_bar(
     dynamic_text: Option<&str>,
 ) {
     if app.searching {
-        let label_text = match app.search_direction {
-            crate::search::SearchDirection::Forward => "Search: ",
-            crate::search::SearchDirection::Backward => "Search backward: ",
-        };
+        let label_text = search_label(app.search_direction);
         let layout = Layout::horizontal([
-            Constraint::Length(label_text.len() as u16),
+            Constraint::Length(label_text.chars().count() as u16),
             Constraint::Min(1),
         ])
         .split(area);
@@ -213,7 +215,11 @@ pub fn render_status_bar(
         parts.push(format!("Filter: {}", app.filter_text()));
     }
     if !app.search_text().is_empty() {
-        parts.push(format!("Search: {}", app.search_text()));
+        parts.push(format!(
+            "{}{}",
+            search_label(app.search_direction),
+            app.search_text()
+        ));
     }
     if let Some(text) = dynamic_text {
         parts.push(text.to_string());
@@ -245,6 +251,13 @@ mod tests {
     use super::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn search_status_label_shows_the_direction() {
+        use crate::search::SearchDirection;
+        assert_eq!(search_label(SearchDirection::Forward), "Search ↓: ");
+        assert_eq!(search_label(SearchDirection::Backward), "Search ↑: ");
+    }
 
     #[test]
     fn highlight_line_styles_only_matched_characters() {

@@ -13,6 +13,14 @@ impl SearchDirection {
             Self::Backward => Self::Forward,
         }
     }
+
+    /// The direction matches move in the list.
+    pub fn arrow(self) -> &'static str {
+        match self {
+            Self::Forward => "↓",
+            Self::Backward => "↑",
+        }
+    }
 }
 
 /// Substring search for incremental search: smart case and match positions.
