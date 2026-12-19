@@ -149,18 +149,44 @@ This amounts to views that take parameters, plus a way back. Decide how values
 are passed in and returned before building any of it. Views that only sit side
 by side, without passing anything, can share a file today.
 
-### hints — Key hints along the bottom
+### hint-config — Choose the hints and their labels
 
-In the style of Zellij: what you can press here, read from the live keymap so a
-rebound key is never wrong. Includes relabeling built-in actions; view actions
-already have `help`.
+The line along the bottom shows a fixed set of hints, read from the live keymap.
+Let config choose which show, and relabel built-in actions; view actions already
+have `help`.
 
 ### bars — Configurable top and bottom lines
 
 Today the top line is the title (item count, view, sort) and the bottom line is
-the filter and status. A bar would be a list of named pieces chosen in config,
-including counts over the items, such as "3 behind" or "5 dirty": the number of
-items with a given field set.
+the filter, the status, or else key hints. A bar would be a list of named pieces
+chosen in config, including counts over the items, such as "3 behind" or "5
+dirty": the number of items with a given field set.
+
+### view-names — A display name and a noun for each view
+
+The title is `{count} {view name}`, which reads well for `32 repos` and badly for
+`14 npm-global`, because the name is the file's or table's name, not a word for
+the things counted. A view could have a display name apart from its name, and a
+noun for its items, or fall back to something generic such as "items".
+
+### title-format — A format string for the title
+
+The title would be the view's name, a separator (a `·`, or a style of its own),
+then a subtitle the view writes as a format string with values such as the count,
+the visible count, the sort, and the view's place among the views in its file.
+That place is `2 of 3` today, which doesn't say what it counts and may not need
+showing: the name changes when you press `Tab`, and the `views` hint appears when
+there is more than one.
+
+Open question: what the format language is. Commands already take `{{field}}`
+placeholders, which only substitute. Counts over the items (see `bars`) and
+choices such as "plural or not" need expressions. CEL is an option, with a Rust
+implementation to weigh for size and upkeep against a few fixed keywords.
+
+### translations — Portal's own words in other languages
+
+Labels such as "search", "filter", and the hints are English in the code. Not
+needed yet; worth knowing before more text is added.
 
 ### glyphs — Say what a blank means
 
@@ -216,7 +242,7 @@ to the cast.
 
 Most errors already auto-open the popup; `e` reopens the log. Add a visible hint
 when errors exist, such as "2 errors · e to show", so `e` isn't hidden knowledge.
-Overlaps `hints` and `bars`; a minimal version can land earlier.
+Overlaps `bars`; a minimal version can land earlier.
 
 ### examples-view-name — Decide whether `examples` gets a better name
 
@@ -248,6 +274,12 @@ Overlaps `hints` and `bars`; a minimal version can land earlier.
   come from `themes/*.toml` and the config, with palettes, a fallback to
   `default`, `--theme`, and a picker on `t` that previews as you move. Views
   name a class on an element, and never a color
+- `hints` — a dim line along the bottom shows what you can press, read from the
+  live keymap, until the status bar has something to say
+- `borders` — `border = "full" | "rounded" | "top" | "none"`, set for every
+  table and overridden by a view; `top` by default. The title (the count, sort
+  and place among the views) has its own `title` class, and `selected` is only a
+  background so rows keep their colors
 - `fetch-pull-errors`, `structured-ahead-behind`, `kill-fetch-column`,
   `kill-tree-view`
 

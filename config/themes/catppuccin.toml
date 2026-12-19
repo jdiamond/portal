@@ -9,8 +9,9 @@
 
 [themes.catppuccin-latte]
 body = "text on base"
-selected = "base on mauve bold"
-header = "mauve bold"
+selected = "on surface1"
+header = "subtext0 bold"
+title = "text bold"
 border = "overlay0"
 popup = "mauve"
 status = "subtext0"
@@ -54,8 +55,9 @@ crust = "#dce0e8"
 
 [themes.catppuccin-frappe]
 body = "text on base"
-selected = "base on mauve bold"
-header = "mauve bold"
+selected = "on surface1"
+header = "subtext0 bold"
+title = "text bold"
 border = "overlay0"
 popup = "mauve"
 status = "subtext0"
@@ -99,8 +101,9 @@ crust = "#232634"
 
 [themes.catppuccin-macchiato]
 body = "text on base"
-selected = "base on mauve bold"
-header = "mauve bold"
+selected = "on surface1"
+header = "subtext0 bold"
+title = "text bold"
 border = "overlay0"
 popup = "mauve"
 status = "subtext0"
@@ -144,8 +147,9 @@ crust = "#181926"
 
 [themes.catppuccin-mocha]
 body = "text on base"
-selected = "base on mauve bold"
-header = "mauve bold"
+selected = "on surface1"
+header = "subtext0 bold"
+title = "text bold"
 border = "overlay0"
 popup = "mauve"
 status = "subtext0"

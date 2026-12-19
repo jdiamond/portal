@@ -15,8 +15,11 @@
 # body = "white on black"
 
 # What Portal draws itself.
-selected = "black on cyan bold"
-header = "cyan bold"
+# A background only, so each cell keeps its own color. Try "black on cyan bold"
+# for something louder.
+selected = "on 237"
+header = "dim bold"
+title = "bold"
 border = "darkgray"
 popup = "yellow"
 status = "white"

@@ -1,9 +1,11 @@
 /// Flat list view: all items in a single filterable/sortable list.
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::widgets::{Block, Borders, Cell, Padding, Row, Table, TableState};
+use ratatui::text::Line;
+use ratatui::widgets::{Block, BorderType, Borders, Cell, Padding, Row, Table, TableState};
 
 use crate::app::App;
+use crate::config::Border;
 use crate::ui;
 
 /// Draw the item list.
@@ -19,10 +21,20 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .map(|name| format!(" ({name})"))
         .unwrap_or_default();
 
-    // Borders, and the header if there is one, take from the rows that fit.
-    let chrome = 2 + u16::from(app.view.table.show_header);
-    app.rows_on_screen
-        .set(usize::from(area.height.saturating_sub(chrome)));
+    let theme = app.theme();
+    let block = frame_block(app.border())
+        .border_style(theme.style("border"))
+        .padding(Padding::new(1, 1, 0, 0))
+        .title(Line::styled(
+            title(app, indices.len(), &suffix),
+            theme.style("title"),
+        ));
+
+    // The frame, and the header if there is one, take from the rows that fit.
+    let inside = block.inner(area).height;
+    app.rows_on_screen.set(usize::from(
+        inside.saturating_sub(u16::from(app.view.table.show_header)),
+    ));
 
     let columns = &app.view.table.columns;
 
@@ -70,16 +82,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let mut table_state = TableState::default();
     table_state.select(selected_row);
 
-    let theme = app.theme();
     let mut table = Table::new(rows, widths)
         .column_spacing(app.view.table.column_spacing)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(theme.style("border"))
-                .padding(Padding::new(1, 1, 0, 0))
-                .title(title(app, indices.len(), &suffix)),
-        )
+        .block(block)
         .row_highlight_style(theme.style("selected"));
 
     if app.view.table.show_header {
@@ -90,6 +95,16 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     frame.render_stateful_widget(table, area, &mut table_state);
+}
+
+/// The block that frames a table.
+fn frame_block(border: Border) -> Block<'static> {
+    match border {
+        Border::Full => Block::bordered(),
+        Border::Rounded => Block::bordered().border_type(BorderType::Rounded),
+        Border::Top => Block::default().borders(Borders::TOP),
+        Border::None => Block::default(),
+    }
 }
 
 pub(crate) fn title(app: &App, count: usize, suffix: &str) -> String {
@@ -172,6 +187,63 @@ width = "auto"
     fn columns_are_two_cells_apart_unless_the_view_says_otherwise() {
         assert_eq!(header_line(""), "│ One  Two         │");
         assert_eq!(header_line("column_spacing = 1"), "│ One Two          │");
+    }
+
+    /// The first rows of the screen for a view with a few items.
+    fn screen(border: Option<&str>, height: u16) -> (Vec<String>, usize) {
+        let setting = border
+            .map(|b| format!("border = \"{b}\"\n"))
+            .unwrap_or_default();
+        let config = Config::from_str(&format!(
+            "{setting}[views.things.source]\ncommand = \"true\"\n"
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        for name in ["a", "b", "c"] {
+            let mut item = crate::item::Item::new(name);
+            item.set_value("name", serde_json::Value::String(name.into()));
+            app.view.items.push(item);
+        }
+        app.recompute_cache();
+        let mut terminal = Terminal::new(TestBackend::new(14, height)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, frame.area(), &app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let lines = (0..height)
+            .map(|y| (0..14).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        (lines, app.rows_on_screen.get())
+    }
+
+    #[test]
+    fn a_table_is_framed_as_the_border_setting_says() {
+        let (full, rows) = screen(None, 6);
+        assert_eq!(full[0], "┌ 3 things ──┐");
+        assert_eq!(full[1], "│ a          │");
+        assert_eq!(rows, 4);
+
+        let (rounded, _) = screen(Some("rounded"), 6);
+        assert_eq!(rounded[0], "╭ 3 things ──╮");
+
+        let (top, rows) = screen(Some("top"), 6);
+        assert_eq!(top[0], " 3 things ────");
+        assert_eq!(top[1], " a            ");
+        assert_eq!(rows, 5);
+
+        let (none, rows) = screen(Some("none"), 6);
+        assert_eq!(none[0], " 3 things     ");
+        assert_eq!(none[1], " a            ");
+        assert_eq!(rows, 5);
+    }
+
+    #[test]
+    fn a_views_table_can_set_its_own_border() {
+        let config = Config::from_str(
+            "border = \"top\"\n[views.v.source]\ncommand = \"true\"\n[views.v.table]\nborder = \"none\"\n",
+        )
+        .unwrap();
+        assert_eq!(App::new(config, None, None).border(), Border::None);
     }
 
     #[test]

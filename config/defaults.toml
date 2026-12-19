@@ -2,6 +2,10 @@
 # Override any of them in ~/.config/portal/config.toml. Views live in views/,
 # and themes in themes/.
 
+# How tables are framed: "full", "rounded", "top" (a line above, with the title
+# on it) or "none". A view's [table] can set its own `border`.
+border = "top"
+
 [keybindings]
 "j" = "navigate_down"
 "<Down>" = "navigate_down"

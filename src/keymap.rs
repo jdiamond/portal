@@ -513,6 +513,34 @@ pub fn help_entries(
     sections
 }
 
+/// The keys worth showing along the bottom, read from the keymap in effect so a
+/// rebound key is never wrong: each as its key and what it does. An action
+/// with no key is left out.
+pub fn hints(keymap: &HashMap<Key, Action>, several_views: bool) -> Vec<(String, &'static str)> {
+    let shown: [(Action, &str, bool); 7] = [
+        (Action::Search, "search", true),
+        (Action::Filter, "filter", true),
+        (Action::ActionMenu, "actions", true),
+        (Action::SelectView, "views", several_views),
+        (Action::SelectTheme, "themes", true),
+        (Action::Help, "help", true),
+        (Action::Quit, "quit", true),
+    ];
+    shown
+        .into_iter()
+        .filter(|(_, _, wanted)| *wanted)
+        .filter_map(|(action, label, _)| {
+            keymap
+                .iter()
+                .filter(|(_, bound)| **bound == action)
+                .map(|(key, _)| key_display(key))
+                // A plain key before one in angle brackets.
+                .min_by_key(|key| (key.starts_with('<'), key.clone()))
+                .map(|key| (key, label))
+        })
+        .collect()
+}
+
 /// Merge user config overrides into the default keymap.
 pub fn build_keymap(
     config_bindings: &HashMap<String, KeyBindingConfig>,
@@ -971,5 +999,43 @@ mod tests {
         let rest: Vec<_> = sections[1..].iter().flat_map(|s| &s.entries).collect();
         assert_eq!(rest.len(), 1, "the overridden global key is not repeated");
         assert_eq!(rest[0].0, "q");
+    }
+
+    // ── hints ────────────────────────────────────────────────────────
+
+    #[test]
+    fn hints_follow_the_keys_in_effect() {
+        let mut keymap = default_keymap();
+        let shown = |keymap: &HashMap<Key, Action>| {
+            hints(keymap, false)
+                .into_iter()
+                .map(|(key, what)| format!("{key} {what}"))
+                .collect::<Vec<_>>()
+        };
+        assert!(shown(&keymap).contains(&"/ search".to_string()));
+        assert!(shown(&keymap).contains(&"q quit".to_string()));
+
+        // Rebind search, and unbind quit.
+        keymap.remove(&parse_key("/").unwrap());
+        keymap.insert(parse_key("<C-f>").unwrap(), Action::Search);
+        keymap.retain(|_, action| *action != Action::Quit);
+        let now = shown(&keymap);
+        assert!(now.contains(&"<C-f> search".to_string()), "got: {now:?}");
+        assert!(!now.iter().any(|hint| hint.ends_with(" quit")));
+    }
+
+    #[test]
+    fn the_views_hint_is_only_for_a_file_with_several() {
+        let keymap = default_keymap();
+        assert!(
+            !hints(&keymap, false)
+                .iter()
+                .any(|(_, what)| *what == "views")
+        );
+        assert!(
+            hints(&keymap, true)
+                .iter()
+                .any(|(_, what)| *what == "views")
+        );
     }
 }

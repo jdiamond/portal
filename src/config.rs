@@ -23,11 +23,28 @@ pub struct Config {
     pub keybindings: HashMap<String, KeyBindingConfig>,
     /// The theme to use; `default` when none is chosen.
     pub theme: Option<String>,
+    /// How tables are framed, unless a view's table says otherwise.
+    pub border: Border,
     /// Every theme there is: the built-in ones, then those in theme files and
     /// the config, merged by name.
     pub themes: BTreeMap<String, ThemeDef>,
     pub commands: HashMap<String, CommandConfig>,
     library: Library,
+}
+
+/// How a table is framed.
+#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Border {
+    /// A box around the table.
+    #[default]
+    Full,
+    /// A box with rounded corners.
+    Rounded,
+    /// A line above the table, with the title on it.
+    Top,
+    /// No line; the title sits on its own row.
+    None,
 }
 
 /// What a theme without a name is called.
@@ -124,6 +141,9 @@ struct ConfigFile {
     /// The theme to use, by name.
     #[serde(default)]
     theme: Option<String>,
+    /// How tables are framed.
+    #[serde(default)]
+    border: Option<Border>,
     /// Themes, and changes to the ones that ship with Portal.
     #[serde(default)]
     themes: HashMap<String, ThemeDef>,
@@ -326,6 +346,9 @@ pub struct TableConfig {
     /// Blank cells between columns.
     #[serde(default = "default_column_spacing")]
     pub column_spacing: u16,
+    /// How this table is framed; the config's `border` when unset.
+    #[serde(default)]
+    pub border: Option<Border>,
     #[serde(default)]
     pub columns: Vec<ColumnDef>,
 }
@@ -349,6 +372,7 @@ fn default_table() -> TableConfig {
     TableConfig {
         show_header: false,
         column_spacing: default_column_spacing(),
+        border: None,
         columns: vec![ColumnDef {
             elements: vec![ElementDef::Shorthand("name".into())],
             header: None,
@@ -675,6 +699,9 @@ impl Config {
         self.commands.extend(file.commands);
         if file.theme.is_some() {
             self.theme = file.theme;
+        }
+        if let Some(border) = file.border {
+            self.border = border;
         }
         merge_themes(&mut self.themes, file.themes);
     }
@@ -1712,7 +1739,7 @@ drop = false
         let default = &config.themes["default"].styles;
         assert_eq!(default["header"], "red");
         // The rest of the built-in theme is still there.
-        assert_eq!(default["selected"], "black on cyan bold");
+        assert_eq!(default["selected"], "on 237");
         assert_eq!(
             config.available().unwrap(),
             ["aaa", "dirs", "examples", "npm-global", "repos"]

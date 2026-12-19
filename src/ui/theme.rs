@@ -199,13 +199,14 @@ mod tests {
     #[test]
     fn theme_defaults() {
         let theme = Theme::default();
-        assert_eq!(theme.style("selected").fg, Some(Color::Black));
-        assert_eq!(theme.style("selected").bg, Some(Color::Cyan));
+        // A background alone, so each cell keeps its own color.
+        assert_eq!(theme.style("selected").fg, None);
+        assert_eq!(theme.style("selected").bg, Some(Color::Indexed(237)));
         assert!(
             theme
-                .style("selected")
+                .style("header")
                 .add_modifier
-                .contains(Modifier::BOLD)
+                .contains(Modifier::BOLD | Modifier::DIM)
         );
         assert_eq!(theme.style("body"), Style::default());
     }
@@ -234,7 +235,7 @@ mod tests {
         let theme = Theme::resolve(&themes, "mine");
         assert_eq!(theme.style("error").fg, Some(Color::Magenta));
         assert!(theme.style("error").add_modifier.contains(Modifier::BOLD));
-        assert_eq!(theme.style("header").fg, Some(Color::Cyan));
+        assert!(theme.style("header").add_modifier.contains(Modifier::DIM));
     }
 
     #[test]
@@ -256,7 +257,7 @@ mod tests {
         assert_eq!(theme.style("warning").fg, Some(Color::Yellow));
         // The default theme's own styles don't see another theme's palette.
         let default = Theme::resolve(&themes, DEFAULT_THEME);
-        assert_eq!(default.style("selected").bg, Some(Color::Cyan));
+        assert_eq!(default.style("selected").bg, Some(Color::Indexed(237)));
     }
 
     #[test]

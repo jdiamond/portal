@@ -97,7 +97,7 @@ pub(crate) fn view_title(app: &crate::app::App, count: usize, suffix: &str) -> S
         Some((position, views)) => format!(" · {position} of {views}"),
         None => String::new(),
     };
-    format!(" Portal — {count} {}{suffix}{position} ", app.view.name)
+    format!(" {count} {}{suffix}{position} ", app.view.name)
 }
 
 /// The visible text of a rendered line.
@@ -225,11 +225,22 @@ pub fn render_status_bar(
     if let Some(text) = dynamic_text {
         parts.push(text.to_string());
     }
-    if !parts.is_empty() {
-        let text = parts.join(" │ ");
-        let paragraph = Paragraph::new(text).style(app.theme.style("status"));
-        frame.render_widget(paragraph, area);
+    if parts.is_empty() {
+        let hints = app
+            .hints()
+            .iter()
+            .map(|(key, what)| format!("{key} {what}"))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        frame.render_widget(
+            Paragraph::new(format!(" {hints}")).style(app.theme.style("muted")),
+            area,
+        );
+        return;
     }
+    let text = parts.join(" │ ");
+    let paragraph = Paragraph::new(text).style(app.theme.style("status"));
+    frame.render_widget(paragraph, area);
 }
 
 /// Draw a small centered message (for empty states, loading, errors).

@@ -215,6 +215,16 @@ impl App {
         self.selected
     }
 
+    /// What to press, for the line along the bottom.
+    pub(crate) fn hints(&self) -> Vec<(String, &'static str)> {
+        keymap::hints(&self.keymap, self.view_position().is_some())
+    }
+
+    /// How the table is framed: the view's choice, else the config's.
+    pub(crate) fn border(&self) -> crate::config::Border {
+        self.view.table.border.unwrap_or(self.config.border)
+    }
+
     /// Access the resolved theme.
     pub fn theme(&self) -> &Theme {
         &self.theme
@@ -3752,7 +3762,7 @@ command = "printf package"
         assert_eq!(app.theme_name, "catppuccin-mocha");
         assert_eq!(
             app.theme.style("selected").bg,
-            Some(ratatui::style::Color::Rgb(0xcb, 0xa6, 0xf7))
+            Some(ratatui::style::Color::Rgb(0x45, 0x47, 0x5a))
         );
 
         press(&mut app, KeyCode::Enter);
@@ -3774,7 +3784,7 @@ command = "printf package"
         assert_eq!(app.theme_name, "default");
         assert_eq!(
             app.theme.style("selected").bg,
-            Some(ratatui::style::Color::Cyan)
+            Some(ratatui::style::Color::Indexed(237))
         );
     }
 

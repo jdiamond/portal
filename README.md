@@ -439,6 +439,24 @@ needs no copy of its columns:
 column_spacing = 1
 ```
 
+## Frame
+
+Tables get a line above them with the title on it: how many items there are
+(`3 / 40` while filtering), the sort in use, and, when the file has several
+views, which one this is (`2 of 3`; `Tab` moves between them). `border` in
+`~/.config/portal/config.toml` changes the frame for every view, and a view
+changes its own in its `[table]`:
+
+```toml
+border = "rounded"          # "full", "rounded", "top" (the default) or "none"
+
+[views.repos.table]
+border = "none"
+```
+
+Along the bottom, until the status bar has something to say, a dim line shows
+what you can press. It reads your keys, so a rebound key shows as rebound.
+
 ## Theme
 
 A theme says how Portal looks: a style for each *class*. A view doesn't pick
@@ -448,10 +466,10 @@ theme styles the same classes, so every theme works with every view.
 
 | Class | What it styles |
 |---|---|
-| `selected`, `header`, `border`, `search`, `stale` | The row under the cursor, the table header, borders, search matches, and rows showing values from before a refresh |
+| `selected`, `header`, `title`, `border`, `search`, `stale` | The row under the cursor, the table header, the title, borders, search matches, and rows showing values from before a refresh |
 | `popup`, `status` | The help popup's border, and the status bar and its prompts |
 | `body` | The whole screen. Unset, it is your terminal's own colors |
-| `muted`, `accent` | Quiet and standout text |
+| `muted`, `accent` | Quiet and standout text; `muted` also styles the key hints |
 | `success`, `info`, `warning`, `error`, `critical` | What a value means, from good to bad |
 
 Press `t` to choose a theme. Each one is shown as you move through the list,
