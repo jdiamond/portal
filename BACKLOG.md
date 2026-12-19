@@ -80,13 +80,15 @@ reliably disables the shortcut without auditing views. A CLI flag
 positional filter. Precedence: CLI flag, global veto, per-view `startup_action`
 (view file, `.override.toml`, config overlay), global default, `default_action`.
 
-### handoff-warning — Warn when a handoff has no shell wrapper
+### handoff-warning — Warn when a handoff has no shell wrapper or can't be saved
 
 When a handoff action runs with no `--handoff`, don't quit or run the command.
 Stay in the TUI and show an error naming the shell integration
-(`eval "$(portal --init zsh)"`). The startup single-match path doesn't shortcut
-without `--handoff`; it opens the TUI with the filter applied and the warning
-showing.
+(`eval "$(portal --init zsh)"`). If writing the handoff file fails, show the
+path and error there too and stay in the TUI; stop Portal only after a
+successful write. The startup single-match path doesn't shortcut without
+`--handoff` or when the write fails; it opens the TUI with the filter applied
+and the warning showing.
 
 ### overlay-suffix — Rename `.local.toml` to `.override.toml`
 
@@ -295,7 +297,7 @@ which is when a prompt can be answered.
 - Move shell integration into Quick start; keep the detail section below.
 - Replace "startup query" with "startup filter"; document `startup_action` and
   the single-match rule, including what multiple matches show.
-- Replace `.local.toml` with `.override.toml`.
+- Replace `.local.toml` with `.override.toml` (after `overlay-suffix`).
 - Deduplicate the keybinding list vs `config/defaults.toml`, shell modes vs
   handoff, and Install vs Quick start.
 
@@ -313,7 +315,64 @@ to the cast.
 
 Most errors already auto-open the popup; `e` reopens the log. Add a visible hint
 when errors exist, such as "2 errors · e to show", so `e` isn't hidden knowledge.
-Overlaps `bars`; a minimal version can land earlier.
+The same hint can carry config warnings (see `config-warnings`). Overlaps
+`bars`; a minimal version can land earlier.
+
+### config-warnings — Warn about soft config mistakes without refusing to start
+
+Keep hard errors for mistakes that could change what runs or make the config
+meaningless: TOML syntax and types, missing `source.command`, bad references,
+invalid action `mode`/`refresh`/`all` combinations, and malformed view files.
+Those are refused at startup.
+
+Other mistakes that are currently ignored or given a safe fallback should
+become warnings: unknown keys in `config.toml`, element tables, and shell
+keybinding tables; malformed width strings; unknown theme color tokens; empty
+sort `field`s; and perhaps `[views.NAME]` tweaks that don't match the opened
+file (discovered when that view is opened; don't eagerly read every view file
+to lint it).
+
+Warnings never block startup or auto-open a popup. Show a persistent status
+hint such as `2 config warnings · e to show` (sharing the indicator from
+`error-status`), and let `e` list them with severity, file and config path
+(such as `views.repos.table.columns[1].elements[0].empty_vale`), and the
+fallback in effect. Keep them across view switches by carrying them on
+`Config` and per-view load results.
+
+### bounded-output — Bound memory for command output
+
+No command may accumulate unbounded output in memory. Background actions don't
+use stdout: send it to `Stdio::null()`. Keep a bounded tail of stderr for error
+messages instead of `read_to_end`, cap details output before parsing JSON and
+cap an individual source line, and stream score output line by line. Capturing
+output to a capped file may be a way to keep full output for debugging, but the
+requirement is a memory bound, not a logging feature.
+
+### error-truncation — Truncate error text without panicking
+
+The footer's 39-byte slice panics when an error message over 40 bytes has a
+non-ASCII character across byte 39. Truncate by characters (or
+`floor_char_boundary`) and test a multibyte error. Optionally enable
+`clippy::string_slice` afterward, rewriting the few safe `find`/`strip_prefix`
+slices it also flags.
+
+### split-tests — Move large test modules out of their source files
+
+Put the tests of `app.rs`, `config.rs`, and `keymap.rs` in child `tests.rs`
+files (`#[cfg(test)] mod tests;`, e.g. `src/app/tests.rs`), leaving small test
+modules inline unless a uniform rule is wanted. Keep integration tests in
+`tests/`. Child modules keep private access; share helpers in a test-only
+module rather than widening production visibility.
+
+### decompose-modules — Split the big orchestrators by seam
+
+After tests move out, `app.rs` is still about 1,700 lines and `config.rs` about
+1,300. Don't split by line count or scatter `impl App` across arbitrary files.
+Extract cohesive pieces when touched: from `app.rs`, shell command
+templating/quoting/execution and view history (`OpenFile`, back/forward,
+`Place`), plus narrower accessors or a screen view-model instead of many
+`pub(crate)` fields; from `config.rs`, validation and glob/file discovery, with
+re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ### examples-view-name — Decide whether `examples` gets a better name
 
