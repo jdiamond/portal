@@ -761,8 +761,20 @@ impl App {
     }
 
     fn clear_filter(&mut self) {
+        let had_filter = !self.filter_text().is_empty();
+        let selected_id = self
+            .view
+            .items
+            .get(self.selected)
+            .map(|item| item.id.clone());
         self.filter_textarea = filter_input(&self.theme, String::new());
-        self.after_filter_change();
+        self.recompute_cache();
+        if had_filter && let Some(index) = selected_id.and_then(|id| self.view.index_of(&id)) {
+            self.selected = index;
+            self.selection_moved = true;
+        } else {
+            self.jump_top();
+        }
     }
 
     fn clear_search(&mut self) {
@@ -3174,7 +3186,7 @@ command = "printf package"
         for name in names {
             let mut item = Item::new(*name);
             item.set_value("name", serde_json::Value::String((*name).into()));
-            app.view.items.push(item);
+            app.view.upsert_item(item);
         }
         app.recompute_cache();
         app
@@ -3360,6 +3372,25 @@ command = "printf package"
         assert_eq!(
             app.selected, 2,
             "substring only: none of these contain ap, so the cursor stays"
+        );
+    }
+
+    #[test]
+    fn clearing_the_filter_keeps_the_selected_item() {
+        let mut app = searchable_app(&["one", "two", "three"]);
+        press(&mut app, KeyCode::Char('='));
+        type_keys(&mut app, "three");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(shown(&app), ["three"]);
+        assert_eq!(app.view.items[app.list_selected()].id, "three");
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.filter_text(), "");
+        assert_eq!(shown(&app), ["one", "two", "three"]);
+        assert_eq!(
+            app.view.items[app.list_selected()].id,
+            "three",
+            "the cursor stays on the item chosen through the filter"
         );
     }
 
