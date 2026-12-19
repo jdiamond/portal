@@ -10,9 +10,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use crossterm::event::{
-    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    self, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
+use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::{Frame, Terminal};
 
@@ -24,6 +25,7 @@ use crate::search::SearchDirection;
 use crate::ui;
 use crate::ui::sync::SyncWriter;
 use crate::ui::theme::Theme;
+use crate::updates;
 use crate::view::{Place, StatusUpdate, View};
 use crate::workers;
 
@@ -38,6 +40,10 @@ const LEAVE_CONFIRM: Duration = Duration::from_secs(5);
 const CURSOR_REST: Duration = Duration::from_millis(150);
 /// How long a footer notice stays.
 const NOTICE: Duration = Duration::from_secs(3);
+/// How long "Done" stays in the status bar.
+const DONE_FLASH: Duration = Duration::from_millis(1500);
+/// How long each step of the spinner lasts.
+const SPINNER_STEP_MS: u64 = 120;
 
 /// The active search before a prompt opened, restored when it is cancelled.
 struct SearchPromptState {
@@ -254,16 +260,19 @@ impl App {
         !self.running
     }
 
+    /// Run until told to stop. Between things to do it sleeps: until a key, an
+    /// update from a command, or the moment something on screen changes by
+    /// itself, such as a spinner's next step.
     async fn run_event_loop(&mut self, terminal: &mut AppTerminal, enhanced: bool) -> Result<()> {
+        let mut events = Some(EventStream::new());
         while self.running {
-            if self.take_redraw() {
-                terminal.draw(|frame| self.draw(frame))?;
-            }
             self.drain_status();
             self.schedule_details();
 
             // Suspend TUI to spawn an external command, then resume.
             if let Some(spawn) = self.pending_spawn.take() {
+                // So that the command gets the keys, not Portal.
+                drop(events.take());
                 close_terminal(enhanced);
                 let mut command = shell_command(
                     &spawn.command,
@@ -294,21 +303,87 @@ impl App {
                 while event::poll(Duration::from_millis(0)).unwrap_or(false) {
                     let _ = event::read();
                 }
+                events = Some(EventStream::new());
                 continue;
             }
 
-            // Non-blocking poll: 10ms cap so status drains frequently. Nothing
-            // is drawn for a pass where nothing happened.
-            if event::poll(Duration::from_millis(10))? {
-                match event::read()? {
-                    Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
-                    Event::Resize(..) => self.redraw = true,
-                    _ => {}
-                }
+            if self.take_redraw() {
+                terminal.draw(|frame| self.draw(frame))?;
+                // Now that the rows on screen are known, more may be wanted.
+                continue;
+            }
+
+            let stream = events.as_mut().expect("the events are open");
+            let deadline = self.next_wake();
+            tokio::select! {
+                event = stream.next() => match event {
+                    Some(event) => self.handle_event(event?),
+                    // The terminal went away.
+                    None => break,
+                },
+                _ = updates::woken() => {}
+                _ = sleep_for(deadline) => {}
             }
         }
 
         Ok(())
+    }
+
+    fn handle_event(&mut self, event: Event) {
+        match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
+            Event::Resize(..) => self.redraw = true,
+            _ => {}
+        }
+    }
+
+    /// How long until something on screen changes with nothing to say so:
+    /// a spinner's next step, or a message that has had its time. These are
+    /// what [`App::footer_text`] shows, and the moment the cursor has rested
+    /// long enough for its details to be fetched.
+    fn next_wake(&self) -> Option<Duration> {
+        let mut soonest: Option<Duration> = None;
+        let mut by = |wait: Duration| soonest = Some(soonest.map_or(wait, |s| s.min(wait)));
+
+        let busy = self.view.is_busy();
+        if self.view.loading || busy || self.view.scoring_name().is_some() {
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            by(Duration::from_millis(
+                SPINNER_STEP_MS - now % SPINNER_STEP_MS,
+            ));
+        }
+        if !self.view.loading
+            && !busy
+            && let Some(done_at) = self.view.operations_done_at
+        {
+            let elapsed = SystemTime::now()
+                .duration_since(done_at)
+                .unwrap_or_default();
+            if let Some(left) = DONE_FLASH.checked_sub(elapsed) {
+                by(left);
+            }
+        }
+        if let Some((_, since)) = &self.notice
+            && let Some(left) = NOTICE.checked_sub(since.elapsed())
+        {
+            by(left);
+        }
+        if self.queued_actions.load(Ordering::Relaxed) > 0
+            && let Some(at) = self.leave_warned
+            && let Some(left) = LEAVE_CONFIRM.checked_sub(at.elapsed())
+        {
+            by(left);
+        }
+        if matches!(self.view.details_load, DetailsLoad::Selected)
+            && let Some((_, since)) = &self.cursor
+            && let Some(left) = CURSOR_REST.checked_sub(since.elapsed())
+        {
+            by(left);
+        }
+        soonest
     }
 
     /// Whether the screen is out of date, which only draws if it is: a frame
@@ -738,7 +813,7 @@ impl App {
             let elapsed = SystemTime::now()
                 .duration_since(done_at)
                 .unwrap_or_default();
-            if elapsed < Duration::from_millis(1500) {
+            if elapsed < DONE_FLASH {
                 parts.push("✓ Done".into());
             }
         }
@@ -783,7 +858,7 @@ impl App {
         let dur = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default();
-        SPINNER[(dur.as_millis() / 120) as usize % SPINNER.len()]
+        SPINNER[(dur.as_millis() as u64 / SPINNER_STEP_MS) as usize % SPINNER.len()]
     }
 
     fn after_filter_change(&mut self) {
@@ -1576,6 +1651,14 @@ impl App {
     }
 }
 
+/// Sleep for this long, or for ever if there's nothing to wake for.
+async fn sleep_for(wait: Option<Duration>) {
+    match wait {
+        Some(wait) => tokio::time::sleep(wait).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Start the view's details command for each of these items. Returns the items
 /// whose command could not be built.
 fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> {
@@ -1647,7 +1730,7 @@ fn start_view_source(view: &mut View) -> Result<()> {
     view.stale.clear();
     view.expire_scores();
 
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = updates::channel();
     view.status_tx = Some(tx.clone());
     view.status_rx = Some(rx);
 
@@ -2302,7 +2385,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
             1,
             HashMap::from([("/c".into(), 1.0), ("/b".into(), 2.0), ("/a".into(), 0.5)]),
         );
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = updates::channel();
         app.view.status_rx = Some(rx);
         let arrive = |app: &mut App, path: &str| {
             let mut item = Item::new(path);
@@ -2922,7 +3005,7 @@ default_view = "git"
             app.view.upsert_item(Item::new(id));
         }
         // Stands in for a load, so that returning doesn't start one.
-        app.view.status_tx = Some(tokio::sync::mpsc::unbounded_channel().0);
+        app.view.status_tx = Some(updates::channel().0);
         app.recompute_cache();
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.view.items[app.selected].id, "two");
@@ -3435,7 +3518,7 @@ command = "printf package"
             item.set_value("name", serde_json::Value::String(id.into()));
             app.view.upsert_item(item);
         }
-        app.view.status_tx = Some(tokio::sync::mpsc::unbounded_channel().0);
+        app.view.status_tx = Some(updates::channel().0);
         app.recompute_cache();
 
         app.selected = 2;
@@ -3764,5 +3847,97 @@ command = "printf package"
         app.drain_status();
         app.schedule_details();
         assert!(!app.take_redraw(), "nothing came in");
+    }
+
+    // ── sleeping ─────────────────────────────────────────────────────
+
+    #[test]
+    fn an_idle_app_has_nothing_to_wake_for() {
+        let app = themed_app();
+        assert_eq!(app.next_wake(), None);
+    }
+
+    #[test]
+    fn a_spinner_wakes_the_app_for_its_next_step() {
+        let mut app = themed_app();
+        app.view.loading = true;
+        let wait = app.next_wake().expect("the spinner turns");
+        assert!(wait <= Duration::from_millis(SPINNER_STEP_MS), "{wait:?}");
+    }
+
+    #[test]
+    fn a_message_wakes_the_app_for_when_it_is_over() {
+        let mut app = themed_app();
+        app.notice = Some(("Refreshing".into(), Instant::now()));
+        let wait = app.next_wake().unwrap();
+        assert!(
+            wait > NOTICE - Duration::from_secs(1) && wait <= NOTICE,
+            "{wait:?}"
+        );
+
+        app.notice = Some(("Refreshing".into(), Instant::now() - NOTICE * 2));
+        assert_eq!(app.next_wake(), None, "it's over already");
+    }
+
+    #[test]
+    fn done_wakes_the_app_for_when_it_goes() {
+        let mut app = themed_app();
+        app.view.operations_done_at = Some(SystemTime::now());
+        let wait = app.next_wake().unwrap();
+        assert!(wait <= DONE_FLASH, "{wait:?}");
+
+        app.view.operations_done_at = Some(SystemTime::now() - DONE_FLASH * 2);
+        assert_eq!(app.next_wake(), None);
+    }
+
+    #[test]
+    fn leaving_is_only_timed_while_actions_are_queued() {
+        let mut app = themed_app();
+        app.leave_warned = Some(Instant::now());
+        assert_eq!(app.next_wake(), None, "nothing would be dropped");
+
+        app.queued_actions.store(2, Ordering::Relaxed);
+        let wait = app.next_wake().unwrap();
+        assert!(wait <= LEAVE_CONFIRM, "{wait:?}");
+    }
+
+    #[test]
+    fn a_cursor_that_has_not_rested_wakes_the_app_when_it_has() {
+        let mut app = themed_app();
+        app.view.details_load = DetailsLoad::Selected;
+        app.cursor = Some(("alpha".into(), Instant::now()));
+        let wait = app.next_wake().unwrap();
+        assert!(wait <= CURSOR_REST, "{wait:?}");
+
+        app.cursor = Some(("alpha".into(), Instant::now() - CURSOR_REST * 2));
+        assert_eq!(app.next_wake(), None);
+    }
+
+    /// The status bar is where time passing shows, so whenever it shows
+    /// something that goes away by itself, the app must be waking for it.
+    #[test]
+    fn whatever_the_status_shows_that_ends_by_itself_wakes_the_app() {
+        let states: [(&str, fn(&mut App)); 5] = [
+            ("loading", |app| app.view.loading = true),
+            ("busy", |app| {
+                app.view.details_running.insert("alpha".into());
+            }),
+            ("a message", |app| {
+                app.notice = Some(("hi".into(), Instant::now()));
+            }),
+            ("done", |app| {
+                app.view.operations_done_at = Some(SystemTime::now());
+            }),
+            ("leaving", |app| {
+                app.queued_actions.store(1, Ordering::Relaxed);
+                app.leave_warned = Some(Instant::now());
+            }),
+        ];
+        for (name, set) in states {
+            let mut app = themed_app();
+            set(&mut app);
+            assert!(app.status_text().is_some(), "{name} shows in the status");
+            assert!(app.next_wake().is_some(), "{name} doesn't wake the app");
+        }
     }
 }

@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Result, bail};
 use tokio::process::Command;
-use tokio::sync::mpsc::UnboundedSender;
 
 use crate::item::Item;
 use crate::process;
+use crate::updates::{self, UpdateSender};
 use crate::view::{StatusUpdate, parse_details};
 
 /// Max concurrent per-item details commands.
@@ -34,7 +34,7 @@ pub(crate) struct ActionTarget {
 /// counts those still waiting for a turn, which leaving Portal would drop.
 pub(crate) fn spawn_action_workers(
     targets: Vec<ActionTarget>,
-    tx: UnboundedSender<StatusUpdate>,
+    tx: UpdateSender,
     refresh_details: bool,
     concurrency: usize,
     queued: &Arc<AtomicUsize>,
@@ -51,6 +51,8 @@ pub(crate) fn spawn_action_workers(
                 return;
             };
             queued.fetch_sub(1, Ordering::Relaxed);
+            // The count is on screen while leaving is being confirmed.
+            updates::wake();
             let id = target.id.clone();
             let name = target.item_name.clone();
             let error = run_action(target)
@@ -102,7 +104,7 @@ pub(crate) struct DetailsTarget {
 /// Commands are abandoned once the view stops listening.
 pub(crate) fn spawn_details_workers(
     targets: Vec<DetailsTarget>,
-    tx: UnboundedSender<StatusUpdate>,
+    tx: UpdateSender,
     concurrency: usize,
 ) {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));

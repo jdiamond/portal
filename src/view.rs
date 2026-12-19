@@ -10,7 +10,7 @@ use nucleo_matcher::{Matcher, Utf32Str};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::AbortHandle;
 
 use crate::config::{
@@ -20,6 +20,7 @@ use crate::item::Item;
 use crate::keymap::{CommandConfig, KeyBindingConfig};
 use crate::process;
 use crate::sort;
+use crate::updates::{self, UpdateSender};
 
 /// Something a view's background work reports.
 #[derive(Debug, Clone)]
@@ -101,10 +102,10 @@ pub struct View {
     pub items: Vec<Item>,
     item_indices: HashMap<String, usize>,
     /// What the current load reports on. Replacing it cancels the old load.
-    pub(crate) status_tx: Option<UnboundedSender<StatusUpdate>>,
+    pub(crate) status_tx: Option<UpdateSender>,
     pub(crate) status_rx: Option<UnboundedReceiver<StatusUpdate>>,
     /// What actions report on, which lasts as long as the view.
-    pub(crate) action_tx: UnboundedSender<StatusUpdate>,
+    pub(crate) action_tx: UpdateSender,
     pub(crate) action_rx: UnboundedReceiver<StatusUpdate>,
     /// Items with a details command running.
     pub(crate) details_running: HashSet<String>,
@@ -136,7 +137,7 @@ async fn read_source(
     mut child: Child,
     group: process::Group,
     source: &ViewSourceConfig,
-    tx: &UnboundedSender<StatusUpdate>,
+    tx: &UpdateSender,
 ) -> Option<String> {
     let stdout = child.stdout.take().expect("piped source stdout");
     let mut stderr = child.stderr.take().expect("piped source stderr");
@@ -209,7 +210,7 @@ impl View {
             Some(name) => config.sorts.get_index_of(name),
             None => (!config.sorts.is_empty()).then_some(0),
         };
-        let (action_tx, action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (action_tx, action_rx) = updates::channel();
         Self {
             action_tx,
             action_rx,
@@ -340,7 +341,7 @@ impl View {
         Some(&self.sorts[*sort].0)
     }
 
-    pub fn start_source(&self, tx: UnboundedSender<StatusUpdate>) -> Result<()> {
+    pub fn start_source(&self, tx: UpdateSender) -> Result<()> {
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
@@ -367,7 +368,7 @@ impl View {
 
     /// Run the source to completion, for callers that need the whole list.
     pub async fn load_items(&mut self) -> Result<()> {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = updates::channel();
         self.start_source(tx)?;
         while let Some(update) = rx.recv().await {
             match update {

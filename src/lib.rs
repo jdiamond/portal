@@ -7,6 +7,7 @@ pub mod process;
 pub mod search;
 pub mod sort;
 pub mod ui;
+pub mod updates;
 
 pub mod view;
 pub mod workers;
