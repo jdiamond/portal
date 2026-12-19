@@ -313,6 +313,18 @@ hint such as `2 config warnings · e to show` (sharing the indicator from
 fallback in effect. Keep them across view switches by carrying them on
 `Config` and per-view load results.
 
+### visible-rows — Prepare only the rows on screen
+
+`ui::list::draw` builds a line for every filtered item on every redraw, not
+just the rows that fit, because `auto` columns size to the widest cell of all
+rows and the table is handed every row. Measured in a release build with the
+`repos` columns and cached cells, a redraw costs about 0.7 ms for 1,000 items
+and about 4.7 ms for 10,000, and the first draw of 10,000 items evaluates them
+all (about 250 ms). Build lines only for the window that shows, and size
+`auto` columns from it or from a cheap bound. Decide whether a column's width
+may change as you scroll. A search step also builds every row's line, about
+10 ms for 10,000 items; check cells' text without building lines.
+
 ### eval-cost — Make one evaluation cheaper
 
 Each element evaluation builds a CEL context, registers `fixed` and `truncate`,
