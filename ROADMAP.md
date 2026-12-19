@@ -188,6 +188,31 @@ implementation to weigh for size and upkeep against a few fixed keywords.
 Labels such as "search", "filter", and the hints are English in the code. Not
 needed yet; worth knowing before more text is added.
 
+### toggle-headers — Turn the column headers on and off
+
+An action, perhaps with a default key, that flips `show_header` for the view on
+screen, for the session. The rows it frees go to the table.
+
+### toggle-title — Turn the title bar on and off
+
+The same for the title bar. With a `top` border the rule stays and only the title
+goes; with `none` the row is given back. Whether `full` and `rounded` can lose
+the title without losing the box is for whoever builds it to look at.
+
+### toggle-columns — Show and hide columns
+
+An action, perhaps with a default key, that shows or hides a column, so a wide
+view can be narrowed to what you are looking at. It needs a way to name the
+column: a menu of the view's columns, or one action per column.
+
+### cycle-border — Cycle the border style
+
+An action, perhaps with a default key, that steps through `full`, `rounded`,
+`top` and `none`, as `s` steps through sorts.
+
+All four toggles last for the session at first, like the theme picker. Keeping
+them is the same question as `theme-persistence`.
+
 ### glyphs — Say what a blank means
 
 A plain directory and a repository without an upstream both show blank cells.
@@ -311,3 +336,8 @@ Overlaps `bars`; a minimal version can land earlier.
   concurrent pull.
 - Lazygit's `git.autoForwardBranches` fast-forwards branches that are only
   behind, so a repository's behind count can drop without a pull.
+- The parts of the screen: the **title bar** is the top line, the **header** is
+  the row of column headers under it, the rows are the **content**, and the
+  **status bar** is the bottom line. The classes and settings follow: `title`,
+  `header` and `show_header`, and `status`. Say "header" only for the column
+  headers, since the code already does.
