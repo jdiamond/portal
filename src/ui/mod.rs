@@ -12,22 +12,22 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::config::ColumnDef;
-use crate::item::Item;
+use crate::expr::Rendered;
 use crate::search;
 use crate::ui::theme::Theme;
 
-/// Render a column: join all non-empty elements with the column's `joiner`
-/// (default: a space) and return a [`Line`] with the column's alignment.
+/// Render a column from its elements' text: join all non-empty ones with the
+/// column's `joiner` (default: a space) and return a [`Line`] with the column's
+/// alignment.
 pub(crate) fn render_column(
     column: &ColumnDef,
-    item: &Item,
+    cells: &[Rendered],
     theme: &Theme,
-    reports: &elements::Reports,
 ) -> Line<'static> {
     let joiner = column.joiner.as_deref().unwrap_or(" ");
     let mut spans: Vec<Span> = Vec::new();
-    for element in &column.elements {
-        let element_spans = elements::render_element(element, item, theme, reports);
+    for rendered in cells {
+        let element_spans = elements::element_spans(rendered, theme);
         if element_spans.is_empty() {
             continue;
         }
@@ -171,14 +171,13 @@ pub(crate) fn highlight_line(line: Line<'static>, query: &str, highlight: Style)
 /// Whether an item's visible row text contains the search query (smart case).
 pub(crate) fn item_matches_search(
     columns: &[ColumnDef],
-    item: &Item,
+    cells: &[Vec<Rendered>],
     theme: &Theme,
-    reports: &elements::Reports,
     query: &str,
 ) -> bool {
     !query.is_empty()
-        && columns.iter().any(|column| {
-            let line = render_column(column, item, theme, reports);
+        && columns.iter().zip(cells).any(|(column, cells)| {
+            let line = render_column(column, cells, theme);
             search::contains(&line_text(&line), query)
         })
 }

@@ -1,6 +1,8 @@
 /// A named presentation backed by a view-local source and item store.
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
@@ -17,6 +19,7 @@ use tokio::task::AbortHandle;
 use crate::config::{
     DetailsLoad, SortConfig, SourceFormat, TableConfig, ViewConfig, ViewSourceConfig,
 };
+use crate::expr::{Rendered, Reports};
 use crate::item::Item;
 use crate::keymap::{CommandConfig, KeyBindingConfig};
 use crate::process;
@@ -70,6 +73,9 @@ pub(crate) struct Place {
     pub cursor: Option<String>,
 }
 
+/// What an item's elements show: for each column, for each of its elements.
+pub(crate) type Cells = Arc<Vec<Vec<Rendered>>>;
+
 pub struct View {
     /// The view file it came from.
     pub file: String,
@@ -104,6 +110,9 @@ pub struct View {
     pub(crate) fetched: HashSet<String>,
     pub items: Vec<Item>,
     item_indices: HashMap<String, usize>,
+    /// What each item's elements showed, by item ID, with the revision of the
+    /// item it was worked out from. Out of date once the item has changed.
+    cell_cache: RefCell<HashMap<String, (u64, Cells)>>,
     /// What the current load reports on. Replacing it cancels the old load.
     pub(crate) status_tx: Option<UpdateSender>,
     pub(crate) status_rx: Option<UnboundedReceiver<StatusUpdate>>,
@@ -281,6 +290,7 @@ impl View {
             fetched: HashSet::new(),
             items: Vec::new(),
             item_indices: HashMap::new(),
+            cell_cache: RefCell::default(),
             status_tx: None,
             status_rx: None,
             loading: false,
@@ -434,6 +444,35 @@ impl View {
         upsert(&mut self.items, &mut self.item_indices, patch)
     }
 
+    /// What each of the item's elements shows, for each column. They are worked
+    /// out the first time they're asked for, and again only after the item has
+    /// changed. Whatever goes wrong is noted in `reports`, once per expression.
+    pub(crate) fn cells(&self, item: &Item, reports: &Reports) -> Cells {
+        let mut cache = self.cell_cache.borrow_mut();
+        if let Some((revision, cells)) = cache.get(&item.id)
+            && *revision == item.revision()
+        {
+            return cells.clone();
+        }
+        let cells: Vec<Vec<Rendered>> = self
+            .table
+            .columns
+            .iter()
+            .map(|column| {
+                column
+                    .elements
+                    .iter()
+                    .map(|element| {
+                        element.evaluate(item, &mut |path, message| reports.report(path, message))
+                    })
+                    .collect()
+            })
+            .collect();
+        let cells = Arc::new(cells);
+        cache.insert(item.id.clone(), (item.revision(), cells.clone()));
+        cells
+    }
+
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.item_indices.get(id).copied()
     }
@@ -481,6 +520,10 @@ impl View {
         }
         self.items = incoming.items;
         self.item_indices = incoming.indices;
+        let listed = &self.item_indices;
+        self.cell_cache
+            .get_mut()
+            .retain(|id, _| listed.contains_key(id));
         true
     }
 
@@ -818,5 +861,95 @@ key_field = "id"
         assert_eq!(view.items[1].text("name"), Some("Beta"));
         assert_eq!(view.items[1].text("id"), Some("b"));
         assert_eq!(view.items[2].text("name"), Some("c"));
+    }
+    /// A view with one column that shows `selector`.
+    fn column_view(selector: &str) -> View {
+        let config = Config::from_str(&format!(
+            r#"
+[views.cells]
+[views.cells.source]
+command = "true"
+[views.cells.table]
+show_header = false
+[[views.cells.table.columns]]
+selector = '{selector}'
+width = "fill"
+"#
+        ))
+        .unwrap();
+        View::from_config(config.active_view())
+    }
+
+    fn named(id: &str, name: &str) -> Item {
+        let mut item = Item::new(id);
+        item.set_value("name", Value::from(name));
+        item
+    }
+
+    #[test]
+    fn cells_are_worked_out_once_until_the_item_changes() {
+        let view = column_view("name");
+        let reports = Reports::default();
+        let mut item = named("a", "alpha");
+
+        let first = view.cells(&item, &reports);
+        assert_eq!(first[0][0].text, "alpha");
+        assert!(Arc::ptr_eq(&first, &view.cells(&item, &reports)));
+        // A copy is the same item.
+        assert!(Arc::ptr_eq(&first, &view.cells(&item.clone(), &reports)));
+
+        item.set_value("name", Value::from("beta"));
+        let second = view.cells(&item, &reports);
+        assert_eq!(second[0][0].text, "beta");
+        assert!(!Arc::ptr_eq(&first, &second));
+
+        let mut patch = Item::new("a");
+        patch.set_value("name", Value::from("gamma"));
+        item.merge_fields_from(patch);
+        assert_eq!(view.cells(&item, &reports)[0][0].text, "gamma");
+    }
+
+    #[test]
+    fn a_different_item_with_the_same_id_never_reuses_cells() {
+        let view = column_view("name");
+        let reports = Reports::default();
+        let before = view.cells(&named("a", "alpha"), &reports);
+        let after = view.cells(&named("a", "alpha"), &reports);
+        assert!(!Arc::ptr_eq(&before, &after));
+    }
+
+    #[test]
+    fn a_reload_drops_the_cells_of_items_no_longer_listed() {
+        let mut view = column_view("name");
+        let reports = Reports::default();
+        for (id, name) in [("a", "alpha"), ("b", "beta")] {
+            view.list_item(named(id, name));
+        }
+        for item in &view.items {
+            view.cells(item, &reports);
+        }
+        assert_eq!(view.cell_cache.borrow().len(), 2);
+
+        view.begin_listing();
+        view.list_item(named("a", "alpha again"));
+        assert!(view.finish_listing(true));
+
+        assert_eq!(view.cell_cache.borrow().len(), 1);
+        assert!(view.cell_cache.borrow().contains_key("a"));
+        assert_eq!(
+            view.cells(&view.items[0], &reports)[0][0].text,
+            "alpha again"
+        );
+    }
+
+    #[test]
+    fn a_mistake_in_an_expression_is_told_once_for_every_row() {
+        let view = column_view("{item.count + 1}");
+        let reports = Reports::default();
+        for id in ["a", "b", "c"] {
+            let cells = view.cells(&Item::new(id), &reports);
+            assert_eq!(cells[0][0].text, crate::expr::ERROR_MARKER);
+        }
+        assert_eq!(reports.take().len(), 1);
     }
 }

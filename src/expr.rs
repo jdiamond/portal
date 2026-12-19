@@ -4,7 +4,8 @@
 /// wrapped in curlies, as in `"{item.branch}"`. Text and expressions don't mix.
 /// Expressions are compiled when the config loads and evaluated while rows are
 /// prepared, so a mistake in one is a config error or a marker in the row.
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::Result;
@@ -26,6 +27,28 @@ const ERROR_CLASS: &str = "error";
 /// CEL's standard environment, built once: building it is slow.
 static ENV: LazyLock<Arc<Env>> = LazyLock::new(|| Arc::new(Env::stdlib()));
 
+/// Mistakes found in element expressions while rows are prepared, each told
+/// once: the same expression can fail for every row, and again after a reload.
+#[derive(Debug, Default)]
+pub struct Reports {
+    told: RefCell<HashSet<String>>,
+    fresh: RefCell<Vec<String>>,
+}
+
+impl Reports {
+    /// Note a mistake in the field written at `path`, unless it's been noted.
+    pub fn report(&self, path: &str, message: &str) {
+        if self.told.borrow_mut().insert(path.to_string()) {
+            self.fresh.borrow_mut().push(format!("{path}: {message}"));
+        }
+    }
+
+    /// The mistakes noted since the last call.
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.fresh.borrow_mut())
+    }
+}
+
 /// A string field of an element.
 #[derive(Debug, Clone)]
 enum Text {
@@ -43,7 +66,7 @@ struct Expression {
 }
 
 /// The text and class an element works out for an item.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rendered {
     pub text: String,
     /// A theme class, or `""` for none.

@@ -48,8 +48,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .map(|item| {
             columns
                 .iter()
-                .map(|col| {
-                    let line = ui::render_column(col, item, app.theme(), &app.reports);
+                .zip(app.view.cells(item, &app.reports).iter())
+                .map(|(col, cells)| {
+                    let line = ui::render_column(col, cells, app.theme());
                     ui::highlight_line(line, search, highlight)
                 })
                 .collect()

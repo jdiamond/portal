@@ -109,7 +109,7 @@ pub struct App {
     /// How many rows fit, as of the last draw.
     pub(crate) rows_on_screen: Cell<usize>,
     /// Mistakes in element expressions, found while preparing rows.
-    pub(crate) reports: ui::elements::Reports,
+    pub(crate) reports: crate::expr::Reports,
     /// The item under the cursor, and since when.
     cursor: Option<(String, Instant)>,
     /// An item whose refresh was asked for, so it needn't wait for the cursor.
@@ -172,7 +172,7 @@ impl App {
             show_help: false,
             menu: None,
             rows_on_screen: Cell::new(0),
-            reports: ui::elements::Reports::default(),
+            reports: crate::expr::Reports::default(),
             cursor: None,
             requested: None,
             notice: None,
@@ -1003,13 +1003,8 @@ impl App {
         let from_pos = from_item.and_then(|item| indices.iter().position(|&index| index == item));
         let matches = |index: usize| {
             self.view.items.get(index).is_some_and(|item| {
-                ui::item_matches_search(
-                    &self.view.table.columns,
-                    item,
-                    &self.theme,
-                    &self.reports,
-                    query,
-                )
+                let cells = self.view.cells(item, &self.reports);
+                ui::item_matches_search(&self.view.table.columns, &cells, &self.theme, query)
             })
         };
         match direction {

@@ -1,44 +1,12 @@
-/// Render row elements: evaluate each one against its item and style the text.
-use std::cell::RefCell;
-use std::collections::HashSet;
-
+/// Style the text elements worked out.
 use ratatui::text::Span;
 
-use crate::expr::Element;
-use crate::item::Item;
+use crate::expr::Rendered;
 use crate::ui::theme::Theme;
 
-/// Mistakes found in element expressions while rows are prepared, each told
-/// once: a row is prepared again for every redraw and search.
-#[derive(Debug, Default)]
-pub struct Reports {
-    told: RefCell<HashSet<String>>,
-    fresh: RefCell<Vec<String>>,
-}
-
-impl Reports {
-    /// Note a mistake in the field written at `path`, unless it's been noted.
-    pub fn report(&self, path: &str, message: &str) {
-        if self.told.borrow_mut().insert(path.to_string()) {
-            self.fresh.borrow_mut().push(format!("{path}: {message}"));
-        }
-    }
-
-    /// The mistakes noted since the last call.
-    pub fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.fresh.borrow_mut())
-    }
-}
-
-/// Render one element to styled spans. Text that works out empty compacts the
+/// An element's text in its class's style. Text that is empty compacts the
 /// element away.
-pub fn render_element(
-    element: &Element,
-    item: &Item,
-    theme: &Theme,
-    reports: &Reports,
-) -> Vec<Span<'static>> {
-    let rendered = element.evaluate(item, &mut |path, message| reports.report(path, message));
+pub fn element_spans(rendered: &Rendered, theme: &Theme) -> Vec<Span<'static>> {
     if rendered.text.is_empty() {
         return Vec::new();
     }
@@ -47,12 +15,14 @@ pub fn render_element(
     } else {
         theme.style(&rendered.class)
     };
-    vec![Span::styled(rendered.text, style)]
+    vec![Span::styled(rendered.text.clone(), style)]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::expr::Element;
+    use crate::item::Item;
     use serde_json::Value;
 
     fn element(selector: &str, format: Option<&str>, class: Option<&str>) -> Element {
@@ -64,7 +34,8 @@ mod tests {
     }
 
     fn render(element: &Element, item: &Item) -> Vec<Span<'static>> {
-        render_element(element, item, &Theme::default(), &Reports::default())
+        let rendered = element.evaluate(item, &mut |_, _| {});
+        element_spans(&rendered, &Theme::default())
     }
 
     #[test]
@@ -109,17 +80,9 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_expression_renders_a_marker_and_is_reported_once() {
+    fn a_failing_expression_renders_a_marker() {
         let item = Item::new("item-1");
-        let reports = Reports::default();
-        let element = element("{item.a + 1}", None, None);
-        for _ in 0..3 {
-            let spans = render_element(&element, &item, &Theme::default(), &reports);
-            assert_eq!(text_of(&spans), crate::expr::ERROR_MARKER);
-        }
-        let told = reports.take();
-        assert_eq!(told.len(), 1, "got: {told:?}");
-        assert!(told[0].starts_with("test.selector: "), "got: {told:?}");
-        assert!(reports.take().is_empty());
+        let spans = render(&element("{item.a + 1}", None, None), &item);
+        assert_eq!(text_of(&spans), crate::expr::ERROR_MARKER);
     }
 }
