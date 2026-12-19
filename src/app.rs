@@ -861,8 +861,9 @@ impl App {
 
         if !self.errors.is_empty() {
             let last = self.errors.back().unwrap();
-            let msg = if last.1.len() > 40 {
-                format!("{}…", &last.1[..39])
+            let msg = if last.1.chars().count() > 40 {
+                let truncated: String = last.1.chars().take(39).collect();
+                format!("{truncated}…")
             } else {
                 last.1.clone()
             };
@@ -2102,6 +2103,19 @@ open = { run = "true", mode = "handoff" }
             app.handle_key(KeyEvent::from(leave));
             assert!(!app.running);
         }
+    }
+
+    #[test]
+    fn long_error_with_multibyte_characters_truncates_without_panicking() {
+        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let mut app = App::new(config, None, None);
+        app.push_error("v".into(), format!("{}é{}", "a".repeat(38), "b".repeat(10)));
+
+        let footer = app.footer_text().unwrap();
+
+        assert!(footer.contains('…'), "got: {footer}");
+        assert!(footer.contains(&"a".repeat(38)), "got: {footer}");
+        assert!(!footer.contains('b'), "got: {footer}");
     }
 
     #[tokio::test]

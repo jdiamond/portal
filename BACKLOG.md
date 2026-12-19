@@ -348,14 +348,6 @@ cap an individual source line, and stream score output line by line. Capturing
 output to a capped file may be a way to keep full output for debugging, but the
 requirement is a memory bound, not a logging feature.
 
-### error-truncation — Truncate error text without panicking
-
-The footer's 39-byte slice panics when an error message over 40 bytes has a
-non-ASCII character across byte 39. Truncate by characters (or
-`floor_char_boundary`) and test a multibyte error. Optionally enable
-`clippy::string_slice` afterward, rewriting the few safe `find`/`strip_prefix`
-slices it also flags.
-
 ### split-tests — Move large test modules out of their source files
 
 Put the tests of `app.rs`, `config.rs`, and `keymap.rs` in child `tests.rs`
@@ -415,6 +407,8 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   several)
 - `fetch-pull-errors`, `structured-ahead-behind`, `kill-fetch-column`,
   `kill-tree-view`
+- `error-truncation` — long error messages in the footer truncate by characters
+  rather than by bytes, so multibyte text can't panic
 
 ## Rejected (don't re-litigate)
 
