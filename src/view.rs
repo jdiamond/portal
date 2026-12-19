@@ -62,6 +62,8 @@ pub(crate) struct Place {
     pub filter: String,
     /// The active incremental search query, if any.
     pub search: String,
+    /// Which way that search ran, for repeating it with `n`/`N`.
+    pub search_direction: crate::search::SearchDirection,
     /// The item the cursor was moved to, if it was.
     pub cursor: Option<String>,
 }

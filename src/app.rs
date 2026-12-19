@@ -19,6 +19,7 @@ use crate::config::{Config, DetailsLoad, ViewConfig};
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, CommandConfig, Key, Refresh, ShellMode};
 use crate::menu::{ActionMenu, MenuEntry, MenuOutcome, MenuTarget};
+use crate::search::SearchDirection;
 use crate::ui;
 use crate::ui::theme::Theme;
 use crate::view::{Place, StatusUpdate, View};
@@ -36,18 +37,12 @@ const CURSOR_REST: Duration = Duration::from_millis(150);
 /// How long a footer notice stays.
 const NOTICE: Duration = Duration::from_secs(3);
 
-/// Which way an incremental search looks from the cursor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SearchDirection {
-    Forward,
-    Backward,
-}
-
 /// The active search before a prompt opened, restored when it is cancelled.
 struct SearchPromptState {
     query: String,
     selected: usize,
     selection_moved: bool,
+    direction: SearchDirection,
 }
 
 /// A command to spawn in an item's directory, suspending the TUI.
@@ -772,12 +767,13 @@ impl App {
 
     fn start_search(&mut self, direction: SearchDirection) {
         self.searching = true;
-        self.search_direction = direction;
         self.search_prompt = Some(SearchPromptState {
             query: self.search_query.clone(),
             selected: self.selected,
             selection_moved: self.selection_moved,
+            direction: self.search_direction,
         });
+        self.search_direction = direction;
         self.search_textarea = filter_input(&self.theme, String::new());
     }
 
@@ -823,6 +819,7 @@ impl App {
             return;
         };
         self.search_query = saved.query;
+        self.search_direction = saved.direction;
         self.selected = saved.selected;
         self.selection_moved = saved.selection_moved;
         self.search_textarea = filter_input(&self.theme, String::new());
@@ -965,8 +962,8 @@ impl App {
             }
             Some(Action::Search) => self.start_search(SearchDirection::Forward),
             Some(Action::SearchBackward) => self.start_search(SearchDirection::Backward),
-            Some(Action::SearchNext) => self.step_search(SearchDirection::Forward),
-            Some(Action::SearchPrevious) => self.step_search(SearchDirection::Backward),
+            Some(Action::SearchNext) => self.step_search(self.search_direction),
+            Some(Action::SearchPrevious) => self.step_search(self.search_direction.opposite()),
             Some(Action::NextSort) => self.next_sort(),
             Some(Action::NextView) => self.cycle_view(1),
             Some(Action::PreviousView) => self.cycle_view(-1),
@@ -1239,6 +1236,7 @@ impl App {
         self.view.place = Place {
             filter: self.filter_text().to_string(),
             search: self.search_query.clone(),
+            search_direction: self.search_direction,
             cursor: self
                 .view
                 .items
@@ -1254,10 +1252,12 @@ impl App {
         let Place {
             filter,
             search,
+            search_direction,
             cursor,
         } = std::mem::take(&mut self.view.place);
         self.filter_textarea = filter_input(&self.theme, filter);
         self.search_query = search;
+        self.search_direction = search_direction;
         self.searching = false;
         self.search_prompt = None;
         self.search_textarea = filter_input(&self.theme, String::new());
@@ -3226,6 +3226,80 @@ command = "printf package"
         assert_eq!(app.selected, 3, "N wraps to the last match");
         press(&mut app, KeyCode::Char('N'));
         assert_eq!(app.selected, 1);
+    }
+
+    #[test]
+    fn n_and_capital_n_follow_the_active_search_direction() {
+        let mut app = searchable_app(&["one", "two", "three", "four"]);
+        app.selected = 2;
+        app.selection_moved = true;
+
+        press(&mut app, KeyCode::Char('?'));
+        type_keys(&mut app, "o");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.selected, 1, "backward search lands on two");
+
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.selected, 0, "n repeats the backward search");
+        press(&mut app, KeyCode::Char('N'));
+        assert_eq!(app.selected, 1, "N reverses it");
+    }
+
+    #[test]
+    fn cancelling_a_search_prompt_restores_the_previous_search_direction() {
+        let mut app = searchable_app(&["one", "two", "three", "four"]);
+        press(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "o");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.selected, 1);
+
+        press(&mut app, KeyCode::Char('?'));
+        type_keys(&mut app, "th");
+        press(&mut app, KeyCode::Esc);
+
+        assert_eq!(app.search_direction, SearchDirection::Forward);
+        assert_eq!((app.search_text(), app.selected), ("o", 1));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.selected, 3, "n still goes forward");
+    }
+
+    #[tokio::test]
+    async fn switching_views_keeps_the_search_direction() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("views")).unwrap();
+        for name in ["a", "b"] {
+            std::fs::write(
+                temp.path().join(format!("views/{name}.toml")),
+                format!("[views.{name}.source]\ncommand = \"true\"\n"),
+            )
+            .unwrap();
+        }
+        let path = temp.path().join("config.toml");
+        std::fs::write(&path, "default_view = \"a\"\n").unwrap();
+        let mut app = App::new(Config::load(Some(path)).unwrap(), None, None);
+        for id in ["one", "two", "three", "four"] {
+            let mut item = Item::new(id);
+            item.set_value("name", serde_json::Value::String(id.into()));
+            app.view.upsert_item(item);
+        }
+        app.view.status_tx = Some(tokio::sync::mpsc::unbounded_channel().0);
+        app.recompute_cache();
+
+        app.selected = 2;
+        app.selection_moved = true;
+        press(&mut app, KeyCode::Char('?'));
+        type_keys(&mut app, "o");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.selected, 1);
+
+        app.open_view("b");
+        app.open_view("a");
+        assert_eq!(app.view.name, "a");
+        assert_eq!(app.search_direction, SearchDirection::Backward);
+        assert_eq!((app.search_text(), app.selected), ("o", 1));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.selected, 0);
     }
 
     #[test]

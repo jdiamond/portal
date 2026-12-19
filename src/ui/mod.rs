@@ -183,8 +183,8 @@ pub fn render_status_bar(
 ) {
     if app.searching {
         let label_text = match app.search_direction {
-            crate::app::SearchDirection::Forward => "Search: ",
-            crate::app::SearchDirection::Backward => "Search backward: ",
+            crate::search::SearchDirection::Forward => "Search: ",
+            crate::search::SearchDirection::Backward => "Search backward: ",
         };
         let layout = Layout::horizontal([
             Constraint::Length(label_text.len() as u16),

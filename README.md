@@ -480,10 +480,10 @@ your filter, search, and cursor until you return to it.
 Press `/` to search forward incrementally, or `?` to search backward. Search
 matches substrings with smart case (case-insensitive unless the query contains
 an uppercase letter), keeps the whole list, moves the cursor to the first match
-as you type, and highlights matched characters. `n` and `N` move to the next and
-previous match. `Enter` keeps the search; `Enter` on an empty prompt clears the
-search and its highlights, and `Esc` cancels the prompt without changing the
-active search.
+as you type, and highlights matched characters. `n` repeats the search in the
+direction it ran (up after `?`), and `N` reverses it. `Enter` keeps the search;
+`Enter` on an empty prompt clears the search and its highlights, and `Esc`
+cancels the prompt without changing the active search.
 
 Press `=` to filter the active view's search fields, and `Enter` to keep the
 filter. `Esc` or `Ctrl+C` clears it. `q` quits.

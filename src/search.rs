@@ -1,3 +1,20 @@
+/// Which way an incremental search looks from the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchDirection {
+    #[default]
+    Forward,
+    Backward,
+}
+
+impl SearchDirection {
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Forward => Self::Backward,
+            Self::Backward => Self::Forward,
+        }
+    }
+}
+
 /// Substring search for incremental search: smart case and match positions.
 ///
 /// A query with any uppercase character matches case-sensitively; otherwise it
