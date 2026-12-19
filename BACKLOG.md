@@ -80,16 +80,6 @@ reliably disables the shortcut without auditing views. A CLI flag
 positional filter. Precedence: CLI flag, global veto, per-view `startup_action`
 (view file, `.override.toml`, config overlay), global default, `default_action`.
 
-### handoff-warning — Warn when a handoff has no shell wrapper or can't be saved
-
-When a handoff action runs with no `--handoff`, don't quit or run the command.
-Stay in the TUI and show an error naming the shell integration
-(`eval "$(portal --init zsh)"`). If writing the handoff file fails, show the
-path and error there too and stay in the TUI; stop Portal only after a
-successful write. The startup single-match path doesn't shortcut without
-`--handoff` or when the write fails; it opens the TUI with the filter applied
-and the warning showing.
-
 ### overlay-suffix — Rename `.local.toml` to `.override.toml`
 
 Update sidecar discovery in `open()` by name and by path, the filter in
@@ -409,6 +399,9 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   `kill-tree-view`
 - `error-truncation` — long error messages in the footer truncate by characters
   rather than by bytes, so multibyte text can't panic
+- `handoff-warning` — a handoff without `--handoff` or with an unwritable file
+  warns in the TUI instead of quitting; startup single matches open the TUI with
+  the filter and warning
 
 ## Rejected (don't re-litigate)
 

@@ -1654,16 +1654,30 @@ impl App {
         if !self.may_leave() {
             return;
         }
-        if let Some(ref handoff_file) = self.handoff_file {
-            let script = format!(
-                "ITEM={}\nITEM_NAME={}\n{}\n",
-                shell_quote(item_id),
-                shell_quote(display_name),
-                command,
+        let Some(handoff_file) = self.handoff_file.clone() else {
+            self.push_error(
+                display_name.to_string(),
+                r#"handoff needs shell integration: eval "$(portal --init zsh)""#.to_string(),
             );
-            let _ = std::fs::write(handoff_file, script);
+            self.show_errors = true;
+            return;
+        };
+        let script = format!(
+            "ITEM={}\nITEM_NAME={}\n{}\n",
+            shell_quote(item_id),
+            shell_quote(display_name),
+            command,
+        );
+        match std::fs::write(&handoff_file, script) {
+            Ok(()) => self.running = false,
+            Err(error) => {
+                self.push_error(
+                    display_name.to_string(),
+                    format!("writing handoff file {}: {error}", handoff_file.display()),
+                );
+                self.show_errors = true;
+            }
         }
-        self.running = false;
     }
 
     // ── Current item lookup ──────────────────────────────────────
@@ -2090,8 +2104,13 @@ open = { run = "true", mode = "handoff" }
 "<Enter>" = "default_action"
 "#;
 
+        let temp = tempfile::tempdir().unwrap();
         for leave in [KeyCode::Char('q'), KeyCode::Enter] {
-            let mut app = App::new(Config::from_str(toml).unwrap(), None, None);
+            let mut app = App::new(
+                Config::from_str(toml).unwrap(),
+                Some(temp.path().join("handoff")),
+                None,
+            );
             finish_source(&mut app).await;
             app.handle_key(KeyEvent::from(KeyCode::Char('F')));
 
@@ -2799,6 +2818,41 @@ change = { run = "exit 0" }
     }
 
     #[tokio::test]
+    async fn single_match_query_without_handoff_opens_the_tui_with_a_warning() {
+        let (mut app, _temp) = details_app("printf 'alpha\\nbeta\\n'", "true", Some("beta"));
+        app.handoff_file = None;
+        finish_source(&mut app).await;
+
+        assert!(!app.jump_to_only_match());
+        assert!(app.running);
+        assert!(app.show_errors);
+        assert_eq!(app.filter_text(), "beta");
+        let (_, message) = app.errors.back().unwrap();
+        assert!(
+            message.contains(r#"eval "$(portal --init zsh)""#),
+            "got: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn single_match_query_with_unwritable_handoff_opens_the_tui_with_a_warning() {
+        let (mut app, temp) = details_app("printf 'alpha\\nbeta\\n'", "true", Some("beta"));
+        let handoff_file = temp.path().join("missing").join("handoff");
+        app.handoff_file = Some(handoff_file.clone());
+        finish_source(&mut app).await;
+
+        assert!(!app.jump_to_only_match());
+        assert!(app.running);
+        assert!(app.show_errors);
+        assert_eq!(app.filter_text(), "beta");
+        let (_, message) = app.errors.back().unwrap();
+        assert!(
+            message.contains(&handoff_file.display().to_string()),
+            "got: {message}"
+        );
+    }
+
+    #[tokio::test]
     async fn second_match_stops_waiting_for_the_source() {
         let (mut app, _temp) = details_app("printf 'aa\\nab\\n'; sleep 2", "true", Some("a"));
         app.load_view();
@@ -2822,6 +2876,42 @@ change = { run = "exit 0" }
         assert!(script.contains("ITEM='repo'\\''s path'"));
         assert!(script.contains("ITEM_NAME='repo'\\''s name'"));
         assert!(script.ends_with("z \"$ITEM\"\n"));
+    }
+
+    #[test]
+    fn handoff_without_shell_integration_warns_and_stays_open() {
+        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let mut app = App::new(config, None, None);
+
+        app.handoff("item", "Item", "echo hi");
+
+        assert!(app.running);
+        assert!(app.show_errors);
+        let (name, message) = app.errors.back().unwrap();
+        assert_eq!(name, "Item");
+        assert!(
+            message.contains(r#"eval "$(portal --init zsh)""#),
+            "got: {message}"
+        );
+    }
+
+    #[test]
+    fn handoff_write_failure_warns_with_path_and_stays_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let handoff_file = temp.path().join("missing").join("handoff");
+        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let mut app = App::new(config, Some(handoff_file.clone()), None);
+
+        app.handoff("item", "Item", "echo hi");
+
+        assert!(app.running);
+        assert!(app.show_errors);
+        let (_, message) = app.errors.back().unwrap();
+        assert!(
+            message.contains(&handoff_file.display().to_string()),
+            "got: {message}"
+        );
+        assert!(message.contains("writing handoff file"), "got: {message}");
     }
 
     #[test]
