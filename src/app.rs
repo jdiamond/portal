@@ -422,8 +422,10 @@ impl App {
         if self.filter_text().is_empty() || self.jump_action().is_none() {
             return;
         }
+        let wake = self.view.wake.clone();
         while !self.view.source_complete && self.filtered_indices().len() < 2 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            // Each item the source lists wakes this.
+            wake.woken().await;
             self.drain_status();
         }
     }
