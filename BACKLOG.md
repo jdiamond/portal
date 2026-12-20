@@ -24,10 +24,10 @@ A hex color shows wrongly in macOS's Terminal.app. When `COLORTERM` isn't
 ### hidden-views — Hide a view with a view property
 
 `hidden = true` on `[views.NAME]`, false by default; `false` unhides through
-overlays. Hidden views are skipped by `v`, by resolution, and by a space's bar (see
-`view-spaces`); when every view in a file is hidden, the file is
-hidden too. A view made only to be gone to, such as a viewer for one kind of
-file, is what this is for: it doesn't show in `v`, and `goto` still reaches it.
+overlays. Hidden views are skipped by `v` and by resolution; when every view in
+a file is hidden, the file is hidden too. A view made only to be gone to, such
+as a viewer for one kind of file, is what this is for: it doesn't show in `v`,
+and `goto` still reaches it.
 Hiding a built-in is `[views.npm-global] hidden = true` in `config.toml`. The `v`
 picker gets a "show hidden" toggle (design it with `view-sources` and
 `picker-labels`, which also add to the picker).
@@ -96,33 +96,7 @@ stays a list) or as the text a command sees, and what an expression sees when
 there is no selected item (`item` is `null` now, and an expression that reads it
 isn't run).
 
-### view-spaces — A view file is a space, and shows its views
-
-A view file is a **view space**: views about one subject, such as a repository's
-list, branches, worktrees, and commits. The first is the one that opens, the
-others are reached by a `goto` action, and file order is their order. A view
-belongs to one space only, and the space is the unit you copy. `OpenFile` is this in everything but name, and nothing shows which
-views a file has. This item adds a visible version:
-
-- a bar listing the members, numbered and labelled, when there is more than one;
-- `1`–`9` to go to a member by position, and `Tab` and `Shift+Tab` to the next and
-  previous, which `goto` replaced. These move sideways: they carry the arguments,
-  don't push history, and members keep their place and load when first shown.
-
-Later, when the repetition shows up: keys and actions (so gotos) set for a whole
-space instead of repeated in each view, shared `vars`, and a label for the space
-(until then a file takes the label of its first view; see `picker-labels`). Those
-need top-level tables in a view file, which holds only `[views.NAME]` today, and
-a way to tweak them in the config.
-
-A catch: a `[views.NAME]` tweak in `config.toml` applies to any opened file that
-has a view of that name, so two spaces that each have a `branches` are both
-tweaked. Keep names distinct, or let a tweak name its space.
-
-Questions: where the bar goes (see `bars`); what happens past nine members; the
-digits shadow other bindings of them while in a space.
-
-### space-gotos — Go to another space
+### goto-other-file — Go to another view file
 
 A `goto` that leaves the file (and gives `repos` something to go up to with `h`,
 as `worktrees` goes up to it): it opens another view file, at its first view or at
@@ -134,9 +108,8 @@ view of this file, `repo` is a file's first view, and `repo#branches` is one vie
 of another file. A bare name would then mean a file, not a view of this one, so
 decide whether `view` should write `#branches` from the start.
 
-Also here: a key for the few spaces used most, such as `1` for `repos`, which
-clashes with `1`–`9` going to a member inside a space. A view that exists only to
-be gone to shouldn't show in `v` (see `hidden-views`).
+Also here: a key for the few files used most, such as `1` for `repos`. A view
+that exists only to be gone to shouldn't show in `v` (see `hidden-views`).
 
 ### hint-config — Choose the hints and their labels
 
@@ -200,12 +173,12 @@ popup's section heading ("repos view") needn't name the view at all: the section
 is the keys that apply only in the view on screen, so "This view" or "Only in
 this view" will do.
 
-The picker lists view files, which are spaces (see `view-spaces`) and can hold
-several views, so a file needs a label. A view file holds only `[views.NAME]`
-tables today, so a label for the file would be a top-level `label` key, a
-deliberate exception that `view-spaces` may make ordinary. Without one, a file
-takes the label of its first view, so a file with one view (nearly all of them)
-sets it once; and without that, its name.
+The picker lists view files, and a file can hold several views, so a file
+needs a label. A view file holds only `[views.NAME]` tables today, so a label
+for the file would be a top-level `label` key, a deliberate exception. Without
+one, a file takes the label of its first view, so a file with one view (nearly
+all of them) sets it once; and without that, its name. Read the files when the
+picker opens; a file that fails to parse falls back to its name for now.
 
 ### theme-labels — Labels for themes, and the default first
 
@@ -516,6 +489,10 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 - **Timed refresh and auto-fetch** — both do work nobody asked for.
 - **Filesystem watcher** — the same objection.
 - **Preview panes** — action modes cover the need.
+- **`view-spaces`** — a view file as a generic space with a member bar and
+  sideways switching. `goto` with history is the preferred navigation between
+  views; repo-scoped tabs for worktrees, branches, and commits can be considered
+  separately if needed.
 - **A source registry separate from views** — a view's columns and actions
   depend on its source's fields.
 - **Merging sources inside Portal, or reshaping their output** — do it in the
