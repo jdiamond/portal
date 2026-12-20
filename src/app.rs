@@ -1691,13 +1691,20 @@ impl App {
                 }
             }
             MenuOutcome::Run(target) => {
-                self.theme_before_picker = None;
+                let before = self.theme_before_picker.take();
                 if let MenuTarget::Theme(name) = target {
                     let name = name.clone();
                     self.use_theme(&name);
                     match self.config.save_theme(&name) {
                         Ok(()) => self.theme_from_cli = false,
-                        Err(error) => self.report("theme".into(), error),
+                        Err(error) => {
+                            // A theme chosen in the picker didn't come from
+                            // `--theme`, even when saving it failed.
+                            if before.as_deref() != Some(name.as_str()) {
+                                self.theme_from_cli = false;
+                            }
+                            self.report("theme".into(), error);
+                        }
                     }
                 }
             }
@@ -5200,6 +5207,74 @@ command = "printf package"
             .find(|entry| entry.label == "catppuccin-mocha")
             .unwrap();
         assert_eq!(current.keys, "(current)");
+    }
+
+    #[test]
+    fn cancelling_the_theme_picker_leaves_the_config_file_untouched() {
+        let config = "theme = \"catppuccin-latte\"\n";
+        let (_temp, path, mut app) = app_from_config_file(config);
+
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.theme_name, "catppuccin-frappe");
+        press(&mut app, KeyCode::Esc);
+
+        assert!(app.menu.is_none());
+        assert_eq!(app.theme_name, "catppuccin-latte");
+        assert!(!app.theme_from_cli);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), config);
+    }
+
+    #[test]
+    fn a_failed_theme_save_reports_an_error_and_leaves_the_session_consistent() {
+        let broken = "theme = \"unclosed\n";
+
+        // A different theme chosen in the picker is no longer from `--theme`.
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(&path, "theme = \"catppuccin-latte\"\n").unwrap();
+        let mut config = Config::load(Some(path.clone())).unwrap();
+        config.use_theme("catppuccin-mocha").unwrap();
+        let mut app = App::new(config, None, None);
+        std::fs::write(&path, broken).unwrap();
+
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.theme_name, "catppuccin-macchiato");
+        assert!(!app.theme_from_cli);
+        assert!(app.show_errors);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        let (name, message) = app.errors.back().unwrap();
+        assert_eq!(name, "theme");
+        assert!(message.contains("parsing config"), "{message}");
+
+        // Keeping the same CLI theme on failure still shows where it came from.
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(&path, "theme = \"catppuccin-latte\"\n").unwrap();
+        let mut config = Config::load(Some(path.clone())).unwrap();
+        config.use_theme("catppuccin-mocha").unwrap();
+        let mut app = App::new(config, None, None);
+        std::fs::write(&path, broken).unwrap();
+
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.theme_name, "catppuccin-mocha");
+        assert!(app.theme_from_cli);
+        assert!(app.show_errors);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('t'));
+        let menu = app.menu.as_ref().unwrap();
+        let current = menu
+            .visible()
+            .into_iter()
+            .find(|entry| entry.label == "catppuccin-mocha")
+            .unwrap();
+        assert_eq!(current.keys, "(current, from --theme)");
     }
 
     #[test]
