@@ -22,7 +22,7 @@ impl Theme {
         let mut styles = HashMap::new();
         for layer in [DEFAULT_THEME, name] {
             if let Some(theme) = themes.get(layer) {
-                for (class, style) in &theme.styles {
+                for (class, style) in &theme.classes {
                     styles.insert(class.clone(), parse_style(style, &theme.palette));
                 }
             }
@@ -191,7 +191,7 @@ mod tests {
         for (name, theme) in file {
             let entry: &mut ThemeDef = themes.entry(name).or_default();
             entry.palette.extend(theme.palette);
-            entry.styles.extend(theme.styles);
+            entry.classes.extend(theme.classes);
         }
         themes
     }
@@ -215,14 +215,14 @@ mod tests {
     fn every_built_in_theme_styles_every_class_of_the_default() {
         let themes = builtin_themes();
         let classes: Vec<&String> = themes[DEFAULT_THEME]
-            .styles
+            .classes
             .keys()
             .filter(|class| *class != "body")
             .collect();
         for (name, theme) in &themes {
             for class in &classes {
                 assert!(
-                    theme.styles.contains_key(*class),
+                    theme.classes.contains_key(*class),
                     "{name} doesn't style {class}"
                 );
             }
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn a_theme_falls_back_to_the_default_for_what_it_leaves_out() {
-        let themes = themes("[themes.mine]\nerror = \"magenta bold\"\n");
+        let themes = themes("[themes.mine.classes]\nerror = \"magenta bold\"\n");
         let theme = Theme::resolve(&themes, "mine");
         assert_eq!(theme.style("error").fg, Some(Color::Magenta));
         assert!(theme.style("error").add_modifier.contains(Modifier::BOLD));
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn a_palette_names_colors_for_the_styles_of_its_theme() {
         let themes = themes(
-            "[themes.mine]\nselected = \"base on mauve bold\"\nwarning = \"yellow\"\n\
+            "[themes.mine.classes]\nselected = \"base on mauve bold\"\nwarning = \"yellow\"\n\
              [themes.mine.palette]\nbase = \"#1e1e2e\"\nmauve = \"#cba6f7\"\n",
         );
         let theme = Theme::resolve(&themes, "mine");
@@ -262,15 +262,16 @@ mod tests {
 
     #[test]
     fn a_palette_color_can_shadow_a_named_one() {
-        let themes =
-            themes("[themes.mine]\nerror = \"red\"\n[themes.mine.palette]\nred = \"#f38ba8\"\n");
+        let themes = themes(
+            "[themes.mine.classes]\nerror = \"red\"\n[themes.mine.palette]\nred = \"#f38ba8\"\n",
+        );
         let theme = Theme::resolve(&themes, "mine");
         assert_eq!(theme.style("error").fg, Some(Color::Rgb(0xf3, 0x8b, 0xa8)));
     }
 
     #[test]
     fn an_empty_style_leaves_a_class_unstyled() {
-        let themes = themes("[themes.catppuccin-mocha]\nbody = \"\"\n");
+        let themes = themes("[themes.catppuccin-mocha.classes]\nbody = \"\"\n");
         let theme = Theme::resolve(&themes, "catppuccin-mocha");
         assert_eq!(theme.style("body"), Style::default());
         // The rest of the built-in theme is still there.

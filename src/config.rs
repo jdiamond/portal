@@ -24,6 +24,9 @@ pub struct Config {
     pub views: Vec<ViewConfig>,
     /// That file's name.
     pub file: String,
+    /// What the opened view file is called in lists; its name when it has no
+    /// label.
+    pub file_label: String,
     pub keybindings: HashMap<String, KeyBindingConfig>,
     /// The theme to use; `default` when none is chosen.
     pub theme: Option<String>,
@@ -64,21 +67,27 @@ pub enum Border {
 /// What a theme without a name is called.
 pub const DEFAULT_THEME: &str = "default";
 
-/// A theme as written: a style for each class, and maybe a palette of color
-/// names for those styles to use.
+/// A theme as written: a label for the picker, a style for each class under
+/// `classes`, and maybe a palette of color names for those styles to use.
 #[derive(Debug, Default, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ThemeDef {
     #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
     pub palette: HashMap<String, String>,
-    #[serde(flatten)]
-    pub styles: HashMap<String, String>,
+    #[serde(default)]
+    pub classes: HashMap<String, String>,
 }
 
 impl ThemeDef {
     /// Lay another definition of the same theme over this one.
     fn merge(&mut self, other: ThemeDef) {
+        if other.label.is_some() {
+            self.label = other.label;
+        }
         self.palette.extend(other.palette);
-        self.styles.extend(other.styles);
+        self.classes.extend(other.classes);
     }
 }
 
@@ -697,7 +706,10 @@ impl Config {
         config.check_theme()?;
 
         let view = view.or(default_view.as_deref()).unwrap_or(DEFAULT_VIEW);
-        (config.file, config.views) = config.open(view)?;
+        let (file, views, label) = config.open_with_label(view)?;
+        config.file = file;
+        config.views = views;
+        config.file_label = label;
         Ok(config)
     }
 
@@ -714,9 +726,32 @@ impl Config {
         Ok(names.into_iter().collect())
     }
 
+    /// The label each view file goes by, sorted by its name. A file that fails
+    /// to parse keeps its name as its label.
+    pub fn available_labels(&self) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .available()?
+            .into_iter()
+            .map(|name| {
+                let label = self
+                    .open_with_label(&name)
+                    .map(|(_, _, label)| label)
+                    .unwrap_or_else(|_| name.clone());
+                (name, label)
+            })
+            .collect())
+    }
+
     /// Load one view file, by its name or by a path to it. Returns its name and
     /// its views, in the order written.
     pub fn open(&self, view: &str) -> Result<(String, Vec<ViewConfig>)> {
+        let (name, views, _) = self.open_with_label(view)?;
+        Ok((name, views))
+    }
+
+    /// The same, and the label the file goes by: its top-level `label`, else
+    /// its first view's `label`, else its name.
+    pub fn open_with_label(&self, view: &str) -> Result<(String, Vec<ViewConfig>, String)> {
         let files = self.library.files()?;
         let (name, base) = if is_path(view) {
             let path = expand_home(view, Path::new(""))?;
@@ -738,6 +773,7 @@ impl Config {
             (view.to_string(), base)
         };
 
+        let file_label = base.label.clone();
         let mut layers = vec![base];
         // Tweaks in the config are for whichever file has the view they name.
         let present: HashSet<&String> = layers.iter().flat_map(|l| l.views.keys()).collect();
@@ -751,16 +787,20 @@ impl Config {
         if !tweaks.is_empty() {
             layers.push(Layer {
                 views: tweaks,
+                label: None,
                 origin: self.library.tweaks_origin.clone(),
             });
         }
 
         let mut views = build_views(layers)?;
+        let label = file_label
+            .or_else(|| views.first().and_then(|view| view.label.clone()))
+            .unwrap_or_else(|| name.clone());
         for view in &mut views {
             view.portal_env = self.library.portal_env.clone();
         }
         self.check_views(&views)?;
-        Ok((name, views))
+        Ok((name, views, label))
     }
 
     /// Lay the config file's global settings over these.
@@ -842,6 +882,9 @@ impl Config {
         config.apply(file);
         if let Some(views) = inline {
             config.views = build_views(vec![Layer::new(views, "config".into())?])?;
+        }
+        if let Some(view) = config.views.first() {
+            config.file_label = view.label.clone().unwrap_or_else(|| view.name.clone());
         }
         config.check_globals()?;
         config.check_theme()?;
@@ -993,6 +1036,8 @@ impl Config {
 #[derive(Debug)]
 struct Layer {
     views: toml::Table,
+    /// The file's own top-level `label`, if it has one.
+    label: Option<String>,
     /// The file or built-in it came from, for error messages and ordering.
     origin: String,
 }
@@ -1000,7 +1045,11 @@ struct Layer {
 impl Layer {
     fn new(views: toml::Value, origin: String) -> Result<Self> {
         match views {
-            toml::Value::Table(views) => Ok(Self { views, origin }),
+            toml::Value::Table(views) => Ok(Self {
+                views,
+                label: None,
+                origin,
+            }),
             _ => anyhow::bail!("{origin}: define views as `[views.NAME]` tables"),
         }
     }
@@ -1055,23 +1104,30 @@ fn read_view_file(path: &std::path::Path) -> Result<Layer> {
     parse_view_file(&contents, &path.display().to_string())
 }
 
-/// A view file holds `[views.NAME]` tables and nothing else.
+/// A view file holds `[views.NAME]` tables, and maybe a top-level `label` for
+/// the file itself, and nothing else.
 fn parse_view_file(contents: &str, origin: &str) -> Result<Layer> {
     let mut file: toml::Table =
         toml::from_str(contents).with_context(|| format!("parsing view config {origin}"))?;
+    let label = match file.remove("label") {
+        Some(toml::Value::String(label)) => Some(label),
+        Some(_) => anyhow::bail!("view config {origin}: `label` must be a string"),
+        None => None,
+    };
     let views = file.remove("views");
     if let Some(key) = file.keys().next() {
         anyhow::bail!(
-            "view config {origin} holds only [views.NAME] tables, not `{key}`; bind keys in [views.NAME.keybindings]"
+            "view config {origin} holds only [views.NAME] tables and an optional top-level `label`, not `{key}`; bind keys in [views.NAME.keybindings]"
         );
     }
     let Some(views) = views else {
         anyhow::bail!("view config {origin} must define at least one [views.NAME] table");
     };
-    let layer = Layer::new(views, origin.to_string())?;
+    let mut layer = Layer::new(views, origin.to_string())?;
     if layer.views.is_empty() {
         anyhow::bail!("view config {origin} must define at least one [views.NAME] table");
     }
+    layer.label = label;
     Ok(layer)
 }
 
@@ -2075,22 +2131,28 @@ drop = false
                 "default"
             ]
         );
+        assert_eq!(config.themes["default"].label.as_deref(), Some("Default"));
+        assert_eq!(
+            config.themes["catppuccin-mocha"].label.as_deref(),
+            Some("Catppuccin Mocha")
+        );
     }
 
     #[test]
     fn theme_files_add_themes_and_the_config_changes_them() {
         let (_temp, path) = config_with(
-            "theme = \"mine\"\n[themes.mine]\nwarning = \"magenta\"\n",
+            "theme = \"mine\"\n[themes.mine.classes]\nwarning = \"magenta\"\n",
             &[
                 (
                     "themes/mine.toml",
-                    "[themes.mine]\nerror = \"green\"\nwarning = \"blue\"\n\
-                     [themes.other]\nerror = \"cyan\"\n"
+                    "[themes.mine]\nlabel = \"Mine\"\n\
+                     [themes.mine.classes]\nerror = \"green\"\nwarning = \"blue\"\n\
+                     [themes.other.classes]\nerror = \"cyan\"\n"
                         .into(),
                 ),
                 (
                     "themes/catppuccin.toml",
-                    "[themes.catppuccin-mocha]\nerror = \"white\"\n".into(),
+                    "[themes.catppuccin-mocha.classes]\nerror = \"white\"\n".into(),
                 ),
             ],
         );
@@ -2098,13 +2160,38 @@ drop = false
 
         assert_eq!(config.theme_name(), "mine");
         // The config is laid over the file, which is laid over the built-in.
-        assert_eq!(config.themes["mine"].styles["error"], "green");
-        assert_eq!(config.themes["mine"].styles["warning"], "magenta");
+        assert_eq!(config.themes["mine"].label.as_deref(), Some("Mine"));
+        assert_eq!(config.themes["mine"].classes["error"], "green");
+        assert_eq!(config.themes["mine"].classes["warning"], "magenta");
         assert!(config.themes.contains_key("other"));
         let mocha = &config.themes["catppuccin-mocha"];
-        assert_eq!(mocha.styles["error"], "white");
-        assert_eq!(mocha.styles["warning"], "yellow");
+        assert_eq!(mocha.classes["error"], "white");
+        assert_eq!(mocha.classes["warning"], "yellow");
         assert_eq!(mocha.palette["base"], "#1e1e2e");
+        assert_eq!(mocha.label.as_deref(), Some("Catppuccin Mocha"));
+    }
+
+    #[test]
+    fn a_theme_has_a_label_its_classes_and_a_palette_and_nothing_else() {
+        let (_temp, path) = config_with(
+            "[themes.mine]\nlabel = \"Mine\"\n[themes.mine.classes]\nerror = \"red\"\n\
+             [themes.mine.palette]\nred = \"#ff0000\"\n",
+            &[],
+        );
+        let config = Config::load(Some(path)).unwrap();
+        assert_eq!(config.themes["mine"].label.as_deref(), Some("Mine"));
+        assert_eq!(config.themes["mine"].classes["error"], "red");
+        assert_eq!(config.themes["mine"].palette["red"], "#ff0000");
+
+        // A class left directly on the theme, or any other key, is refused.
+        for bad in [
+            "[themes.bad]\nselected = \"red\"\n",
+            "[themes.bad]\nunknown = \"red\"\n",
+            "[themes.bad.classes]\nselected = \"red\"\n[themes.bad.extra]\nx = \"y\"\n",
+        ] {
+            let (_temp, path) = config_with(bad, &[]);
+            assert!(Config::load(Some(path)).is_err(), "accepted: {bad}");
+        }
     }
 
     #[test]
@@ -2251,14 +2338,14 @@ drop = false
     #[test]
     fn an_empty_config_starts_on_dirs_whatever_is_installed() {
         let (_temp, path) = config_with(
-            "[themes.default]\nheader = \"red\"\n",
+            "[themes.default.classes]\nheader = \"red\"\n",
             &[("views/aaa.toml", view_toml("aaa"))],
         );
 
         let config = Config::load(Some(path)).unwrap();
 
         assert_eq!(names(&config), ["dirs"]);
-        let default = &config.themes["default"].styles;
+        let default = &config.themes["default"].classes;
         assert_eq!(default["header"], "red");
         // The rest of the built-in theme is still there.
         assert_eq!(default["selected"], "on 237");
@@ -2286,6 +2373,65 @@ drop = false
 
         let error = format!("{:#}", config.open("broken").unwrap_err());
         assert!(error.contains("broken.toml"), "{error}");
+    }
+
+    #[test]
+    fn a_view_file_label_is_its_top_level_label_else_its_first_views_else_its_name() {
+        let (_temp, path) = config_with(
+            "",
+            &[
+                (
+                    "views/top.toml",
+                    "label = \"Top File\"\n\
+                     [views.one]\nlabel = \"First View\"\n\
+                     [views.one.source]\ncommand = \"true\"\n"
+                        .into(),
+                ),
+                (
+                    "views/first.toml",
+                    "[views.one]\nlabel = \"First View\"\n\
+                     [views.one.source]\ncommand = \"true\"\n\
+                     [views.two]\nlabel = \"Second View\"\n\
+                     [views.two.source]\ncommand = \"true\"\n"
+                        .into(),
+                ),
+                ("views/plain.toml", view_toml("plain")),
+                ("views/broken.toml", "not toml [".into()),
+            ],
+        );
+        let config = Config::load(Some(path)).unwrap();
+
+        let labels: BTreeMap<String, String> =
+            config.available_labels().unwrap().into_iter().collect();
+        assert_eq!(labels["top"], "Top File");
+        assert_eq!(labels["first"], "First View");
+        assert_eq!(labels["plain"], "plain");
+        assert_eq!(labels["broken"], "broken", "a broken file keeps its name");
+        assert_eq!(labels["dirs"], "Directories", "built-ins are read too");
+        assert_eq!(labels["repos"], "Repositories");
+    }
+
+    #[test]
+    fn a_top_level_label_must_be_text_and_other_top_level_keys_are_still_refused() {
+        let (_temp, path) = config_with(
+            "default_view = \"mine\"\n",
+            &[(
+                "views/mine.toml",
+                "label = 3\n[views.mine.source]\ncommand = \"true\"\n".into(),
+            )],
+        );
+        let error = format!("{:#}", Config::load(Some(path)).unwrap_err());
+        assert!(error.contains("`label` must be a string"), "{error}");
+
+        let (_temp, path) = config_with(
+            "default_view = \"mine\"\n",
+            &[(
+                "views/mine.toml",
+                "other = \"x\"\n[views.mine.source]\ncommand = \"true\"\n".into(),
+            )],
+        );
+        let error = format!("{:#}", Config::load(Some(path)).unwrap_err());
+        assert!(error.contains("optional top-level `label`"), "{error}");
     }
 
     #[test]

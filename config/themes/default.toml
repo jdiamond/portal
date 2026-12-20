@@ -8,9 +8,13 @@
 # of its own color names. An empty style leaves a class unstyled.
 #
 # Views name a class with `class = "..."` on an element. The classes below are
-# the whole vocabulary, so every theme covers every view.
+# the whole vocabulary, so every theme covers every view. A theme's `label` is
+# what the theme picker shows; its name is what `--theme` and `theme` take.
 
 [themes.default]
+label = "Default"
+
+[themes.default.classes]
 # The screen. Unset, it's whatever your terminal uses.
 # body = "white on black"
 

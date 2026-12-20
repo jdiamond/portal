@@ -166,30 +166,6 @@ An action, perhaps with a default key, that steps through `full`, `rounded`,
 All four toggles last for the session at first, like the theme picker. Keeping
 them is the same question as `theme-persistence`.
 
-### picker-labels — Show labels in the pickers and the help
-
-The view picker lists names. It should show labels (see `labels`). The help
-popup's section heading ("repos view") needn't name the view at all: the section
-is the keys that apply only in the view on screen, so "This view" or "Only in
-this view" will do.
-
-The picker lists view files, and a file can hold several views, so a file
-needs a label. A view file holds only `[views.NAME]` tables today, so a label
-for the file would be a top-level `label` key, a deliberate exception. Without
-one, a file takes the label of its first view, so a file with one view (nearly
-all of them) sets it once; and without that, its name. Read the files when the
-picker opens; a file that fails to parse falls back to its name for now.
-
-### theme-labels — Labels for themes, and the default first
-
-The theme picker sorts by name, so `default` lands after every `catppuccin-*`.
-Put it first, and give themes labels to show ("Catppuccin Mocha") while the name
-stays what `--theme` and `theme` take.
-
-A theme's keys are its classes, so a theme's own label sits among them, and a
-class that someday shares its name would clash. Move the classes under their own
-table, which settles that for any key a theme gains.
-
 ### view-sources — Your views and the built-in ones in the picker
 
 The picker lists your view files and the built-in views together by name, so a
@@ -330,6 +306,16 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `picker-labels` — the `v` picker shows each view file's label: its top-level
+  `label`, else its first view's `label`, else its name, read when the picker
+  opens (a file that fails to parse falls back to its name). Choosing still
+  opens the file by name, filtering matches the label, and the help popup's
+  per-view section is titled "This view"
+- `theme-labels` — themes have a `label` and put their styles under
+  `[themes.NAME.classes]`, so a theme's own keys don't share a table with class
+  names. The theme picker shows `default` first and lists themes by label while
+  `--theme` and `theme` still take names, and selection and the current marker
+  go by name
 - `theme-persistence` — the theme picked with `t` is saved as `theme` in
   `config.toml` with `toml_edit`: an existing value is replaced, else the key is
   added among the top-level keys before the first table, keeping comments and

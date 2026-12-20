@@ -636,10 +636,9 @@ fn help_rows(keymap: &HashMap<Key, Action>) -> Vec<(&Action, Vec<Key>, String)> 
     rows
 }
 
-/// Build help sections: the view's own keys under its name, noting any that
-/// replace a global key, followed by the global keys still in effect.
+/// Build help sections: the view's own keys under "This view", noting any
+/// that replace a global key, followed by the global keys still in effect.
 pub fn help_entries(
-    view_name: &str,
     global: &HashMap<Key, Action>,
     view: &HashMap<Key, Action>,
     default_action: Option<&str>,
@@ -671,7 +670,7 @@ pub fn help_entries(
         .collect();
     if !own.is_empty() {
         sections.push(HelpSection {
-            label: format!("{view_name} view"),
+            label: "This view".to_string(),
             entries: own,
         });
     }
@@ -1019,7 +1018,7 @@ mod tests {
     #[test]
     fn help_entries_non_empty() {
         let map = default_keymap();
-        let sections = help_entries("test", &map, &HashMap::new(), None);
+        let sections = help_entries(&map, &HashMap::new(), None);
         assert!(!sections.is_empty());
         let total: usize = sections.iter().map(|s| s.entries.len()).sum();
         assert!(total > 5);
@@ -1028,7 +1027,7 @@ mod tests {
     #[test]
     fn help_entries_contains_navigation() {
         let map = default_keymap();
-        let sections = help_entries("test", &map, &HashMap::new(), None);
+        let sections = help_entries(&map, &HashMap::new(), None);
         let descs: Vec<&str> = sections
             .iter()
             .flat_map(|s| s.entries.iter().map(|(_, d)| d.as_str()))
@@ -1042,7 +1041,7 @@ mod tests {
     #[test]
     fn help_entries_grouped_logically() {
         let map = default_keymap();
-        let sections = help_entries("test", &map, &HashMap::new(), None);
+        let sections = help_entries(&map, &HashMap::new(), None);
 
         // First section should be Navigation.
         assert_eq!(sections[0].label, "Navigation");
@@ -1163,7 +1162,7 @@ mod tests {
     fn help_names_the_default_action() {
         let global = HashMap::from([(Key::from(KeyCode::Enter), Action::DefaultAction)]);
         let help = |default| {
-            help_entries("v", &global, &HashMap::new(), default)[0].entries[0]
+            help_entries(&global, &HashMap::new(), default)[0].entries[0]
                 .1
                 .clone()
         };
@@ -1186,9 +1185,9 @@ mod tests {
         ]);
         let view: HashMap<Key, Action> = bindings(&[(KeyCode::Char('z'), Action::Help)]);
 
-        let sections = help_entries("pkgs", &global, &view, None);
+        let sections = help_entries(&global, &view, None);
 
-        assert_eq!(sections[0].label, "pkgs view");
+        assert_eq!(sections[0].label, "This view");
         assert_eq!(
             sections[0].entries,
             [(

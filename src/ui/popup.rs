@@ -16,13 +16,12 @@ use crate::ui::theme::Theme;
 pub fn help(
     frame: &mut Frame,
     area: Rect,
-    view_name: &str,
     global: &HashMap<Key, Action>,
     view: &HashMap<Key, Action>,
     default_action: Option<&str>,
     theme: &Theme,
 ) {
-    let sections = keymap::help_entries(view_name, global, view, default_action);
+    let sections = keymap::help_entries(global, view, default_action);
     let mut lines: Vec<String> = Vec::new();
     for (i, section) in sections.iter().enumerate() {
         if i > 0 {

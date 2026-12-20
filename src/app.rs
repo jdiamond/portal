@@ -17,7 +17,7 @@ use futures_util::{Stream, StreamExt};
 use ratatui::backend::CrosstermBackend;
 use ratatui::{Frame, Terminal};
 
-use crate::config::{Config, DetailsLoad, ViewConfig, ViewStartupAction};
+use crate::config::{Config, DEFAULT_THEME, DetailsLoad, ViewConfig, ViewStartupAction};
 use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, ShellMode};
@@ -82,6 +82,8 @@ struct PendingSpawn {
 /// A view file that has been opened, which any of its views can be shown from.
 struct OpenFile {
     name: String,
+    /// What the view picker shows for the file.
+    label: String,
     /// Its views, in the order written. The first is the one that opens.
     views: Vec<ViewConfig>,
 }
@@ -168,7 +170,11 @@ impl App {
         let theme_name = config.theme_name().to_string();
         let theme_from_cli = config.theme_from_cli;
         let theme = Theme::resolve(&config.themes, &theme_name);
-        let open_file = OpenFile::new(&config.file, config.view_configs());
+        let open_file = OpenFile::new(
+            &config.file,
+            config.view_configs(),
+            config.file_label.clone(),
+        );
         let mut view = View::with_wake(config.views[0].clone(), Wake::default());
         view.file = config.file.clone();
         let keymap = keymap_for_view(&config, &view);
@@ -933,15 +939,7 @@ impl App {
                 }
                 .desc()
             });
-            ui::popup::help(
-                frame,
-                area,
-                &self.view.name,
-                &global,
-                &own,
-                default.as_deref(),
-                &self.theme,
-            );
+            ui::popup::help(frame, area, &global, &own, default.as_deref(), &self.theme);
         }
         if self.show_errors && !self.errors.is_empty() {
             ui::popup::errors(frame, area, &self.errors, &self.theme);
@@ -1609,29 +1607,29 @@ impl App {
         }
     }
 
-    /// Offer every view there is to open, narrowed by typing.
+    /// Offer every view there is to open, by label, narrowed by typing.
     fn open_view_picker(&mut self) {
-        let mut names = match self.config.available() {
-            Ok(names) => names,
+        let mut labels: BTreeMap<String, String> = match self.config.available_labels() {
+            Ok(labels) => labels.into_iter().collect(),
             Err(error) => return self.report("views".into(), error),
         };
         // A file opened by its path is listed too, to get back to it.
-        names.extend(self.open_files.iter().map(|file| file.name.clone()));
-        names.sort();
-        names.dedup();
+        for file in &self.open_files {
+            labels.insert(file.name.clone(), file.label.clone());
+        }
 
-        let current = &self.view.file;
-        let selected = names.iter().position(|name| name == current);
-        let entries = names
+        let current = self.view.file.clone();
+        let selected = labels.keys().position(|name| name == &current);
+        let entries = labels
             .into_iter()
-            .map(|name| MenuEntry {
-                keys: if &name == current {
+            .map(|(name, label)| MenuEntry {
+                keys: if name == current {
                     "(current)".into()
                 } else {
                     String::new()
                 },
-                target: MenuTarget::View(name.clone()),
-                label: name,
+                target: MenuTarget::View(name),
+                label,
             })
             .collect();
         let mut menu = ActionMenu::new(String::new(), "Views".into(), entries);
@@ -1642,10 +1640,11 @@ impl App {
     /// Offer every theme there is, and show each as the cursor reaches it.
     /// Cancelling goes back to the theme in use.
     fn open_theme_picker(&mut self) {
-        let entries: Vec<MenuEntry> = self
-            .config
-            .themes
-            .keys()
+        // `default` comes first, then the rest by name.
+        let mut names: Vec<&String> = self.config.themes.keys().collect();
+        names.sort_by_key(|name| (name.as_str() != DEFAULT_THEME, name.as_str()));
+        let entries: Vec<MenuEntry> = names
+            .into_iter()
             .map(|name| MenuEntry {
                 keys: if *name == self.theme_name {
                     if self.theme_from_cli {
@@ -1656,13 +1655,16 @@ impl App {
                 } else {
                     String::new()
                 },
+                label: self.config.themes[name]
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| name.clone()),
                 target: MenuTarget::Theme(name.clone()),
-                label: name.clone(),
             })
             .collect();
-        let selected = entries
-            .iter()
-            .position(|entry| entry.label == self.theme_name);
+        let selected = entries.iter().position(
+            |entry| matches!(&entry.target, MenuTarget::Theme(name) if name == &self.theme_name),
+        );
         let mut menu = ActionMenu::new(String::new(), "Themes".into(), entries);
         menu.selected = selected.unwrap_or_default();
         self.menu = Some(menu);
@@ -1726,10 +1728,10 @@ impl App {
     fn open_view(&mut self, name: &str) {
         let file = match self.open_files.iter().find(|file| file.name == name) {
             Some(file) => file.name.clone(),
-            None => match self.config.open(name) {
-                Ok((name, configs)) => {
+            None => match self.config.open_with_label(name) {
+                Ok((name, configs, label)) => {
                     if !self.open_files.iter().any(|file| file.name == name) {
-                        self.open_files.push(OpenFile::new(&name, configs));
+                        self.open_files.push(OpenFile::new(&name, configs, label));
                     }
                     name
                 }
@@ -2293,9 +2295,10 @@ fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, Hash
 }
 
 impl OpenFile {
-    fn new(name: &str, views: Vec<ViewConfig>) -> Self {
+    fn new(name: &str, views: Vec<ViewConfig>, label: String) -> Self {
         Self {
             name: name.into(),
+            label,
             views,
         }
     }
@@ -3930,6 +3933,71 @@ command = "true"
         assert_eq!(app.view.name, "branches", "Esc cancels");
     }
 
+    #[tokio::test]
+    async fn the_view_picker_shows_file_labels_and_opens_by_file_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let views = temp.path().join("views");
+        std::fs::create_dir(&views).unwrap();
+        let write = |name: &str, contents: &str| {
+            std::fs::write(views.join(format!("{name}.toml")), contents).unwrap();
+        };
+        write(
+            "alpha",
+            "label = \"Alpha File\"\n\
+             [views.alpha]\nlabel = \"First View\"\n\
+             [views.alpha.source]\ncommand = \"true\"\n",
+        );
+        write(
+            "beta",
+            "[views.beta]\nlabel = \"Beta View\"\n\
+             [views.beta.source]\ncommand = \"true\"\n",
+        );
+        write("plain", "[views.plain.source]\ncommand = \"true\"\n");
+        write("broken", "not toml [");
+        let config_path = temp.path().join("config.toml");
+        std::fs::write(&config_path, "default_view = \"alpha\"\n").unwrap();
+        let mut app = App::new(Config::load(Some(config_path)).unwrap(), None, None);
+
+        press(&mut app, KeyCode::Char('v'));
+        let menu = app.menu.as_ref().unwrap();
+        let labels: Vec<&str> = menu
+            .visible()
+            .into_iter()
+            .map(|entry| entry.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Alpha File",
+                "Beta View",
+                "Outdated Homebrew packages",
+                "broken",
+                "Directories",
+                "Global npm packages",
+                "plain",
+                "Repositories"
+            ]
+        );
+        assert_eq!(menu.selected, 0, "the current file is selected by name");
+
+        // Filtering goes by the label, while choosing opens by the file name.
+        type_keys(&mut app, "Beta");
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.visible().len(), 1);
+        assert_eq!(menu.visible()[0].label, "Beta View");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.name, "beta");
+        assert_eq!(app.view.file, "beta");
+
+        // A broken file falls back to its name in the picker.
+        press(&mut app, KeyCode::Char('v'));
+        type_keys(&mut app, "broken");
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.visible().len(), 1);
+        assert_eq!(menu.visible()[0].label, "broken");
+    }
+
     fn ctrl(app: &mut App, c: char) {
         app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
     }
@@ -5124,9 +5192,29 @@ command = "printf package"
         assert_eq!(app.theme_name, "default");
 
         press(&mut app, KeyCode::Char('t'));
-        assert_eq!(app.menu.as_ref().unwrap().heading, "Themes");
-        // The list is alphabetical and starts on the theme in use.
-        press(&mut app, KeyCode::Up);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.heading, "Themes");
+        // `default` comes first, then the rest by name, all shown by label.
+        let labels: Vec<&str> = menu
+            .visible()
+            .into_iter()
+            .map(|entry| entry.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Default",
+                "Catppuccin Frappe",
+                "Catppuccin Latte",
+                "Catppuccin Macchiato",
+                "Catppuccin Mocha"
+            ]
+        );
+        assert_eq!(menu.selected, 0, "it starts on the theme in use");
+
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Down);
+        }
         assert_eq!(app.theme_name, "catppuccin-mocha");
         assert_eq!(
             app.theme.style("selected").bg,
@@ -5135,6 +5223,28 @@ command = "printf package"
 
         press(&mut app, KeyCode::Enter);
         assert!(app.menu.is_none());
+        assert_eq!(app.theme_name, "catppuccin-mocha");
+    }
+
+    #[test]
+    fn filtering_the_theme_picker_matches_labels_and_selects_by_name() {
+        let mut app = themed_app();
+
+        press_all(
+            &mut app,
+            &[
+                KeyCode::Char('t'),
+                KeyCode::Char('m'),
+                KeyCode::Char('o'),
+                KeyCode::Char('c'),
+                KeyCode::Char('h'),
+                KeyCode::Char('a'),
+            ],
+        );
+        let menu = app.menu.as_ref().unwrap();
+        let visible = menu.visible();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].label, "Catppuccin Mocha");
         assert_eq!(app.theme_name, "catppuccin-mocha");
     }
 
@@ -5151,18 +5261,18 @@ command = "printf package"
         let (_temp, path, mut app) = app_from_config_file("border = \"rounded\" # keep\n");
 
         press(&mut app, KeyCode::Char('t'));
-        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
 
-        assert_eq!(app.theme_name, "catppuccin-mocha");
+        assert_eq!(app.theme_name, "catppuccin-frappe");
         assert!(!app.theme_from_cli);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "border = \"rounded\" # keep\ntheme = \"catppuccin-mocha\"\n"
+            "border = \"rounded\" # keep\ntheme = \"catppuccin-frappe\"\n"
         );
         assert_eq!(
             Config::load(Some(path)).unwrap().theme_name(),
-            "catppuccin-mocha"
+            "catppuccin-frappe"
         );
     }
 
@@ -5180,9 +5290,10 @@ command = "printf package"
         let entry = |name: &str| {
             menu.visible()
                 .into_iter()
-                .find(|entry| entry.label == name)
+                .find(|entry| matches!(&entry.target, MenuTarget::Theme(theme) if theme == name))
                 .unwrap()
         };
+        assert_eq!(entry("catppuccin-mocha").label, "Catppuccin Mocha");
         assert_eq!(entry("catppuccin-mocha").keys, "(current, from --theme)");
         assert_eq!(entry("catppuccin-latte").keys, "");
 
@@ -5204,8 +5315,9 @@ command = "printf package"
         let current = menu
             .visible()
             .into_iter()
-            .find(|entry| entry.label == "catppuccin-mocha")
+            .find(|entry| matches!(&entry.target, MenuTarget::Theme(name) if name == "catppuccin-mocha"))
             .unwrap();
+        assert_eq!(current.label, "Catppuccin Mocha");
         assert_eq!(current.keys, "(current)");
     }
 
@@ -5272,7 +5384,7 @@ command = "printf package"
         let current = menu
             .visible()
             .into_iter()
-            .find(|entry| entry.label == "catppuccin-mocha")
+            .find(|entry| matches!(&entry.target, MenuTarget::Theme(name) if name == "catppuccin-mocha"))
             .unwrap();
         assert_eq!(current.keys, "(current, from --theme)");
     }
@@ -5282,8 +5394,8 @@ command = "printf package"
         let mut app = themed_app();
 
         press(&mut app, KeyCode::Char('t'));
-        press(&mut app, KeyCode::Up);
-        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
         assert_ne!(app.theme_name, "default");
         press(&mut app, KeyCode::Esc);
 
