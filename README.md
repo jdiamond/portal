@@ -220,7 +220,8 @@ for built-in views too.
 - Tables merge key by key. Other values, including lists (such as
   `table.columns`) and scripts, are replaced whole.
 - `false` removes an action, a sort, a key (global keys too), `default_action`,
-  `default_sort`, or `details`.
+  `default_sort`, or `details`, and turns off a view's
+  `startup_single_match_action`.
 
 The view file applies first, then its `.local.toml`, then `config.toml`.
 
@@ -363,7 +364,7 @@ you can bind a key to `reload`.
 A reload keeps the rows and cursor in place until the new list is complete, and
 keeps the old list if the source fails. Running actions carry on.
 
-A startup query such as `portal stickr` can skip the list: see
+A startup filter such as `portal stickr` can skip the list: see
 [default action](#default-action).
 
 ## Actions
@@ -539,9 +540,47 @@ mode = "handoff"
 
 In a view without one, `Enter` opens the action menu.
 
-When a startup query matches a single item and the default action is a
-`handoff`, Portal runs it straight away, without opening the list or running any
-details. Other modes always show the list first.
+A view can also name the action a single startup filter match runs:
+
+```toml
+[views.repos]
+startup_single_match_action = "open"   # optional; false disables
+```
+
+The positional argument, such as `portal stickr`, is a startup filter: it
+always narrows the list, best fuzzy match first. When it leaves exactly one
+item, the source finished without errors, and the effective startup action is a
+`handoff` action without `confirm`, Portal runs it straight away, without
+opening the list or running any details. Zero or several matches open the TUI
+with the filter applied, the cursor on the best match, and the prompt not in
+editing mode. The shortcut happens only at startup; filtering later never runs
+an action.
+
+`startup_single_match_action` names an action of the view or a global command,
+and is validated like `default_action`. Unset falls back to `default_action`;
+`false` turns the shortcut off for that view. Top-level
+`startup_single_match_action` is a boolean default for views whose own key is
+unset after all overlays: absent or `true` runs `default_action`, and `false`
+turns it off by default, with views opting in by naming an action:
+
+```toml
+# ~/.config/portal/config.toml
+startup_single_match_action = false
+```
+
+To ignore every view's `startup_single_match_action` at once, set the global
+veto `disable_startup_single_match_action = true`. `--no-startup-actions` does
+the same for one run while still applying the startup filter:
+
+```bash
+portal --no-startup-actions stickr
+```
+
+An action with `confirm` never runs from the startup shortcut, since there is no
+TUI to ask in: Portal opens the list with the filter applied and the single
+matching item selected instead. Precedence is CLI flag, global veto, per-view
+`startup_single_match_action` (view file then config overlay), global default,
+then `default_action`. Other action modes always show the list first.
 
 ## Sorting
 

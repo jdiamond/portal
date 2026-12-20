@@ -37,8 +37,14 @@ struct Args {
     #[arg(short, long, value_name = "THEME")]
     theme: Option<String>,
 
-    /// Pre-filter items on startup; a single match runs Enter directly.
+    /// Pre-filter items on startup; a single match runs the startup action
+    /// directly unless it is disabled or needs confirmation.
     filter: Option<String>,
+
+    /// Never run an action automatically when the startup filter matches one
+    /// item; still apply the filter.
+    #[arg(long)]
+    no_startup_actions: bool,
 
     /// List the starting view's items, by their first search field.
     /// With a query, only fuzzy matches, best first; an empty query lists all.
@@ -89,6 +95,7 @@ fn main() -> Result<()> {
         config.use_theme(theme)?;
     }
     let handoff_file = args.handoff;
+    let no_startup_actions = args.no_startup_actions;
 
     // Build tokio runtime and run the TUI.
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -98,6 +105,9 @@ fn main() -> Result<()> {
     rt.block_on(async {
         process::kill_on_signals()?;
         let mut app = app::App::new(config, handoff_file, args.filter);
+        if no_startup_actions {
+            app = app.without_startup_actions();
+        }
         app.run().await
     })
 }
@@ -261,5 +271,12 @@ mod tests {
     fn init_unsupported_shell_fails() {
         let err = run_init("bash").unwrap_err().to_string();
         assert!(err.contains("unsupported shell"));
+    }
+
+    #[test]
+    fn no_startup_actions_flag_parses_alongside_the_filter() {
+        let args = Args::try_parse_from(["portal", "--no-startup-actions", "beta"]).unwrap();
+        assert!(args.no_startup_actions);
+        assert_eq!(args.filter.as_deref(), Some("beta"));
     }
 }

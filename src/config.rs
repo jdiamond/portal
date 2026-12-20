@@ -29,6 +29,12 @@ pub struct Config {
     pub theme: Option<String>,
     /// How tables are framed, unless a view's table says otherwise.
     pub border: Border,
+    /// Whether views whose own `startup_single_match_action` is unset run
+    /// `default_action` at startup. `None` and `Some(true)` mean yes; `false`
+    /// means off by default.
+    pub startup_single_match_action: Option<bool>,
+    /// Ignore every view's `startup_single_match_action` at startup.
+    pub disable_startup_single_match_action: bool,
     /// Every theme there is: the built-in ones, then those in theme files and
     /// the config, merged by name.
     pub themes: BTreeMap<String, ThemeDef>,
@@ -148,6 +154,13 @@ struct ConfigFile {
     /// How tables are framed.
     #[serde(default)]
     border: Option<Border>,
+    /// The default for a view's `startup_single_match_action`: absent or true
+    /// means run `default_action`, false means off by default.
+    #[serde(default)]
+    startup_single_match_action: Option<bool>,
+    /// Ignore every view's `startup_single_match_action`.
+    #[serde(default)]
+    disable_startup_single_match_action: Option<bool>,
     /// Themes, and changes to the ones that ship with Portal.
     #[serde(default)]
     themes: HashMap<String, ThemeDef>,
@@ -203,6 +216,36 @@ fn builtin_view(name: &str) -> Result<&'static str> {
     anyhow::bail!("there is no built-in view `{name}`; the built-ins are {names}");
 }
 
+/// A view's `startup_single_match_action`: an action name, or `false` to turn
+/// the startup shortcut off for this view.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(try_from = "StartupActionConfig")]
+pub enum ViewStartupAction {
+    Action(String),
+    Disabled,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StartupActionConfig {
+    Name(String),
+    Flag(bool),
+}
+
+impl TryFrom<StartupActionConfig> for ViewStartupAction {
+    type Error = String;
+
+    fn try_from(raw: StartupActionConfig) -> std::result::Result<Self, Self::Error> {
+        match raw {
+            StartupActionConfig::Name(name) => Ok(ViewStartupAction::Action(name)),
+            StartupActionConfig::Flag(false) => Ok(ViewStartupAction::Disabled),
+            StartupActionConfig::Flag(true) => Err(
+                "`startup_single_match_action` must be an action name or false, not true".into(),
+            ),
+        }
+    }
+}
+
 /// One named presentation backed by a single source.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -225,9 +268,13 @@ pub struct ViewConfig {
     /// In the order written, which is the order the action menu lists them.
     #[serde(default)]
     pub actions: IndexMap<String, ActionConfig>,
-    /// The action that `<Enter>` and a single-match query run.
+    /// The action that `<Enter>` runs.
     #[serde(default)]
     pub default_action: Option<String>,
+    /// The action a single startup filter match runs; unset falls back to
+    /// `default_action`, and `false` disables the startup shortcut here.
+    #[serde(default)]
+    pub startup_single_match_action: Option<ViewStartupAction>,
     /// Orderings to cycle through, in the order written. Without any, items
     /// keep the source's order.
     #[serde(default)]
@@ -717,6 +764,12 @@ impl Config {
         if let Some(border) = file.border {
             self.border = border;
         }
+        if file.startup_single_match_action.is_some() {
+            self.startup_single_match_action = file.startup_single_match_action;
+        }
+        if let Some(disabled) = file.disable_startup_single_match_action {
+            self.disable_startup_single_match_action = disabled;
+        }
         merge_themes(&mut self.themes, file.themes);
     }
 
@@ -771,6 +824,14 @@ impl Config {
             {
                 anyhow::bail!(
                     "views.{}.default_action: there is no action named `{name}`",
+                    view.name
+                );
+            }
+            if let Some(ViewStartupAction::Action(name)) = &view.startup_single_match_action
+                && !commands.contains_key(name)
+            {
+                anyhow::bail!(
+                    "views.{}.startup_single_match_action: there is no action named `{name}`",
                     view.name
                 );
             }
@@ -1064,6 +1125,13 @@ fn remove_disabled(view: &mut toml::Table) {
         if gone {
             view.remove(key);
         }
+    }
+    // Unlike `default_action`, `startup_single_match_action = false` disables
+    // the shortcut for the view, so only a named action that was removed goes.
+    if let Some(toml::Value::String(name)) = view.get("startup_single_match_action")
+        && actions.contains(name)
+    {
+        view.remove("startup_single_match_action");
     }
     // A removed action takes its keys with it.
     if let Some(toml::Value::Table(keys)) = view.get_mut("keybindings") {
@@ -2581,5 +2649,165 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             assert_eq!(command.mode, ShellMode::Background, "{name}");
             assert_eq!(command.refresh, Refresh::View, "{name}");
         }
+    }
+
+    #[test]
+    fn a_startup_single_match_action_is_an_action_name_or_false() {
+        let config = |setting: &str| {
+            Config::from_str(&format!(
+                r#"
+[views.v]
+startup_single_match_action = {setting}
+
+[views.v.source]
+command = "true"
+
+[views.v.actions]
+open = {{ run = "true", mode = "handoff" }}
+"#
+            ))
+        };
+
+        assert_eq!(
+            config("\"open\"").unwrap().views[0].startup_single_match_action,
+            Some(ViewStartupAction::Action("open".into()))
+        );
+        assert_eq!(
+            config("false").unwrap().views[0].startup_single_match_action,
+            Some(ViewStartupAction::Disabled)
+        );
+        let missing = format!("{:#}", config("\"nope\"").unwrap_err());
+        assert!(
+            missing.contains("views.v.startup_single_match_action"),
+            "{missing}"
+        );
+        assert!(missing.contains("no action named `nope`"), "{missing}");
+        let truthy = format!("{:#}", config("true").unwrap_err());
+        assert!(truthy.contains("action name or false"), "{truthy}");
+    }
+
+    #[test]
+    fn a_startup_single_match_action_may_name_a_global_command() {
+        let config = Config::from_str(
+            r#"
+[views.v]
+startup_single_match_action = "enter"
+
+[views.v.source]
+command = "true"
+
+[commands]
+enter = { run = "true", mode = "handoff" }
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            config.views[0].startup_single_match_action,
+            Some(ViewStartupAction::Action("enter".into()))
+        );
+    }
+
+    #[test]
+    fn the_startup_single_match_default_and_veto_are_top_level_booleans() {
+        assert_eq!(
+            Config::from_str("").unwrap().startup_single_match_action,
+            None
+        );
+        assert_eq!(
+            Config::from_str("startup_single_match_action = false\n")
+                .unwrap()
+                .startup_single_match_action,
+            Some(false)
+        );
+        assert_eq!(
+            Config::from_str("startup_single_match_action = true\n")
+                .unwrap()
+                .startup_single_match_action,
+            Some(true)
+        );
+        assert!(
+            Config::from_str("disable_startup_single_match_action = true\n")
+                .unwrap()
+                .disable_startup_single_match_action
+        );
+        let error = Config::from_str("startup_single_match_action = \"open\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("boolean"), "{error}");
+        let error = Config::from_str("disable_startup_single_match_action = \"yes\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("boolean"), "{error}");
+    }
+
+    #[test]
+    fn the_startup_veto_is_global_only() {
+        let error = Config::from_str(
+            "[views.v]\ndisable_startup_single_match_action = true\n\
+             [views.v.source]\ncommand = \"true\"\n",
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("disable_startup_single_match_action"),
+            "{error:#}"
+        );
+        let error = Config::from_str("startup_single_match_action = false\n[views.v]\nstartup_single_match_action = true\n[views.v.source]\ncommand = \"true\"\n")
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("startup_single_match_action"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn startup_single_match_action_follows_view_overlays_and_action_removal() {
+        let base = format!("{BASE}\n[views.base]\nstartup_single_match_action = \"pull\"\n");
+        let load = |file: &str, patch: &str| {
+            let (_temp, path) = config_with(
+                &format!("view_files = [\"base.toml\"]\ndefault_view = \"base\"\n{patch}"),
+                &[("base.toml", file.to_string())],
+            );
+            Config::load(Some(path)).unwrap().views[0]
+                .startup_single_match_action
+                .clone()
+        };
+
+        assert_eq!(
+            load(&base, ""),
+            Some(ViewStartupAction::Action("pull".into()))
+        );
+        assert_eq!(
+            load(&base, "[views.base]\nstartup_single_match_action = false\n"),
+            Some(ViewStartupAction::Disabled)
+        );
+        assert_eq!(
+            load(
+                &base,
+                "[views.base]\nstartup_single_match_action = \"drop\"\n"
+            ),
+            Some(ViewStartupAction::Action("drop".into()))
+        );
+
+        // Naming an action over a view's own `false` opts back in.
+        let disabled = format!("{BASE}\n[views.base]\nstartup_single_match_action = false\n");
+        assert_eq!(
+            load(
+                &disabled,
+                "[views.base]\nstartup_single_match_action = \"drop\"\n"
+            ),
+            Some(ViewStartupAction::Action("drop".into()))
+        );
+
+        // Removing the named action drops the reference, leaving it unset so
+        // the global default and `default_action` can apply, rather than
+        // disabling it the way `false` does.
+        let named = format!("{BASE}\n[views.base]\nstartup_single_match_action = \"drop\"\n");
+        assert_eq!(load(&named, "[views.base.actions]\ndrop = false\n"), None);
+        // `false` itself survives the usual removal pass.
+        assert_eq!(
+            load(&disabled, "[views.base.actions]\ndrop = false\n"),
+            Some(ViewStartupAction::Disabled)
+        );
     }
 }

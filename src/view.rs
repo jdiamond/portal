@@ -18,6 +18,7 @@ use tokio::task::AbortHandle;
 
 use crate::config::{
     DetailsLoad, SortConfig, SourceFormat, TableConfig, ViewConfig, ViewSourceConfig,
+    ViewStartupAction,
 };
 use crate::expr::{Element, Rendered, Reports, Row};
 use crate::item::Item;
@@ -123,6 +124,8 @@ pub struct View {
     pub env: Vec<(String, String)>,
     pub actions: IndexMap<String, ActionConfig>,
     pub default_action: Option<String>,
+    /// The action a single startup filter match runs, if set on the view.
+    pub startup_single_match_action: Option<ViewStartupAction>,
     /// Orderings by name, and which one is in effect.
     pub sorts: Vec<(String, SortConfig)>,
     pub(crate) active_sort: Option<usize>,
@@ -322,6 +325,7 @@ impl View {
             search_fields,
             actions: config.actions,
             default_action: config.default_action,
+            startup_single_match_action: config.startup_single_match_action,
             keybindings: config.keybindings,
             details_load: config
                 .details

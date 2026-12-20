@@ -17,7 +17,7 @@ use futures_util::{Stream, StreamExt};
 use ratatui::backend::CrosstermBackend;
 use ratatui::{Frame, Terminal};
 
-use crate::config::{Config, DetailsLoad, ViewConfig};
+use crate::config::{Config, DetailsLoad, ViewConfig, ViewStartupAction};
 use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, ShellMode};
@@ -106,6 +106,8 @@ pub struct App {
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
     pub search_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
+    /// The CLI's `--no-startup-actions`: never run an action at startup.
+    no_startup_actions: bool,
     pub running: bool,
     pub filtering: bool,
     pub searching: bool,
@@ -183,6 +185,7 @@ impl App {
             filter_textarea,
             search_textarea,
             handoff_file,
+            no_startup_actions: false,
             running: true,
             show_help: false,
             menu: None,
@@ -211,6 +214,13 @@ impl App {
             search_query: String::new(),
             search_prompt: None,
         }
+    }
+
+    /// Turn off running a startup single match's action for this run, as the
+    /// `--no-startup-actions` flag does.
+    pub fn without_startup_actions(mut self) -> Self {
+        self.no_startup_actions = true;
+        self
     }
 
     /// The current filter text.
@@ -244,7 +254,7 @@ impl App {
     }
 
     /// Run the main event loop. A single match with the initial filter runs a
-    /// handoff default action without starting the TUI.
+    /// handoff startup action without starting the TUI.
     pub async fn run(&mut self) -> Result<()> {
         // Other views wait until they are first shown.
         self.load_view();
@@ -260,11 +270,33 @@ impl App {
         result
     }
 
-    /// The default action, if it leaves Portal. Only those are safe to run
-    /// without showing anything first.
+    /// The action a single startup match would run, before checking whether it
+    /// is one that can run without showing the TUI. Precedence: CLI flag,
+    /// global veto, per-view setting, global default, `default_action`.
+    fn startup_action_name(&self) -> Option<&str> {
+        if self.no_startup_actions || self.config.disable_startup_single_match_action {
+            return None;
+        }
+        match &self.view.startup_single_match_action {
+            Some(ViewStartupAction::Disabled) => None,
+            Some(ViewStartupAction::Action(name)) => Some(name),
+            None => match self.config.startup_single_match_action {
+                Some(false) => None,
+                Some(true) | None => self.view.default_action.as_deref(),
+            },
+        }
+    }
+
+    /// The startup action, if it leaves Portal without asking anything. Only
+    /// unconfirmed handoff commands are safe to run without showing anything.
     fn jump_action(&self) -> Option<CommandConfig> {
-        match self.default_action()? {
-            ActionConfig::Shell(command) if command.mode == ShellMode::Handoff => Some(command),
+        let name = self.startup_action_name()?;
+        match self.command(name)? {
+            ActionConfig::Shell(command)
+                if command.mode == ShellMode::Handoff && command.confirm.is_none() =>
+            {
+                Some(command.clone())
+            }
             _ => None,
         }
     }
@@ -3356,6 +3388,282 @@ change = { run = "exit 0" }
 
         assert!(!app.view.source_complete);
         assert_eq!(app.filtered_indices().len(), 2);
+    }
+
+    /// A one-view app whose actions are handoff `enter`, handoff `other`,
+    /// confirmed handoff `asked`, and foreground `stay`. `top` is written
+    /// before the view table, and `view` is written inside `[views.v]`.
+    fn startup_app(
+        source: &str,
+        filter: Option<&str>,
+        top: &str,
+        view: &str,
+    ) -> (App, tempfile::TempDir) {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::from_str(&format!(
+            r#"
+{top}
+
+[views.v]
+{view}
+
+[views.v.source]
+command = '''{source}'''
+
+[views.v.actions]
+enter = {{ run = 'echo enter {{{{id}}}}', mode = "handoff" }}
+other = {{ run = 'echo other {{{{id}}}}', mode = "handoff" }}
+asked = {{ run = 'echo asked {{{{id}}}}', mode = "handoff", confirm = "really?" }}
+stay = {{ run = 'echo stay {{{{id}}}}' }}
+
+[keybindings]
+"<Enter>" = "default_action"
+"=" = "filter"
+"#
+        ))
+        .unwrap();
+        let handoff = temp.path().join("handoff");
+        (
+            App::new(config, Some(handoff), filter.map(str::to_string)),
+            temp,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_view_can_name_its_own_startup_single_match_action() {
+        for view in [
+            "default_action = \"enter\"\nstartup_single_match_action = \"other\"",
+            "startup_single_match_action = \"other\"",
+        ] {
+            let (mut app, temp) = startup_app("printf 'alpha\\nbeta\\n'", Some("beta"), "", view);
+            finish_source(&mut app).await;
+
+            assert!(app.jump_to_only_match());
+            assert!(!app.running);
+            let script = std::fs::read_to_string(temp.path().join("handoff")).unwrap();
+            assert!(script.contains("ITEM='beta'"), "got: {script}");
+            assert!(script.contains("echo other 'beta'"), "got: {script}");
+            assert!(!script.contains("echo enter"), "got: {script}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_view_can_disable_the_startup_shortcut_even_when_the_default_is_on() {
+        for top in ["", "startup_single_match_action = true\n"] {
+            let (mut app, temp) = startup_app(
+                "printf 'alpha\\nbeta\\n'",
+                Some("beta"),
+                top,
+                "default_action = \"enter\"\nstartup_single_match_action = false",
+            );
+            finish_source(&mut app).await;
+
+            assert!(!app.jump_to_only_match());
+            assert!(app.running);
+            assert!(!temp.path().join("handoff").exists());
+            assert_eq!(app.filter_text(), "beta");
+            assert!(!app.filtering);
+            assert_eq!(app.selected, app.view.index_of("beta").unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_global_default_is_off_for_unset_views_unless_one_opts_in() {
+        let (mut app, temp) = startup_app(
+            "printf 'alpha\\nbeta\\n'",
+            Some("beta"),
+            "startup_single_match_action = false\n",
+            "default_action = \"enter\"",
+        );
+        finish_source(&mut app).await;
+        assert!(!app.jump_to_only_match());
+        assert!(app.running);
+        assert!(!temp.path().join("handoff").exists());
+        assert_eq!(app.filter_text(), "beta");
+
+        let (mut app, temp) = startup_app(
+            "printf 'alpha\\nbeta\\n'",
+            Some("beta"),
+            "startup_single_match_action = false\n",
+            "default_action = \"enter\"\nstartup_single_match_action = \"other\"",
+        );
+        finish_source(&mut app).await;
+        assert!(app.jump_to_only_match());
+        let script = std::fs::read_to_string(temp.path().join("handoff")).unwrap();
+        assert!(script.contains("echo other 'beta'"), "got: {script}");
+
+        // An explicit `true` keeps the absent-key behavior, running
+        // `default_action`.
+        let (mut app, temp) = startup_app(
+            "printf 'alpha\\nbeta\\n'",
+            Some("beta"),
+            "startup_single_match_action = true\n",
+            "default_action = \"enter\"",
+        );
+        finish_source(&mut app).await;
+        assert!(app.jump_to_only_match());
+        let script = std::fs::read_to_string(temp.path().join("handoff")).unwrap();
+        assert!(script.contains("echo enter 'beta'"), "got: {script}");
+    }
+
+    #[tokio::test]
+    async fn the_global_veto_ignores_every_views_startup_action() {
+        for view in [
+            "default_action = \"enter\"",
+            "default_action = \"enter\"\nstartup_single_match_action = \"other\"",
+        ] {
+            let (mut app, temp) = startup_app(
+                "printf 'alpha\\nbeta\\n'",
+                Some("beta"),
+                "startup_single_match_action = true\ndisable_startup_single_match_action = true\n",
+                view,
+            );
+            finish_source(&mut app).await;
+
+            assert!(!app.jump_to_only_match());
+            assert!(app.running);
+            assert!(!temp.path().join("handoff").exists());
+            assert_eq!(app.filter_text(), "beta");
+            assert!(!app.filtering);
+            assert_eq!(app.selected, app.view.index_of("beta").unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_cli_flag_disables_startup_actions_but_keeps_the_filter() {
+        let (app, temp) = startup_app(
+            "printf 'alpha\\nbeta\\n'",
+            Some("beta"),
+            "",
+            "default_action = \"enter\"\nstartup_single_match_action = \"other\"",
+        );
+        let mut app = app.without_startup_actions();
+        finish_source(&mut app).await;
+
+        assert!(!app.jump_to_only_match());
+        assert!(app.running);
+        assert!(!temp.path().join("handoff").exists());
+        assert_eq!(app.filter_text(), "beta");
+        assert!(!app.filtering);
+        assert_eq!(app.selected, app.view.index_of("beta").unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_startup_action_does_not_run_or_open_the_question() {
+        for view in [
+            "default_action = \"asked\"",
+            "default_action = \"enter\"\nstartup_single_match_action = \"asked\"",
+        ] {
+            let (mut app, temp) = startup_app("printf 'alpha\\nbeta\\n'", Some("beta"), "", view);
+            finish_source(&mut app).await;
+
+            assert!(!app.jump_to_only_match());
+            assert!(app.running);
+            assert!(app.confirming.is_none());
+            assert!(!temp.path().join("handoff").exists());
+            assert_eq!(app.filter_text(), "beta");
+            assert!(!app.filtering);
+            assert_eq!(app.selected, app.view.index_of("beta").unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_non_handoff_startup_action_opens_the_tui() {
+        let (mut app, temp) = startup_app(
+            "printf 'alpha\\nbeta\\n'",
+            Some("beta"),
+            "",
+            "default_action = \"enter\"\nstartup_single_match_action = \"stay\"",
+        );
+        finish_source(&mut app).await;
+
+        assert!(!app.jump_to_only_match());
+        assert!(app.running);
+        assert!(app.pending_spawn.is_none());
+        assert!(!temp.path().join("handoff").exists());
+        assert_eq!(app.filter_text(), "beta");
+        assert!(!app.filtering);
+        assert_eq!(app.selected, app.view.index_of("beta").unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_failing_source_does_not_run_the_startup_action() {
+        let (mut app, temp) = startup_app(
+            "printf 'beta\\n'; exit 1",
+            Some("beta"),
+            "",
+            "default_action = \"enter\"",
+        );
+        finish_source(&mut app).await;
+
+        assert!(app.show_errors);
+        assert!(!app.jump_to_only_match());
+        assert!(app.running);
+        assert!(!temp.path().join("handoff").exists());
+        assert_eq!(app.filter_text(), "beta");
+        assert_eq!(app.selected, app.view.index_of("beta").unwrap());
+    }
+
+    #[tokio::test]
+    async fn zero_or_several_startup_matches_open_the_tui_with_the_filter_applied() {
+        let (mut app, temp) = startup_app(
+            "printf 'beta\\nalpha\\n'",
+            Some("a"),
+            "",
+            "default_action = \"enter\"",
+        );
+        finish_source(&mut app).await;
+
+        assert!(!app.jump_to_only_match());
+        assert!(app.running);
+        assert_eq!(app.filtered_indices().len(), 2);
+        assert_eq!(app.filter_text(), "a");
+        assert!(!app.filtering);
+        assert!(!app.searching);
+        assert_eq!(app.selected, app.filtered_indices()[0]);
+        assert!(!temp.path().join("handoff").exists());
+
+        let (mut app, temp) = startup_app(
+            "printf 'alpha\\nbeta\\n'",
+            Some("zzz"),
+            "",
+            "default_action = \"enter\"",
+        );
+        finish_source(&mut app).await;
+
+        assert!(!app.jump_to_only_match());
+        assert!(app.running);
+        assert!(app.filtered_indices().is_empty());
+        assert_eq!(app.filter_text(), "zzz");
+        assert!(!app.filtering);
+        assert!(!app.searching);
+        assert!(!temp.path().join("handoff").exists());
+    }
+
+    #[tokio::test]
+    async fn filtering_later_never_runs_an_action() {
+        let (mut app, temp) = startup_app(
+            "printf 'alpha\\nbeta\\n'",
+            None,
+            "",
+            "default_action = \"enter\"",
+        );
+        finish_source(&mut app).await;
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('=')));
+        assert!(app.filtering);
+        for c in "beta".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        assert_eq!(app.filter_text(), "beta");
+        assert_eq!(app.filtered_indices().len(), 1);
+        assert!(app.running);
+        assert!(!temp.path().join("handoff").exists());
+
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(!app.filtering);
+        assert!(app.running);
+        assert!(!temp.path().join("handoff").exists());
     }
 
     #[test]

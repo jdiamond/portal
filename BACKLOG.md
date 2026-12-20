@@ -30,40 +30,6 @@ when a theme came from `--theme` and not the config.
 A hex color shows wrongly in macOS's Terminal.app. When `COLORTERM` isn't
 `truecolor` or `24bit`, round hex colors to the nearest of the 256 indexed ones.
 
-### startup-action — Let the startup filter run its own action
-
-The positional argument is a startup filter: it always narrows the list, best
-fuzzy match first. When it leaves exactly one item, the source finished without
-errors, and the view's `startup_single_match_action` is a `handoff` action, run
-it without starting the TUI. Zero or several matches open the TUI with the
-filter applied, cursor on the best match, prompt not in editing mode. The
-shortcut happens only at startup; filtering later never runs an action.
-`startup_single_match_action` defaults to `default_action` when unset; `false`
-removes it; names are validated like `default_action`.
-
-```toml
-[views.repos]
-startup_single_match_action = "open"   # optional; false disables
-```
-
-### startup-default — Default the single-match action for views that set none
-
-Top-level `startup_single_match_action` is a boolean default for views whose own
-`startup_single_match_action` is unset after all overlays. Absent means run
-`default_action`; `false` means off by default, with views opting in by naming
-an action. Boolean only, since action names are view-scoped.
-
-### startup-veto — Turn the startup shortcut off everywhere
-
-A global-only property (`disable_startup_single_match_action = true` or
-`no_startup_single_match_action = true`) ignores every view's
-`startup_single_match_action`, so one setting reliably disables the shortcut
-without auditing views. A CLI flag (`--no-startup-actions`) does the same for
-one run while still applying the positional filter; its shorter name reads as a
-safety veto against anything running automatically. Precedence: CLI flag, global
-veto, per-view `startup_single_match_action` (view file, config overlay), global
-default, `default_action`.
-
 ### drop-local-sidecar — Remove `.local.toml` view sidecars
 
 Tweaks live in `config.toml` under `[views.NAME]`, keeping one config file for
@@ -536,6 +502,23 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   live keymap and left off when `show_errors` has none. A background action's
   failure still doesn't open the log, so it can't steal a keystroke. The hint
   can carry config warnings later (see `config-warnings`)
+- `startup-action` — a view's `startup_single_match_action` names the action a
+  single startup filter match runs without opening the TUI: only a `handoff`
+  action without `confirm` runs, while unset falls back to `default_action` and
+  `false` disables the shortcut for the view. Names are validated like
+  `default_action`, and filtering later never runs an action. Zero or several
+  matches open the TUI with the filter applied, cursor on the best match, and
+  the prompt not in editing mode
+- `startup-default` — top-level `startup_single_match_action` is a boolean
+  default for views whose own key is unset after all overlays: absent or `true`
+  runs `default_action`, and `false` turns the shortcut off by default with
+  views opting in by naming an action
+- `startup-veto` — `disable_startup_single_match_action = true` at the top
+  level ignores every view's `startup_single_match_action`, and
+  `--no-startup-actions` does the same for one run while still applying the
+  positional filter. Precedence is CLI flag, global veto, per-view
+  `startup_single_match_action` (view file, config overlay), global default,
+  then `default_action`
 
 ## Rejected (don't re-litigate)
 
