@@ -34,32 +34,34 @@ A hex color shows wrongly in macOS's Terminal.app. When `COLORTERM` isn't
 
 The positional argument is a startup filter: it always narrows the list, best
 fuzzy match first. When it leaves exactly one item, the source finished without
-errors, and the view's `startup_action` is a `handoff` action, run it without
-starting the TUI. Zero or several matches open the TUI with the filter applied,
-cursor on the best match, prompt not in editing mode. `startup_action` defaults
-to `default_action` when unset; `false` removes it; names are validated like
-`default_action`.
+errors, and the view's `startup_single_match_action` is a `handoff` action, run
+it without starting the TUI. Zero or several matches open the TUI with the
+filter applied, cursor on the best match, prompt not in editing mode. The
+shortcut happens only at startup; filtering later never runs an action.
+`startup_single_match_action` defaults to `default_action` when unset; `false`
+removes it; names are validated like `default_action`.
 
 ```toml
 [views.repos]
-startup_action = "open"   # optional; false disables
+startup_single_match_action = "open"   # optional; false disables
 ```
 
-### startup-default — Default startup_action for views that set none
+### startup-default — Default the single-match action for views that set none
 
-Top-level `startup_action` is a boolean default for views whose own
-`startup_action` is unset after all overlays. Absent means run `default_action`;
-`false` means off by default, with views opting in by naming an action. Boolean
-only, since action names are view-scoped.
+Top-level `startup_single_match_action` is a boolean default for views whose own
+`startup_single_match_action` is unset after all overlays. Absent means run
+`default_action`; `false` means off by default, with views opting in by naming
+an action. Boolean only, since action names are view-scoped.
 
 ### startup-veto — Turn the startup shortcut off everywhere
 
-A global-only property (`disable_startup_action = true` or
-`no_startup_action = true`) ignores every view's `startup_action`, so one setting
-reliably disables the shortcut without auditing views. A CLI flag
-(`--no-startup` or similar) does the same for one run while still applying the
-positional filter. Precedence: CLI flag, global veto, per-view `startup_action`
-(view file, config overlay), global default, `default_action`.
+A global-only property (`disable_startup_single_match_action = true` or
+`no_startup_single_match_action = true`) ignores every view's
+`startup_single_match_action`, so one setting reliably disables the shortcut
+without auditing views. A CLI flag (`--no-startup-single-match` or similar) does
+the same for one run while still applying the positional filter. Precedence: CLI
+flag, global veto, per-view `startup_single_match_action` (view file, config
+overlay), global default, `default_action`.
 
 ### drop-local-sidecar — Remove `.local.toml` view sidecars
 
