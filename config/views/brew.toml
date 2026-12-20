@@ -1,0 +1,111 @@
+# The `brew` view: outdated Homebrew formulae and casks. Requires brew and jq.
+#
+# `brew outdated` brings Homebrew up to date first, as it does for any command
+# that needs current versions, so listing can take a moment.
+[views.brew]
+label = "Outdated Homebrew packages"
+search_fields = ["name"]
+default_action = "release_notes"
+
+[views.brew.source]
+format = "jsonl"
+key_field = "id"
+command = '''
+outdated=$(brew outdated --json=v2) || exit
+formulae=$(printf '%s' "$outdated" | jq -r '.formulae[].name')
+casks=$(printf '%s' "$outdated" | jq -r '.casks[].name')
+
+# Where release notes are comes from `brew info`, which is only asked about the
+# packages that are outdated. Names are split on purpose; they have no spaces.
+formula_info='{}' cask_info='{}'
+if [ -n "$formulae" ]; then
+  formula_info=$(brew info --json=v2 --formula $formulae) || exit
+fi
+if [ -n "$casks" ]; then
+  cask_info=$(brew info --json=v2 --cask $casks) || exit
+fi
+
+jq -cn \
+  --argjson outdated "$outdated" \
+  --argjson formula_info "$formula_info" \
+  --argjson cask_info "$cask_info" '
+  # Packages hosted on GitHub have releases there. For the rest, the best that
+  # can be done is its home page.
+  def releases_url:
+    ([.urls.stable.url, .urls.head.url, .url, .homepage]
+     | map(select(. != null)
+           | capture("github\\.com/(?<owner>[^/]+)/(?<repo>[^/#?]+)")?
+           | "https://github.com/\(.owner)/\(.repo | sub("\\.git$"; ""))/releases")
+     | first) // .homepage;
+  # Outside the core tap, outdated lists a formula as `user/tap/name`.
+  def info_for($list; $name):
+    (first(($list // [])[]
+           | select(.name == $name or .full_name == $name
+                    or .token == $name or .full_token == $name)) // {});
+  def row($type; $info):
+    . as $package |
+    {
+      id: "\($type):\($package.name)",
+      name: $package.name,
+      type: $type,
+      current: ($package.installed_versions | join(", ")),
+      latest: $package.current_version,
+      pinned_at: $package.pinned_version,
+      releases: ($info | info_for((.formulae // []) + (.casks // []); $package.name) | releases_url)
+    };
+  ($outdated.formulae[] | row("formula"; $formula_info)),
+  ($outdated.casks[] | row("cask"; $cask_info))
+' | jq -sc 'sort_by(.name)[]'
+'''
+
+[views.brew.table]
+show_header = true
+
+[[views.brew.table.columns]]
+header = "Package"
+selector = "name"
+width = "auto"
+
+[[views.brew.table.columns]]
+header = "Type"
+selector = "type"
+class = "muted"
+width = "auto"
+
+[[views.brew.table.columns]]
+header = "Current"
+selector = "current"
+width = "auto"
+
+[[views.brew.table.columns]]
+header = "Latest"
+selector = "latest"
+width = "auto"
+
+# The version a formula was pinned at with `brew pin`, which `brew upgrade`
+# then leaves alone. Empty for the usual unpinned package.
+[[views.brew.table.columns]]
+header = "Pinned at"
+selector = "pinned_at"
+class = "warning"
+width = "auto"
+
+[views.brew.actions]
+# Opens the package's GitHub releases page if it has one, and its home page if
+# not. Homebrew has no release notes of its own to open.
+release_notes = { run = '''
+url={{releases}}
+if [ -z "$url" ]; then
+  echo 'No release notes page found' >&2
+  exit 1
+fi
+if command -v open >/dev/null; then open "$url"; else xdg-open "$url"; fi
+''', mode = "background", help = "Open the release notes in the browser" }
+# Homebrew asks before it downloads anything, and shows what it will upgrade.
+upgrade = { run = "brew upgrade --{{type}} {{name}}", mode = "foreground", refresh = true, help = "Upgrade this package" }
+upgrade_all = { run = "brew upgrade", mode = "foreground", refresh = true, help = "Upgrade every outdated package" }
+
+[views.brew.keybindings]
+"o" = "release_notes"
+"u" = "upgrade"
+"U" = "upgrade_all"

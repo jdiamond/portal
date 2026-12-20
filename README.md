@@ -90,6 +90,7 @@ Read a view before you use it: it's a shell script with a few columns around it.
 | [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one | |
 | [`repos`](config/views/repos.toml) | Directories and their Git status, and `w` goes to a repository's worktrees | `git`, `jq` |
 | [`npm-global`](config/views/npm-global.toml) | Outdated global npm packages, upgraded with `u` | `npm`, `jq` |
+| [`brew`](config/views/brew.toml) | Outdated Homebrew formulae and casks: `u` upgrades one, `U` all, `o` opens release notes | `brew`, `jq` |
 
 ### `repos`
 

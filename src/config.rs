@@ -175,7 +175,7 @@ struct Builtin {
 }
 
 /// Views that ship with Portal. A view file of the same name replaces one.
-const BUILTIN_VIEWS: [Builtin; 3] = [
+const BUILTIN_VIEWS: [Builtin; 4] = [
     Builtin {
         name: "dirs",
         contents: include_str!("../config/views/dirs.toml"),
@@ -187,6 +187,10 @@ const BUILTIN_VIEWS: [Builtin; 3] = [
     Builtin {
         name: "npm-global",
         contents: include_str!("../config/views/npm-global.toml"),
+    },
+    Builtin {
+        name: "brew",
+        contents: include_str!("../config/views/brew.toml"),
     },
 ];
 
@@ -2026,7 +2030,7 @@ drop = false
         assert_eq!(default["selected"], "on 237");
         assert_eq!(
             config.available().unwrap(),
-            ["aaa", "dirs", "npm-global", "repos"]
+            ["aaa", "brew", "dirs", "npm-global", "repos"]
         );
     }
 
@@ -2107,7 +2111,15 @@ drop = false
         assert_eq!(config.views[0].source.command, "mine");
         assert_eq!(
             config.available().unwrap(),
-            ["deploys", "dirs", "npm-global", "one", "repos", "shared"]
+            [
+                "brew",
+                "deploys",
+                "dirs",
+                "npm-global",
+                "one",
+                "repos",
+                "shared"
+            ]
         );
     }
 
@@ -2215,6 +2227,18 @@ format = "jsonl"
         assert_eq!(view.source.format, SourceFormat::Jsonl);
         assert_eq!(view.source.key_field.as_deref(), Some("id"));
         assert_eq!(shell(&view.actions["upgrade"]).refresh, Refresh::View);
+    }
+
+    #[test]
+    fn brew_view_upgrades_and_opens_release_notes() {
+        let view = shipped("brew");
+        assert_eq!(view.name, "brew");
+        assert_eq!(view.source.format, SourceFormat::Jsonl);
+        assert_eq!(view.source.key_field.as_deref(), Some("id"));
+        for name in ["upgrade", "upgrade_all"] {
+            assert_eq!(shell(&view.actions[name]).refresh, Refresh::View, "{name}");
+        }
+        assert_eq!(view.default_action.as_deref(), Some("release_notes"));
     }
 
     #[test]

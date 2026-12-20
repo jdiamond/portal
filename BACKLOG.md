@@ -85,10 +85,22 @@ things like `git log` or `npm view`. A foreground action piped to a pager does
 much of this today. It isn't a preview pane (see Rejected): it shows what one
 action printed, and goes away.
 
+It would also keep Portal from looking like it returned to the shell while
+something like `brew upgrade` runs. That is only cosmetic, and nothing waits on it.
+
+### foreground-pause — Optionally wait before returning from a foreground action
+
+A foreground action's output is gone the moment Portal redraws, so a failed
+`brew upgrade` can't be read. An option on the action, off by default, would wait
+for `Enter` before returning, for commands whose output the user wants to read.
+It has to be per action: waiting after an editor or Lazygit is jarring, which is
+why Lazygit's own version of this is often turned off. Until then, a view can end
+its own command with `read`. `view-output` is the other way to see the output.
+
 ### view-cookbook — More views to ship
 
-Views for `config/`, built in, where a row has a status to show or something to do to it: SSH hosts and
-outdated Homebrew packages first; then Git branches (reached from `repos` with a
+Views for `config/`, built in, where a row has a status to show or something to do to it: SSH hosts
+first; then Git branches (reached from `repos` with a
 `goto`, as `worktrees` is), containers, and `just` recipes. Not plain searches, such as shell history, where fzf and
 television are better.
 
