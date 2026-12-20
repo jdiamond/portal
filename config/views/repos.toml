@@ -1,4 +1,7 @@
 # The `repos` view: Git repositories and their status. Requires git and jq.
+#
+# `w` goes from a repository to its worktrees, the second view in this file, so
+# that leftover ones can be looked over and removed.
 [views.repos]
 label = "Repositories"
 search_fields = ["search_name"]
@@ -121,6 +124,10 @@ END_STATUS
 
 stash=$(git -C "$repo" stash list | wc -l | tr -d ' ')
 
+# Worktrees besides the repository itself.
+worktrees=$(git -C "$repo" worktree list --porcelain 2>/dev/null | grep -c '^worktree ')
+worktrees=$((${worktrees:-1} - 1))
+
 ahead=0 behind=0 even=false
 upstream=$(git -C "$repo" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) || upstream=
 if [ -n "$upstream" ]; then
@@ -141,6 +148,7 @@ jq -cn \
   --argjson untracked "$untracked" \
   --argjson conflict "$conflict" \
   --argjson stash "$stash" \
+  --argjson worktrees "$worktrees" \
   '$ARGS.named | with_entries(if .value == "" or .value == 0 then .value = null else . end)'
 '''
 
@@ -188,6 +196,13 @@ selector = "stash"
 class = "info"
 width = "pct:8"
 
+# Worktrees other than the repository itself; `null` when there are none.
+[[views.repos.table.columns]]
+header = "Trees"
+selector = "worktrees"
+class = "info"
+width = "pct:7"
+
 [views.repos.actions]
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to directory" }
@@ -198,6 +213,8 @@ pull = { run = 'git -C {{path}} pull --ff-only --quiet', mode = "background", re
 pull_all = { run = 'git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", all = true, refresh = "details", help = "Pull shown repos" }
 lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "Open Lazygit" }
 yazi = { run = "yazi", mode = "foreground", refresh = "details", help = "Open Yazi" }
+# Goes to the `worktrees` view below, for this repository. `[` comes back.
+worktrees = { view = "worktrees", with = { repo = "path" }, help = "List its worktrees" }
 
 [views.repos.keybindings]
 "f" = "fetch"
@@ -206,3 +223,285 @@ yazi = { run = "yazi", mode = "foreground", refresh = "details", help = "Open Ya
 "P" = "pull_all"
 "l" = "lazygit"
 "y" = "yazi"
+"w" = "worktrees"
+
+# The `worktrees` view: the worktrees of one repository, with what helps to tell
+# whether each can go. It lists from local refs only, so run `fetch` first to
+# learn what has been deleted on the remote.
+[views.worktrees]
+label = "Worktrees"
+default_action = "open"
+default_sort = "oldest"
+search_fields = ["name", "branch"]
+
+[views.worktrees.vars]
+# The repository to list. `.` is where Portal started, and going here from
+# `repos` sets it.
+repo = "."
+
+# One row per worktree, the repository itself first. Reads:
+#
+#   remote    `gone`: it tracked a remote branch that was deleted, as after a
+#             merged pull request; `local`: it exists on no remote, so it was
+#             never pushed; `pushed`: a branch of that name is on a remote, but
+#             it isn't tracked; `tracking`: it tracks one that is still there.
+#   unpushed  commits that are on no remote branch at all. After a squash merge
+#             those are still counted, so `gone` is the surer sign.
+#   merged    its commit is already part of the default branch.
+[views.worktrees.source]
+format = "jsonl"
+key_field = "id"
+command = '''
+git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || {
+  echo "$repo is not a Git repository" >&2
+  exit 1
+}
+
+# What a branch is compared with to say whether it has been merged.
+base=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)
+if [ -z "$base" ]; then
+  for candidate in origin/main origin/master main master; do
+    if git -C "$repo" rev-parse -q --verify "$candidate^{commit}" >/dev/null 2>&1; then
+      base=$candidate
+      break
+    fi
+  done
+fi
+
+# Fields are split at this, which `IFS` treats as a delimiter even when a field
+# between two is empty, as it doesn't a tab.
+sep=$(printf '\037')
+
+# Each local branch with its upstream, whether that's gone, and its last commit,
+# and the names of the branches that exist on remotes.
+heads=$(git -C "$repo" for-each-ref \
+  --format='%(refname:lstrip=2)%1f%(upstream:short)%1f%(upstream:track)%1f%(committerdate:unix)%1f%(committerdate:relative)' \
+  refs/heads)
+remote_branches=$(git -C "$repo" for-each-ref --format='%(refname:lstrip=3)' refs/remotes)
+
+emit() {
+  [ -n "$path" ] || return 0
+  [ -z "$bare" ] || return 0
+  remote= committed= age= ahead=0 behind=0 unpushed=0 merged=
+  if [ -n "$branch" ]; then
+    rev=refs/heads/$branch
+    IFS=$sep read -r _ upstream track committed age <<END_HEAD
+$(printf '%s\n' "$heads" | awk -F "$sep" -v branch="$branch" '$1 == branch { print; exit }')
+END_HEAD
+    case $track in
+      *gone*) remote=gone ;;
+      *) if [ -n "$upstream" ]; then
+           remote=tracking
+         elif printf '%s\n' "$remote_branches" | grep -Fxq -- "$branch"; then
+           remote=pushed
+         else
+           remote=local
+         fi ;;
+    esac
+    case $track in *ahead\ *) t=${track#*ahead }; ahead=${t%%[!0-9]*} ;; esac
+    case $track in *behind\ *) t=${track#*behind }; behind=${t%%[!0-9]*} ;; esac
+  else
+    rev=$head
+    IFS=$sep read -r committed age <<END_COMMIT
+$(git -C "$repo" log -1 --format='%ct%x1f%cr' "$head" 2>/dev/null)
+END_COMMIT
+  fi
+  unpushed=$(git -C "$repo" rev-list --count "$rev" --not --remotes 2>/dev/null)
+  if [ -n "$base" ]; then
+    if git -C "$repo" merge-base --is-ancestor "$rev" "$base" 2>/dev/null; then
+      merged=true
+    else
+      merged=false
+    fi
+  fi
+  jq -cn \
+    --arg path "$path" \
+    --arg name "${path##*/}" \
+    --arg branch "$branch" \
+    --arg head "$(printf %.7s "$head")" \
+    --arg remote "$remote" \
+    --arg age "$age" \
+    --arg committed "$committed" \
+    --argjson main "$main" \
+    --argjson locked "$locked" \
+    --argjson prunable "$prunable" \
+    --argjson ahead "${ahead:-0}" \
+    --argjson behind "${behind:-0}" \
+    --argjson unpushed "${unpushed:-0}" \
+    --arg merged "$merged" \
+    '{id: $path, path: $path, name: $name, branch: $branch, head: $head, remote: $remote,
+      age: $age, committed: ($committed | tonumber? // null), main: $main, locked: $locked,
+      prunable: $prunable, ahead: $ahead, behind: $behind, unpushed: $unpushed,
+      merged: (if $merged == "" then null else $merged == "true" end)}
+     | with_entries(if .value == "" then .value = null else . end)'
+}
+
+main=true
+path= head= branch= bare= locked=false prunable=false
+git -C "$repo" worktree list --porcelain | {
+  while IFS= read -r line; do
+    case $line in
+      "worktree "*) path=${line#worktree } ;;
+      "HEAD "*) head=${line#HEAD } ;;
+      "branch "*) branch=${line#branch refs/heads/} ;;
+      bare) bare=true ;;
+      locked*) locked=true ;;
+      prunable*) prunable=true ;;
+      "")
+        emit
+        # Only the first one listed is the main worktree.
+        main=false
+        path= head= branch= bare= locked=false prunable=false
+        ;;
+    esac
+  done
+  emit
+}
+'''
+
+[views.worktrees.sorts.oldest]
+label = "oldest first"
+field = "committed"
+order = "asc"
+
+[views.worktrees.sorts.name]
+field = "name"
+
+# Whether each worktree has changes that aren't committed, for the rows on
+# screen. Reads the worktree itself, which can take a while in a big one.
+[views.worktrees.details]
+command = '''
+worktree={{path}}
+# A worktree whose directory is gone has nothing to report.
+[ -d "$worktree" ] || exit 0
+
+status=$(git -C "$worktree" status --porcelain=v1 --untracked-files=normal) || exit 1
+staged=false modified=false untracked=false conflict=false
+while IFS= read -r line; do
+  case $line in
+    '??'*) untracked=true ;;
+    DD*|AA*|U*|?U*) conflict=true ;;
+    ' '??*) modified=true ;;
+    ?' '*) staged=true ;;
+    ??*) staged=true modified=true ;;
+  esac
+done <<END_STATUS
+$status
+END_STATUS
+
+jq -cn \
+  --argjson staged "$staged" \
+  --argjson modified "$modified" \
+  --argjson untracked "$untracked" \
+  --argjson conflict "$conflict" \
+  '$ARGS.named'
+'''
+
+[views.worktrees.table]
+show_header = true
+
+[[views.worktrees.table.columns]]
+header = "Name"
+selector = "name"
+width = "auto"
+
+[[views.worktrees.table.columns]]
+header = "Branch"
+selector = "branch"
+format = '{value != null ? value : "(detached at " + string(item.head) + ")"}'
+width = "pct:22"
+
+# `gone` is the sign that the work is done; `local` that it was never shared.
+[[views.worktrees.table.columns]]
+header = "Remote"
+selector = "remote"
+class = '{value == "gone" ? "success" : value == "local" ? "warning" : "muted"}'
+width = "pct:10"
+
+[[views.worktrees.table.columns]]
+header = "Unpushed"
+selector = "unpushed"
+format = '{value != null && value > 0 ? "↑" + string(value) : ""}'
+class = "warning"
+width = "pct:9"
+
+[[views.worktrees.table.columns]]
+header = "Merged"
+selector = "merged"
+format = '{value == true ? "merged" : ""}'
+class = "success"
+width = "pct:8"
+
+[[views.worktrees.table.columns]]
+header = "Last commit"
+selector = "age"
+class = "muted"
+width = "pct:15"
+
+# The flags are `true` or `false` once details arrive, and `null` before.
+[[views.worktrees.table.columns]]
+header = "Dirty"
+joiner = ""
+width = "pct:7"
+elements = [
+  { selector = "staged", format = '{value == true ? "S" : ""}' },
+  { selector = "modified", format = '{value == true ? "M" : ""}' },
+  { selector = "untracked", format = '{value == true ? "U" : ""}' },
+  { selector = "conflict", format = '{value == true ? "!" : ""}', class = "critical" },
+]
+
+[[views.worktrees.table.columns]]
+header = "Note"
+width = "pct:9"
+elements = [
+  { selector = "main", format = '{value == true ? "main" : ""}', class = "muted" },
+  { selector = "locked", format = '{value == true ? "locked" : ""}', class = "warning" },
+  { selector = "prunable", format = '{value == true ? "missing" : ""}', class = "error" },
+]
+
+[views.worktrees.actions]
+# Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
+open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to worktree" }
+# Asks first, and Git itself refuses a worktree with changes in it. The branch
+# stays.
+remove = { run = '''
+if [ {{main}} = true ]; then
+  printf 'That is the repository itself. Press Enter. '
+  read -r _
+  exit 1
+fi
+printf 'Remove worktree %s? [y/N] ' {{name}}
+read -r answer
+[ "$answer" = y ] || exit 0
+git -C "$repo" worktree remove {{path}} || {
+  printf '\nPress Enter. '
+  read -r _
+  exit 1
+}
+''', mode = "foreground", refresh = true, help = "Remove worktree" }
+# Also deletes its branch. `git branch -d` refuses one that isn't merged, which
+# a squash merge never looks like, so a branch whose remote is gone is deleted
+# with `-D` instead.
+remove_branch = { run = '''
+if [ {{main}} = true ] || [ -z {{branch}} ]; then
+  printf 'There is no worktree and branch to remove. Press Enter. '
+  read -r _
+  exit 1
+fi
+flag=-d
+[ {{remote}} = gone ] && flag=-D
+printf 'Remove worktree %s and run git branch %s %s? [y/N] ' {{name}} "$flag" {{branch}}
+read -r answer
+[ "$answer" = y ] || exit 0
+{ git -C "$repo" worktree remove {{path}} && git -C "$repo" branch "$flag" -- {{branch}}; } || {
+  printf '\nPress Enter. '
+  read -r _
+  exit 1
+}
+''', mode = "foreground", refresh = true, help = "Remove worktree and branch" }
+fetch = { run = 'echo Fetching...; git -C "$repo" fetch --prune --quiet', mode = "foreground", refresh = true, help = "Fetch, dropping branches deleted on the remote" }
+
+[views.worktrees.keybindings]
+"d" = "remove"
+"D" = "remove_branch"
+"f" = "fetch"

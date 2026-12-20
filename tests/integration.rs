@@ -21,9 +21,10 @@ impl Home {
         self.0.path().join(relative)
     }
 
-    /// Run a shell script isolated from the user's home and git config.
-    fn sh(&self, script: &str) -> Output {
-        Command::new("/bin/sh")
+    /// A shell script isolated from the user's home and git config.
+    fn command(&self, script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command
             .arg("-c")
             .arg(script)
             .current_dir(self.0.path())
@@ -34,9 +35,34 @@ impl Home {
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .output()
+            .env("GIT_COMMITTER_EMAIL", "test@example.com");
+        command
+    }
+
+    /// Run a shell script isolated from the user's home and git config.
+    fn sh(&self, script: &str) -> Output {
+        self.command(script).output().unwrap()
+    }
+
+    /// Run a view's command for `repo`, answering what it asks with `input`.
+    fn answer(&self, script: &str, repo: &Path, input: &str) -> Output {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = self
+            .command(script)
+            .env("repo", repo)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
             .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
     }
 
     fn run(&self, script: &str) -> String {
@@ -116,7 +142,7 @@ impl Home {
     }
 
     fn action(&self, name: &str, path: &Path) -> Output {
-        self.sh(&fill(&view().actions[name].run, path))
+        self.sh(&fill(view().actions[name].run().unwrap(), path))
     }
 }
 
@@ -137,6 +163,36 @@ default_view = "repos"
 roots = ["~/code", "~/dotfiles"]
 "#,
     )
+}
+
+/// The `worktrees` view of the `repos` file.
+fn worktrees_view() -> ViewConfig {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    std::fs::write(&config_path, "").unwrap();
+    let (_, views) = Config::load(Some(config_path))
+        .unwrap()
+        .open("repos")
+        .unwrap();
+    views
+        .into_iter()
+        .find(|view| view.name == "worktrees")
+        .unwrap()
+}
+
+/// A command with each `{{field}}` filled from an item, quoted as Portal does.
+fn fill_item(command: &str, item: &Value) -> String {
+    let mut command = command.to_string();
+    for (field, value) in item.as_object().unwrap() {
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        let quoted = format!("'{}'", text.replace('\'', "'\\''"));
+        command = command.replace(&format!("{{{{{field}}}}}"), &quoted);
+    }
+    command
 }
 
 fn fill(command: &str, path: &Path) -> String {
@@ -184,6 +240,49 @@ fn the_dirs_view_lists_everything_below_the_current_directory() {
             "with space"
         ]
     );
+}
+
+#[test]
+fn the_dirs_view_lists_below_its_root_when_given_one() {
+    let home = Home::new();
+    for path in ["a/deep/nested", "a/other", "b/elsewhere"] {
+        std::fs::create_dir_all(home.path(path)).unwrap();
+    }
+    let view = loaded("");
+    let list = |root: &str| {
+        let script = format!("root='{root}'\n{}", view.source.command);
+        let output = home.sh_in(&home.path(""), &script, &view);
+        let mut names: Vec<String> = output
+            .lines()
+            .map(|line| line.split_once('\t').unwrap().1.to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+
+    // Names are relative to the root, and ids are full paths.
+    assert_eq!(list("a"), ["deep", "deep/nested", "other"]);
+    assert_eq!(list("a/deep"), ["nested"]);
+    let output = home.sh_in(
+        &home.path(""),
+        &format!("root='a/deep'\n{}", view.source.command),
+        &view,
+    );
+    let (id, _) = output.lines().next().unwrap().split_once('\t').unwrap();
+    assert!(id.ends_with("/a/deep/nested"), "{id}");
+
+    // A root that isn't there is an error, not an empty list.
+    let output = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("root=nowhere\n{}", view.source.command))
+        .current_dir(home.path(""))
+        .envs(view.env().unwrap())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("no directory nowhere"), "{message}");
 }
 
 #[test]
@@ -235,14 +334,14 @@ fn the_examples_view_copies_a_view_without_overwriting() {
 
     let details = &view.details.as_ref().unwrap().command;
     assert_eq!(run(details).trim(), r#"{"status": null}"#);
-    run(&view.actions["install"].run);
+    run(view.actions["install"].run().unwrap());
     assert_eq!(run(details).trim(), r#"{"status": "installed"}"#);
 
     // The copy opens by name, and installing again leaves it alone.
     let installed = home.path("portal/views/repos.toml");
     assert!(config.open("repos").is_ok());
     std::fs::write(&installed, "changed").unwrap();
-    let again = format!("! ( {} )", view.actions["install"].run);
+    let again = format!("! ( {} )", view.actions["install"].run().unwrap());
     run(&again);
     assert_eq!(std::fs::read_to_string(&installed).unwrap(), "changed");
 }
@@ -328,7 +427,8 @@ fn open_uses_z_when_the_shell_has_it_and_cd_otherwise() {
     let home = Home::new();
     std::fs::create_dir_all(home.path("a dir")).unwrap();
     let open = view().actions["open"]
-        .run
+        .run()
+        .unwrap()
         .replace("{{path}}", &format!("'{}'", home.path("a dir").display()));
 
     let with_z = home.run(&format!("z() {{ echo \"z got $1\"; }}\n{open}"));
@@ -476,4 +576,271 @@ fn only_pulling_everything_skips_a_branch_without_an_upstream() {
 
     assert!(home.action("pull_all", &repo).status.success());
     assert!(!home.action("pull", &repo).status.success());
+}
+
+/// A clone, `local`, with a worktree for each way a branch can stand with its
+/// remote: `gone` was pushed and its remote branch deleted by someone else,
+/// `wip` has a commit that was never pushed, and `merged` has nothing the main
+/// branch lacks. `detached` has no branch.
+fn repo_with_worktrees(home: &Home) -> PathBuf {
+    let repo = home.repo_with_remote();
+    home.run(
+        "cd code/local \
+         && git worktree add -q ../../gone -b gone && git -C ../../gone commit -q --allow-empty -m g \
+         && git -C ../../gone push -q -u origin gone && git -C ../../remote.git update-ref -d refs/heads/gone \
+         && git worktree add -q ../../wip -b wip && git -C ../../wip commit -q --allow-empty -m w \
+         && git worktree add -q ../../merged -b merged \
+         && git worktree add -q --detach ../../detached \
+         && git fetch -q --prune",
+    );
+    repo
+}
+
+/// What the `worktrees` source reports for a repository, by worktree name.
+fn listed_worktrees(home: &Home, repo: &Path) -> std::collections::HashMap<String, Value> {
+    let view = worktrees_view();
+    let script = format!("repo='{}'\n{}", repo.display(), view.source.command);
+    home.run(&script)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .map(|row| (row["name"].as_str().unwrap().to_string(), row))
+        .collect()
+}
+
+#[test]
+fn the_worktrees_view_says_how_each_branch_stands_with_its_remote() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+
+    let rows = listed_worktrees(&home, &repo);
+
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    // The clone is the main worktree, named for its directory.
+    assert_eq!(rows["local"]["main"], true);
+    assert_eq!(rows["local"]["id"], rows["local"]["path"]);
+    // A deleted remote branch is the sign the work is done. Its commit was
+    // never merged into main here, as after a squash, so only that says so.
+    let gone = &rows["gone"];
+    assert_eq!(gone["branch"], "gone");
+    assert_eq!(gone["remote"], "gone");
+    assert_eq!(gone["merged"], false);
+    assert_eq!(gone["unpushed"], 1);
+    // A branch that was never pushed has work that exists nowhere else.
+    let wip = &rows["wip"];
+    assert_eq!(wip["remote"], "local");
+    assert_eq!(wip["merged"], false);
+    assert_eq!(wip["unpushed"], 1);
+    // Nothing on it that main lacks.
+    let merged = &rows["merged"];
+    assert_eq!(merged["remote"], "local");
+    assert_eq!(merged["merged"], true);
+    assert_eq!(merged["unpushed"], 0);
+    // No branch, so nothing to say about a remote.
+    let detached = &rows["detached"];
+    assert!(detached["branch"].is_null() && detached["remote"].is_null());
+    assert_eq!(detached["main"], false);
+    assert!(detached["head"].as_str().unwrap().len() >= 7);
+    for row in rows.values() {
+        assert!(row["committed"].is_number(), "{row}");
+        assert!(row["age"].is_string(), "{row}");
+    }
+}
+
+#[test]
+fn a_pushed_branch_is_tracking_or_just_pushed() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+    home.run(
+        "cd code/local \
+         && git worktree add -q ../../tracked -b tracked && git -C ../../tracked commit -q --allow-empty -m t \
+         && git -C ../../tracked push -q -u origin tracked \
+         && git worktree add -q ../../pushed -b pushed && git -C ../../pushed commit -q --allow-empty -m p \
+         && git -C ../../pushed push -q origin pushed",
+    );
+
+    let rows = listed_worktrees(&home, &repo);
+
+    assert_eq!(rows["tracked"]["remote"], "tracking");
+    assert_eq!(rows["pushed"]["remote"], "pushed");
+    assert_eq!(rows["pushed"]["unpushed"], 0);
+}
+
+#[test]
+fn the_worktrees_view_marks_locked_and_missing_worktrees() {
+    let home = Home::new();
+    let repo = home.repo_with_remote();
+    home.run(
+        "cd code/local \
+         && git worktree add -q ../../locked -b locked && git worktree lock ../../locked \
+         && git worktree add -q ../../missing -b missing && rm -rf ../../missing",
+    );
+
+    let rows = listed_worktrees(&home, &repo);
+
+    assert_eq!(rows["locked"]["locked"], true);
+    assert_eq!(rows["locked"]["prunable"], false);
+    assert_eq!(rows["missing"]["locked"], false);
+    assert_eq!(rows["missing"]["prunable"], true);
+}
+
+#[test]
+fn the_worktrees_source_in_something_that_is_not_a_repository_says_so() {
+    let home = Home::new();
+    std::fs::create_dir(home.path("plain")).unwrap();
+    let script = format!(
+        "repo='{}'\n{}",
+        home.path("plain").display(),
+        worktrees_view().source.command
+    );
+
+    let output = home.sh(&script);
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("is not a Git repository"));
+}
+
+#[test]
+fn worktree_details_report_changes_that_are_not_committed() {
+    let home = Home::new();
+    repo_with_worktrees(&home);
+    std::fs::write(home.path("wip/new"), "x").unwrap();
+    std::fs::write(home.path("merged/file"), "changed").unwrap();
+    let details = |name: &str| {
+        let command = fill(&worktrees_view().details.unwrap().command, &home.path(name));
+        let output = home.run(&command);
+        serde_json::from_str::<Value>(output.trim()).unwrap_or(Value::Null)
+    };
+
+    let clean = details("gone");
+    for flag in ["staged", "modified", "untracked", "conflict"] {
+        assert_eq!(clean[flag], false, "{flag}");
+    }
+    assert_eq!(details("wip")["untracked"], true);
+    assert_eq!(details("merged")["modified"], true);
+    // Nothing is known of a worktree that is gone.
+    std::fs::remove_dir_all(home.path("detached")).unwrap();
+    assert!(details("detached").is_null());
+}
+
+#[test]
+fn the_repos_details_count_the_other_worktrees() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+    assert_eq!(home.details(&repo)["worktrees"], 4);
+
+    let plain = home.repo("code/plain");
+    assert!(home.details(&plain)["worktrees"].is_null());
+}
+
+/// Run one of the `worktrees` view's actions on one of its rows, answering
+/// what it asks with `input`.
+fn act_on(home: &Home, repo: &Path, action: &str, name: &str, input: &str) -> std::process::Output {
+    let rows = listed_worktrees(home, repo);
+    let command = worktrees_view().actions[action].run().unwrap().to_string();
+    home.answer(&fill_item(&command, &rows[name]), repo, input)
+}
+
+fn branches(home: &Home, repo: &Path) -> Vec<String> {
+    home.run(&format!(
+        "git -C '{}' branch --format='%(refname:short)'",
+        repo.display()
+    ))
+    .lines()
+    .map(str::to_string)
+    .collect()
+}
+
+#[test]
+fn removing_a_worktree_asks_first_and_keeps_its_branch() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+
+    let declined = act_on(&home, &repo, "remove", "merged", "n\n");
+    assert!(declined.status.success());
+    assert!(home.path("merged").exists());
+    let prompt = String::from_utf8_lossy(&declined.stdout);
+    assert!(prompt.contains("Remove worktree merged?"), "{prompt}");
+
+    let removed = act_on(&home, &repo, "remove", "merged", "y\n");
+    assert!(removed.status.success());
+    assert!(!home.path("merged").exists());
+    assert!(branches(&home, &repo).contains(&"merged".to_string()));
+}
+
+#[test]
+fn removing_the_repository_itself_is_refused() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+
+    // It's the main worktree, listed under its directory's name.
+    for action in ["remove", "remove_branch"] {
+        let refused = act_on(&home, &repo, action, "local", "y\n\n");
+        assert!(!refused.status.success(), "{action}");
+        assert!(repo.join(".git").exists(), "{action}");
+    }
+}
+
+#[test]
+fn removing_with_the_branch_forces_only_where_the_remote_is_gone() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+
+    // Its remote is gone, so a branch that was squashed away is deleted.
+    let gone = act_on(&home, &repo, "remove_branch", "gone", "y\n");
+    assert!(
+        gone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gone.stderr)
+    );
+    assert!(!home.path("gone").exists());
+    assert!(!branches(&home, &repo).contains(&"gone".to_string()));
+
+    // Never pushed and not merged, so Git won't delete it: the worktree goes
+    // and the branch with its commit stays.
+    let wip = act_on(&home, &repo, "remove_branch", "wip", "y\n\n");
+    assert!(!wip.status.success());
+    assert!(!home.path("wip").exists());
+    assert!(branches(&home, &repo).contains(&"wip".to_string()));
+
+    // Merged, so the safe delete does it.
+    let merged = act_on(&home, &repo, "remove_branch", "merged", "y\n");
+    assert!(
+        merged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&merged.stderr)
+    );
+    assert!(!branches(&home, &repo).contains(&"merged".to_string()));
+}
+
+#[test]
+fn a_worktree_with_changes_is_not_removed() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+    std::fs::write(home.path("merged/file"), "changed").unwrap();
+
+    let output = act_on(&home, &repo, "remove", "merged", "y\n\n");
+
+    assert!(!output.status.success());
+    assert!(home.path("merged").exists(), "Git refuses, so it stays");
+}
+
+#[test]
+fn fetching_drops_the_branches_deleted_on_the_remote() {
+    let home = Home::new();
+    let repo = home.repo_with_remote();
+    home.run(
+        "cd code/local && git worktree add -q ../../topic -b topic \
+         && git -C ../../topic commit -q --allow-empty -m t && git -C ../../topic push -q -u origin topic \
+         && git -C ../../remote.git update-ref -d refs/heads/topic",
+    );
+    assert_eq!(
+        listed_worktrees(&home, &repo)["topic"]["remote"],
+        "tracking"
+    );
+
+    let command = worktrees_view().actions["fetch"].run().unwrap().to_string();
+    let output = home.answer(&command, &repo, "");
+    assert!(output.status.success());
+
+    assert_eq!(listed_worktrees(&home, &repo)["topic"]["remote"], "gone");
 }

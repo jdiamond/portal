@@ -72,9 +72,9 @@ magic sidecar; no config key.
 
 `hidden = true` on `[views.NAME]`, false by default; `false` unhides through
 overlays. Hidden views are skipped by `v` and resolution and by a space's bar and
-`Tab` (see `view-spaces`); when every view in a file is hidden, the file is
-hidden too. A view made only to be jumped to, such as a viewer for one kind of
-file, is what this is for: it doesn't show in `v`, and `jump` still reaches it.
+the bar (see `view-spaces`); when every view in a file is hidden, the file is
+hidden too. A view made only to be gone to, such as a viewer for one kind of
+file, is what this is for: it doesn't show in `v`, and `goto` still reaches it.
 Hiding a built-in is `[views.npm-global] hidden = true` in `config.toml`. The
 built-in views list gets a "show hidden" toggle.
 
@@ -86,8 +86,9 @@ much of this today.
 
 ### view-cookbook — More example views
 
-Ones where a row has a status to show or something to do to it: Git worktrees,
-SSH hosts, and outdated Homebrew packages first; then Git branches, containers,
+Ones where a row has a status to show or something to do to it: SSH hosts and
+outdated Homebrew packages first; then Git branches (reached from `repos` with a
+`goto`, as `worktrees` is), containers,
 and `just` recipes. Not plain searches, such as shell history, where fzf and
 television are better.
 
@@ -109,81 +110,38 @@ view could replace them, with actions to open, read, copy, and edit. It needs a
 view setting to start typing a filter, the cursor to move while typing, and `v`
 not to touch the network.
 
-### jump — Open another view of the file from the selected item
+### goto-later — What goto leaves out
 
-An action with a `view` and no `run` opens another view of the same file, handing
-it values from the selected item, and any key can be bound to it. A file whose
-first view lists repositories can have `b` open that repository's branches; one
-that lists outdated npm packages can open a package's versions. `view-spaces`
-names such a file.
-
-```toml
-[views.repos.actions]
-branches = { view = "branches", with = { repo = "path" } }
-
-[views.repos.keybindings]
-"b" = "branches"
-
-[views.branches.vars]
-repo = "."
-```
-
-- **The values are `vars`.** `with` names a var of the target and the field of
-  the selected item that fills it, as a column's `selector` names a field. The
-  target sees it as it sees any var, an environment variable, in place of its
-  default. A target's `vars` are its parameters, and they always have defaults, so
-  the view still opens on its own. Loading checks that `view` names a view of the
-  file and that `with` names only vars it declares.
-- **Nothing is prompted for.** Values come only from the selected item, so typing
-  a path to open isn't possible, at first.
-- **Arguments carry.** A jump to another view of the file keeps the arguments the
-  current one was opened with, except those `with` sets.
-- **No return values.** The target does the work, since it has the context: a
-  package's versions get the package as a var, and their action installs the
-  chosen one.
-- **A location is a view and its arguments, and history is a stack of
-  locations.** A jump pushes one and loads the target fresh. `[` and `]` restore
-  a location as it was left and run nothing, as they do now. A new jump drops
-  what was forward, and a dropped view cancels its running commands. Jumps back
-  and forth would grow the stack, so cap it or collapse repeats.
-- **The title bar says what the view was opened with**, or you can't tell where
-  you are. That needs `title-format` to see the view's vars.
-- **`Tab` and `Shift+Tab` stop cycling** (`next_view`, `previous_view`, their
-  keys, and the `views` hint), since cycling can't carry arguments or show
-  what's there. `view-spaces` brings back a visible version.
-- The core doesn't know what the values mean. A directory's `parent` or a file's
-  `ext` are fields the source prints.
-
-Later, each on its own:
+Each on its own, when someone needs it:
 
 - `select` puts the cursor on an item of the target, so going up a directory
   lands on the one you left.
 - A target chosen per item, such as a viewer by extension: an expression in the
   action, like those in elements, reading the item's fields. A key names one
   action, so the action has to choose.
-- `refresh_on_return`, which refreshes the row you jumped from when you come
-  back, since checking out a branch leaves the repository's row stale.
+- `refresh_on_return`, which refreshes the row you left when you come back. After
+  removing a worktree, `repos` still shows the old `Trees` count until `r`;
+  checking out a branch leaves the repository's row stale the same way.
 - A way to set a view's vars from the command line for one run.
 - `when`, to say that an action doesn't apply to some rows.
-
-Replaces `subviews`. Jumps to another file are `space-jumps`.
+- Prompting for a value, typing a path to open, say (see `source-prompts`).
 
 ### view-spaces — A view file is a space, and shows its views
 
 A view file is a **view space**: views about one subject, such as a repository's
 list, branches, worktrees, and commits. The first is the one that opens, the
-others are reached by `jump`, and file order is their order. A view belongs to
-one space only, and the space is the unit that is shared (`view-downloads`
-fetches a file); a shared library of views can wait until someone asks. `OpenFile`
-is this in everything but name, and `Tab` cycles through its views with no sign of
-what is there, which `jump` removes. This item brings back a visible version:
+others are reached by a `goto` action, and file order is their order. A view
+belongs to one space only, and the space is the unit that is shared
+(`view-downloads` fetches a file); a shared library of views can wait until
+someone asks. `OpenFile` is this in everything but name, and nothing shows which
+views a file has. This item adds a visible version:
 
 - a bar listing the members, numbered and labelled, when there is more than one;
 - `1`–`9` to go to a member by position, and `Tab` and `Shift+Tab` to the next and
-  previous. These move sideways: they carry the arguments, don't push history,
-  and members keep their place and load when first shown.
+  previous, which `goto` replaced. These move sideways: they carry the arguments,
+  don't push history, and members keep their place and load when first shown.
 
-Later, when the repetition shows up: keys and actions (so jumps) set for a whole
+Later, when the repetition shows up: keys and actions (so gotos) set for a whole
 space instead of repeated in each view, shared `vars`, and a label for the space
 (until then a file takes the label of its first view; see `picker-labels`). Those
 need top-level tables in a view file, which holds only `[views.NAME]` today, and
@@ -196,20 +154,20 @@ tweaked. Keep names distinct, or let a tweak name its space.
 Questions: where the bar goes (see `bars`); what happens past nine members; the
 digits shadow other bindings of them while in a space.
 
-### space-jumps — Jump to another space
+### space-gotos — Go to another space
 
-A `jump` that leaves the file: it opens another view file, at its first view or at
+A `goto` that leaves the file: it opens another view file, at its first view or at
 a named one, with arguments of its own, since nothing carries across. It uses the
 same history, loads fresh, and `[` comes back.
 
 The address could follow HTML, so there is no second property: `#branches` is a
 view of this file, `repo` is a file's first view, and `repo#branches` is one view
 of another file. A bare name would then mean a file, not a view of this one, so
-decide whether `jump` should write `#branches` from the start.
+decide whether `view` should write `#branches` from the start.
 
 Also here, from the old `view-keys`: a key for the few spaces used most, such as
 `1` for `repos`, which clashes with `1`–`9` going to a member inside a space. A
-view that exists only to be jumped to, such as a viewer for one kind of file,
+view that exists only to be gone to, such as a viewer for one kind of file,
 shouldn't show in `v` (see `hidden-views`).
 
 ### hint-config — Choose the hints and their labels
@@ -231,7 +189,8 @@ The title bar is fixed: the view's `label`, a `·`, the count, and on the right 
 sort. A view could write its own `title` (see `labels`) as a format string with
 values such as the label, the count, the visible count, the sort, and the view's
 vars, already formatted (`3 / 32` while filtering), so no conditionals are
-needed. `jump` needs the vars, so that a view says what it was opened with.
+needed. The title shows the arguments a view was opened with, as `label: a, b`;
+this would let a view write that itself.
 Commands already take `{{field}}` placeholders, so those would look familiar,
 under their own names to keep them from item fields.
 
@@ -331,12 +290,11 @@ A plain directory and a repository without an upstream both show blank cells.
 Choose default `format` expressions for them. Details that report nothing and
 details still on the way both read as `null`, so a blank can't tell them apart.
 
-### worktrees — Worktree awareness
+### worktrees-more — More about worktrees
 
-Worktrees can be listed today by adding their directory to `dirs`. Later, maybe
-mark a repository whose branch is checked out in a worktree elsewhere. A
-worktree's `.git` is a file, and worktrees share remote-tracking refs with their
-main clone, so one fetch freshens them all.
+`repos` counts a repository's worktrees and `w` lists them (see `goto`). Later,
+maybe mark a repository whose branch is checked out in a worktree elsewhere, and
+leave linked worktrees out of `repos`, where they show as rows of their own.
 
 ### sort-detail-fields — Sorting by a field that details provide
 
@@ -436,8 +394,8 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 - `views` — items are fields from shell commands, described in TOML
 - `bundled-views` — `dirs` is the default view; the others are built in, and the
   `examples` view reads and copies them
-- `one-view-file` — Portal opens one view file at a time, by name; `Tab` goes
-  through the views in it
+- `one-view-file` — Portal opens one view file at a time, by name; `Tab` went
+  through the views in it, until `goto`
 - `back-forward` — return to the files you came from, with cursor and filter;
   `Esc` only clears the filter; Ctrl and Alt keys can be bound
 - `view-overlays` — `[views.NAME]` definitions merge; `false` removes
@@ -502,6 +460,23 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   only the title bar and its theme class, and `name`, `label`, and `help` are
   the other words for what a thing is called, what a person sees, and what it
   does
+
+- `goto` — an action with a `view` and no `run` opens another view of the same
+  file, and `with` sets that view's `vars` from fields of the selected item
+  (`with = { repo = "path" }`). Nothing is prompted for and nothing comes back.
+  The view is listed afresh; `[` and `]` return to a location as it was left and
+  run nothing. A location is a file, a view, and its arguments, history keeps the
+  last hundred, and a view opened with arguments is let go once history forgets
+  it. Arguments carry to the views that declare the same vars. The title shows
+  them as `label: a, b`, shortened from the left when there is no room. Loading
+  checks that the view and its vars exist, and a global command can't go to a
+  view. `Tab` and `Shift+Tab` stopped cycling, and `next_view`, `previous_view`,
+  and the hint that came with them are gone. Examples: `dirs` goes into a
+  directory with `l`, and `repos` shows a `Trees` column and `w` goes to a
+  `worktrees` view, which shows how each branch stands with its remote (gone,
+  never pushed, tracking), unpushed commits, whether it's merged, the age of its
+  last commit, and uncommitted changes, and removes a worktree, with its branch
+  where the remote's is gone
 
 ## Rejected (don't re-litigate)
 

@@ -21,7 +21,7 @@ use crate::config::{
 };
 use crate::expr::{Element, Rendered, Reports, Row};
 use crate::item::Item;
-use crate::keymap::{CommandConfig, KeyBindingConfig};
+use crate::keymap::{ActionConfig, KeyBindingConfig};
 use crate::process;
 use crate::sort;
 use crate::updates::{self, UpdateSender, Wake};
@@ -76,9 +76,21 @@ pub(crate) struct Place {
 /// What an item's elements show: for each column, for each of its elements.
 pub(crate) type Cells = Arc<Vec<Vec<Rendered>>>;
 
+/// A view of a file, and the values it was opened with for some of its vars:
+/// what history keeps, and what tells one instance of a view from another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Location {
+    pub file: String,
+    pub view: String,
+    /// Sorted by var name.
+    pub args: Vec<(String, String)>,
+}
+
 pub struct View {
     /// The view file it came from.
     pub file: String,
+    /// The values it was opened with, which stand in for its vars' defaults.
+    pub(crate) args: Vec<(String, String)>,
     /// Where the user was when they last left.
     pub(crate) place: Place,
     pub name: String,
@@ -88,7 +100,7 @@ pub struct View {
     pub search_fields: Vec<String>,
     /// Environment variables for the view's commands.
     pub env: Vec<(String, String)>,
-    pub actions: IndexMap<String, CommandConfig>,
+    pub actions: IndexMap<String, ActionConfig>,
     pub default_action: Option<String>,
     /// Orderings by name, and which one is in effect.
     pub sorts: Vec<(String, SortConfig)>,
@@ -247,7 +259,14 @@ impl View {
 
     /// A view that wakes the main loop it's shown by when it has news.
     pub fn with_wake(config: ViewConfig, wake: Wake) -> Self {
-        let env = config.env().expect("vars are validated when loaded");
+        Self::opened(config, wake, Vec::new())
+    }
+
+    /// A view opened with values for some of its vars.
+    pub(crate) fn opened(config: ViewConfig, wake: Wake, args: Vec<(String, String)>) -> Self {
+        let env = config
+            .env_with(&args)
+            .expect("vars are validated when loaded");
         let search_fields = if config.search_fields.is_empty() {
             vec!["name".into()]
         } else {
@@ -272,6 +291,7 @@ impl View {
             scoring: None,
             env,
             file: String::new(),
+            args,
             place: Place::default(),
             label: config.label.unwrap_or_else(|| config.name.clone()),
             name: config.name,
@@ -321,6 +341,15 @@ impl View {
     pub fn filter_word(&self, item: &Item) -> String {
         item.search_text(&self.search_fields[0])
             .unwrap_or_else(|| item.display_name().to_string())
+    }
+
+    /// Which view this is, and what it was opened with.
+    pub(crate) fn location(&self) -> Location {
+        Location {
+            file: self.file.clone(),
+            view: self.name.clone(),
+            args: self.args.clone(),
+        }
     }
 
     /// The name of the sort in effect.

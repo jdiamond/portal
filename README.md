@@ -77,8 +77,8 @@ Your copy replaces the built-in one, and doesn't change when Portal is updated.
 
 | Example | Lists | Needs |
 |---|---|---|
-| [`dirs`](config/views/dirs.toml) | Directories below the current one | |
-| [`repos`](config/views/repos.toml) | Directories and their Git status | `git`, `jq` |
+| [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one | |
+| [`repos`](config/views/repos.toml) | Directories and their Git status, and `w` goes to a repository's worktrees | `git`, `jq` |
 | [`npm-global`](config/views/npm-global.toml) | Outdated global npm packages, upgraded with `u` | `npm`, `jq` |
 
 ### `repos`
@@ -96,7 +96,11 @@ folders) for Git repositories. To start on it every time, set
 | `r` | Refresh the selected repo's status |
 | `R` | Reload the list and status; with a filter on, only refresh matches |
 | `l` | Open Lazygit |
+| `w` | Go to the repository's [worktrees](#worktrees) |
 | `s` | Sort by frecency or by name |
+
+The `Trees` column counts a repository's worktrees besides the repository
+itself, and is blank when it has none.
 
 To narrow where it searches (and shorten row names to paths relative to those
 roots), configure `roots`, `max_depth`, or `skip` in
@@ -110,15 +114,47 @@ roots = ["~/code", "~/work", "~/dotfiles"]
 `~` is expanded, and a row's name is its path relative to the root it was found
 under.
 
+### `dirs`
+
+`l` goes into the selected directory: the same view again, listing what is below
+it, with the title bar saying where you are. `[` comes back, and `]` goes forward
+again. It is the [`view` action](#going-to-another-view) pointed at itself, with
+`root` set to the directory.
+
+### `worktrees`
+
+`w` on a repository in `repos` goes here, to look over its worktrees and remove
+the ones left behind. The same file holds both views. Nothing is fetched, so
+press `f` first to learn which branches were deleted on the remote.
+
+| Column | Says |
+|---|---|
+| Remote | `gone`: it tracked a remote branch that has since been deleted, as after a merged pull request. `local`: it exists on no remote, so it was never pushed. `pushed`: a branch of that name is on a remote, but isn't tracked. `tracking`: it tracks one that is still there |
+| Unpushed | Commits on no remote branch at all. After a squash merge these still count, so `gone` is the surer sign |
+| Merged | Its commit is already part of the default branch |
+| Last commit | How long ago the tip commit was made; `s` sorts oldest first or by name |
+| Dirty | `S`taged, `M`odified, and `U`ntracked changes, filled in for the rows on screen |
+| Note | `main` is the repository itself, `locked` and `missing` are what Git says |
+
+| Key | Action in `worktrees` |
+|---|---|
+| `Enter` | Go to the worktree's directory |
+| `d` | Remove the worktree, after asking. Git refuses one with changes in it, and the branch stays |
+| `D` | Remove the worktree and delete its branch, after asking. A branch whose remote is `gone` is deleted with `-D`, since a squash merge never looks merged to `-d`; any other with `-d`, which refuses an unmerged one |
+| `f` | Fetch, dropping the branches that were deleted on the remote |
+
+The repository is the `repo` var, which `.` makes the one Portal started in.
+
 ## View files
 
 A view file is TOML holding one or more `[views.NAME]` tables and nothing else.
 Its file name is what you open it by: `views/git.toml` in your config folder is
 `portal -v git`. Portal reads one view file at a time.
 
-A file with several views is a set of related ones, such as branches, worktrees,
-and remotes. Portal shows the first; `Tab` and `Shift+Tab` go through the rest,
-in the order written. Quote a name that has spaces: `[views."git dirs".source]`.
+A file with several views is a set of related ones, such as a list of
+repositories and the worktrees of one. Portal shows the first, and the others
+are reached by an action that [goes to a view](#going-to-another-view). Quote a
+name that has spaces: `[views."git dirs".source]`.
 
 ```toml
 # ~/.config/portal/config.toml
@@ -350,9 +386,51 @@ run in the `path` directory when an item has one.
 | `all = true` | Run once for each visible item (background only) |
 | `refresh = true` | Rerun the view's source afterwards (foreground only) |
 | `refresh = "details"` | Rerun details for the items it ran on |
+| `view`, `with` | Go to another view instead of running a command; see [below](#going-to-another-view) |
 | `help` | Label in the action menu and `h` popup |
 
 See [`config/views/npm-global.toml`](config/views/npm-global.toml) for a complete view.
+
+### Going to another view
+
+An action with a `view` and no `run` opens another view of the same file, and
+`with` hands it values from the selected item:
+
+```toml
+[views.repos.actions]
+branches = { view = "branches", with = { repo = "path" }, help = "List its branches" }
+
+[views.repos.keybindings]
+"b" = "branches"
+
+[views.branches.vars]
+repo = "."      # what it lists when opened on its own
+
+[views.branches.source]
+command = 'git -C "$repo" branch --format "%(refname:short)"'
+```
+
+Each name in `with` is a [var](#variables) of the view, and what it's set to is
+the named field of the selected item: here `$repo` is the item's `path`. The
+view's own `vars` are its parameters, with defaults for when nothing is passed.
+Loading checks that `view` is in the same file and that `with` sets only vars it
+declares. Values come only from the item, never from a prompt.
+
+- The view is listed afresh each time. `[` goes back to where you were, with
+  your filter, search, and cursor, and `]` forward again, and neither runs
+  anything.
+- The title bar says what the view was opened with, as `Branches: ~/code/portal`,
+  shortening the start of it when there isn't room.
+- A view opened this way passes the values it has on to the views it goes to
+  that declare the same vars, so a `commits` view reached from `branches` is
+  still about the same repository. `with` replaces any of them.
+- An action without `with` needs no selected item, so it can go to a view that
+  isn't about one.
+- A global `[commands]` entry can't go to a view, since the views differ.
+
+Nothing comes back from the view you go to. Put the verb there: a view of a
+package's versions gets the package as a var, and its action installs the one
+chosen. The view you left isn't refreshed when you return, so press `r` there.
 
 ### Default action
 
@@ -574,14 +652,17 @@ config a small tweak. The built-in themes are in
 
 Press `v` to open another view: type to narrow the list, move with the arrow
 keys, and press `Enter`. It lists every view file found and the built-in ones.
-`Tab` and `Shift+Tab` move between the views in the open file, and the title
-shows which one you're on, such as "2 of 3".
+Another view of the file you're in is reached by an action that
+[goes to it](#going-to-another-view).
 
 A view runs its commands the first time you show it, and keeps its results while
 you're elsewhere.
 
-`[` goes back to the file you came from, and `]` forward again. Each view keeps
-your filter, search, and cursor until you return to it.
+`[` goes back to the view you came from, and `]` forward again, counting each
+way of getting somewhere: `v`, or an action that goes to a view. Each view keeps
+your filter, search, and cursor until you return to it. A view that was opened
+with values is let go once going somewhere else drops it from `]`, and Portal
+remembers the last hundred places.
 
 Press `/` to search forward incrementally, or `?` to search backward. Search
 matches substrings with smart case (case-insensitive unless the query contains

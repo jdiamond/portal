@@ -18,16 +18,23 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     let theme = app.theme();
     let border = app.border();
+    let sort = ui::sort_title(app).map(|sort| framed_sort(border, &sort));
+    // The title gives way to the sort, which sits on the same line, with a
+    // little room left for the corners and the rule between them.
+    let room = usize::from(area.width).saturating_sub(
+        sort.as_ref()
+            .map_or(0, |sort| Line::from(sort.as_str()).width())
+            + 4,
+    );
     let mut block = frame_block(border)
         .border_style(theme.style("border"))
         .padding(padding(border))
         .title(Line::styled(
-            framed_title(border, &title(app, indices.len())),
+            framed_title(border, &ui::view_title_within(app, indices.len(), room)),
             theme.style("title"),
         ));
-    if let Some(sort) = ui::sort_title(app) {
-        block = block
-            .title(Line::styled(framed_sort(border, &sort), theme.style("muted")).right_aligned());
+    if let Some(sort) = sort {
+        block = block.title(Line::styled(sort, theme.style("muted")).right_aligned());
     }
 
     // The frame, and the header if there is one, take from the rows that fit.
@@ -149,7 +156,8 @@ fn framed_sort(border: Border, sort: &str) -> String {
     }
 }
 
-pub(crate) fn title(app: &App, count: usize) -> String {
+#[cfg(test)]
+fn title(app: &App, count: usize) -> String {
     ui::view_title(app, count)
 }
 

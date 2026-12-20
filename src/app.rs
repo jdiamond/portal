@@ -2,7 +2,7 @@
 ///
 /// Orchestrates: source → details → render → input.
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,18 +19,21 @@ use ratatui::{Frame, Terminal};
 
 use crate::config::{Config, DetailsLoad, ViewConfig};
 use crate::item::{FieldValue, Item};
-use crate::keymap::{self, Action, CommandConfig, Key, Refresh, ShellMode};
+use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, ShellMode};
 use crate::menu::{ActionMenu, MenuEntry, MenuOutcome, MenuTarget};
 use crate::search::SearchDirection;
 use crate::ui;
 use crate::ui::sync::SyncWriter;
 use crate::ui::theme::Theme;
 use crate::updates::{self, Wake};
-use crate::view::{Place, StatusUpdate, View};
+use crate::view::{Location, Place, StatusUpdate, View};
 use crate::workers;
 
 use nucleo_matcher::Matcher as FuzzyMatcher;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
+
+/// How many places `back` can return to. Going further drops the oldest.
+const MAX_HISTORY: usize = 100;
 
 /// How long a warning about leaving waits to be confirmed.
 const LEAVE_CONFIRM: Duration = Duration::from_secs(5);
@@ -63,13 +66,11 @@ struct PendingSpawn {
     item_name: String,
 }
 
-/// A view file that has been opened.
+/// A view file that has been opened, which any of its views can be shown from.
 struct OpenFile {
     name: String,
-    /// Its views, in the order written, which is the order `Tab` goes through.
-    tabs: Vec<String>,
-    /// The one last shown.
-    current: usize,
+    /// Its views, in the order written. The first is the one that opens.
+    views: Vec<ViewConfig>,
 }
 
 // ── App ───────────────────────────────────────────────────────────────
@@ -81,13 +82,13 @@ pub struct App {
     theme_name: String,
     theme_before_picker: Option<String>,
     pub view: View,
-    /// Every other view of the files opened so far.
+    /// The views kept besides the one on screen: each opened view as it was
+    /// left, and whatever history leads back to.
     other_views: Vec<View>,
     open_files: Vec<OpenFile>,
-    open_file: usize,
-    /// Files to return to, most recent last, and the ones returned from.
-    back: Vec<usize>,
-    forward: Vec<usize>,
+    /// Where to return to, most recent last, and where `back` returned from.
+    back: Vec<Location>,
+    forward: Vec<Location>,
     pub(crate) selected: usize,
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
     pub search_textarea: ratatui_textarea::TextArea<'static>,
@@ -148,11 +149,9 @@ impl App {
     ) -> Self {
         let theme_name = config.theme_name().to_string();
         let theme = Theme::resolve(&config.themes, &theme_name);
-        let open_file = OpenFile::new(&config.file, &config.view_configs());
-        let wake = Wake::default();
-        let mut views = views_of(&config.file, config.view_configs(), &wake);
-        let view = views.remove(0);
-        let other_views = views;
+        let open_file = OpenFile::new(&config.file, config.view_configs());
+        let mut view = View::with_wake(config.views[0].clone(), Wake::default());
+        view.file = config.file.clone();
         let keymap = keymap_for_view(&config, &view);
         let filter_textarea = filter_input(&theme, initial_filter.unwrap_or_default());
         let search_textarea = filter_input(&theme, String::new());
@@ -162,9 +161,8 @@ impl App {
             theme_name,
             theme_before_picker: None,
             view,
-            other_views,
+            other_views: Vec::new(),
             open_files: vec![open_file],
-            open_file: 0,
             back: Vec::new(),
             forward: Vec::new(),
             selected: 0,
@@ -200,13 +198,6 @@ impl App {
         }
     }
 
-    /// Which of the open file's views is on screen, and how many it has, if
-    /// there's more than one to move between.
-    pub(crate) fn view_position(&self) -> Option<(usize, usize)> {
-        let file = &self.open_files[self.open_file];
-        (file.tabs.len() > 1).then_some((file.current + 1, file.tabs.len()))
-    }
-
     /// The current filter text.
     pub fn filter_text(&self) -> &str {
         self.filter_textarea.lines()[0].as_str()
@@ -224,7 +215,7 @@ impl App {
 
     /// What to press, for the line along the bottom.
     pub(crate) fn hints(&self) -> Vec<(String, &'static str)> {
-        keymap::hints(&self.keymap, self.view_position().is_some())
+        keymap::hints(&self.keymap)
     }
 
     /// How the table is framed: the view's choice, else the config's.
@@ -257,8 +248,10 @@ impl App {
     /// The default action, if it leaves Portal. Only those are safe to run
     /// without showing anything first.
     fn jump_action(&self) -> Option<CommandConfig> {
-        self.default_action()
-            .filter(|action| action.mode == ShellMode::Handoff)
+        match self.default_action()? {
+            ActionConfig::Shell(command) if command.mode == ShellMode::Handoff => Some(command),
+            _ => None,
+        }
     }
 
     /// Whether the initial filter settled on one item and jumped to it.
@@ -773,12 +766,16 @@ impl App {
             let (global, own) = keymaps_for_view(&self.config, &self.view);
             let default = self.default_action().map(|action| {
                 let name = self.view.default_action.clone().unwrap_or_default();
-                Action::Shell {
-                    command: name,
-                    mode: action.mode,
-                    refresh: action.refresh,
-                    all: action.all,
-                    help: action.help,
+                match &action {
+                    // Say the action's name where it has no help to give.
+                    ActionConfig::Shell(command) => Action::Shell {
+                        command: name,
+                        mode: command.mode,
+                        refresh: command.refresh,
+                        all: command.all,
+                        help: command.help.clone(),
+                    },
+                    goto => Action::from(goto),
                 }
                 .desc()
             });
@@ -1145,15 +1142,13 @@ impl App {
             Some(Action::SearchNext) => self.step_search(self.search_direction),
             Some(Action::SearchPrevious) => self.step_search(self.search_direction.opposite()),
             Some(Action::NextSort) => self.next_sort(),
-            Some(Action::NextView) => self.cycle_view(1),
-            Some(Action::PreviousView) => self.cycle_view(-1),
             Some(Action::SelectView) => self.open_view_picker(),
             Some(Action::SelectTheme) => self.open_theme_picker(),
             Some(Action::RefreshSelected) => self.refresh_selected(),
             Some(Action::Refresh) => self.refresh(),
             Some(Action::Reload) => self.load_view(),
             Some(Action::DefaultAction) => match self.default_action() {
-                Some(command) => self.run_command(&command),
+                Some(action) => self.run_action(&action),
                 // Only where there is something to act with.
                 None if !self.view.actions.is_empty() || !self.config.commands.is_empty() => {
                     self.open_action_menu()
@@ -1161,6 +1156,7 @@ impl App {
                 None => {}
             },
             Some(Action::ActionMenu) => self.open_action_menu(),
+            Some(Action::Goto { view, with, .. }) => self.goto(&view, &with),
             Some(Action::Shell {
                 command,
                 mode,
@@ -1179,16 +1175,24 @@ impl App {
     }
 
     /// An action of the current view, or else a global command.
-    fn command(&self, name: &str) -> Option<&CommandConfig> {
+    fn command(&self, name: &str) -> Option<&ActionConfig> {
         self.view
             .actions
             .get(name)
             .or_else(|| self.config.commands.get(name))
     }
 
-    fn default_action(&self) -> Option<CommandConfig> {
+    fn default_action(&self) -> Option<ActionConfig> {
         let name = self.view.default_action.as_deref()?;
         self.command(name).cloned()
+    }
+
+    /// Do what an action says, for the selected item.
+    fn run_action(&mut self, action: &ActionConfig) {
+        match action {
+            ActionConfig::Shell(command) => self.run_command(command),
+            ActionConfig::Goto(goto) => self.goto(&goto.view, &goto.with),
+        }
     }
 
     /// Run a command against the selected item, or every visible one.
@@ -1256,28 +1260,39 @@ impl App {
                 let mut keys: Vec<String> = self
                     .keymap
                     .iter()
-                    .filter(|(_, action)| match action {
-                        Action::DefaultAction => Some(name) == default,
+                    .filter(|(_, action)| match (action, &command) {
+                        (Action::DefaultAction, _) => Some(name) == default,
                         // Two actions may share a script and differ in how it runs.
-                        Action::Shell {
-                            command: run,
-                            mode,
-                            refresh,
-                            all,
-                            help: _,
-                        } => {
+                        (
+                            Action::Shell {
+                                command: run,
+                                mode,
+                                refresh,
+                                all,
+                                help: _,
+                            },
+                            ActionConfig::Shell(command),
+                        ) => {
                             (run, *mode, *refresh, *all)
                                 == (&command.run, command.mode, command.refresh, command.all)
                         }
+                        (
+                            Action::Goto {
+                                view,
+                                with,
+                                help: _,
+                            },
+                            ActionConfig::Goto(goto),
+                        ) => (view, with) == (&goto.view, &goto.with),
                         _ => false,
                     })
                     .map(|(key, _)| keymap::key_display(key))
                     .collect();
                 keys.sort_by_key(|key| (key.starts_with('<'), key.clone()));
                 Some(MenuEntry {
-                    label: command.help.clone().unwrap_or_else(|| name.clone()),
+                    label: command.help().map_or_else(|| name.clone(), str::to_string),
                     keys: keys.join(" / "),
-                    target: MenuTarget::Command(command),
+                    target: MenuTarget::Action(command),
                 })
             })
             .collect();
@@ -1317,23 +1332,15 @@ impl App {
                 self.menu = None;
                 self.open_view(&name);
             }
-            MenuOutcome::Run(MenuTarget::Command(command)) => {
+            MenuOutcome::Run(MenuTarget::Action(action)) => {
                 let item = self.menu.take().map(|menu| menu.item);
                 // A reload may have dropped the item the menu was opened for.
                 if let Some(index) = item.and_then(|id| self.view.index_of(&id)) {
                     self.selected = index;
-                    self.run_command(&command);
+                    self.run_action(&action);
                 }
             }
         }
-    }
-
-    /// Move through the views of the open file.
-    fn cycle_view(&mut self, delta: isize) {
-        let file = &self.open_files[self.open_file];
-        let count = file.tabs.len() as isize;
-        let next = (file.current as isize + delta).rem_euclid(count) as usize;
-        self.show_view(self.open_file, next);
     }
 
     /// Offer every view there is to open, narrowed by typing.
@@ -1347,7 +1354,7 @@ impl App {
         names.sort();
         names.dedup();
 
-        let current = &self.open_files[self.open_file].name;
+        let current = &self.view.file;
         let selected = names.iter().position(|name| name == current);
         let entries = names
             .into_iter()
@@ -1433,39 +1440,148 @@ impl App {
         self.search_textarea.set_style(self.theme.style("status"));
     }
 
-    /// Show a view file, loading it the first time.
+    /// Show a view file's first view, loading the file the first time.
     fn open_view(&mut self, name: &str) {
-        let file = match self.open_files.iter().position(|file| file.name == name) {
-            Some(file) => file,
+        let file = match self.open_files.iter().find(|file| file.name == name) {
+            Some(file) => file.name.clone(),
             None => match self.config.open(name) {
                 Ok((name, configs)) => {
-                    self.open_files.push(OpenFile::new(&name, &configs));
-                    let wake = self.view.wake.clone();
-                    self.other_views.extend(views_of(&name, configs, &wake));
-                    self.open_files.len() - 1
+                    if !self.open_files.iter().any(|file| file.name == name) {
+                        self.open_files.push(OpenFile::new(&name, configs));
+                    }
+                    name
                 }
                 Err(error) => return self.report(name.into(), error),
             },
         };
-        if file != self.open_file {
-            self.back.push(self.open_file);
-            self.forward.clear();
+        let first = self.open_file(&file).views[0].name.clone();
+        let target = Location {
+            file,
+            view: first,
+            args: Vec::new(),
+        };
+        self.visit(target, false);
+    }
+
+    /// An opened file, by name. Every location names one.
+    fn open_file(&self, name: &str) -> &OpenFile {
+        self.open_files
+            .iter()
+            .find(|file| file.name == name)
+            .expect("a location's file is open")
+    }
+
+    /// Open another view of this file, with values taken from the selected item.
+    fn goto(&mut self, view: &str, with: &BTreeMap<String, String>) {
+        let file = self.view.file.clone();
+        let Some(target) = self
+            .open_file(&file)
+            .views
+            .iter()
+            .find(|candidate| candidate.name == view)
+        else {
+            return self.report(view.into(), anyhow::anyhow!("there is no view `{view}`"));
+        };
+        // What this view was opened with carries over to the ones it declares.
+        let mut args: BTreeMap<String, String> = self
+            .view
+            .args
+            .iter()
+            .filter(|(var, _)| target.vars.contains_key(var))
+            .cloned()
+            .collect();
+        if !with.is_empty() {
+            let Some(item) = self.current_item() else {
+                return;
+            };
+            for (var, field) in with {
+                let value = if field == "id" && item.field(field).is_none() {
+                    Ok(item.id.clone())
+                } else {
+                    template_value(field, item.field(field))
+                };
+                match value {
+                    Ok(value) if value.contains('\0') => {
+                        let error = anyhow::anyhow!("`{field}` can't be passed on: it holds a NUL");
+                        return self.report(item.display_name().into(), error);
+                    }
+                    Ok(value) => {
+                        args.insert(var.clone(), value);
+                    }
+                    Err(error) => return self.report(item.display_name().into(), error),
+                }
+            }
         }
-        self.show_view(file, self.open_files[file].current);
+        let target = Location {
+            file,
+            view: view.to_string(),
+            args: args.into_iter().collect(),
+        };
+        // Going somewhere lists it afresh; going back shows what was left.
+        self.visit(target, true);
+    }
+
+    /// Go somewhere new, so that `back` returns here. Somewhere already open
+    /// is shown as it was left, unless it's to be listed afresh.
+    fn visit(&mut self, target: Location, fresh: bool) {
+        let here = self.view.location();
+        if target == here {
+            return;
+        }
+        if fresh {
+            self.other_views.retain(|view| view.location() != target);
+        }
+        self.back.push(here);
+        if self.back.len() > MAX_HISTORY {
+            self.back.remove(0);
+        }
+        self.forward.clear();
+        self.show_location(&target);
+        self.prune();
     }
 
     fn go_back(&mut self) {
-        if let Some(file) = self.back.pop() {
-            self.forward.push(self.open_file);
-            self.show_view(file, self.open_files[file].current);
+        if let Some(location) = self.back.pop() {
+            self.forward.push(self.view.location());
+            self.show_location(&location);
         }
     }
 
     fn go_forward(&mut self) {
-        if let Some(file) = self.forward.pop() {
-            self.back.push(self.open_file);
-            self.show_view(file, self.open_files[file].current);
+        if let Some(location) = self.forward.pop() {
+            self.back.push(self.view.location());
+            self.show_location(&location);
         }
+    }
+
+    /// Let go of the views opened with values that history no longer leads to,
+    /// which stops what they were running. A view still running an action is
+    /// kept until it's done, so it can say how it went.
+    fn prune(&mut self) {
+        let (back, forward) = (&self.back, &self.forward);
+        self.other_views.retain(|view| {
+            view.args.is_empty()
+                || !view.actions_running.is_empty()
+                || back.iter().chain(forward).any(|at| *at == view.location())
+        });
+    }
+
+    /// A view as it is when first opened, without its commands run.
+    fn instantiate(&self, location: &Location) -> Option<View> {
+        let config = self
+            .open_files
+            .iter()
+            .find(|file| file.name == location.file)?
+            .views
+            .iter()
+            .find(|view| view.name == location.view)?;
+        let mut view = View::opened(
+            config.clone(),
+            self.view.wake.clone(),
+            location.args.clone(),
+        );
+        view.file = location.file.clone();
+        Some(view)
     }
 
     fn report(&mut self, name: String, error: anyhow::Error) {
@@ -1473,19 +1589,25 @@ impl App {
         self.show_errors = true;
     }
 
-    /// Put a view of an open file on screen.
-    fn show_view(&mut self, file: usize, tab: usize) {
-        self.open_file = file;
-        self.open_files[file].current = tab;
-        let open = &self.open_files[file];
-        let (file, name) = (&open.name, &open.tabs[tab]);
-        // Not found when it's already on screen.
-        let Some(other) = self
+    /// Put a view on screen, opening it if nothing has yet.
+    fn show_location(&mut self, target: &Location) {
+        // Nothing to do when it's already on screen.
+        if self.view.location() == *target {
+            return;
+        }
+        let other = match self
             .other_views
             .iter()
-            .position(|view| &view.file == file && &view.name == name)
-        else {
-            return;
+            .position(|view| view.location() == *target)
+        {
+            Some(other) => other,
+            None => {
+                let Some(view) = self.instantiate(target) else {
+                    return;
+                };
+                self.other_views.push(view);
+                self.other_views.len() - 1
+            }
         };
         self.view.place = Place {
             filter: self.filter_text().to_string(),
@@ -1828,11 +1950,10 @@ fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, Hash
 }
 
 impl OpenFile {
-    fn new(name: &str, views: &[ViewConfig]) -> Self {
+    fn new(name: &str, views: Vec<ViewConfig>) -> Self {
         Self {
             name: name.into(),
-            tabs: views.iter().map(|view| view.name.clone()).collect(),
-            current: 0,
+            views,
         }
     }
 }
@@ -1843,18 +1964,6 @@ fn filter_input(theme: &Theme, text: String) -> ratatui_textarea::TextArea<'stat
     input.set_style(theme.style("status"));
     input.move_cursor(ratatui_textarea::CursorMove::End);
     input
-}
-
-/// The views of an opened file.
-fn views_of(file: &str, configs: Vec<ViewConfig>, wake: &Wake) -> Vec<View> {
-    configs
-        .into_iter()
-        .map(|config| {
-            let mut view = View::with_wake(config, wake.clone());
-            view.file = file.into();
-            view
-        })
-        .collect()
 }
 
 /// The keys in effect for a view: its own take precedence over global ones.
@@ -3023,8 +3132,10 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
 command = "true"
 [views.alpha.actions]
 act = { run = "x" }
+to_beta = { view = "beta" }
 [views.alpha.keybindings]
 "q" = "act"
+"b" = "to_beta"
 
 [views.beta]
 [views.beta.source]
@@ -3032,7 +3143,6 @@ command = "true"
 
 [keybindings]
 "q" = "quit"
-"<Tab>" = "next_view"
 "#,
         )
         .unwrap();
@@ -3040,7 +3150,8 @@ command = "true"
         let q = Key::from(KeyCode::Char('q'));
         assert!(matches!(app.keymap.get(&q), Some(Action::Shell { .. })));
 
-        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        app.handle_key(KeyEvent::from(KeyCode::Char('b')));
+        assert_eq!(app.view.name, "beta");
 
         assert_eq!(app.keymap.get(&q), Some(&Action::Quit));
     }
@@ -3069,34 +3180,12 @@ command = "true"
     }
 
     #[tokio::test]
-    async fn tab_goes_through_the_views_of_the_open_file_only() {
-        let (_temp, mut app) = app_with(
-            "default_view = \"git\"\n",
-            &[("git", "branches worktrees remotes"), ("other", "other")],
-        );
-        assert_eq!(app.view.name, "branches");
-        assert_eq!(app.view_position(), Some((1, 3)));
-
-        press_all(&mut app, &[KeyCode::Tab, KeyCode::Tab]);
-        assert_eq!(app.view.name, "remotes");
-        assert_eq!(app.view_position(), Some((3, 3)));
-        press_all(&mut app, &[KeyCode::Tab]);
-        assert_eq!(app.view.name, "branches");
-
-        app.handle_key(KeyEvent::new(
-            KeyCode::BackTab,
-            crossterm::event::KeyModifiers::SHIFT,
-        ));
-        assert_eq!(app.view.name, "remotes");
-    }
-
-    #[tokio::test]
-    async fn the_picker_opens_another_file_and_returns_to_the_same_view() {
+    async fn the_picker_opens_another_file_at_its_first_view() {
         let (_temp, mut app) = app_with(
             "default_view = \"git\"\n",
             &[("git", "branches worktrees"), ("other", "other")],
         );
-        press_all(&mut app, &[KeyCode::Tab]);
+        assert_eq!(app.view.name, "branches");
 
         press_all(&mut app, &[KeyCode::Char('v')]);
         let menu = app.menu.as_ref().unwrap();
@@ -3107,18 +3196,16 @@ command = "true"
         );
         assert!(app.menu.is_none());
         assert_eq!(app.view.name, "other");
-        press_all(&mut app, &[KeyCode::Tab]);
-        assert_eq!(app.view.name, "other", "the file has one view");
 
         press_all(&mut app, &[KeyCode::Char('v')]);
         press_all(
             &mut app,
             &[KeyCode::Char('g'), KeyCode::Char('i'), KeyCode::Enter],
         );
-        assert_eq!(app.view.name, "worktrees");
+        assert_eq!(app.view.name, "branches");
 
         press_all(&mut app, &[KeyCode::Char('v'), KeyCode::Down, KeyCode::Esc]);
-        assert_eq!(app.view.name, "worktrees", "Esc cancels");
+        assert_eq!(app.view.name, "branches", "Esc cancels");
     }
 
     fn ctrl(app: &mut App, c: char) {
@@ -3202,6 +3289,268 @@ default_view = "git"
         assert_eq!(app.view.items[app.selected].id, "three");
         press(&mut app, KeyCode::Char(']'));
         assert_eq!(app.view.name, "other");
+    }
+
+    /// A file whose first view lists repositories and can go to views about one.
+    const REPOS: &str = r#"
+[views.repos.source]
+command = "true"
+[views.repos.actions]
+branches = { view = "branches", with = { repo = "path" }, help = "Its branches" }
+bare = { view = "tags" }
+[views.repos.keybindings]
+"b" = "branches"
+"t" = "bare"
+
+[views.branches.source]
+command = "true"
+[views.branches.vars]
+repo = "."
+untouched = "x"
+[views.branches.actions]
+commits = { view = "commits" }
+other = { view = "elsewhere" }
+[views.branches.keybindings]
+"c" = "commits"
+"o" = "other"
+
+[views.commits.source]
+command = "true"
+[views.commits.vars]
+repo = "."
+
+[views.elsewhere.source]
+command = "true"
+
+[views.tags.source]
+command = "true"
+
+[keybindings]
+"j" = "navigate_down"
+"[" = "back"
+"]" = "forward"
+"a" = "action_menu"
+"#;
+
+    /// An app on `REPOS`, listing these repositories by path.
+    fn app_on_repos(paths: &[&str]) -> App {
+        let mut app = App::new(Config::from_str(REPOS).unwrap(), None, None);
+        for path in paths {
+            let mut item = Item::new(*path);
+            item.set_value("path", serde_json::Value::String((*path).into()));
+            app.view.upsert_item(item);
+        }
+        app.recompute_cache();
+        app
+    }
+
+    fn args(app: &App) -> Vec<(&str, &str)> {
+        app.view
+            .args
+            .iter()
+            .map(|(var, value)| (var.as_str(), value.as_str()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn going_to_a_view_hands_it_values_from_the_selected_item() {
+        let mut app = app_on_repos(&["/code/one", "/code/two"]);
+        press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('b')]);
+
+        assert_eq!(app.view.name, "branches");
+        assert_eq!(args(&app), [("repo", "/code/two")]);
+        let env = |name: &str| {
+            app.view
+                .env
+                .iter()
+                .find(|(var, _)| var == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(env("repo"), Some("/code/two"), "stands in for the default");
+        assert_eq!(env("untouched"), Some("x"), "the rest keep theirs");
+        assert!(app.keymap.contains_key(&Key::from(KeyCode::Char('c'))));
+    }
+
+    #[tokio::test]
+    async fn the_title_bar_says_what_a_view_was_opened_with() {
+        let mut app = app_on_repos(&["/code/one"]);
+        assert_eq!(ui::view_title(&app, 1), "repos · 1");
+
+        press(&mut app, KeyCode::Char('b'));
+
+        assert_eq!(ui::view_title(&app, 0), "branches: /code/one · 0");
+    }
+
+    #[tokio::test]
+    async fn a_long_title_gives_up_the_start_of_what_the_view_was_opened_with() {
+        let mut app = app_on_repos(&["/home/someone/code/portal/src/ui"]);
+        press(&mut app, KeyCode::Char('b'));
+        let width = |text: &str| ratatui::text::Line::from(text).width();
+
+        let room = |cells| ui::view_title_within(&app, 7, cells);
+        assert_eq!(
+            room(80),
+            "branches: /home/someone/code/portal/src/ui · 0",
+            "when it fits it is whole"
+        );
+        let short = room(30);
+        assert_eq!(
+            short, "branches: …e/portal/src/ui · 0",
+            "cut to fit, whole cells"
+        );
+        assert!(width(&short) <= 30, "{short}");
+        assert!(short.ends_with("/src/ui · 0"), "the count stays: {short}");
+        // Too little room to say anything of it: all of it, for Ratatui to cut.
+        assert_eq!(room(8), room(80));
+    }
+
+    #[tokio::test]
+    async fn a_goto_with_nothing_to_hand_over_needs_no_item() {
+        let mut app = app_on_repos(&[]);
+        press(&mut app, KeyCode::Char('t'));
+
+        assert_eq!(app.view.name, "tags");
+        assert!(app.view.args.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_goto_without_the_field_it_names_stays_put_and_says_so() {
+        let mut app = app_on_repos(&[]);
+        let mut item = Item::new("no path");
+        item.set_value("name", serde_json::Value::String("no path".into()));
+        app.view.upsert_item(item);
+        app.recompute_cache();
+
+        press(&mut app, KeyCode::Char('b'));
+
+        assert_eq!(app.view.name, "repos");
+        assert!(app.show_errors);
+        let (name, message) = app.errors.back().unwrap();
+        assert_eq!(name, "no path");
+        assert!(message.contains("no field `path`"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn values_carry_to_the_views_that_declare_them_and_no_others() {
+        let mut app = app_on_repos(&["/code/one"]);
+        press_all(&mut app, &[KeyCode::Char('b'), KeyCode::Char('c')]);
+        assert_eq!(app.view.name, "commits");
+        assert_eq!(args(&app), [("repo", "/code/one")]);
+
+        press_all(&mut app, &[KeyCode::Char('['), KeyCode::Char('o')]);
+        assert_eq!(app.view.name, "elsewhere");
+        assert!(app.view.args.is_empty(), "it declares no `repo` to fill");
+    }
+
+    #[tokio::test]
+    async fn back_and_forward_return_to_a_view_with_what_it_was_opened_with() {
+        let mut app = app_on_repos(&["/code/one"]);
+        press(&mut app, KeyCode::Char('b'));
+        // Stands in for what the view listed.
+        app.view.upsert_item(Item::new("a branch"));
+
+        press(&mut app, KeyCode::Char('['));
+        assert_eq!((app.view.name.as_str(), app.view.args.len()), ("repos", 0));
+        press(&mut app, KeyCode::Char(']'));
+        assert_eq!(app.view.name, "branches");
+        assert_eq!(args(&app), [("repo", "/code/one")]);
+        assert_eq!(app.view.items.len(), 1, "as it was left, not listed again");
+    }
+
+    #[tokio::test]
+    async fn going_to_a_view_lists_it_afresh() {
+        let mut app = app_on_repos(&["/code/one"]);
+        press(&mut app, KeyCode::Char('b'));
+        app.view.upsert_item(Item::new("a branch"));
+        press(&mut app, KeyCode::Char('['));
+
+        press(&mut app, KeyCode::Char('b'));
+
+        assert_eq!(app.view.name, "branches");
+        assert!(app.view.items.is_empty(), "the old one was let go");
+        let places = |app: &App, view: &str| {
+            app.other_views
+                .iter()
+                .filter(|other| other.name == view)
+                .count()
+        };
+        assert_eq!(places(&app, "branches"), 0, "and not kept beside it");
+    }
+
+    #[tokio::test]
+    async fn views_opened_with_values_are_let_go_once_history_forgets_them() {
+        let mut app = app_on_repos(&["/code/one", "/code/two"]);
+        press(&mut app, KeyCode::Char('b'));
+        press(&mut app, KeyCode::Char('['));
+        let kept = |app: &App| {
+            app.other_views
+                .iter()
+                .filter(|view| !view.args.is_empty())
+                .count()
+        };
+        assert_eq!(kept(&app), 1, "forward still leads to it");
+
+        press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('b')]);
+
+        assert_eq!(args(&app), [("repo", "/code/two")]);
+        assert_eq!(
+            kept(&app),
+            0,
+            "going somewhere new dropped what was forward"
+        );
+        assert!(app.forward.is_empty());
+        press(&mut app, KeyCode::Char('['));
+        assert_eq!(app.view.name, "repos");
+        assert_eq!(kept(&app), 1, "the one just left is still a way forward");
+    }
+
+    #[tokio::test]
+    async fn going_to_the_view_already_on_screen_does_nothing() {
+        let mut app = app_on_repos(&["/code/one"]);
+        press(&mut app, KeyCode::Char('b'));
+        let depth = app.back.len();
+
+        app.goto(
+            "branches",
+            &BTreeMap::from([("repo".into(), "path".into())]),
+        );
+
+        assert_eq!(app.back.len(), depth);
+    }
+
+    #[tokio::test]
+    async fn history_keeps_only_the_most_recent_places() {
+        let mut app = app_on_repos(&["/code/one"]);
+        for _ in 0..MAX_HISTORY + 10 {
+            let view = if app.view.name == "tags" {
+                "repos"
+            } else {
+                "tags"
+            };
+            app.goto(view, &BTreeMap::new());
+        }
+        assert_eq!(app.back.len(), MAX_HISTORY);
+    }
+
+    #[tokio::test]
+    async fn the_action_menu_lists_a_goto_with_its_help_and_key() {
+        let mut app = app_on_repos(&["/code/one"]);
+        press(&mut app, KeyCode::Char('a'));
+
+        let menu = app.menu.as_ref().unwrap();
+        let entry = menu
+            .visible()
+            .into_iter()
+            .find(|entry| entry.label == "Its branches")
+            .expect("the goto is offered");
+        assert_eq!(entry.keys, "b");
+
+        // Choosing it from the menu goes there, as its key does.
+        press_all(
+            &mut app,
+            &[KeyCode::Char('I'), KeyCode::Char('t'), KeyCode::Enter],
+        );
+        assert_eq!(app.view.name, "branches");
     }
 
     #[tokio::test]
@@ -3288,35 +3637,42 @@ mode = "handoff"
             r#"
 [views.alpha.source]
 command = """{}"""
+[views.alpha.actions]
+to_beta = {{ view = "beta" }}
+[views.alpha.keybindings]
+"b" = "to_beta"
 
 [views.beta.source]
 command = """{}"""
 
 [keybindings]
-"<Tab>" = "next_view"
+"[" = "back"
+"]" = "forward"
 "#,
             source("alpha"),
             source("beta"),
         ))
         .unwrap();
         let ran = || std::fs::read_to_string(&runs).unwrap();
-        let tab = KeyEvent::from(KeyCode::Tab);
         let mut app = App::new(config, None, None);
 
         app.load_view();
         wait_for_sources(&mut app).await;
         assert_eq!(ran(), "alpha\n");
-        assert!(app.other_views[0].items.is_empty());
+        assert!(app.other_views.is_empty(), "beta waits until it's shown");
 
-        app.handle_key(tab);
+        press(&mut app, KeyCode::Char('b'));
         wait_for_sources(&mut app).await;
         assert_eq!(app.view.items[0].text("name"), Some("beta"));
 
-        app.handle_key(tab);
-        app.handle_key(tab);
+        press_all(&mut app, &[KeyCode::Char('['), KeyCode::Char(']')]);
         wait_for_sources(&mut app).await;
         assert_eq!(app.view.items[0].text("name"), Some("beta"));
-        assert_eq!(ran(), "alpha\nbeta\n");
+        assert_eq!(
+            ran(),
+            "alpha\nbeta\n",
+            "going back and forward lists nothing"
+        );
     }
 
     #[test]
@@ -3334,6 +3690,13 @@ command = "true"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
+        let beta = Location {
+            file: app.view.file.clone(),
+            view: "beta".into(),
+            args: Vec::new(),
+        };
+        let beta = app.instantiate(&beta).unwrap();
+        app.other_views.push(beta);
         app.view.upsert_item(Item::new("same-id"));
         app.other_views[0].upsert_item(Item::new("same-id"));
 

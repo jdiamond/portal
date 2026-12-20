@@ -1,5 +1,5 @@
 /// Keybinding configuration: parse yazi-style key notation, build action maps.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::Deserialize;
@@ -86,9 +86,6 @@ pub enum Action {
     Reload,
     ShowErrors,
     NextSort,
-    /// The next view in the open file.
-    NextView,
-    PreviousView,
     SelectView,
     /// Choose a theme, seen as you move through them.
     SelectTheme,
@@ -96,6 +93,14 @@ pub enum Action {
     DefaultAction,
     /// List the actions for the selected item.
     ActionMenu,
+    /// Open another view of the file, with values from the selected item.
+    Goto {
+        view: String,
+        /// For each var of the view, the field of the selected item that fills it.
+        with: BTreeMap<String, String>,
+        /// Help text for the popup; falls back to the view's name if absent.
+        help: Option<String>,
+    },
     Shell {
         command: String,
         mode: ShellMode,
@@ -123,6 +128,113 @@ pub struct CommandConfig {
     /// Help text shown in the help popup; falls back to `run` if absent.
     #[serde(default)]
     pub help: Option<String>,
+}
+
+/// Where an action takes you: another view of the same file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GotoConfig {
+    pub view: String,
+    /// The vars to set in the view, each with the field of the selected item
+    /// to take it from.
+    pub with: BTreeMap<String, String>,
+    /// Help text shown in the help popup; falls back to the view's name.
+    pub help: Option<String>,
+}
+
+/// A named action: a shell command to run, or a view to go to.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "RawAction")]
+pub enum ActionConfig {
+    Shell(CommandConfig),
+    Goto(GotoConfig),
+}
+
+impl ActionConfig {
+    /// The shell command the action runs, if it runs one.
+    pub fn run(&self) -> Option<&str> {
+        match self {
+            ActionConfig::Shell(command) => Some(&command.run),
+            ActionConfig::Goto(_) => None,
+        }
+    }
+
+    pub fn help(&self) -> Option<&str> {
+        match self {
+            ActionConfig::Shell(command) => command.help.as_deref(),
+            ActionConfig::Goto(goto) => goto.help.as_deref(),
+        }
+    }
+}
+
+/// An action as written, before it is known to be one kind or the other.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAction {
+    run: Option<String>,
+    mode: Option<ShellMode>,
+    refresh: Option<Refresh>,
+    all: Option<bool>,
+    help: Option<String>,
+    view: Option<String>,
+    with: Option<BTreeMap<String, String>>,
+}
+
+impl TryFrom<RawAction> for ActionConfig {
+    type Error = String;
+
+    fn try_from(raw: RawAction) -> Result<Self, Self::Error> {
+        match (raw.run, raw.view) {
+            (Some(_), Some(_)) => Err(
+                "`run` and `view` are exclusive: an action runs a command or goes to a view".into(),
+            ),
+            (None, None) => {
+                Err("an action needs `run`, a command to run, or `view`, a view to go to".into())
+            }
+            (Some(run), None) => {
+                if raw.with.is_some() {
+                    return Err("`with` is for an action that goes to a `view`".into());
+                }
+                Ok(ActionConfig::Shell(CommandConfig {
+                    run,
+                    mode: raw.mode.unwrap_or_default(),
+                    refresh: raw.refresh.unwrap_or_default(),
+                    all: raw.all.unwrap_or_default(),
+                    help: raw.help,
+                }))
+            }
+            (None, Some(view)) => {
+                if raw.mode.is_some() || raw.refresh.is_some() || raw.all.is_some() {
+                    return Err(
+                        "`mode`, `refresh`, and `all` are for an action that runs a command".into(),
+                    );
+                }
+                Ok(ActionConfig::Goto(GotoConfig {
+                    view,
+                    with: raw.with.unwrap_or_default(),
+                    help: raw.help,
+                }))
+            }
+        }
+    }
+}
+
+impl From<&ActionConfig> for Action {
+    fn from(config: &ActionConfig) -> Self {
+        match config {
+            ActionConfig::Shell(command) => Action::Shell {
+                command: command.run.clone(),
+                mode: command.mode,
+                refresh: command.refresh,
+                all: command.all,
+                help: command.help.clone(),
+            },
+            ActionConfig::Goto(goto) => Action::Goto {
+                view: goto.view.clone(),
+                with: goto.with.clone(),
+                help: goto.help.clone(),
+            },
+        }
+    }
 }
 
 /// Raw deserialized value from `[keybindings]`: either a string or a shell table.
@@ -247,7 +359,7 @@ pub fn parse_key(raw: &str) -> Option<Key> {
 /// Convert a config keybinding value into an `Action`.
 pub fn parse_action(
     raw: &KeyBindingConfig,
-    commands: &HashMap<String, CommandConfig>,
+    commands: &HashMap<String, ActionConfig>,
 ) -> Option<Action> {
     match raw {
         KeyBindingConfig::Action(name) => match name.as_str() {
@@ -273,19 +385,11 @@ pub fn parse_action(
             "reload" => Some(Action::Reload),
             "show_errors" => Some(Action::ShowErrors),
             "next_sort" => Some(Action::NextSort),
-            "next_view" => Some(Action::NextView),
-            "previous_view" => Some(Action::PreviousView),
             "select_view" => Some(Action::SelectView),
             "select_theme" => Some(Action::SelectTheme),
             "default_action" => Some(Action::DefaultAction),
             "action_menu" => Some(Action::ActionMenu),
-            _ => commands.get(name).map(|c| Action::Shell {
-                command: c.run.clone(),
-                mode: c.mode,
-                refresh: c.refresh,
-                all: c.all,
-                help: c.help.clone(),
-            }),
+            _ => commands.get(name).map(Action::from),
         },
         KeyBindingConfig::Shell {
             shell,
@@ -343,12 +447,14 @@ impl Action {
             Action::Reload => "Reload everything".into(),
             Action::ShowErrors => "Show error log".into(),
             Action::NextSort => "Next sort".into(),
-            Action::NextView => "Next view in this file".into(),
-            Action::PreviousView => "Previous view in this file".into(),
             Action::SelectView => "Choose view".into(),
             Action::SelectTheme => "Choose theme".into(),
             Action::DefaultAction => "Run the default action".into(),
             Action::ActionMenu => "Choose an action".into(),
+            Action::Goto { view, help, .. } => match help {
+                Some(help) => help.clone(),
+                None => format!("Go to {view}"),
+            },
             Action::Shell {
                 command,
                 mode,
@@ -383,6 +489,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
 
         Action::DefaultAction => (1, 0, 0, ""),
         Action::ActionMenu => (1, 1, 0, ""),
+        Action::Goto { view, .. } => (1, 2, 0, view.as_str()),
         Action::RefreshSelected => (1, 4, 0, ""),
         Action::Refresh => (1, 5, 0, ""),
         Action::Reload => (1, 5, 1, ""),
@@ -410,8 +517,6 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::SearchNext => (2, 2, 2, ""),
         Action::SearchPrevious => (2, 2, 3, ""),
         Action::ClearSearch => (2, 2, 4, ""),
-        Action::NextView => (2, 3, 0, ""),
-        Action::PreviousView => (2, 3, 1, ""),
         Action::SelectView => (2, 4, 0, ""),
         Action::Back => (2, 4, 1, ""),
         Action::Forward => (2, 4, 2, ""),
@@ -516,20 +621,19 @@ pub fn help_entries(
 /// The keys worth showing along the bottom, read from the keymap in effect so a
 /// rebound key is never wrong: each as its key and what it does. An action
 /// with no key is left out.
-pub fn hints(keymap: &HashMap<Key, Action>, several_views: bool) -> Vec<(String, &'static str)> {
-    let shown: [(Action, &str, bool); 7] = [
-        (Action::Search, "search", true),
-        (Action::Filter, "filter", true),
-        (Action::ActionMenu, "actions", true),
-        (Action::SelectView, "views", several_views),
-        (Action::SelectTheme, "themes", true),
-        (Action::Help, "help", true),
-        (Action::Quit, "quit", true),
+pub fn hints(keymap: &HashMap<Key, Action>) -> Vec<(String, &'static str)> {
+    let shown: [(Action, &str); 7] = [
+        (Action::Search, "search"),
+        (Action::Filter, "filter"),
+        (Action::ActionMenu, "actions"),
+        (Action::SelectView, "views"),
+        (Action::SelectTheme, "themes"),
+        (Action::Help, "help"),
+        (Action::Quit, "quit"),
     ];
     shown
         .into_iter()
-        .filter(|(_, _, wanted)| *wanted)
-        .filter_map(|(action, label, _)| {
+        .filter_map(|(action, label)| {
             keymap
                 .iter()
                 .filter(|(_, bound)| **bound == action)
@@ -544,7 +648,7 @@ pub fn hints(keymap: &HashMap<Key, Action>, several_views: bool) -> Vec<(String,
 /// Merge user config overrides into the default keymap.
 pub fn build_keymap(
     config_bindings: &HashMap<String, KeyBindingConfig>,
-    commands: &HashMap<String, CommandConfig>,
+    commands: &HashMap<String, ActionConfig>,
 ) -> HashMap<Key, Action> {
     let mut keymap = HashMap::new();
 
@@ -563,7 +667,7 @@ pub fn build_keymap(
 mod tests {
     use super::*;
 
-    fn no_commands() -> HashMap<String, CommandConfig> {
+    fn no_commands() -> HashMap<String, ActionConfig> {
         HashMap::new()
     }
 
@@ -658,7 +762,6 @@ mod tests {
             ("search_next", Action::SearchNext),
             ("search_previous", Action::SearchPrevious),
             ("next_sort", Action::NextSort),
-            ("next_view", Action::NextView),
             ("select_view", Action::SelectView),
             ("select_theme", Action::SelectTheme),
             ("refresh_selected", Action::RefreshSelected),
@@ -748,13 +851,13 @@ mod tests {
         let mut commands = HashMap::new();
         commands.insert(
             "lazygit".into(),
-            CommandConfig {
+            ActionConfig::Shell(CommandConfig {
                 run: "lazygit".into(),
                 mode: ShellMode::Foreground,
                 refresh: Refresh::None,
                 all: false,
                 help: None,
-            },
+            }),
         );
         let cfg = KeyBindingConfig::Action("lazygit".into());
         assert_eq!(
@@ -900,7 +1003,6 @@ mod tests {
             Some(&Action::NavigateUp)
         );
         assert_eq!(map.get(&KeyCode::Char('q').into()), Some(&Action::Quit));
-        assert_eq!(map.get(&KeyCode::Tab.into()), Some(&Action::NextView));
         assert_eq!(
             map.get(&KeyCode::Char('v').into()),
             Some(&Action::SelectView)
@@ -938,7 +1040,7 @@ mod tests {
         config.keybindings
     }
 
-    fn default_config_commands() -> HashMap<String, CommandConfig> {
+    fn default_config_commands() -> HashMap<String, ActionConfig> {
         let config =
             crate::config::Config::from_str(include_str!("../config/defaults.toml")).unwrap();
         config.commands
@@ -1007,7 +1109,7 @@ mod tests {
     fn hints_follow_the_keys_in_effect() {
         let mut keymap = default_keymap();
         let shown = |keymap: &HashMap<Key, Action>| {
-            hints(keymap, false)
+            hints(keymap)
                 .into_iter()
                 .map(|(key, what)| format!("{key} {what}"))
                 .collect::<Vec<_>>()
@@ -1025,17 +1127,61 @@ mod tests {
     }
 
     #[test]
-    fn the_views_hint_is_only_for_a_file_with_several() {
+    fn the_views_hint_names_the_key_that_picks_a_view() {
         let keymap = default_keymap();
         assert!(
-            !hints(&keymap, false)
+            hints(&keymap)
                 .iter()
-                .any(|(_, what)| *what == "views")
+                .any(|(key, what)| *what == "views" && key == "v")
         );
-        assert!(
-            hints(&keymap, true)
-                .iter()
-                .any(|(_, what)| *what == "views")
+    }
+
+    // ── actions that go to a view ────────────────────────────────────
+
+    fn action(toml: &str) -> Result<ActionConfig, toml::de::Error> {
+        toml::from_str(toml)
+    }
+
+    #[test]
+    fn an_action_with_a_view_goes_there() {
+        let goto =
+            action("view = \"branches\"\nwith = { repo = \"path\" }\nhelp = \"Its branches\"\n")
+                .unwrap();
+        let commands = HashMap::from([("branches".to_string(), goto)]);
+        assert_eq!(
+            parse_action(&KeyBindingConfig::Action("branches".into()), &commands),
+            Some(Action::Goto {
+                view: "branches".into(),
+                with: BTreeMap::from([("repo".to_string(), "path".to_string())]),
+                help: Some("Its branches".into()),
+            })
         );
+    }
+
+    #[test]
+    fn a_goto_without_help_says_where_it_goes() {
+        let goto = Action::Goto {
+            view: "branches".into(),
+            with: BTreeMap::new(),
+            help: None,
+        };
+        assert_eq!(goto.desc(), "Go to branches");
+    }
+
+    #[test]
+    fn an_action_is_a_command_or_a_view_and_never_both() {
+        let shell = action("run = \"ls\"\nmode = \"background\"\n").unwrap();
+        assert!(matches!(shell, ActionConfig::Shell(_)));
+
+        let both = action("run = \"ls\"\nview = \"x\"\n").unwrap_err();
+        assert!(both.to_string().contains("exclusive"), "{both}");
+        let neither = action("help = \"x\"\n").unwrap_err();
+        assert!(neither.to_string().contains("needs `run`"), "{neither}");
+        let with = action("run = \"ls\"\nwith = { a = \"b\" }\n").unwrap_err();
+        assert!(with.to_string().contains("`with`"), "{with}");
+        let mode = action("view = \"x\"\nmode = \"background\"\n").unwrap_err();
+        assert!(mode.to_string().contains("`mode`"), "{mode}");
+        let unknown = action("view = \"x\"\nvew = \"y\"\n").unwrap_err();
+        assert!(unknown.to_string().contains("unknown field"), "{unknown}");
     }
 }

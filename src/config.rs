@@ -13,7 +13,9 @@ use serde::Deserialize;
 use ratatui::layout::Constraint;
 
 use crate::expr::Element;
-use crate::keymap::{CommandConfig, KeyBindingConfig, Refresh, ShellMode, parse_action, parse_key};
+use crate::keymap::{
+    ActionConfig, GotoConfig, KeyBindingConfig, Refresh, ShellMode, parse_action, parse_key,
+};
 
 #[derive(Debug, Default)]
 pub struct Config {
@@ -29,7 +31,7 @@ pub struct Config {
     /// Every theme there is: the built-in ones, then those in theme files and
     /// the config, merged by name.
     pub themes: BTreeMap<String, ThemeDef>,
-    pub commands: HashMap<String, CommandConfig>,
+    pub commands: HashMap<String, ActionConfig>,
     library: Library,
 }
 
@@ -149,7 +151,7 @@ struct ConfigFile {
     #[serde(default)]
     themes: HashMap<String, ThemeDef>,
     #[serde(default)]
-    commands: HashMap<String, CommandConfig>,
+    commands: HashMap<String, ActionConfig>,
 }
 
 /// A global key can be bound, or unbound with `false`.
@@ -234,7 +236,7 @@ pub struct ViewConfig {
     pub search_fields: Vec<String>,
     /// In the order written, which is the order the action menu lists them.
     #[serde(default)]
-    pub actions: IndexMap<String, CommandConfig>,
+    pub actions: IndexMap<String, ActionConfig>,
     /// The action that `<Enter>` and a single-match query run.
     #[serde(default)]
     pub default_action: Option<String>,
@@ -843,16 +845,21 @@ impl Config {
                 }
             }
             for (name, action) in &view.actions {
-                if name.trim().is_empty() || action.run.trim().is_empty() {
-                    anyhow::bail!(
-                        "view `{}`: actions need non-empty names and `run` commands",
-                        view.name
-                    );
-                }
                 let path = format!("views.{}.actions.{name}", view.name);
-                validate_action(&action.mode, action.refresh, action.all, &path)?;
-                if action.refresh == Refresh::Details && view.details.is_none() {
-                    anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
+                if name.trim().is_empty() {
+                    anyhow::bail!("view `{}`: actions need non-empty names", view.name);
+                }
+                match action {
+                    ActionConfig::Shell(command) => {
+                        if command.run.trim().is_empty() {
+                            anyhow::bail!("{path}: `run` cannot be empty");
+                        }
+                        validate_action(&command.mode, command.refresh, command.all, &path)?;
+                        if command.refresh == Refresh::Details && view.details.is_none() {
+                            anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
+                        }
+                    }
+                    ActionConfig::Goto(goto) => validate_goto(goto, views, &path)?,
                 }
             }
             validate_table(&view.table, &format!("views.{}.table", view.name))?;
@@ -863,10 +870,16 @@ impl Config {
     /// Hard config errors: fail at startup rather than render lies.
     fn check_globals(&self) -> Result<()> {
         for (name, command) in &self.commands {
+            let path = format!("commands.{name}");
+            let ActionConfig::Shell(command) = command else {
+                anyhow::bail!(
+                    "{path}: a command can't go to a view, since the views differ; \
+                     define it in a view's `actions`"
+                );
+            };
             if command.run.trim().is_empty() {
                 anyhow::bail!("command `{name}` needs a non-empty `run`");
             }
-            let path = format!("commands.{name}");
             validate_action(&command.mode, command.refresh, command.all, &path)?;
         }
         for (key, binding) in &self.keybindings {
@@ -1088,7 +1101,12 @@ impl ViewConfig {
     /// The view's `vars` as environment variables. A list becomes one entry per
     /// line, since the environment holds only text.
     pub fn env(&self) -> Result<Vec<(String, String)>> {
-        let vars = self
+        self.env_with(&[])
+    }
+
+    /// The same, for a view opened with values for some of its vars.
+    pub fn env_with(&self, args: &[(String, String)]) -> Result<Vec<(String, String)>> {
+        let mut vars = self
             .vars
             .iter()
             .map(|(name, value)| {
@@ -1107,6 +1125,12 @@ impl ViewConfig {
                 Ok((name.clone(), value))
             })
             .collect::<Result<Vec<_>>>()?;
+        for (name, value) in args {
+            match vars.iter_mut().find(|(var, _)| var == name) {
+                Some(var) => var.1 = value.clone(),
+                None => vars.push((name.clone(), value.clone())),
+            }
+        }
         Ok([self.portal_env.clone(), vars].concat())
     }
 }
@@ -1213,6 +1237,37 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
     })
 }
 
+/// A goto must lead to a view of the same file, and set only vars that view
+/// declares, so that what is passed has somewhere to go.
+fn validate_goto(goto: &GotoConfig, views: &[ViewConfig], path: &str) -> Result<()> {
+    let Some(target) = views.iter().find(|view| view.name == goto.view) else {
+        let names: Vec<&str> = views.iter().map(|view| view.name.as_str()).collect();
+        anyhow::bail!(
+            "{path}: there is no view `{}` in this file; the views are {}",
+            goto.view,
+            names.join(", ")
+        );
+    };
+    for (var, field) in &goto.with {
+        if !target.vars.contains_key(var) {
+            let declared: Vec<&str> = target.vars.keys().map(String::as_str).collect();
+            let declared = if declared.is_empty() {
+                "none".to_string()
+            } else {
+                declared.join(", ")
+            };
+            anyhow::bail!(
+                "{path}.with.{var}: view `{}` has no var `{var}`; its vars are {declared}",
+                target.name
+            );
+        }
+        if field.trim().is_empty() {
+            anyhow::bail!("{path}.with.{var}: name the field of the item to take it from");
+        }
+    }
+    Ok(())
+}
+
 fn validate_action(mode: &ShellMode, refresh: Refresh, all: bool, name: &str) -> Result<()> {
     if refresh == Refresh::View && *mode != ShellMode::Foreground {
         anyhow::bail!("{name}: `refresh = true` requires foreground mode");
@@ -1300,6 +1355,15 @@ pub fn config_path() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keymap::CommandConfig;
+
+    /// The command an action runs.
+    fn shell(action: &ActionConfig) -> &CommandConfig {
+        match action {
+            ActionConfig::Shell(command) => command,
+            ActionConfig::Goto(_) => panic!("{action:?} goes to a view"),
+        }
+    }
 
     #[test]
     fn parse_empty_config() {
@@ -1578,7 +1642,7 @@ width = "fill"
 
         let mut item = crate::item::Item::new("r");
         item.set_value("name", Value::from("portal"));
-        assert_eq!(row(&item), ["portal", "...", "", "", ""]);
+        assert_eq!(row(&item), ["portal", "...", "", "", "", ""]);
 
         item.set_value("branch", Value::from("main"));
         item.set_value("ahead", Value::from(2));
@@ -1587,7 +1651,10 @@ width = "fill"
         item.set_value("staged", Value::Bool(true));
         item.set_value("modified", Value::Bool(false));
         item.set_value("stash", Value::from(3));
-        assert_eq!(row(&item), ["portal", "main", "↑2", "S", "3"]);
+        assert_eq!(row(&item), ["portal", "main", "↑2", "S", "3", ""]);
+
+        item.set_value("worktrees", Value::from(2));
+        assert_eq!(row(&item)[5], "2");
 
         item.set_empty("ahead");
         item.set_value("even", Value::Bool(true));
@@ -1644,13 +1711,13 @@ run = "new"
         let config = Config::load(Some(path)).unwrap();
 
         let view = &config.views[0];
-        let pull = &view.actions["pull"];
+        let pull = shell(&view.actions["pull"]);
         assert_eq!(
             (pull.run.as_str(), pull.help.as_deref()),
             ("new", Some("Pull"))
         );
         assert_eq!(pull.mode, ShellMode::Background);
-        assert_eq!(view.actions["drop"].run, "drop");
+        assert_eq!(shell(&view.actions["drop"]).run, "drop");
         assert_eq!(
             view.env().unwrap()[view.portal_env.len()..],
             [("roots".into(), "c".into()), ("depth".into(), "2".into())]
@@ -1791,7 +1858,7 @@ drop = false
 
         let config = Config::load(Some(path)).unwrap();
 
-        assert_eq!(config.views[0].actions["pull"].run, "local");
+        assert_eq!(shell(&config.views[0].actions["pull"]).run, "local");
     }
 
     #[test]
@@ -2120,7 +2187,7 @@ format = "jsonl"
         assert_eq!(view.name, "npm-global");
         assert_eq!(view.source.format, SourceFormat::Jsonl);
         assert_eq!(view.source.key_field.as_deref(), Some("id"));
-        assert_eq!(view.actions["upgrade"].refresh, Refresh::View);
+        assert_eq!(shell(&view.actions["upgrade"]).refresh, Refresh::View);
     }
 
     #[test]
@@ -2128,10 +2195,14 @@ format = "jsonl"
         let view = shipped("repos");
         assert_eq!(view.name, "repos");
         assert_eq!(view.source.format, SourceFormat::Jsonl);
-        assert_eq!(view.table.columns.len(), 5);
+        assert_eq!(view.table.columns.len(), 6);
         assert!(view.details.is_some());
         for name in ["fetch", "fetch_all", "pull", "pull_all", "lazygit", "yazi"] {
-            assert_eq!(view.actions[name].refresh, Refresh::Details, "{name}");
+            assert_eq!(
+                shell(&view.actions[name]).refresh,
+                Refresh::Details,
+                "{name}"
+            );
         }
     }
 
@@ -2185,5 +2256,156 @@ act = {action}
         assert!(error(r#"{ run = "x", all = true }"#).contains("requires background"));
         assert!(error(r#"{ run = "x", refresh = "details" }"#).contains("requires `details`"));
         assert!(error(r#"{ run = "x", refresh = "rows" }"#).contains("refresh"));
+    }
+
+    // ── actions that go to a view ────────────────────────────────────
+
+    const GOTO: &str = r#"
+[views.repos.source]
+command = "true"
+[views.repos.actions]
+branches = { view = "branches", with = { repo = "path" } }
+[views.branches.source]
+command = "true"
+[views.branches.vars]
+repo = "."
+"#;
+
+    #[test]
+    fn an_action_can_go_to_a_view_of_the_same_file() {
+        let config = Config::from_str(GOTO).unwrap();
+        let repos = config
+            .views
+            .iter()
+            .find(|view| view.name == "repos")
+            .unwrap();
+        let ActionConfig::Goto(goto) = &repos.actions["branches"] else {
+            panic!("a view and no command");
+        };
+        assert_eq!(goto.view, "branches");
+        assert_eq!(goto.with["repo"], "path");
+    }
+
+    #[test]
+    fn a_view_can_go_to_itself() {
+        let config = Config::from_str(
+            r#"
+[views.dirs.source]
+command = "true"
+[views.dirs.vars]
+root = "."
+[views.dirs.actions]
+into = { view = "dirs", with = { root = "id" } }
+"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            config.views[0].actions["into"],
+            ActionConfig::Goto(_)
+        ));
+    }
+
+    #[test]
+    fn a_goto_must_name_a_view_of_the_file_and_vars_it_declares() {
+        let error = |toml: &str| format!("{:#}", Config::from_str(toml).unwrap_err());
+
+        let missing = error(&GOTO.replace("view = \"branches\"", "view = \"tags\""));
+        assert!(
+            missing.contains("views.repos.actions.branches"),
+            "{missing}"
+        );
+        assert!(missing.contains("no view `tags`"), "{missing}");
+        assert!(
+            missing.contains("the views are repos, branches"),
+            "{missing}"
+        );
+
+        let undeclared = error(&GOTO.replace("repo = \"path\"", "owner = \"path\""));
+        assert!(undeclared.contains("with.owner"), "{undeclared}");
+        assert!(undeclared.contains("no var `owner`"), "{undeclared}");
+        assert!(undeclared.contains("its vars are repo"), "{undeclared}");
+
+        let empty = error(&GOTO.replace("repo = \"path\"", "repo = \" \""));
+        assert!(empty.contains("name the field"), "{empty}");
+    }
+
+    #[test]
+    fn a_global_command_cannot_go_to_a_view() {
+        let error = Config::from_str(&format!("{GOTO}\n[commands.there]\nview = \"branches\"\n"))
+            .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("commands.there"), "{error}");
+        assert!(error.contains("can't go to a view"), "{error}");
+    }
+
+    #[test]
+    fn a_goto_can_be_the_default_action_and_have_a_key() {
+        let config = Config::from_str(&format!(
+            "{GOTO}\n[views.repos]\ndefault_action = \"branches\"\n\
+             [views.repos.keybindings]\n\"b\" = \"branches\"\n"
+        ))
+        .unwrap();
+        let repos = config.views.iter().find(|view| view.name == "repos");
+        assert_eq!(repos.unwrap().default_action.as_deref(), Some("branches"));
+    }
+
+    #[test]
+    fn values_replace_the_defaults_of_the_vars_they_name() {
+        let config = Config::from_str(GOTO).unwrap();
+        let branches = config
+            .views
+            .iter()
+            .find(|view| view.name == "branches")
+            .unwrap();
+        let env = |args: &[(String, String)]| {
+            let env = branches.env_with(args).unwrap();
+            env[branches.portal_env.len()..].to_vec()
+        };
+        assert_eq!(env(&[]), [("repo".to_string(), ".".to_string())]);
+        assert_eq!(
+            env(&[("repo".into(), "/code/one".into())]),
+            [("repo".to_string(), "/code/one".to_string())]
+        );
+    }
+
+    #[test]
+    fn the_repos_file_goes_from_a_repository_to_its_worktrees() {
+        let (_temp, path) = config_dir("");
+        let config = Config::load(Some(path)).unwrap();
+
+        // Opening checks that the goto names a view with the var it sets.
+        let (name, views) = config.open("repos").unwrap();
+
+        assert_eq!(name, "repos");
+        assert_eq!(
+            views
+                .iter()
+                .map(|view| view.name.as_str())
+                .collect::<Vec<_>>(),
+            ["repos", "worktrees"]
+        );
+        let ActionConfig::Goto(goto) = &views[0].actions["worktrees"] else {
+            panic!("`worktrees` goes to a view");
+        };
+        assert_eq!(goto.view, "worktrees");
+        assert_eq!(goto.with["repo"], "path");
+        assert!(views[1].vars.contains_key("repo"));
+    }
+
+    #[test]
+    fn the_worktrees_view_reads_from_a_repository_and_removes_with_a_question() {
+        let (_temp, path) = config_dir("");
+        let config = Config::load(Some(path)).unwrap();
+        let (_, views) = config.open("repos").unwrap();
+        let view = views.iter().find(|view| view.name == "worktrees").unwrap();
+
+        assert_eq!(view.source.format, SourceFormat::Jsonl);
+        assert!(view.details.is_some());
+        assert_eq!(view.default_sort.as_deref(), Some("oldest"));
+        for name in ["remove", "remove_branch", "fetch"] {
+            let command = shell(&view.actions[name]);
+            assert_eq!(command.mode, ShellMode::Foreground, "{name}");
+            assert_eq!(command.refresh, Refresh::View, "{name}");
+        }
     }
 }

@@ -6,9 +6,12 @@ default_action = "open"
 default_sort = "frecency"
 search_fields = ["name"]
 
-# Other directories to leave out, with everything in them. A name leaves out
-# every directory called that; `~/name` leaves out only that one.
+# `root` is the directory to list below: `.` is where Portal started, and `l`
+# goes into the selected directory, which sets it. `skip` names other
+# directories to leave out, with everything in them. A name leaves out every
+# directory called that; `~/name` leaves out only that one.
 [views.dirs.vars]
+root = "."
 skip = ["node_modules", "target", "~/Library"]
 
 [views.dirs.source]
@@ -20,6 +23,12 @@ command = '''
 set -f
 IFS='
 '
+# A relative `root` is relative to where Portal started.
+resolved=$(cd -- "$root" 2>/dev/null && pwd) || {
+  echo "there is no directory $root" >&2
+  exit 1
+}
+root=$resolved
 set -- -name '.?*'
 for entry in $skip; do
   case $entry in
@@ -31,9 +40,9 @@ done
 # The two shallowest levels are listed first, so they lead any unscored list.
 # The last pass repeats them, and Portal drops the repeats.
 for depth in 1 2 999; do
-  find "$PWD" -mindepth 1 -maxdepth "$depth" \( "$@" \) -prune -o -type d -print |
+  find "$root" -mindepth 1 -maxdepth "$depth" \( "$@" \) -prune -o -type d -print |
     LC_ALL=C sort
-done | awk -v root="${PWD%/}/" '{ print $0 "\t" substr($0, length(root) + 1); fflush() }'
+done | awk -v root="${root%/}/" '{ print $0 "\t" substr($0, length(root) + 1); fflush() }'
 '''
 
 # `s` cycles through these. `frecency` puts the directories you use most first.
@@ -49,3 +58,8 @@ order = "desc"
 [views.dirs.actions]
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi', mode = "handoff", help = "Go to directory" }
+# The same view again, below the selected directory. `[` comes back.
+into = { view = "dirs", with = { root = "id" }, help = "List the directories in it" }
+
+[views.dirs.keybindings]
+"l" = "into"

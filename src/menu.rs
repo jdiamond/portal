@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::Matcher;
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 
-use crate::keymap::CommandConfig;
+use crate::keymap::ActionConfig;
 
 /// One action on offer.
 #[derive(Debug, Clone)]
@@ -18,7 +18,7 @@ pub struct MenuEntry {
 /// What an entry does.
 #[derive(Debug, Clone)]
 pub enum MenuTarget {
-    Command(CommandConfig),
+    Action(ActionConfig),
     /// Built in, so a view can be reloaded while a filter is on.
     Reload,
     /// Open a view file.

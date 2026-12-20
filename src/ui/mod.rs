@@ -106,15 +106,55 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
     }
 }
 
-/// The left of the title bar: what the view is called and how many items it shows.
+/// The left of the title bar: what the view is called, what it was opened with,
+/// and how many items it shows.
 pub(crate) fn view_title(app: &crate::app::App, count: usize) -> String {
+    let (label, args, count) = title_parts(app, count);
+    if args.is_empty() {
+        format!("{label} · {count}")
+    } else {
+        format!("{label}: {args} · {count}")
+    }
+}
+
+/// The same, within `width` cells. What the view was opened with gives way from
+/// its start, since the end of a path says the most, and the count stays.
+pub(crate) fn view_title_within(app: &crate::app::App, count: usize, width: usize) -> String {
+    use ratatui::text::Line;
+    let full = view_title(app, count);
+    let (label, args, count) = title_parts(app, count);
+    let cells = |text: &str| Line::from(text).width();
+    if args.is_empty() || cells(&full) <= width {
+        return full;
+    }
+    let (head, tail) = (format!("{label}: "), format!(" · {count}"));
+    let Some(room) = width.checked_sub(cells(&head) + cells(&tail) + 1) else {
+        return full;
+    };
+    let mut kept: Vec<char> = Vec::new();
+    for c in args.chars().rev() {
+        let mut next = vec![c];
+        next.extend(&kept);
+        if cells(&next.iter().collect::<String>()) > room {
+            break;
+        }
+        kept = next;
+    }
+    format!("{head}…{}{tail}", kept.into_iter().collect::<String>())
+}
+
+/// What the title bar's left says, in pieces: the view's label, the values it
+/// was opened with, and how many items it shows.
+fn title_parts(app: &crate::app::App, count: usize) -> (String, String, String) {
     let total = app.view.items.len();
     let count = if !app.filtering && app.filter_text().is_empty() {
         total.to_string()
     } else {
         format!("{count} / {total}")
     };
-    format!("{} · {count}", app.view.label)
+    // What it was opened with says which one this is.
+    let args: Vec<&str> = app.view.args.iter().map(|(_, arg)| arg.as_str()).collect();
+    (app.view.label.clone(), args.join(", "), count)
 }
 
 /// The right of the title bar: the sort in effect, if the view has any.
