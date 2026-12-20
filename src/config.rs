@@ -218,31 +218,56 @@ fn builtin_view(name: &str) -> Result<&'static str> {
 
 /// A view's `startup_single_match_action`: an action name, or `false` to turn
 /// the startup shortcut off for this view.
-#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
-#[serde(try_from = "StartupActionConfig")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ViewStartupAction {
     Action(String),
     Disabled,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum StartupActionConfig {
-    Name(String),
-    Flag(bool),
-}
+impl<'de> Deserialize<'de> for ViewStartupAction {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StartupActionVisitor;
 
-impl TryFrom<StartupActionConfig> for ViewStartupAction {
-    type Error = String;
+        impl<'de> serde::de::Visitor<'de> for StartupActionVisitor {
+            type Value = ViewStartupAction;
 
-    fn try_from(raw: StartupActionConfig) -> std::result::Result<Self, Self::Error> {
-        match raw {
-            StartupActionConfig::Name(name) => Ok(ViewStartupAction::Action(name)),
-            StartupActionConfig::Flag(false) => Ok(ViewStartupAction::Disabled),
-            StartupActionConfig::Flag(true) => Err(
-                "`startup_single_match_action` must be an action name or false, not true".into(),
-            ),
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an action name or false")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                if value {
+                    Err(E::invalid_value(
+                        serde::de::Unexpected::Bool(value),
+                        &"an action name or false",
+                    ))
+                } else {
+                    Ok(ViewStartupAction::Disabled)
+                }
+            }
+
+            fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(ViewStartupAction::Action(value.to_string()))
+            }
+
+            fn visit_string<E>(self, value: String) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(ViewStartupAction::Action(value))
+            }
         }
+
+        deserializer.deserialize_any(StartupActionVisitor)
     }
 }
 
@@ -2684,6 +2709,9 @@ open = {{ run = "true", mode = "handoff" }}
         assert!(missing.contains("no action named `nope`"), "{missing}");
         let truthy = format!("{:#}", config("true").unwrap_err());
         assert!(truthy.contains("action name or false"), "{truthy}");
+        let number = format!("{:#}", config("1").unwrap_err());
+        assert!(number.contains("action name or false"), "{number}");
+        assert!(!number.contains("untagged"), "{number}");
     }
 
     #[test]

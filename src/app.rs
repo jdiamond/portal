@@ -3306,7 +3306,7 @@ open_shell = {{ run = 'echo sh', mode = "handoff" }}
     }
 
     #[tokio::test]
-    async fn only_a_handoff_default_action_runs_from_the_query() {
+    async fn only_a_handoff_default_action_runs_from_the_startup_filter() {
         let config = Config::from_str(
             r#"
 [views.v]
@@ -3427,6 +3427,57 @@ stay = {{ run = 'echo stay {{{{id}}}}' }}
             App::new(config, Some(handoff), filter.map(str::to_string)),
             temp,
         )
+    }
+
+    #[tokio::test]
+    async fn run_runs_a_per_view_startup_action_that_names_a_global_command() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::from_str(
+            r#"
+[views.v]
+default_action = "enter"
+startup_single_match_action = "global_open"
+
+[views.v.source]
+command = "printf 'alpha\\nbeta\\n'"
+
+[views.v.actions]
+enter = { run = 'echo enter {{id}}', mode = "handoff" }
+
+[commands]
+global_open = { run = 'echo global {{id}}', mode = "handoff" }
+"#,
+        )
+        .unwrap();
+        let handoff = temp.path().join("handoff");
+        let mut app = App::new(config, Some(handoff.clone()), Some("beta".into()));
+
+        app.run().await.unwrap();
+
+        assert!(!app.running);
+        let script = std::fs::read_to_string(handoff).unwrap();
+        assert!(script.contains("ITEM='beta'"), "got: {script}");
+        assert!(script.contains("echo global 'beta'"), "got: {script}");
+        assert!(!script.contains("echo enter"), "got: {script}");
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_disabled_or_non_handoff_action_does_not_hold_the_startup_filter() {
+        for view in [
+            "default_action = \"asked\"",
+            "default_action = \"enter\"\nstartup_single_match_action = false",
+            "default_action = \"enter\"\nstartup_single_match_action = \"stay\"",
+        ] {
+            let (mut app, _temp) =
+                startup_app("printf 'alpha\\n'; sleep 2", Some("alpha"), "", view);
+            app.load_view();
+
+            tokio::time::timeout(Duration::from_secs(1), app.await_direct_jump())
+                .await
+                .expect("await_direct_jump should not wait for the source");
+
+            assert!(!app.view.source_complete);
+        }
     }
 
     #[tokio::test]
