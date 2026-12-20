@@ -59,13 +59,16 @@ A global-only property (`disable_startup_action = true` or
 reliably disables the shortcut without auditing views. A CLI flag
 (`--no-startup` or similar) does the same for one run while still applying the
 positional filter. Precedence: CLI flag, global veto, per-view `startup_action`
-(view file, `.override.toml`, config overlay), global default, `default_action`.
+(view file, config overlay), global default, `default_action`.
 
-### overlay-suffix — Rename `.local.toml` to `.override.toml`
+### drop-local-sidecar — Remove `.local.toml` view sidecars
 
-Update sidecar discovery in `open()` by name and by path, the filter in
-`available()` that hides overlay files, tests, and docs. Keep the one-level
-magic sidecar; no config key.
+Tweaks live in `config.toml` under `[views.NAME]`, keeping one config file for
+all of Portal's settings, the way Starship keeps all its modules in one
+`starship.toml`. Delete sidecar discovery in `open()` by name and by path, the
+filter in `available()` that hides `.local` files, the sidecar tests, and the
+README text. Existing `[views.NAME]` overlays in `config.toml` stay; there is
+no replacement for a per-file sidecar for now.
 
 ### hidden-views — Hide a view with a view property
 
@@ -330,7 +333,6 @@ which is when a prompt can be answered.
 - Move shell integration into Quick start; keep the detail section below.
 - Replace "startup query" with "startup filter"; document `startup_action` and
   the single-match rule, including what multiple matches show.
-- Replace `.local.toml` with `.override.toml` (after `overlay-suffix`).
 - Deduplicate the keybinding list vs `config/defaults.toml`, shell modes vs
   handoff, and Install vs Quick start.
 
