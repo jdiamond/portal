@@ -126,6 +126,73 @@ Each on its own, when someone needs it:
 - `when`, to say that an action doesn't apply to some rows.
 - Prompting for a value, typing a path to open, say (see `source-prompts`).
 
+### go-up — Go up with a `goto`
+
+`goto` goes in, and the only way back is `[`, which is history and reads as
+"undo". What Yazi's `h` does is different: it goes to the parent of where you
+are, whatever way you came, so starting in `~/code/portal/src` it still reaches
+`~/code/portal`. Portal's views aren't about any one subject, so this stays a
+`goto` written in the view that needs it, with a key, and not a new action or a
+parent a view declares.
+
+- **`dirs`:** `h` goes to `dirs` with `root` set to `{{root}}/..`. This can't be
+  written today. `with` reads fields of the selected item, whose `parent` is
+  `root` itself, and an empty directory has no item. So `with` also needs to read
+  the view's own vars, as a template like the `{{field}}` placeholders in
+  commands. The source already resolves `root` with `cd`, so `..` works. Check
+  that the title doesn't then show the raw `..`.
+- **`worktrees`:** `up = { view = "repos" }`, with nothing to hand over. Going up
+  from a repository's worktrees to the list of repositories is just switching
+  views, since `repos` has its own `roots`. It lists afresh, so the `Trees`
+  count is current, which `[` doesn't give (see `goto-later`).
+- **`select` is what makes it feel right.** Going up lands at the top of the
+  list, not on the directory or repository you came from. `select` in
+  `goto-later` puts the cursor on an item of the target, and `up` would use it.
+  Do the two together.
+- **Keys:** `h` is help and `?` is backward search today. Lazygit, k9s, and Yazi
+  all use `?` for help. Move help to `?` and leave `search_backward` unbound by
+  default (it's still an action; `/`, `n`, and `N` stay), which frees `h` and `l`
+  for a view to bind as up and in. `dirs` binds both; `repos` and `worktrees` bind
+  `h` to up.
+- **`Esc` isn't part of this.** It clears the filter and the search, and stays
+  that way.
+
+Not proposed: a view that declares its parent. A built-in view's destination is
+written in its own action, and `dirs` computes it.
+
+### confirm — Ask before an action runs
+
+The worktrees view asks `Remove worktree X? [y/N]` by running as a foreground
+action and reading from the shell, so Portal leaves the screen to ask a yes/no
+question, and the question is code in the script. An action should be able to
+say so instead:
+
+```toml
+remove = { run = '…', confirm = "Remove worktree {{name}}?", refresh = true }
+```
+
+- **A popup, not the shell.** The text takes the same `{{field}}` placeholders as
+  a command, and is shown over the list. `y` confirms; `n` and `Esc` cancel.
+  Whether `Enter` confirms (as in lazygit) or does nothing, since it is also the
+  key that runs default actions, is open.
+- **Any mode.** With the question out of the script, `remove` can run in the
+  background and stay in the TUI. A failure, such as Git refusing a worktree
+  with changes in it, then needs to be visible: it goes to the errors list, so
+  this depends on `error-status`.
+- **Several items.** An action that runs on many rows (`all`) asks once, with a
+  `{{count}}`, not once per row.
+- **Turning it off.** A tweak in `config.toml` can set `confirm = false` on one
+  action, for people who don't want the question, as `false` removes things in
+  overlays elsewhere.
+- **Later:** a `confirm` that is an expression, so `D` can say "unmerged, deleting
+  the branch loses commits" only when it does, and a theme class so a
+  destructive question stands out.
+- Global `[commands]` can use it too.
+
+When done, `remove` and `remove_branch` in `config/views/repos.toml` drop their
+`read` and run in the background, and the integration tests that answer on
+stdin go away.
+
 ### view-spaces — A view file is a space, and shows its views
 
 A view file is a **view space**: views about one subject, such as a repository's
