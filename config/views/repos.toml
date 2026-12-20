@@ -467,15 +467,12 @@ up = { view = "repos", select = '{absolute(vars.repo)}', help = "List the reposi
 open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to worktree" }
 # Asks first, and Git itself refuses a worktree with changes in it. The branch
 # stays.
-remove = { run = '''
+remove = { confirm = '{"Remove worktree " + item.name + "?"}', run = '''
 if [ {{main}} = true ]; then
   printf 'That is the repository itself. Press Enter. '
   read -r _
   exit 1
 fi
-printf 'Remove worktree %s? [y/N] ' {{name}}
-read -r answer
-[ "$answer" = y ] || exit 0
 git -C "$repo" worktree remove {{path}} || {
   printf '\nPress Enter. '
   read -r _
@@ -485,7 +482,10 @@ git -C "$repo" worktree remove {{path}} || {
 # Also deletes its branch. `git branch -d` refuses one that isn't merged, which
 # a squash merge never looks like, so a branch whose remote is gone is deleted
 # with `-D` instead.
-remove_branch = { run = '''
+remove_branch = { confirm = '''{item.branch == null
+  ? "Remove worktree " + item.name + "?"
+  : "Remove worktree " + item.name + " and delete branch " + item.branch
+    + (item.remote == "gone" ? ", forcing it, since its remote is gone?" : ", if it is merged?")}''', run = '''
 if [ {{main}} = true ] || [ -z {{branch}} ]; then
   printf 'There is no worktree and branch to remove. Press Enter. '
   read -r _
@@ -493,9 +493,6 @@ if [ {{main}} = true ] || [ -z {{branch}} ]; then
 fi
 flag=-d
 [ {{remote}} = gone ] && flag=-D
-printf 'Remove worktree %s and run git branch %s %s? [y/N] ' {{name}} "$flag" {{branch}}
-read -r answer
-[ "$answer" = y ] || exit 0
 { git -C "$repo" worktree remove {{path}} && git -C "$repo" branch "$flag" -- {{branch}}; } || {
   printf '\nPress Enter. '
   read -r _

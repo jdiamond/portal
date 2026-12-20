@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use portal::config::{Config, ViewConfig};
-use portal::keymap::KeyBindingConfig;
+use portal::expr::Argument;
+use portal::item::Item;
+use portal::keymap::{ActionConfig, KeyBindingConfig};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -769,20 +771,48 @@ fn branches(home: &Home, repo: &Path) -> Vec<String> {
 }
 
 #[test]
-fn removing_a_worktree_asks_first_and_keeps_its_branch() {
+fn removing_a_worktree_keeps_its_branch() {
     let home = Home::new();
     let repo = repo_with_worktrees(&home);
 
-    let declined = act_on(&home, &repo, "remove", "merged", "n\n");
-    assert!(declined.status.success());
-    assert!(home.path("merged").exists());
-    let prompt = String::from_utf8_lossy(&declined.stdout);
-    assert!(prompt.contains("Remove worktree merged?"), "{prompt}");
+    let removed = act_on(&home, &repo, "remove", "merged", "");
 
-    let removed = act_on(&home, &repo, "remove", "merged", "y\n");
     assert!(removed.status.success());
     assert!(!home.path("merged").exists());
     assert!(branches(&home, &repo).contains(&"merged".to_string()));
+}
+
+#[test]
+fn removing_asks_what_it_will_do_before_it_does() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+    let rows = listed_worktrees(&home, &repo);
+    let view = worktrees_view();
+    let ask = |action: &str, name: &str| {
+        let ActionConfig::Shell(command) = &view.actions[action] else {
+            panic!("`{action}` runs a command");
+        };
+        let mut item = Item::new(rows[name]["id"].as_str().unwrap());
+        for (field, value) in rows[name].as_object().unwrap() {
+            item.set_value(field, value.clone());
+        }
+        Argument::question(command.confirm.as_ref().expect("it asks"), "confirm")
+            .unwrap()
+            .ask(Some(&item), &view.vars, &[], 1)
+            .unwrap()
+    };
+
+    assert_eq!(ask("remove", "merged"), "Remove worktree merged?");
+    assert!(ask("remove_branch", "merged").contains("delete branch merged, if it is merged?"));
+    assert!(
+        ask("remove_branch", "gone").contains("forcing it, since its remote is gone"),
+        "the one that forces says so"
+    );
+    // Without a branch there is nothing more to say, and the script refuses.
+    assert_eq!(
+        ask("remove_branch", "detached"),
+        "Remove worktree detached?"
+    );
 }
 
 #[test]
@@ -792,7 +822,7 @@ fn removing_the_repository_itself_is_refused() {
 
     // It's the main worktree, listed under its directory's name.
     for action in ["remove", "remove_branch"] {
-        let refused = act_on(&home, &repo, action, "local", "y\n\n");
+        let refused = act_on(&home, &repo, action, "local", "\n");
         assert!(!refused.status.success(), "{action}");
         assert!(repo.join(".git").exists(), "{action}");
     }
@@ -804,7 +834,7 @@ fn removing_with_the_branch_forces_only_where_the_remote_is_gone() {
     let repo = repo_with_worktrees(&home);
 
     // Its remote is gone, so a branch that was squashed away is deleted.
-    let gone = act_on(&home, &repo, "remove_branch", "gone", "y\n");
+    let gone = act_on(&home, &repo, "remove_branch", "gone", "");
     assert!(
         gone.status.success(),
         "{}",
@@ -815,13 +845,13 @@ fn removing_with_the_branch_forces_only_where_the_remote_is_gone() {
 
     // Never pushed and not merged, so Git won't delete it: the worktree goes
     // and the branch with its commit stays.
-    let wip = act_on(&home, &repo, "remove_branch", "wip", "y\n\n");
+    let wip = act_on(&home, &repo, "remove_branch", "wip", "\n");
     assert!(!wip.status.success());
     assert!(!home.path("wip").exists());
     assert!(branches(&home, &repo).contains(&"wip".to_string()));
 
     // Merged, so the safe delete does it.
-    let merged = act_on(&home, &repo, "remove_branch", "merged", "y\n");
+    let merged = act_on(&home, &repo, "remove_branch", "merged", "");
     assert!(
         merged.status.success(),
         "{}",
@@ -836,7 +866,7 @@ fn a_worktree_with_changes_is_not_removed() {
     let repo = repo_with_worktrees(&home);
     std::fs::write(home.path("merged/file"), "changed").unwrap();
 
-    let output = act_on(&home, &repo, "remove", "merged", "y\n\n");
+    let output = act_on(&home, &repo, "remove", "merged", "\n");
 
     assert!(!output.status.success());
     assert!(home.path("merged").exists(), "Git refuses, so it stays");

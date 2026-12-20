@@ -109,6 +109,8 @@ pub enum Action {
         refresh: Refresh,
         /// Run once for each visible item instead of the selected one.
         all: bool,
+        /// The question to ask first, as text or an expression.
+        confirm: Option<String>,
         /// Help text for the popup; falls back to `command` if absent.
         help: Option<String>,
     },
@@ -127,6 +129,10 @@ pub struct CommandConfig {
     /// Run a background command once for each visible item.
     #[serde(default)]
     pub all: bool,
+    /// A question to answer before it runs, as text or an expression. `{count}`
+    /// is how many items it will run on.
+    #[serde(default)]
+    pub confirm: Option<String>,
     /// Help text shown in the help popup; falls back to `run` if absent.
     #[serde(default)]
     pub help: Option<String>,
@@ -172,6 +178,30 @@ impl ActionConfig {
     }
 }
 
+/// What `confirm` is written as: the question, or `false` to ask none, which is
+/// how a tweak in `config.toml` turns a built-in view's question off.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Question {
+    Text(String),
+    Switch(bool),
+}
+
+impl Question {
+    fn text(self) -> Result<Option<String>, String> {
+        match self {
+            Question::Text(text) if text.trim().is_empty() => {
+                Err("`confirm` can't be empty; write the question, or `false` for none".into())
+            }
+            Question::Text(text) => Ok(Some(text)),
+            Question::Switch(false) => Ok(None),
+            Question::Switch(true) => {
+                Err("`confirm = true` doesn't say what to ask; write the question".into())
+            }
+        }
+    }
+}
+
 /// An action as written, before it is known to be one kind or the other.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,6 +210,7 @@ struct RawAction {
     mode: Option<ShellMode>,
     refresh: Option<Refresh>,
     all: Option<bool>,
+    confirm: Option<Question>,
     help: Option<String>,
     view: Option<String>,
     with: Option<BTreeMap<String, String>>,
@@ -208,13 +239,19 @@ impl TryFrom<RawAction> for ActionConfig {
                     mode: raw.mode.unwrap_or_default(),
                     refresh: raw.refresh.unwrap_or_default(),
                     all: raw.all.unwrap_or_default(),
+                    confirm: raw.confirm.map(Question::text).transpose()?.flatten(),
                     help: raw.help,
                 }))
             }
             (None, Some(view)) => {
-                if raw.mode.is_some() || raw.refresh.is_some() || raw.all.is_some() {
+                if raw.mode.is_some()
+                    || raw.refresh.is_some()
+                    || raw.all.is_some()
+                    || raw.confirm.is_some()
+                {
                     return Err(
-                        "`mode`, `refresh`, and `all` are for an action that runs a command".into(),
+                        "`mode`, `refresh`, `all`, and `confirm` are for an action that runs a command"
+                            .into(),
                     );
                 }
                 Ok(ActionConfig::Goto(GotoConfig {
@@ -236,6 +273,7 @@ impl From<&ActionConfig> for Action {
                 mode: command.mode,
                 refresh: command.refresh,
                 all: command.all,
+                confirm: command.confirm.clone(),
                 help: command.help.clone(),
             },
             ActionConfig::Goto(goto) => Action::Goto {
@@ -412,6 +450,7 @@ pub fn parse_action(
             mode: *mode,
             refresh: *refresh,
             all: *all,
+            confirm: None,
             help: None,
         }),
     }
@@ -471,6 +510,7 @@ impl Action {
                 mode,
                 refresh: _,
                 all: _,
+                confirm: _,
                 help,
             } => {
                 let label = match mode {
@@ -509,6 +549,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
             mode,
             refresh: _,
             all,
+            confirm: _,
             help: _,
         } => {
             let mode_ord = match mode {
@@ -812,6 +853,7 @@ mod tests {
                 mode: ShellMode::Foreground,
                 refresh: Refresh::None,
                 all: false,
+                confirm: None,
                 help: None,
             })
         );
@@ -832,6 +874,7 @@ mod tests {
                 mode: ShellMode::Background,
                 refresh: Refresh::None,
                 all: false,
+                confirm: None,
                 help: None,
             })
         );
@@ -852,6 +895,7 @@ mod tests {
                 mode: ShellMode::Handoff,
                 refresh: Refresh::None,
                 all: false,
+                confirm: None,
                 help: None,
             })
         );
@@ -867,6 +911,7 @@ mod tests {
                 mode: ShellMode::Foreground,
                 refresh: Refresh::None,
                 all: false,
+                confirm: None,
                 help: None,
             }),
         );
@@ -878,6 +923,7 @@ mod tests {
                 mode: ShellMode::Foreground,
                 refresh: Refresh::None,
                 all: false,
+                confirm: None,
                 help: None,
             })
         );
@@ -1172,6 +1218,7 @@ mod tests {
                 view: "branches".into(),
                 with: BTreeMap::from([("repo".to_string(), "path".to_string())]),
                 select: None,
+
                 help: Some("Its branches".into()),
             })
         );
@@ -1183,9 +1230,39 @@ mod tests {
             view: "branches".into(),
             with: BTreeMap::new(),
             select: None,
+
             help: None,
         };
         assert_eq!(goto.desc(), "Go to branches");
+    }
+
+    #[test]
+    fn an_action_can_ask_a_question_first() {
+        let asked = action("run = \"rm\"\nconfirm = \"Sure?\"\n").unwrap();
+        let ActionConfig::Shell(command) = &asked else {
+            panic!("a command");
+        };
+        assert_eq!(command.confirm.as_deref(), Some("Sure?"));
+        let Action::Shell { confirm, .. } = Action::from(&asked) else {
+            panic!("a shell action");
+        };
+        assert_eq!(confirm.as_deref(), Some("Sure?"));
+    }
+
+    #[test]
+    fn confirm_false_asks_nothing_and_true_or_empty_is_a_mistake() {
+        let ActionConfig::Shell(command) = action("run = \"rm\"\nconfirm = false\n").unwrap()
+        else {
+            panic!("a command");
+        };
+        assert_eq!(command.confirm, None);
+
+        let truth = action("run = \"rm\"\nconfirm = true\n").unwrap_err();
+        assert!(truth.to_string().contains("write the question"), "{truth}");
+        let empty = action("run = \"rm\"\nconfirm = \" \"\n").unwrap_err();
+        assert!(empty.to_string().contains("can't be empty"), "{empty}");
+        let goto = action("view = \"a\"\nconfirm = \"Sure?\"\n").unwrap_err();
+        assert!(goto.to_string().contains("`confirm`"), "{goto}");
     }
 
     #[test]

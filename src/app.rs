@@ -57,6 +57,16 @@ struct SearchPromptState {
     direction: SearchDirection,
 }
 
+/// A question waiting for an answer before an action runs.
+struct Confirm {
+    question: String,
+    /// What to run on a yes, with no question left to ask.
+    action: CommandConfig,
+    /// The ID of the item it was asked about, which a reload could move the
+    /// cursor off.
+    item: Option<String>,
+}
+
 /// A command to spawn in an item's directory, suspending the TUI.
 struct PendingSpawn {
     cwd: Option<PathBuf>,
@@ -100,6 +110,7 @@ pub struct App {
     pub search_direction: SearchDirection,
     pub show_help: bool,
     pub menu: Option<ActionMenu>,
+    confirming: Option<Confirm>,
     pub show_errors: bool,
     /// Ring buffer of recent errors: (item name, message).
     pub errors: VecDeque<(String, String)>,
@@ -173,6 +184,7 @@ impl App {
             running: true,
             show_help: false,
             menu: None,
+            confirming: None,
             rows_on_screen: Cell::new(0),
             auto_widths: RefCell::default(),
             reports: crate::expr::Reports::default(),
@@ -795,6 +807,7 @@ impl App {
                         mode: command.mode,
                         refresh: command.refresh,
                         all: command.all,
+                        confirm: command.confirm.clone(),
                         help: command.help.clone(),
                     },
                     goto => Action::from(goto),
@@ -816,6 +829,9 @@ impl App {
         }
         if let Some(menu) = &self.menu {
             ui::popup::action_menu(frame, area, menu, &self.theme);
+        }
+        if let Some(confirm) = &self.confirming {
+            ui::popup::confirm(frame, area, &confirm.question, &self.theme);
         }
     }
 
@@ -1068,6 +1084,10 @@ impl App {
 
     fn handle_key(&mut self, key: KeyEvent) {
         self.redraw = true;
+        if let Some(confirm) = self.confirming.take() {
+            self.answer(confirm, key);
+            return;
+        }
         if self.menu.is_some() {
             self.handle_menu_key(key);
             return;
@@ -1186,12 +1206,14 @@ impl App {
                 mode,
                 refresh,
                 all,
+                confirm,
                 help,
             }) => self.run_command(&CommandConfig {
                 run: command,
                 mode,
                 refresh,
                 all,
+                confirm,
                 help,
             }),
             None => {}
@@ -1219,8 +1241,80 @@ impl App {
         }
     }
 
-    /// Run a command against the selected item, or every visible one.
+    /// Run a command against the selected item, or every visible one, after
+    /// asking if it says to.
     fn run_command(&mut self, action: &CommandConfig) {
+        if action.confirm.is_some() {
+            return self.ask(action);
+        }
+        self.run_confirmed(action);
+    }
+
+    /// Put the question an action asks on screen, if there is anything for it
+    /// to run on. The answer decides whether it runs.
+    fn ask(&mut self, action: &CommandConfig) {
+        let Some(question) = &action.confirm else {
+            return;
+        };
+        let count = if action.mode == ShellMode::Background && action.all {
+            self.current_indices().len()
+        } else {
+            usize::from(self.current_index().is_some())
+        };
+        if count == 0 {
+            return;
+        }
+        let item = self.current_item().cloned();
+        let text = match Argument::question(question, "confirm") {
+            Ok(question) => {
+                let (vars, args) = (self.own_vars(), self.view.args.clone());
+                question.ask(item.as_ref(), &vars, &args, count)
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        match text {
+            Ok(question) => {
+                // What it runs on is decided now, whatever the answer takes.
+                let action = CommandConfig {
+                    confirm: None,
+                    ..action.clone()
+                };
+                self.confirming = Some(Confirm {
+                    question,
+                    action,
+                    item: item.map(|item| item.id),
+                });
+            }
+            Err(message) => {
+                let name =
+                    item.map_or_else(|| self.view.name.clone(), |item| item.display_name().into());
+                self.report(name, anyhow::anyhow!("confirm: {message}"));
+            }
+        }
+    }
+
+    /// Take an answer to a question: `Enter` and `y` are a yes, and anything
+    /// else is a no.
+    fn answer(&mut self, confirm: Confirm, key: KeyEvent) {
+        let yes = matches!(key.code, KeyCode::Enter | KeyCode::Char('y'))
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if !yes {
+            return;
+        }
+        // A reload may have moved the cursor off the item that was asked about.
+        let still = confirm.item.is_none()
+            || self.current_item().map(|item| &item.id) == confirm.item.as_ref();
+        if !still {
+            let error = anyhow::anyhow!("the list changed while asking, so nothing ran");
+            return self.report(self.view.name.clone(), error);
+        }
+        self.run_confirmed(&confirm.action);
+    }
+
+    /// Run a command against the selected item, or every visible one.
+    fn run_confirmed(&mut self, action: &CommandConfig) {
         if action.mode == ShellMode::Background {
             self.run_in_background(&action.run, action.all, action.refresh);
             return;
@@ -1293,12 +1387,19 @@ impl App {
                                 mode,
                                 refresh,
                                 all,
+                                confirm,
                                 help: _,
                             },
                             ActionConfig::Shell(command),
                         ) => {
-                            (run, *mode, *refresh, *all)
-                                == (&command.run, command.mode, command.refresh, command.all)
+                            (run, *mode, *refresh, *all, confirm)
+                                == (
+                                    &command.run,
+                                    command.mode,
+                                    command.refresh,
+                                    command.all,
+                                    &command.confirm,
+                                )
                         }
                         (
                             Action::Goto {
@@ -1496,6 +1597,16 @@ impl App {
             .expect("a location's file is open")
     }
 
+    /// The vars of the view on screen, as its file defines them.
+    fn own_vars(&self) -> toml::Table {
+        self.open_file(&self.view.file)
+            .views
+            .iter()
+            .find(|candidate| candidate.name == self.view.name)
+            .map(|config| config.vars.clone())
+            .unwrap_or_default()
+    }
+
     /// Open another view of this file, with values worked out from the selected
     /// item and this view's vars, and the cursor on the item `select` names.
     fn goto(&mut self, view: &str, with: &BTreeMap<String, String>, select: Option<&str>) {
@@ -1537,13 +1648,7 @@ impl App {
         {
             return;
         }
-        let own = self
-            .open_file(&file)
-            .views
-            .iter()
-            .find(|candidate| candidate.name == self.view.name)
-            .map(|config| config.vars.clone())
-            .unwrap_or_default();
+        let own = self.own_vars();
         let mut select = None;
         for (path, var, argument) in arguments {
             let value = match argument.evaluate_optional(item.as_ref(), &own, &self.view.args) {
@@ -4512,6 +4617,156 @@ command = "printf package"
         for (x, y) in [(0, 0), (29, 5), (15, 3)] {
             assert_eq!(buffer[(x, y)].bg, base, "at {x},{y}");
         }
+    }
+
+    // ── confirming ───────────────────────────────────────────────────
+
+    const ASKING: &str = r#"
+[views.pk.source]
+command = "true"
+[views.pk.actions]
+drop = { run = "echo gone {{name}}", mode = "foreground", confirm = '{"Drop " + item.name + "?"}' }
+sweep = { run = "echo {{name}}", mode = "background", all = true, confirm = '{"Sweep " + string(count) + " items?"}' }
+plain = { run = "echo {{name}}", mode = "foreground" }
+vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}' }
+[views.pk.keybindings]
+"d" = "drop"
+"s" = "sweep"
+"p" = "plain"
+"v" = "vague"
+"#;
+
+    fn asking_app(names: &[&str]) -> App {
+        let mut app = App::new(Config::from_str(ASKING).unwrap(), None, None);
+        for name in names {
+            let mut item = Item::new(*name);
+            item.set_value("name", serde_json::Value::String((*name).into()));
+            app.view.upsert_item(item);
+        }
+        app.recompute_cache();
+        app
+    }
+
+    fn question(app: &App) -> Option<&str> {
+        app.confirming
+            .as_ref()
+            .map(|confirm| confirm.question.as_str())
+    }
+
+    #[test]
+    fn an_action_with_a_question_asks_it_and_runs_nothing_yet() {
+        let mut app = asking_app(&["alpha", "beta"]);
+
+        press(&mut app, KeyCode::Char('d'));
+
+        assert_eq!(question(&app), Some("Drop alpha?"));
+        assert!(app.pending_spawn.is_none());
+
+        // An action without one runs at once.
+        let mut app = asking_app(&["alpha"]);
+        press(&mut app, KeyCode::Char('p'));
+        assert!(app.confirming.is_none());
+        assert!(app.pending_spawn.is_some());
+    }
+
+    #[test]
+    fn only_enter_and_y_answer_yes() {
+        for key in [
+            KeyCode::Char('n'),
+            KeyCode::Char('Y'),
+            KeyCode::Char(' '),
+            KeyCode::Esc,
+            KeyCode::Char('q'),
+        ] {
+            let mut app = asking_app(&["alpha"]);
+            press_all(&mut app, &[KeyCode::Char('d'), key]);
+            assert!(app.confirming.is_none(), "{key:?} closes the question");
+            assert!(app.pending_spawn.is_none(), "{key:?} runs nothing");
+            assert!(app.running, "{key:?} doesn't quit");
+        }
+
+        for key in [KeyCode::Char('y'), KeyCode::Enter] {
+            let mut app = asking_app(&["alpha"]);
+            press_all(&mut app, &[KeyCode::Char('d'), key]);
+            assert!(app.confirming.is_none(), "{key:?}");
+            let spawn = app.pending_spawn.as_ref().expect("it ran");
+            assert_eq!(spawn.command, "echo gone 'alpha'", "{key:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_action_on_many_items_asks_once_with_how_many() {
+        let mut app = asking_app(&["alpha", "beta", "gamma"]);
+
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(question(&app), Some("Sweep 3 items?"));
+        press(&mut app, KeyCode::Char('n'));
+        assert!(app.view.actions_running.is_empty(), "nothing was started");
+
+        press_all(&mut app, &[KeyCode::Char('s'), KeyCode::Char('y')]);
+        assert_eq!(app.view.actions_running.len(), 3);
+    }
+
+    #[test]
+    fn nothing_is_asked_where_there_is_nothing_to_act_on() {
+        let mut app = asking_app(&[]);
+
+        press(&mut app, KeyCode::Char('d'));
+
+        assert!(app.confirming.is_none());
+        assert!(app.errors.is_empty());
+    }
+
+    #[test]
+    fn a_question_that_comes_to_nothing_is_reported_and_nothing_runs() {
+        let mut app = asking_app(&["alpha"]);
+
+        press(&mut app, KeyCode::Char('v'));
+
+        assert!(app.confirming.is_none());
+        assert!(app.pending_spawn.is_none());
+        let (name, message) = app.errors.back().unwrap();
+        assert_eq!(name, "alpha");
+        assert!(message.starts_with("confirm: gave no text"), "{message}");
+    }
+
+    #[test]
+    fn a_yes_after_the_cursor_moved_off_the_item_runs_nothing() {
+        let mut app = asking_app(&["alpha", "beta"]);
+        press(&mut app, KeyCode::Char('d'));
+
+        // A reload put something else under the cursor while the question was up.
+        app.selected = 1;
+        press(&mut app, KeyCode::Char('y'));
+
+        assert!(app.pending_spawn.is_none());
+        let (_, message) = app.errors.back().unwrap();
+        assert!(message.contains("the list changed"), "{message}");
+    }
+
+    #[test]
+    fn the_question_is_drawn_over_the_list_with_how_to_answer() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = asking_app(&["alpha"]);
+        press(&mut app, KeyCode::Char('d'));
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = (0..12)
+            .map(|y| {
+                (0..60)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(screen.contains("Confirm"), "{screen}");
+        assert!(screen.contains("Drop alpha?"), "{screen}");
+        assert!(screen.contains("Enter or y: yes"), "{screen}");
     }
 
     // ── redrawing ────────────────────────────────────────────────────

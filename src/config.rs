@@ -14,7 +14,8 @@ use ratatui::layout::Constraint;
 
 use crate::expr::{Argument, Element};
 use crate::keymap::{
-    ActionConfig, GotoConfig, KeyBindingConfig, Refresh, ShellMode, parse_action, parse_key,
+    ActionConfig, CommandConfig, GotoConfig, KeyBindingConfig, Refresh, ShellMode, parse_action,
+    parse_key,
 };
 
 #[derive(Debug, Default)]
@@ -855,6 +856,7 @@ impl Config {
                             anyhow::bail!("{path}: `run` cannot be empty");
                         }
                         validate_action(&command.mode, command.refresh, command.all, &path)?;
+                        validate_question(command, &path)?;
                         if command.refresh == Refresh::Details && view.details.is_none() {
                             anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
                         }
@@ -881,6 +883,7 @@ impl Config {
                 anyhow::bail!("command `{name}` needs a non-empty `run`");
             }
             validate_action(&command.mode, command.refresh, command.all, &path)?;
+            validate_question(command, &path)?;
         }
         for (key, binding) in &self.keybindings {
             if let KeyBindingConfig::Shell {
@@ -1265,6 +1268,15 @@ fn validate_goto(goto: &GotoConfig, views: &[ViewConfig], path: &str) -> Result<
     }
     if let Some(select) = &goto.select {
         Argument::compile(select, &format!("{path}.select"))?;
+    }
+    Ok(())
+}
+
+/// A question must compile, so that a mistake in it shows when the config loads
+/// and not when the action is run.
+fn validate_question(command: &CommandConfig, path: &str) -> Result<()> {
+    if let Some(question) = &command.confirm {
+        Argument::question(question, &format!("{path}.confirm"))?;
     }
     Ok(())
 }
@@ -1863,6 +1875,18 @@ drop = false
     }
 
     #[test]
+    fn a_tweak_can_turn_off_the_question_of_a_built_in_action() {
+        let (_temp, path) = config_dir("[views.worktrees.actions.remove]\nconfirm = false\n");
+
+        let config = Config::load(Some(path)).unwrap();
+        let (_, views) = config.open("repos").unwrap();
+        let view = views.iter().find(|view| view.name == "worktrees").unwrap();
+
+        assert_eq!(shell(&view.actions["remove"]).confirm, None);
+        assert!(shell(&view.actions["remove_branch"]).confirm.is_some());
+    }
+
+    #[test]
     fn views_keep_the_order_they_are_written_in() {
         let file = view_toml("zebra") + &view_toml("apple");
         let (_temp, path) = config_with("", &[("views/two.toml", file)]);
@@ -2349,6 +2373,40 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             "{select}"
         );
         assert!(select.contains("no variable `row`"), "{select}");
+    }
+
+    #[test]
+    fn a_question_must_compile_and_sees_item_vars_and_count() {
+        let error = |question: &str| {
+            let toml = format!(
+                "[views.v.source]\ncommand = \"true\"\n[views.v.actions]\ndrop = {{ run = \"rm\", confirm = '{question}' }}\n"
+            );
+            Config::from_str(&toml)
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"))
+        };
+
+        assert!(error("{\"Drop \" + item.name + \" of \" + string(count) + \"?\"}").is_ok());
+        assert!(error("{vars.root}").is_ok());
+        assert!(error("Sure?").is_ok());
+
+        let unknown = error("{value}").unwrap_err();
+        assert!(
+            unknown.contains("views.v.actions.drop.confirm"),
+            "{unknown}"
+        );
+        assert!(
+            unknown.contains("use `item` and `vars` and `count`"),
+            "{unknown}"
+        );
+        assert!(error("{item.name +}").unwrap_err().contains("confirm"));
+
+        let global =
+            Config::from_str("[commands.drop]\nrun = \"rm\"\nconfirm = '{value}'\n").unwrap_err();
+        assert!(
+            format!("{global:#}").contains("commands.drop.confirm"),
+            "{global:#}"
+        );
     }
 
     #[test]

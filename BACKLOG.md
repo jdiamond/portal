@@ -132,8 +132,7 @@ Elements take literal text or one whole-field `{expression}` over `item` and
 view you leave, with what it was opened with), so the expression language is one
 thing to learn. The rest of Portal's values should follow, each its own change:
 
-- `confirm` (see below): `'{"Remove worktree " + item.name + "?"}'`, which also
-  makes a conditional question free.
+- `confirm`: done, as `'{"Remove worktree " + item.name + "?"}'`.
 - `view` on a goto, for a target chosen per item (see `goto-later`).
 - `when` on an action, a boolean over `item`: `'{item.remote == "gone"}'`.
 - `title` (see `title-format`), over `vars`, the counts, and the sort.
@@ -149,38 +148,17 @@ stays a list) or as the text a command sees, and what an expression sees when
 there is no selected item (`item` is `null` now, and an expression that reads it
 isn't run).
 
-### confirm — Ask before an action runs
+### confirm-background — Reload after a background action
 
-The worktrees view asks `Remove worktree X? [y/N]` by running as a foreground
-action and reading from the shell, so Portal leaves the screen to ask a yes/no
-question, and the question is code in the script. An action should be able to
-say so instead:
+`confirm` lets `remove` and `remove_branch` in the worktrees view stay in the
+TUI, but they are still foreground actions: a reload (`refresh = true`) is for
+foreground ones only, so Portal leaves the screen to run `git worktree remove`,
+and the scripts keep a `Press Enter` for when it fails. A background action that
+reloads the source when it finishes would let them run in the background, with a
+failure going to the errors list (see `error-status`) and the scripts losing
+their `read`s.
 
-```toml
-remove = { run = '…', confirm = "Remove worktree {{name}}?", refresh = true }
-```
-
-- **A popup, not the shell.** The text is literal, or an expression like those
-  in `cel-uniform`, and is shown over the list. `y` confirms; `n` and `Esc` cancel.
-  Whether `Enter` confirms (as in lazygit) or does nothing, since it is also the
-  key that runs default actions, is open.
-- **Any mode.** With the question out of the script, `remove` can run in the
-  background and stay in the TUI. A failure, such as Git refusing a worktree
-  with changes in it, then needs to be visible: it goes to the errors list, so
-  this depends on `error-status`.
-- **Several items.** An action that runs on many rows (`all`) asks once, with a
-  `count`, not once per row.
-- **Turning it off.** A tweak in `config.toml` can set `confirm = false` on one
-  action, for people who don't want the question, as `false` removes things in
-  overlays elsewhere.
-- **Later:** a theme class so a destructive question stands out. As an
-  expression, `D` can already say "unmerged, deleting the branch loses commits"
-  only when it does.
-- Global `[commands]` can use it too.
-
-When done, `remove` and `remove_branch` in `config/views/repos.toml` drop their
-`read` and run in the background, and the integration tests that answer on
-stdin go away.
+Also open: a theme class so a destructive question stands out.
 
 ### view-spaces — A view file is a space, and shows its views
 
@@ -544,6 +522,15 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   it, so going up lands on the row you left. `absolute(path)` works out `.` and
   `..` as text, which keeps the title short and gives `select` an ID. Help moved
   to `?`, and `search_backward` has no default key, which freed `h` and `l`
+
+- `confirm` — an action can ask a question before it runs, as literal text or a
+  CEL expression over `item`, `vars`, and `count` (how many items it will run
+  on). It is a popup over the list: `Enter` or `y` runs it, and any other key
+  declines.
+  A background action with `all` asks once. A question that fails is reported
+  and nothing runs, and `confirm = false` in a tweak turns one off. Loading
+  compiles the expression. The worktrees view's `remove` and `remove_branch`
+  ask this way, not by reading from the shell
 
 ## Rejected (don't re-litigate)
 

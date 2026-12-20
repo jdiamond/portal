@@ -97,6 +97,44 @@ pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>
     frame.render_widget(paragraph, popup_area);
 }
 
+/// Ask a question that `Enter` or `y` answers and any other key declines.
+pub fn confirm(frame: &mut Frame, area: Rect, question: &str, theme: &Theme) {
+    let width = (area.width * 50 / 100).max(40).min(area.width);
+    // The question wrapped to the room inside the border and padding, with a
+    // line for the answers after a blank one.
+    let room = usize::from(width.saturating_sub(4)).max(1);
+    let lines = question
+        .lines()
+        .map(|line| line.chars().count().div_ceil(room).max(1))
+        .sum::<usize>();
+    let height = u16::try_from(lines + 4)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let popup_area = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    );
+    clear(frame, popup_area, theme);
+    let body = vec![
+        Line::from(question.to_string()),
+        Line::default(),
+        Line::styled("Enter or y: yes    any other key: no", theme.style("muted")),
+    ];
+    let paragraph = Paragraph::new(body)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .padding(Padding::new(1, 1, 0, 0))
+                .title(" Confirm ")
+                .border_style(theme.style("popup"))
+                .title_style(theme.style("popup")),
+        )
+        .wrap(Wrap { trim: false });
+    frame.render_widget(paragraph, popup_area);
+}
+
 /// Show a menu, with a line for what's been typed.
 pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &Theme) {
     let entries = menu.visible();

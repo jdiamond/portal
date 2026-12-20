@@ -291,6 +291,12 @@ impl Argument {
         Text::compile(source, path, &["item", "vars"]).map(|text| Self { text })
     }
 
+    /// Compile a question to ask before an action runs. As well as `item` and
+    /// `vars` it sees `count`, how many items the action will run on.
+    pub fn question(source: &str, path: &str) -> Result<Self> {
+        Text::compile(source, path, &["item", "vars", "count"]).map(|text| Self { text })
+    }
+
     /// Whether it reads the selected item, so that it can't be worked out with
     /// none.
     pub fn needs_item(&self) -> bool {
@@ -324,6 +330,28 @@ impl Argument {
         vars: &toml::Table,
         args: &[(String, String)],
     ) -> Result<Option<String>, String> {
+        self.evaluate_counting(item, vars, args, None)
+    }
+
+    /// The text of a question, with `count` items to act on.
+    pub fn ask(
+        &self,
+        item: Option<&Item>,
+        vars: &toml::Table,
+        args: &[(String, String)],
+        count: usize,
+    ) -> Result<String, String> {
+        self.evaluate_counting(item, vars, args, Some(count))?
+            .ok_or_else(|| "gave no text (`null`)".to_string())
+    }
+
+    fn evaluate_counting(
+        &self,
+        item: Option<&Item>,
+        vars: &toml::Table,
+        args: &[(String, String)],
+        count: Option<usize>,
+    ) -> Result<Option<String>, String> {
         let expression = match &self.text {
             Text::Literal(text) => return Ok(Some(text.clone())),
             Text::Expression(expression) => expression,
@@ -336,6 +364,12 @@ impl Argument {
             item.map_or(Cel::Null, |item| item_map(item, &named)),
         );
         context.add_variable_from_value("vars", vars_map(vars, args));
+        if let Some(count) = count {
+            context.add_variable_from_value(
+                "count",
+                Cel::Int(i64::try_from(count).unwrap_or(i64::MAX)),
+            );
+        }
         match expression
             .program
             .execute(&context)
@@ -1021,5 +1055,30 @@ mod tests {
             optional("{item.path + 1}").is_err(),
             "a mistake still is one"
         );
+    }
+
+    #[test]
+    fn a_question_sees_how_many_items_it_is_about() {
+        let item = item(&[("name", Value::from("alpha"))]);
+        let vars = vars("");
+        let ask = |source: &str, count| {
+            Argument::question(source, "test")
+                .unwrap()
+                .ask(Some(&item), &vars, &[], count)
+        };
+
+        assert_eq!(ask("Sure?", 1), Ok("Sure?".into()));
+        assert_eq!(
+            ask("{\"Remove \" + item.name + \"?\"}", 1),
+            Ok("Remove alpha?".into())
+        );
+        assert_eq!(
+            ask("{count == 1 ? item.name : string(count) + \" items\"}", 4),
+            Ok("4 items".into())
+        );
+        assert!(ask("{item.nothing}", 1).unwrap_err().contains("no text"));
+        // `count` is for questions, and a `with` has no use for it.
+        let error = Argument::compile("{count}", "test").unwrap_err();
+        assert!(error.to_string().contains("no variable `count`"), "{error}");
     }
 }

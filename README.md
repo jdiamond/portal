@@ -387,10 +387,37 @@ run in the `path` directory when an item has one.
 | `all = true` | Run once for each visible item (background only) |
 | `refresh = true` | Rerun the view's source afterwards (foreground only) |
 | `refresh = "details"` | Rerun details for the items it ran on |
-| `view`, `with` | Go to another view instead of running a command; see [below](#going-to-another-view) |
+| `confirm` | Ask first; see [below](#asking-first) |
+| `view`, `with`, `select` | Go to another view instead of running a command; see [below](#going-to-another-view) |
 | `help` | Label in the action menu and `?` popup |
 
 See [`config/views/npm-global.toml`](config/views/npm-global.toml) for a complete view.
+
+### Asking first
+
+An action with `confirm` puts a question over the list before it runs, and runs
+only if you press `Enter` or `y`. Any other key, `Esc` included, declines, so
+the question is the last thing between a keystroke and something you can't
+undo:
+
+```toml
+remove = { run = 'git worktree remove {{path}}', confirm = '{"Remove worktree " + item.name + "?"}' }
+```
+
+The question is literal text or one expression in curlies, like an element's
+fields. It sees `item`, the selected item, `vars`, the view's vars as it was
+opened, and `count`, how many items the action runs on: one, or every visible
+item for a background action with `all`, which asks once and not for each. Say
+what the action will do, such as `'{"Delete " + string(count) + " files?"}'`.
+Nothing is asked when there is nothing to run on. A question that fails, such as
+one that comes to `null`, is reported and the action doesn't run.
+
+A tweak in `config.toml` turns a question off for an action that has one:
+
+```toml
+[views.worktrees.actions.remove]
+confirm = false
+```
 
 ### Going to another view
 
