@@ -111,9 +111,25 @@ pub enum Action {
         all: bool,
         /// The question to ask first, as text or an expression.
         confirm: Option<String>,
+        /// What it makes stale in another view.
+        invalidates: Option<Invalidates>,
         /// Help text for the popup; falls back to `command` if absent.
         help: Option<String>,
     },
+}
+
+/// What an action changes in a view of the same file: some of its rows, or all
+/// of them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invalidates {
+    /// The view whose rows are made stale.
+    pub view: String,
+    /// The ID or IDs of the rows, as an expression like a `with` value, over the
+    /// item the action ran on and the vars of the view it ran in. Without it,
+    /// the whole view is listed again.
+    #[serde(default)]
+    pub item: Option<String>,
 }
 
 /// A named shell command defined in `[commands]`, referenced by keybindings.
@@ -133,6 +149,10 @@ pub struct CommandConfig {
     /// is how many items it will run on.
     #[serde(default)]
     pub confirm: Option<String>,
+    /// What it changes in another view of the file, which is to run its commands
+    /// again for those rows the next time they're on screen.
+    #[serde(default)]
+    pub invalidates: Option<Invalidates>,
     /// Help text shown in the help popup; falls back to `run` if absent.
     #[serde(default)]
     pub help: Option<String>,
@@ -211,6 +231,7 @@ struct RawAction {
     refresh: Option<Refresh>,
     all: Option<bool>,
     confirm: Option<Question>,
+    invalidates: Option<Invalidates>,
     help: Option<String>,
     view: Option<String>,
     with: Option<BTreeMap<String, String>>,
@@ -240,6 +261,7 @@ impl TryFrom<RawAction> for ActionConfig {
                     refresh: raw.refresh.unwrap_or_default(),
                     all: raw.all.unwrap_or_default(),
                     confirm: raw.confirm.map(Question::text).transpose()?.flatten(),
+                    invalidates: raw.invalidates,
                     help: raw.help,
                 }))
             }
@@ -248,9 +270,10 @@ impl TryFrom<RawAction> for ActionConfig {
                     || raw.refresh.is_some()
                     || raw.all.is_some()
                     || raw.confirm.is_some()
+                    || raw.invalidates.is_some()
                 {
                     return Err(
-                        "`mode`, `refresh`, `all`, and `confirm` are for an action that runs a command"
+                        "`mode`, `refresh`, `all`, `confirm`, and `invalidates` are for an action that runs a command"
                             .into(),
                     );
                 }
@@ -274,6 +297,7 @@ impl From<&ActionConfig> for Action {
                 refresh: command.refresh,
                 all: command.all,
                 confirm: command.confirm.clone(),
+                invalidates: command.invalidates.clone(),
                 help: command.help.clone(),
             },
             ActionConfig::Goto(goto) => Action::Goto {
@@ -451,6 +475,7 @@ pub fn parse_action(
             refresh: *refresh,
             all: *all,
             confirm: None,
+            invalidates: None,
             help: None,
         }),
     }
@@ -511,6 +536,7 @@ impl Action {
                 refresh: _,
                 all: _,
                 confirm: _,
+                invalidates: _,
                 help,
             } => {
                 let label = match mode {
@@ -550,6 +576,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
             refresh: _,
             all,
             confirm: _,
+            invalidates: _,
             help: _,
         } => {
             let mode_ord = match mode {
@@ -854,6 +881,7 @@ mod tests {
                 refresh: Refresh::None,
                 all: false,
                 confirm: None,
+                invalidates: None,
                 help: None,
             })
         );
@@ -875,6 +903,7 @@ mod tests {
                 refresh: Refresh::None,
                 all: false,
                 confirm: None,
+                invalidates: None,
                 help: None,
             })
         );
@@ -896,6 +925,7 @@ mod tests {
                 refresh: Refresh::None,
                 all: false,
                 confirm: None,
+                invalidates: None,
                 help: None,
             })
         );
@@ -912,6 +942,7 @@ mod tests {
                 refresh: Refresh::None,
                 all: false,
                 confirm: None,
+                invalidates: None,
                 help: None,
             }),
         );
@@ -924,6 +955,7 @@ mod tests {
                 refresh: Refresh::None,
                 all: false,
                 confirm: None,
+                invalidates: None,
                 help: None,
             })
         );
@@ -1263,6 +1295,33 @@ mod tests {
         assert!(empty.to_string().contains("can't be empty"), "{empty}");
         let goto = action("view = \"a\"\nconfirm = \"Sure?\"\n").unwrap_err();
         assert!(goto.to_string().contains("`confirm`"), "{goto}");
+    }
+
+    #[test]
+    fn a_command_says_what_it_makes_stale_in_another_view() {
+        let invalidates = |text: &str| match action(&format!("run = \"rm\"\n{text}\n")).unwrap() {
+            ActionConfig::Shell(command) => command.invalidates,
+            _ => panic!("a command"),
+        };
+        assert_eq!(invalidates(""), None);
+        assert_eq!(
+            invalidates("invalidates = { view = \"repos\", item = \"{vars.repo}\" }"),
+            Some(Invalidates {
+                view: "repos".into(),
+                item: Some("{vars.repo}".into()),
+            })
+        );
+        assert_eq!(
+            invalidates("invalidates = { view = \"repos\" }"),
+            Some(Invalidates {
+                view: "repos".into(),
+                item: None,
+            })
+        );
+        let unknown = action("run = \"rm\"\ninvalidates = { view = \"a\", row = \"b\" }\n");
+        assert!(unknown.is_err(), "unknown fields are mistakes");
+        let goto = action("view = \"a\"\ninvalidates = { view = \"b\" }\n").unwrap_err();
+        assert!(goto.to_string().contains("`invalidates`"), "{goto}");
     }
 
     #[test]

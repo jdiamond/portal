@@ -467,14 +467,15 @@ up = { view = "repos", select = '{absolute(vars.repo)}', help = "List the reposi
 open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to worktree" }
 # Asks first, and Git itself refuses a worktree with changes in it. The branch
 # stays. It runs in the background and lists again when it's done; what it
-# prints to stderr is the error to read if it fails (`e`).
+# prints to stderr is the error to read if it fails (`e`). It changes the
+# repository's count of worktrees too, so that row of `repos` is made stale.
 remove = { confirm = '{"Remove worktree " + item.name + "?"}', run = '''
 if [ {{main}} = true ]; then
   echo 'That is the repository itself' >&2
   exit 1
 fi
 git -C "$repo" worktree remove {{path}}
-''', mode = "background", refresh = true, help = "Remove worktree" }
+''', mode = "background", refresh = true, invalidates = { view = "repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree" }
 # Also deletes its branch. `git branch -d` refuses one that isn't merged, which
 # a squash merge never looks like, so a branch whose remote is gone is deleted
 # with `-D` instead.
@@ -489,7 +490,7 @@ fi
 flag=-d
 [ {{remote}} = gone ] && flag=-D
 git -C "$repo" worktree remove {{path}} && git -C "$repo" branch "$flag" -- {{branch}}
-''', mode = "background", refresh = true, help = "Remove worktree and branch" }
+''', mode = "background", refresh = true, invalidates = { view = "repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree and branch" }
 fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = true, help = "Fetch, dropping branches deleted on the remote" }
 
 [views.worktrees.keybindings]

@@ -10,7 +10,7 @@ use tokio::process::Command;
 use crate::item::Item;
 use crate::process;
 use crate::updates::UpdateSender;
-use crate::view::{StatusUpdate, parse_details};
+use crate::view::{Invalidation, StatusUpdate, parse_details};
 
 /// Max concurrent per-item details commands.
 pub(crate) const DETAILS_CONCURRENCY: usize = 8;
@@ -37,6 +37,7 @@ pub(crate) fn spawn_action_workers(
     tx: UpdateSender,
     refresh_details: bool,
     reload: bool,
+    invalidates: Option<Invalidation>,
     concurrency: usize,
     queued: &Arc<AtomicUsize>,
 ) {
@@ -49,6 +50,7 @@ pub(crate) fn spawn_action_workers(
         let sem = semaphore.clone();
         let queued = queued.clone();
         let unfinished = unfinished.clone();
+        let invalidates = invalidates.clone();
 
         tokio::spawn(async move {
             let Ok(_permit) = sem.acquire().await else {
@@ -70,6 +72,7 @@ pub(crate) fn spawn_action_workers(
                 error,
                 refresh_details,
                 reload: reload && last,
+                invalidates: invalidates.filter(|_| last).map(Box::new),
             });
         });
     }

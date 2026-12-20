@@ -345,6 +345,30 @@ impl Argument {
             .ok_or_else(|| "gave no text (`null`)".to_string())
     }
 
+    /// The IDs it comes to: none for `null`, those of a list, or the one a text
+    /// or number is. Whatever else a list holds is an error.
+    pub fn evaluate_ids(
+        &self,
+        item: Option<&Item>,
+        vars: &toml::Table,
+        args: &[(String, String)],
+    ) -> Result<Vec<String>, String> {
+        match self.value(item, vars, args, None)? {
+            Cel::Null => Ok(Vec::new()),
+            Cel::List(list) => list
+                .iter()
+                .map(|id| match id {
+                    Cel::List(_) | Cel::Map(_) | Cel::Null => {
+                        Err("must give IDs, text or numbers".to_string())
+                    }
+                    id => Ok(natural(id)),
+                })
+                .collect(),
+            Cel::Map(_) => Err("must give an ID or a list of them, not a map".into()),
+            other => Ok(vec![natural(&other)]),
+        }
+    }
+
     fn evaluate_counting(
         &self,
         item: Option<&Item>,
@@ -352,8 +376,23 @@ impl Argument {
         args: &[(String, String)],
         count: Option<usize>,
     ) -> Result<Option<String>, String> {
+        match self.value(item, vars, args, count)? {
+            Cel::Null => Ok(None),
+            Cel::List(_) | Cel::Map(_) => Err("must give text or a number, not a list".into()),
+            other => Ok(Some(natural(&other))),
+        }
+    }
+
+    /// What it comes to, as CEL has it.
+    fn value(
+        &self,
+        item: Option<&Item>,
+        vars: &toml::Table,
+        args: &[(String, String)],
+        count: Option<usize>,
+    ) -> Result<Cel, String> {
         let expression = match &self.text {
-            Text::Literal(text) => return Ok(Some(text.clone())),
+            Text::Literal(text) => return Ok(Cel::String(Arc::new(text.clone()))),
             Text::Expression(expression) => expression,
         };
         let mut context = Context::with_env(ENV.clone());
@@ -370,15 +409,10 @@ impl Argument {
                 Cel::Int(i64::try_from(count).unwrap_or(i64::MAX)),
             );
         }
-        match expression
+        expression
             .program
             .execute(&context)
-            .map_err(|error| error.to_string())?
-        {
-            Cel::Null => Ok(None),
-            Cel::List(_) | Cel::Map(_) => Err("must give text or a number, not a list".into()),
-            other => Ok(Some(natural(&other))),
-        }
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -1080,5 +1114,32 @@ mod tests {
         // `count` is for questions, and a `with` has no use for it.
         let error = Argument::compile("{count}", "test").unwrap_err();
         assert!(error.to_string().contains("no variable `count`"), "{error}");
+    }
+
+    #[test]
+    fn ids_are_one_text_a_list_of_them_or_none() {
+        let item = item(&[
+            ("path", Value::from("/x")),
+            ("tags", Value::from(vec!["a", "b"])),
+        ]);
+        let vars = vars("");
+        let ids = |source: &str| argument(source).evaluate_ids(Some(&item), &vars, &[]);
+
+        assert_eq!(ids("{item.path}"), Ok(vec!["/x".to_string()]));
+        assert_eq!(ids("literal"), Ok(vec!["literal".to_string()]));
+        assert_eq!(
+            ids("{item.tags}"),
+            Ok(vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(
+            ids("{[item.path, 7]}"),
+            Ok(vec!["/x".to_string(), "7".to_string()])
+        );
+        assert_eq!(ids("{item.nothing}"), Ok(vec![]));
+        assert!(ids("{[[1]]}").unwrap_err().contains("IDs"));
+        assert!(
+            ids("{[item.nothing]}").is_err(),
+            "a null among them is a mistake"
+        );
     }
 }

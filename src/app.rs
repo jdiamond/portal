@@ -27,7 +27,7 @@ use crate::ui;
 use crate::ui::sync::SyncWriter;
 use crate::ui::theme::Theme;
 use crate::updates::{self, Wake};
-use crate::view::{Location, Place, StatusUpdate, View};
+use crate::view::{Invalidation, Location, Place, StatusUpdate, View};
 use crate::workers;
 
 use nucleo_matcher::Matcher as FuzzyMatcher;
@@ -72,6 +72,8 @@ struct PendingSpawn {
     cwd: Option<PathBuf>,
     command: String,
     refresh: Refresh,
+    /// What it made stale in another view, to be applied when it's done.
+    invalidation: Option<Invalidation>,
     id: String,
     item_id: String,
     item_name: String,
@@ -324,6 +326,10 @@ impl App {
                     }
                     Refresh::None => {}
                 }
+                if let Some(invalidation) = spawn.invalidation {
+                    let file = self.view.file.clone();
+                    self.invalidate(&file, invalidation);
+                }
                 while event::poll(Duration::from_millis(0)).unwrap_or(false) {
                     let _ = event::read();
                 }
@@ -531,7 +537,8 @@ impl App {
     }
 
     /// Run a background action on the selected item, or on every visible one.
-    fn run_in_background(&mut self, template: &str, all: bool, refresh: Refresh) {
+    fn run_in_background(&mut self, action: &CommandConfig) {
+        let (template, all, refresh) = (&action.run, action.all, action.refresh);
         let indices = if all {
             self.current_indices()
         } else {
@@ -539,10 +546,16 @@ impl App {
         };
         let mut targets = Vec::new();
         let mut errors = Vec::new();
+        let mut invalidation = None;
         for index in indices {
             let Some(item) = self.view.items.get(index) else {
                 continue;
             };
+            let more = self.invalidation(action, item);
+            match more {
+                Ok(more) => invalidation = merge(invalidation, more),
+                Err(error) => errors.push((item.display_name().to_string(), error)),
+            }
             match interpolate_command(template, item) {
                 Ok(command) => targets.push(workers::ActionTarget {
                     id: item.id.clone(),
@@ -571,6 +584,7 @@ impl App {
             self.view.action_tx.clone(),
             refresh == Refresh::Details,
             refresh == Refresh::View,
+            invalidation,
             workers::ACTION_CONCURRENCY,
             &self.queued_actions,
         );
@@ -656,6 +670,7 @@ impl App {
         let mut source_failed = false;
         let mut received = false;
         let mut reload_active = false;
+        let mut invalidations = Vec::new();
         for (view_index, view) in std::iter::once(&mut self.view)
             .chain(&mut self.other_views)
             .enumerate()
@@ -720,8 +735,12 @@ impl App {
                         error,
                         refresh_details,
                         reload: reload_source,
+                        invalidates,
                     } => {
                         reload |= reload_source;
+                        if let Some(invalidation) = invalidates {
+                            invalidations.push((view.file.clone(), *invalidation));
+                        }
                         finish(&mut view.actions_running, &id);
                         if let Some(message) = error {
                             errors.push((name, message));
@@ -789,6 +808,56 @@ impl App {
         if reload_active {
             self.load_view();
         }
+        for (file, invalidation) in invalidations {
+            self.invalidate(&file, invalidation);
+        }
+    }
+
+    /// What an action on `item` makes stale in another view, if it says so.
+    fn invalidation(
+        &self,
+        action: &CommandConfig,
+        item: &Item,
+    ) -> Result<Option<Invalidation>, String> {
+        let Some(invalidates) = &action.invalidates else {
+            return Ok(None);
+        };
+        let Some(source) = &invalidates.item else {
+            return Ok(Some(Invalidation {
+                view: invalidates.view.clone(),
+                items: None,
+            }));
+        };
+        let argument = Argument::compile(source, "invalidates.item").map_err(|e| e.to_string())?;
+        let ids = argument
+            .evaluate_ids(Some(item), &self.own_vars(), &self.view.args)
+            .map_err(|message| format!("invalidates.item: {message}"))?;
+        Ok(Some(Invalidation {
+            view: invalidates.view.clone(),
+            items: Some(ids),
+        }))
+    }
+
+    /// Make stale what an action changed in the views of its file, wherever
+    /// they are: the rows to run again, or the whole list.
+    fn invalidate(&mut self, file: &str, invalidation: Invalidation) {
+        let named = |view: &View| view.file == file && view.name == invalidation.view;
+        let rows = |view: &mut View, ids: &[String]| {
+            let indices: Vec<usize> = ids.iter().filter_map(|id| view.index_of(id)).collect();
+            view.mark_stale(indices);
+        };
+        if named(&self.view) {
+            match &invalidation.items {
+                None => self.load_view(),
+                Some(ids) => rows(&mut self.view, ids),
+            }
+        }
+        for view in self.other_views.iter_mut().filter(|view| named(view)) {
+            match &invalidation.items {
+                None => view.reload_on_return = true,
+                Some(ids) => rows(view, ids),
+            }
+        }
     }
 
     fn draw(&self, frame: &mut Frame) {
@@ -821,6 +890,7 @@ impl App {
                         refresh: command.refresh,
                         all: command.all,
                         confirm: command.confirm.clone(),
+                        invalidates: command.invalidates.clone(),
                         help: command.help.clone(),
                     },
                     goto => Action::from(goto),
@@ -1220,6 +1290,7 @@ impl App {
                 refresh,
                 all,
                 confirm,
+                invalidates,
                 help,
             }) => self.run_command(&CommandConfig {
                 run: command,
@@ -1227,6 +1298,7 @@ impl App {
                 refresh,
                 all,
                 confirm,
+                invalidates,
                 help,
             }),
             None => {}
@@ -1329,7 +1401,7 @@ impl App {
     /// Run a command against the selected item, or every visible one.
     fn run_confirmed(&mut self, action: &CommandConfig) {
         if action.mode == ShellMode::Background {
-            self.run_in_background(&action.run, action.all, action.refresh);
+            self.run_in_background(action);
             return;
         }
         let Some(index) = self.current_index() else {
@@ -1342,6 +1414,16 @@ impl App {
         let id = item.id.clone();
         let item_id = item_target(item).to_string();
         let item_name = item.display_name().to_string();
+        let invalidation = match self.invalidation(action, item) {
+            Ok(invalidation) => invalidation,
+            Err(error) => {
+                self.push_error(item_name.clone(), error);
+                None
+            }
+        };
+        let Some(item) = self.view.items.get(index) else {
+            return;
+        };
         match interpolate_command(&action.run, item) {
             Ok(command) if action.mode == ShellMode::Handoff => {
                 self.handoff(&item_id, &item_name, &command);
@@ -1351,6 +1433,7 @@ impl App {
                     cwd,
                     command,
                     refresh: action.refresh,
+                    invalidation,
                     id,
                     item_id,
                     item_name,
@@ -1401,17 +1484,19 @@ impl App {
                                 refresh,
                                 all,
                                 confirm,
+                                invalidates,
                                 help: _,
                             },
                             ActionConfig::Shell(command),
                         ) => {
-                            (run, *mode, *refresh, *all, confirm)
+                            (run, *mode, *refresh, *all, confirm, invalidates)
                                 == (
                                     &command.run,
                                     command.mode,
                                     command.refresh,
                                     command.all,
                                     &command.confirm,
+                                    &command.invalidates,
                                 )
                         }
                         (
@@ -1798,6 +1883,7 @@ impl App {
         let current = std::mem::replace(&mut self.view, next);
         self.other_views.push(current);
         self.keymap = keymap_for_view(&self.config, &self.view);
+        let reload = std::mem::take(&mut self.view.reload_on_return);
 
         let Place {
             filter,
@@ -1825,6 +1911,9 @@ impl App {
                 self.clamp_selection();
             }
             None => self.jump_top(),
+        }
+        if reload {
+            self.load_view();
         }
     }
 
@@ -2015,6 +2104,28 @@ impl App {
         self.errors.push_back((name, message));
         if self.errors.len() > 100 {
             self.errors.pop_front();
+        }
+    }
+}
+
+/// Join what several items of one action make stale: the rows of the same view,
+/// or all of it.
+fn merge(so_far: Option<Invalidation>, more: Option<Invalidation>) -> Option<Invalidation> {
+    match (so_far, more) {
+        (None, other) | (other, None) => other,
+        (Some(mut first), Some(second)) => {
+            first.items = match (first.items, second.items) {
+                (Some(mut ids), Some(more)) => {
+                    for id in more {
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                    Some(ids)
+                }
+                _ => None,
+            };
+            Some(first)
         }
     }
 }
@@ -4630,6 +4741,198 @@ command = "printf package"
         for (x, y) in [(0, 0), (29, 5), (15, 3)] {
             assert_eq!(buffer[(x, y)].bg, base, "at {x},{y}");
         }
+    }
+
+    // ── invalidating other views ───────────────────────────────────────
+
+    /// A view of rows with details, and a second one whose actions change
+    /// something about the rows of the first.
+    const INVALIDATING: &str = r#"
+[views.repos.source]
+command = "true"
+[views.repos.details]
+command = "true"
+[views.repos.actions]
+go = { view = "tags", with = { repo = '{item.id}' } }
+[views.repos.keybindings]
+"g" = "go"
+
+[views.tags.source]
+command = "true"
+[views.tags.vars]
+repo = "."
+[views.tags.actions]
+rows = { run = "true", mode = "background", invalidates = { view = "repos", item = '{vars.repo}' } }
+every = { run = "true", mode = "background", all = true, invalidates = { view = "repos", item = '{item.id}' } }
+several = { run = "true", mode = "background", invalidates = { view = "repos", item = '{[vars.repo, "one"]}' } }
+whole = { run = "true", mode = "background", invalidates = { view = "repos" } }
+slow = { run = "sleep 0.3", mode = "background", invalidates = { view = "repos" } }
+looked = { run = "true", mode = "background" }
+nothing = { run = "true", mode = "background", invalidates = { view = "repos", item = '{item.nothing}' } }
+ask = { run = "true", mode = "foreground", invalidates = { view = "repos", item = '{vars.repo}' } }
+[views.tags.keybindings]
+"r" = "rows"
+"e" = "every"
+"s" = "several"
+"w" = "whole"
+"z" = "slow"
+"l" = "looked"
+"n" = "nothing"
+"a" = "ask"
+
+[keybindings]
+"j" = "navigate_down"
+"[" = "back"
+"#;
+
+    /// An app in the second view, opened for the second repository, with two
+    /// rows of its own.
+    fn invalidating_app() -> App {
+        let mut app = App::new(Config::from_str(INVALIDATING).unwrap(), None, None);
+        for id in ["one", "two", "three"] {
+            app.view.upsert_item(Item::new(id));
+        }
+        app.view.status_tx = Some(updates::channel(&app.view.wake).0);
+        app.recompute_cache();
+        press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('g')]);
+        assert_eq!(app.view.name, "tags");
+        for id in ["x", "y"] {
+            app.view.upsert_item(Item::new(id));
+        }
+        app.recompute_cache();
+        app
+    }
+
+    fn repos_of(app: &App) -> &View {
+        app.other_views
+            .iter()
+            .find(|view| view.name == "repos")
+            .expect("the first view")
+    }
+
+    async fn finished(app: &mut App) {
+        drain_until(app, |app| app.view.actions_running.is_empty()).await;
+    }
+
+    #[tokio::test]
+    async fn an_action_makes_the_rows_it_names_stale_in_the_view_it_names() {
+        let mut app = invalidating_app();
+        assert!(repos_of(&app).stale.is_empty());
+
+        press(&mut app, KeyCode::Char('r'));
+        finished(&mut app).await;
+
+        let stale = &repos_of(&app).stale;
+        assert_eq!(stale.len(), 1);
+        assert!(stale.contains("two"), "the repository the view is about");
+    }
+
+    #[tokio::test]
+    async fn it_does_not_matter_how_the_view_was_reached() {
+        // `tags` here was never gone to from a row: it is on screen because it
+        // was put there, with the repository it is about, and `repos` is only
+        // another view of the same file that happens to be open.
+        let mut app = invalidating_app();
+        app.back.clear();
+        app.view.args = vec![("repo".into(), "one".into())];
+
+        press(&mut app, KeyCode::Char('r'));
+        finished(&mut app).await;
+
+        assert_eq!(repos_of(&app).stale.len(), 1);
+        assert!(repos_of(&app).stale.contains("one"));
+    }
+
+    #[tokio::test]
+    async fn an_action_on_many_items_names_the_rows_of_all_of_them() {
+        let mut app = invalidating_app();
+
+        press(&mut app, KeyCode::Char('e'));
+        finished(&mut app).await;
+
+        // Their IDs are not rows of the first view, so there is nothing to mark.
+        assert!(repos_of(&app).stale.is_empty());
+
+        let mut app = invalidating_app();
+        for id in ["x", "y"] {
+            app.other_views
+                .iter_mut()
+                .find(|view| view.name == "repos")
+                .unwrap()
+                .upsert_item(Item::new(id));
+        }
+        press(&mut app, KeyCode::Char('e'));
+        finished(&mut app).await;
+        assert_eq!(repos_of(&app).stale.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_expression_can_name_several_rows() {
+        let mut app = invalidating_app();
+
+        press(&mut app, KeyCode::Char('s'));
+        finished(&mut app).await;
+
+        let mut stale: Vec<_> = repos_of(&app).stale.iter().cloned().collect();
+        stale.sort();
+        assert_eq!(stale, ["one", "two"]);
+    }
+
+    #[tokio::test]
+    async fn without_rows_the_whole_view_runs_again_when_it_is_next_shown() {
+        let mut app = invalidating_app();
+        press(&mut app, KeyCode::Char('w'));
+        finished(&mut app).await;
+        assert!(repos_of(&app).reload_on_return);
+        assert!(repos_of(&app).stale.is_empty(), "not only some rows");
+        assert!(!repos_of(&app).loading, "not while it's out of sight");
+
+        press(&mut app, KeyCode::Char('['));
+
+        assert_eq!(app.view.name, "repos");
+        assert!(app.view.loading, "its source runs again");
+        assert!(!app.view.reload_on_return, "once");
+    }
+
+    #[tokio::test]
+    async fn the_view_on_screen_runs_again_at_once() {
+        let mut app = invalidating_app();
+        press_all(&mut app, &[KeyCode::Char('z'), KeyCode::Char('[')]);
+        assert_eq!(app.view.name, "repos");
+        assert!(!app.view.loading);
+
+        drain_until(&mut app, |app| app.view.loading).await;
+
+        assert_eq!(app.view.name, "repos");
+    }
+
+    #[tokio::test]
+    async fn an_action_that_says_nothing_or_names_nothing_leaves_every_view_alone() {
+        for key in ['l', 'n'] {
+            let mut app = invalidating_app();
+
+            press(&mut app, KeyCode::Char(key));
+            finished(&mut app).await;
+
+            assert!(repos_of(&app).stale.is_empty(), "{key}");
+            assert!(!repos_of(&app).reload_on_return, "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_foreground_action_carries_what_it_changes_to_where_it_ends() {
+        let mut app = invalidating_app();
+
+        press(&mut app, KeyCode::Char('a'));
+
+        let spawn = app.pending_spawn.as_ref().expect("it is to run");
+        assert_eq!(
+            spawn.invalidation,
+            Some(Invalidation {
+                view: "repos".into(),
+                items: Some(vec!["two".into()]),
+            })
+        );
     }
 
     // ── background actions that reload ────────────────────────────────

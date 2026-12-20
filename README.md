@@ -387,6 +387,7 @@ run in the `path` directory when an item has one.
 | `all = true` | Run once for each visible item (background only) |
 | `refresh = true` | Rerun the view's source afterwards (not for a handoff). A background action does it once, after the last item it ran on |
 | `refresh = "details"` | Rerun details for the items it ran on |
+| `invalidates` | Make rows of another view stale; see [below](#invalidating-another-view) |
 | `confirm` | Ask first; see [below](#asking-first) |
 | `view`, `with`, `select` | Go to another view instead of running a command; see [below](#going-to-another-view) |
 | `help` | Label in the action menu and `?` popup |
@@ -485,7 +486,33 @@ prompt.
 
 Nothing comes back from the view you go to. Put the verb there: a view of a
 package's versions gets the package as a var, and its action installs the one
-chosen. The view you left isn't refreshed when you return, so press `r` there.
+chosen. The view you left isn't refreshed when you return, unless the action that
+changed something says what it changed with `invalidates`; see below.
+
+### Invalidating another view
+
+An action that changes something shown in another view of the file says which
+rows with `invalidates`:
+
+```toml
+remove = { run = 'git worktree remove {{path}}', mode = "background", refresh = true,
+           invalidates = { view = "repos", item = '{absolute(vars.repo)}' } }
+```
+
+When it finishes, the rows of that view with those IDs have their details run
+again the next time they're on screen, in every instance of the view that is
+open, however it was reached. Here the `Trees` count of a repository is right
+when you go back after removing one of its worktrees. `view` is a view of the
+same file, checked when the config loads. `item` is literal text or an
+expression like a `with` value, over `item`, the item the action ran on, and
+`vars`, the vars of the view it ran in, and gives one ID or a list of them. A
+background action on several items names the rows of all of them, and it
+invalidates once, after the last. Without `item`, the whole view is listed again
+the next time it's shown. A global command can't use it, since views differ, and
+neither can a handoff.
+
+`refresh` says what an action changes in its own view; `invalidates` says what it
+changes in another.
 
 ### Default action
 

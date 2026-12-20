@@ -49,6 +49,9 @@ pub enum StatusUpdate {
         /// The last of the action's items to finish, and the action changed the
         /// list, so the source is to be run again.
         reload: bool,
+        /// The last of the action's items to finish, and the action changed
+        /// something in another view.
+        invalidates: Option<Box<Invalidation>>,
     },
     /// A sort's score command finished.
     Scores {
@@ -62,6 +65,15 @@ pub enum StatusUpdate {
 struct Listing {
     items: Vec<Item>,
     indices: HashMap<String, usize>,
+}
+
+/// What an action made stale in another view of its file, worked out when it
+/// started, since the item it ran on may not be listed when it ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invalidation {
+    pub view: String,
+    /// The IDs of the rows, or all of them.
+    pub items: Option<Vec<String>>,
 }
 
 /// What to restore on returning to a view.
@@ -97,6 +109,9 @@ pub struct View {
     /// The ID of the item to put the cursor on once the list has it, asked for
     /// by whatever opened the view. Dropped when the list is complete.
     pub(crate) select: Option<String>,
+    /// Something done in another view changed what it lists, so the source is to
+    /// run again when it's next on screen.
+    pub(crate) reload_on_return: bool,
     /// Where the user was when they last left.
     pub(crate) place: Place,
     pub name: String,
@@ -299,6 +314,7 @@ impl View {
             file: String::new(),
             args,
             select: None,
+            reload_on_return: false,
             place: Place::default(),
             label: config.label.unwrap_or_else(|| config.name.clone()),
             name: config.name,

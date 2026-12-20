@@ -857,6 +857,7 @@ impl Config {
                         }
                         validate_action(&command.mode, command.refresh, command.all, &path)?;
                         validate_question(command, &path)?;
+                        validate_invalidates(command, views, &path)?;
                         if command.refresh == Refresh::Details && view.details.is_none() {
                             anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
                         }
@@ -879,6 +880,12 @@ impl Config {
                      define it in a view's `actions`"
                 );
             };
+            if command.invalidates.is_some() {
+                anyhow::bail!(
+                    "{path}: a command can't invalidate a view, since the views differ; \
+                     define it in a view's `actions`"
+                );
+            }
             if command.run.trim().is_empty() {
                 anyhow::bail!("command `{name}` needs a non-empty `run`");
             }
@@ -1268,6 +1275,29 @@ fn validate_goto(goto: &GotoConfig, views: &[ViewConfig], path: &str) -> Result<
     }
     if let Some(select) = &goto.select {
         Argument::compile(select, &format!("{path}.select"))?;
+    }
+    Ok(())
+}
+
+/// What an action invalidates must be a view of the same file, and the rows it
+/// names an expression that compiles.
+fn validate_invalidates(command: &CommandConfig, views: &[ViewConfig], path: &str) -> Result<()> {
+    let Some(invalidates) = &command.invalidates else {
+        return Ok(());
+    };
+    if command.mode == ShellMode::Handoff {
+        anyhow::bail!("{path}: a handoff quits Portal, so it cannot invalidate");
+    }
+    if !views.iter().any(|view| view.name == invalidates.view) {
+        let names: Vec<&str> = views.iter().map(|view| view.name.as_str()).collect();
+        anyhow::bail!(
+            "{path}.invalidates: there is no view `{}` in this file; the views are {}",
+            invalidates.view,
+            names.join(", ")
+        );
+    }
+    if let Some(item) = &invalidates.item {
+        Argument::compile(item, &format!("{path}.invalidates.item"))?;
     }
     Ok(())
 }
@@ -2421,6 +2451,41 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     }
 
     #[test]
+    fn what_an_action_invalidates_must_be_a_view_of_the_file_with_rows_that_compile() {
+        let load = |invalidates: &str, mode: &str| {
+            Config::from_str(&format!(
+                "[views.a.source]\ncommand = \"true\"\n[views.a.actions]\nrm = {{ run = \"rm\", mode = \"{mode}\", invalidates = {invalidates} }}\n[views.b.source]\ncommand = \"true\"\n"
+            ))
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}"))
+        };
+
+        assert!(load("{ view = \"b\" }", "background").is_ok());
+        assert!(load("{ view = \"b\", item = '{item.id}' }", "foreground").is_ok());
+        assert!(load("{ view = \"b\", item = '{[vars.x, \"y\"]}' }", "background").is_ok());
+
+        let missing = load("{ view = \"nope\" }", "background").unwrap_err();
+        assert!(
+            missing.contains("views.a.actions.rm.invalidates"),
+            "{missing}"
+        );
+        assert!(missing.contains("no view `nope`"), "{missing}");
+        assert!(missing.contains("the views are a, b"), "{missing}");
+
+        let broken = load("{ view = \"b\", item = '{row.id}' }", "background").unwrap_err();
+        assert!(broken.contains("invalidates.item"), "{broken}");
+        assert!(broken.contains("no variable `row`"), "{broken}");
+
+        let handoff = load("{ view = \"b\" }", "handoff").unwrap_err();
+        assert!(handoff.contains("a handoff quits Portal"), "{handoff}");
+
+        let global =
+            Config::from_str("[commands.rm]\nrun = \"rm\"\ninvalidates = { view = \"b\" }\n")
+                .unwrap_err();
+        assert!(format!("{global:#}").contains("commands.rm"), "{global:#}");
+    }
+
+    #[test]
     fn a_global_command_cannot_go_to_a_view() {
         let error = Config::from_str(&format!("{GOTO}\n[commands.there]\nview = \"branches\"\n"))
             .unwrap_err();
@@ -2503,6 +2568,15 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             view.keybindings.get("h"),
             Some(KeyBindingConfig::Action(name)) if name == "up"
         ));
+        for name in ["remove", "remove_branch"] {
+            let invalidates = shell(&view.actions[name]).invalidates.as_ref().unwrap();
+            assert_eq!(invalidates.view, "repos", "{name}");
+            assert!(
+                invalidates.item.is_some(),
+                "{name}: only that repository's row"
+            );
+        }
+        assert!(shell(&view.actions["fetch"]).invalidates.is_none());
         for name in ["remove", "remove_branch", "fetch"] {
             let command = shell(&view.actions[name]);
             assert_eq!(command.mode, ShellMode::Background, "{name}");

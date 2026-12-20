@@ -118,9 +118,6 @@ Each on its own, when someone needs it:
   expression, like `with`, reading the item's fields. A key names one action, so
   the action has to choose. A literal is still checked at load; an expression
   can't be.
-- `refresh_on_return`, which refreshes the row you left when you come back. After
-  removing a worktree, `repos` still shows the old `Trees` count until `r`;
-  checking out a branch leaves the repository's row stale the same way.
 - A way to set a view's vars from the command line for one run.
 - `when`, to say that an action doesn't apply to some rows.
 - Prompting for a value, typing a path to open, say (see `source-prompts`).
@@ -528,6 +525,16 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   `remove_branch`, and `fetch` run in the background, so Portal no longer leaves
   the screen, and their `read`s are gone: what a script prints to stderr is the
   error in the status bar and `e`
+
+- `invalidates` — an action that changes something shown in another view of the
+  file says which rows: `invalidates = { view = "repos", item = '{absolute(vars.repo)}' }`.
+  When it finishes, those rows have their details run again the next time they're
+  on screen, in every open instance of the view, with the IDs worked out when it
+  started. Without `item`, the whole view is listed again when next shown. A
+  background action on several items invalidates once, after the last. It names
+  a view and not whatever opened this one, so how you got there doesn't matter.
+  `remove` and `remove_branch` use it, so `repos` shows the right `Trees` count
+  when you go back. Checking out a branch from a branches view can do the same
 
 ## Rejected (don't re-litigate)
 
