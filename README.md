@@ -68,14 +68,24 @@ connect = { run = "ssh {{name}}", mode = "handoff" }
 Views can also have columns filled in by a second command, sorts, and keys of
 their own, all described below.
 
-## Examples
+## Built-in views
 
 These views are built in, so `portal -v repos` works as it is. To change one,
-copy it: the `examples` view (`portal -v examples`, or `v` and type its name)
-lists them, `Enter` reads one, and `i` copies it to `~/.config/portal/views/`.
-Your copy replaces the built-in one, and doesn't change when Portal is updated.
+copy its file from [`config/views/`](config/views/) to
+`~/.config/portal/views/`, where your copy replaces the built-in one and doesn't
+change when Portal is updated. The same goes for the themes in
+[`config/themes/`](config/themes/), which belong in `~/.config/portal/themes/`.
+For example:
 
-| Example | Lists | Needs |
+```sh
+mkdir -p ~/.config/portal/views
+curl -fsSL https://raw.githubusercontent.com/jdiamond/portal/main/config/views/repos.toml \
+  -o ~/.config/portal/views/repos.toml
+```
+
+Read a view before you use it: it's a shell script with a few columns around it.
+
+| View | Lists | Needs |
 |---|---|---|
 | [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one | |
 | [`repos`](config/views/repos.toml) | Directories and their Git status, and `w` goes to a repository's worktrees | `git`, `jq` |
@@ -231,8 +241,7 @@ Values are single-line strings, numbers, booleans, or lists of them. `PATH`,
 used as names.
 
 Portal sets the last two for every view: the path of the running `portal`, and
-the folder of its config file. The `examples` view uses them with `portal
---list-examples` and `portal --print-example NAME`.
+the folder of its config file.
 
 ## Sources
 

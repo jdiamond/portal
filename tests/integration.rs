@@ -312,46 +312,6 @@ fn the_repo_view_lists_git_repos_under_home_by_default() {
 }
 
 #[test]
-fn the_examples_view_copies_a_view_without_overwriting() {
-    let home = Home::new();
-    let config_path = home.path("portal/config.toml");
-    std::fs::create_dir(home.path("portal")).unwrap();
-    std::fs::write(&config_path, "").unwrap();
-    let config = Config::load_view(Some(config_path.clone()), Some("examples")).unwrap();
-    let mut view = config.views[0].clone();
-    // Under test, the running executable isn't Portal.
-    for (name, value) in &mut view.portal_env {
-        if name == "PORTAL" {
-            *value = env!("CARGO_BIN_EXE_portal").into();
-        }
-    }
-    let run = |command: &str| {
-        let command = command.replace("{{name}}", "'repos'");
-        home.sh_in(&home.path(""), &command, &view)
-    };
-
-    let listed = run(&view.source.command);
-    let names: Vec<&str> = listed
-        .lines()
-        .map(|line| line.split_once('\t').unwrap().0)
-        .collect();
-    assert_eq!(names, ["dirs", "repos", "npm-global"]);
-
-    let details = &view.details.as_ref().unwrap().command;
-    assert_eq!(run(details).trim(), r#"{"status": null}"#);
-    run(view.actions["install"].run().unwrap());
-    assert_eq!(run(details).trim(), r#"{"status": "installed"}"#);
-
-    // The copy opens by name, and installing again leaves it alone.
-    let installed = home.path("portal/views/repos.toml");
-    assert!(config.open("repos").is_ok());
-    std::fs::write(&installed, "changed").unwrap();
-    let again = format!("! ( {} )", view.actions["install"].run().unwrap());
-    run(&again);
-    assert_eq!(std::fs::read_to_string(&installed).unwrap(), "changed");
-}
-
-#[test]
 fn source_lists_git_repos_with_names_relative_to_root() {
     let home = Home::new();
     home.repo("code/zeta");

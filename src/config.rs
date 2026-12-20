@@ -171,44 +171,27 @@ const DEFAULT_VIEW: &str = "dirs";
 
 struct Builtin {
     name: &'static str,
-    description: &'static str,
     contents: &'static str,
 }
 
 /// Views that ship with Portal. A view file of the same name replaces one.
-const BUILTIN_VIEWS: [Builtin; 4] = [
+const BUILTIN_VIEWS: [Builtin; 3] = [
     Builtin {
         name: "dirs",
-        description: "Directories below the current one",
         contents: include_str!("../config/views/dirs.toml"),
     },
     Builtin {
         name: "repos",
-        description: "Directories and their Git status (needs git and jq)",
         contents: include_str!("../config/views/repos.toml"),
     },
     Builtin {
         name: "npm-global",
-        description: "Outdated global npm packages (needs npm and jq)",
         contents: include_str!("../config/views/npm-global.toml"),
-    },
-    Builtin {
-        name: "examples",
-        description: "These views, to read or copy",
-        contents: include_str!("../config/views/examples.toml"),
     },
 ];
 
-/// The name and description of each view worth copying.
-pub fn examples() -> impl Iterator<Item = (&'static str, &'static str)> {
-    BUILTIN_VIEWS
-        .iter()
-        .filter(|view| view.name != "examples")
-        .map(|view| (view.name, view.description))
-}
-
 /// The view file behind a built-in view.
-pub fn builtin_view(name: &str) -> Result<&'static str> {
+fn builtin_view(name: &str) -> Result<&'static str> {
     if let Some(view) = BUILTIN_VIEWS.iter().find(|view| view.name == name) {
         return Ok(view.contents);
     }
@@ -2043,7 +2026,7 @@ drop = false
         assert_eq!(default["selected"], "on 237");
         assert_eq!(
             config.available().unwrap(),
-            ["aaa", "dirs", "examples", "npm-global", "repos"]
+            ["aaa", "dirs", "npm-global", "repos"]
         );
     }
 
@@ -2124,15 +2107,7 @@ drop = false
         assert_eq!(config.views[0].source.command, "mine");
         assert_eq!(
             config.available().unwrap(),
-            [
-                "deploys",
-                "dirs",
-                "examples",
-                "npm-global",
-                "one",
-                "repos",
-                "shared"
-            ]
+            ["deploys", "dirs", "npm-global", "one", "repos", "shared"]
         );
     }
 

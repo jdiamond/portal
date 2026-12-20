@@ -92,24 +92,6 @@ outdated Homebrew packages first; then Git branches (reached from `repos` with a
 and `just` recipes. Not plain searches, such as shell history, where fzf and
 television are better.
 
-### view-downloads — Views from the network (next)
-
-The `examples` view reads an index from the repository with `curl`: a JSON
-object per line with each view's file name, label, description, and the programs
-it needs. It shows whether your copy is installed or differs, and can read,
-install, or diff one. The address is a setting, so a `file://` one works before
-the repository is published. Then only `dirs` and `examples` stay built in.
-
-Later: trying a view without installing it, and fetching the version that
-matches the running Portal.
-
-### views-view — The list of views as a view
-
-The `v` popup, `examples`, and the download list are all lists of views. One
-view could replace them, with actions to open, read, copy, and edit. It needs a
-view setting to start typing a filter, the cursor to move while typing, and `v`
-not to touch the network.
-
 ### goto-later — What goto leaves out
 
 Each on its own, when someone needs it:
@@ -151,7 +133,7 @@ A view file is a **view space**: views about one subject, such as a repository's
 list, branches, worktrees, and commits. The first is the one that opens, the
 others are reached by a `goto` action, and file order is their order. A view
 belongs to one space only, and the space is the unit that is shared
-(`view-downloads` fetches a file); a shared library of views can wait until
+a shared library of views can wait until
 someone asks. `OpenFile` is this in everything but name, and nothing shows which
 views a file has. This item adds a visible version:
 
@@ -335,7 +317,7 @@ which is when a prompt can be answered.
   bundled views are ordinary view files embedded as defaults.
 - The `repos` key table omits `y` (Yazi).
 - Don't present lazygit, zoxide, yazi, jq, or npm as Portal requirements; state
-  each view's needs where the view is described and in `--list-examples`.
+  each view's needs where the view is described.
 - Document `e` (`show_errors`).
 - Move shell integration into Quick start; keep the detail section below.
 - Replace "startup query" with "startup filter"; document `startup_action` and
@@ -402,12 +384,6 @@ templating/quoting/execution and view history (`OpenFile`, back/forward,
 `pub(crate)` fields; from `config.rs`, validation and glob/file discovery, with
 re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
-### examples-view-name — Decide whether `examples` gets a better name
-
-`examples` is awkward for a list of built-in views. Candidates are `builtin`,
-`library`, and `catalog`; avoid `views`, which collides with the `v` picker and
-`views-view`. The name may fall out of `views-view`.
-
 ## Done
 
 - `incremental-search` — search keeps the whole list, moves to the first match
@@ -415,7 +391,8 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   step between matches, and filtering moved to `=`
 - `views` — items are fields from shell commands, described in TOML
 - `bundled-views` — `dirs` is the default view; the others are built in, and the
-  `examples` view reads and copies them
+  `examples` view read and copied them, until the README linked to `config/`
+  instead
 - `one-view-file` — Portal opens one view file at a time, by name; `Tab` went
   through the views in it, until `goto`
 - `back-forward` — return to the files you came from, with cursor and filter;

@@ -52,30 +52,11 @@ struct Args {
     /// Print shell init snippet (zsh) for eval.
     #[arg(long, value_name = "SHELL")]
     init: Option<String>,
-
-    /// List the views that come with Portal, with what each one lists.
-    #[arg(long)]
-    list_examples: bool,
-
-    /// Print the file of a view that comes with Portal.
-    #[arg(long, value_name = "NAME")]
-    print_example: Option<String>,
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
 
-    // Early-exit paths — no TUI needed. These two don't read the config, so a
-    // broken one doesn't get in their way.
-    if args.list_examples {
-        let lines: String = config::examples()
-            .map(|(name, description)| format!("{name}\t{description}\n"))
-            .collect();
-        return print_all(&lines);
-    }
-    if let Some(name) = &args.print_example {
-        return print_all(config::builtin_view(name)?);
-    }
     if let Some(filter) = &args.list {
         let filter = if filter.is_empty() {
             None
