@@ -332,14 +332,25 @@ the new README, either an animated GIF/WebP committed to the repository (convert
 `demo/portal-demo.cast`, e.g. with `agg`) or the asciinema.org SVG preview linked
 to the cast.
 
-### error-status — Make errors visible without knowing `e`
+### error-log — Clear errors, and show long ones well
 
-Most errors already auto-open the popup; `e` reopens the log. A background
-action's failure doesn't open it: it shows only as the last error in the status
-bar, cut to 40 characters, so a refused `git worktree remove` is easy to miss. Add a visible hint when
-errors exist, such as "2 errors · e to show", so `e` isn't hidden knowledge. The
-same hint can carry config warnings (see `config-warnings`). Overlaps `bars`; a
-minimal version can land earlier.
+The error list only grows: the newest 100 are kept, the oldest are dropped, and
+nothing removes one you've read. The popup lists the newest first (up to 30), and
+the status bar reports the newest and a total, so an old error keeps showing up
+in the status bar until later ones push it out. Add a way to clear the log, and
+maybe to clear one error, so an error you've seen stops reminding you. The status
+bar shows only the first line of a message; the popup shows all of it, but wraps
+the lines after the first to the left edge, under the number, and should indent
+them instead.
+
+### status-steady — Keep the status bar from jumping
+
+The status bar is a row of parts joined by `│`, and the parts come and go: the
+`✓ Done` that flashes after an action pushes the error text to the right while it
+shows, then back. Put what is persistent, such as the error and warning counts
+(see `config-warnings`), in a fixed place, as VS Code's status bar does, and let
+what comes and goes use the rest. `✓ Done` is worth keeping; the question is
+only where it goes so it doesn't move the text beside it. Overlaps `bars`.
 
 ### config-warnings — Warn about soft config mistakes without refusing to start
 
@@ -357,7 +368,7 @@ to lint it).
 
 Warnings never block startup or auto-open a popup. Show a persistent status
 hint such as `2 config warnings · e to show` (sharing the indicator from
-`error-status`), and let `e` list them with severity, file and config path
+`error-hint`), and let `e` list them with severity, file and config path
 (such as `views.repos.table.columns[1].elements[0].empty_vale`), and the
 fallback in effect. Keep them across view switches by carrying them on
 `Config` and per-view load results.
@@ -502,6 +513,12 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   a view and not whatever opened this one, so how you got there doesn't matter.
   `remove` and `remove_branch` use it, so `repos` shows the right `Trees` count
   when you go back. Checking out a branch from a branches view can do the same
+
+- `error-hint` — the status bar says how to see the error log when there are
+  errors: `⚠ alpha: nope (1 total) · e to show`, with the key read from the
+  live keymap and left off when `show_errors` has none. A background action's
+  failure still doesn't open the log, so it can't steal a keystroke. The hint
+  can carry config warnings later (see `config-warnings`)
 
 ## Rejected (don't re-litigate)
 

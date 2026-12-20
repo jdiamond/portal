@@ -712,16 +712,18 @@ pub fn hints(keymap: &HashMap<Key, Action>) -> Vec<(String, &'static str)> {
     ];
     shown
         .into_iter()
-        .filter_map(|(action, label)| {
-            keymap
-                .iter()
-                .filter(|(_, bound)| **bound == action)
-                .map(|(key, _)| key_display(key))
-                // A plain key before one in angle brackets.
-                .min_by_key(|key| (key.starts_with('<'), key.clone()))
-                .map(|key| (key, label))
-        })
+        .filter_map(|(action, label)| Some((key_for(keymap, &action)?, label)))
         .collect()
+}
+
+/// The key to show for an action: a plain key before one in angle brackets, and
+/// none when the action has no key.
+pub fn key_for(keymap: &HashMap<Key, Action>, action: &Action) -> Option<String> {
+    keymap
+        .iter()
+        .filter(|(_, bound)| *bound == action)
+        .map(|(key, _)| key_display(key))
+        .min_by_key(|key| (key.starts_with('<'), key.clone()))
 }
 
 /// Merge user config overrides into the default keymap.

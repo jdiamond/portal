@@ -825,7 +825,7 @@ fixed keys: `Esc` or `Ctrl+C` closes them.
 ### Shell modes
 
 - `"foreground"` — suspend the TUI, run the command, then return. Good for `lazygit`, `nvim`, `git log`.
-- `"background"` — the TUI stays active; a failure is reported against its item, with what the command printed to stderr, in the status bar and the errors (`e`). Good for `git fetch`, `open .`.
+- `"background"` — the TUI stays active; a failure is reported against its item, with what the command printed to stderr, in the status bar, with a hint for the errors log (`e`). Good for `git fetch`, `open .`.
 - `"handoff"` — portal writes a shell script with `ITEM` and `ITEM_NAME` variables plus your command, then quits. The shell wrapper `source`s the script, so the command can change your shell's directory.
 
 ## Shell integration

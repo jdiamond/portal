@@ -982,14 +982,20 @@ impl App {
 
         if !self.errors.is_empty() {
             let last = self.errors.back().unwrap();
-            let msg = if last.1.chars().count() > 40 {
-                let truncated: String = last.1.chars().take(39).collect();
+            // One line: what follows a newline would be cut off, hint and all.
+            let line = last.1.lines().find(|line| !line.trim().is_empty());
+            let line = line.unwrap_or_default().trim();
+            let msg = if line.chars().count() > 40 {
+                let truncated: String = line.chars().take(39).collect();
                 format!("{truncated}…")
             } else {
-                last.1.clone()
+                line.to_string()
             };
+            let how = keymap::key_for(&self.keymap, &Action::ShowErrors)
+                .map(|key| format!(" · {key} to show"))
+                .unwrap_or_default();
             parts.push(format!(
-                "⚠ {}: {} ({} total)",
+                "⚠ {}: {} ({} total){how}",
                 last.0,
                 msg,
                 self.errors.len()
@@ -3043,6 +3049,58 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
 
         drain_until(&mut app, |app| !app.errors.is_empty()).await;
         assert_eq!(app.errors[0], ("alpha".to_string(), "nope".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_failed_background_action_says_how_to_see_the_log() {
+        let (mut app, _temp) = details_app_with(
+            "echo alpha",
+            "true",
+            None,
+            "\"e\" = \"show_errors\"\n\"m\" = \"fail\"\n\n[views.listed.actions]\nfail = { run = 'echo nope >&2; exit 1', mode = \"background\" }",
+        );
+        finish_source(&mut app).await;
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+        drain_until(&mut app, |app| !app.errors.is_empty()).await;
+
+        // The log stays closed, so the status bar has to say how to open it.
+        assert!(!app.show_errors);
+        let footer = app.footer_text().unwrap();
+        assert!(footer.ends_with("(1 total) · e to show"), "got: {footer}");
+    }
+
+    #[test]
+    fn a_long_error_shows_its_first_line_and_keeps_the_hint() {
+        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let mut app = App::new(config, None, None);
+        app.keymap
+            .insert(keymap::parse_key("e").unwrap(), Action::ShowErrors);
+        app.push_error("v".into(), "\nfirst\nsecond\nthird".into());
+
+        let footer = app.footer_text().unwrap();
+
+        assert_eq!(footer, "⚠ v: first (1 total) · e to show");
+    }
+
+    #[test]
+    fn the_error_hint_follows_the_key_for_the_log() {
+        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let mut app = App::new(config, None, None);
+        app.push_error("v".into(), "broke".into());
+
+        app.keymap.retain(|_, action| *action != Action::ShowErrors);
+        app.keymap
+            .insert(keymap::parse_key("<C-e>").unwrap(), Action::ShowErrors);
+        let footer = app.footer_text().unwrap();
+        assert!(
+            footer.ends_with("(1 total) · <C-e> to show"),
+            "got: {footer}"
+        );
+
+        app.keymap.retain(|_, action| *action != Action::ShowErrors);
+        let footer = app.footer_text().unwrap();
+        assert!(footer.ends_with("(1 total)"), "got: {footer}");
     }
 
     #[tokio::test]
