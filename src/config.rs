@@ -1263,6 +1263,9 @@ fn validate_goto(goto: &GotoConfig, views: &[ViewConfig], path: &str) -> Result<
         }
         Argument::compile(source, &format!("{path}.with.{var}"))?;
     }
+    if let Some(select) = &goto.select {
+        Argument::compile(select, &format!("{path}.select"))?;
+    }
     Ok(())
 }
 
@@ -2339,6 +2342,13 @@ into = { view = "dirs", with = { root = '{item.id}' } }
 
         let broken = error(&GOTO.replace("{item.path}", "{item.path +}"));
         assert!(broken.contains("with.repo"), "{broken}");
+
+        let select = error(&GOTO.replace("with = {", "select = '{row.name}', with = {"));
+        assert!(
+            select.contains("views.repos.actions.branches.select"),
+            "{select}"
+        );
+        assert!(select.contains("no variable `row`"), "{select}");
     }
 
     #[test]
@@ -2419,6 +2429,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         };
         assert_eq!(up.view, "repos");
         assert!(up.with.is_empty(), "repos has vars of its own");
+        assert!(up.select.is_some(), "it lands on the repository it left");
         assert!(matches!(
             view.keybindings.get("h"),
             Some(KeyBindingConfig::Action(name)) if name == "up"

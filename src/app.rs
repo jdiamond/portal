@@ -583,6 +583,23 @@ impl App {
         }
     }
 
+    /// Put the cursor on the item the view was opened to select, as soon as the
+    /// list has it. Where the cursor has been moved already it stays.
+    fn apply_select(&mut self) {
+        let Some(id) = self.view.select.clone() else {
+            return;
+        };
+        if self.selection_moved {
+            self.view.select = None;
+        } else if let Some(index) = self.view.index_of(&id)
+            && self.filtered_cache.contains(&index)
+        {
+            self.selected = index;
+            self.selection_moved = true;
+            self.view.select = None;
+        }
+    }
+
     /// Refresh the item under the cursor.
     fn refresh_selected(&mut self) {
         let Some(id) = self.current_item().map(|item| item.id.clone()) else {
@@ -726,6 +743,7 @@ impl App {
                 self.selected = index;
             }
             self.recompute_cache();
+            self.apply_select();
             if !self.selection_moved {
                 self.jump_top();
             } else if active_rows_replaced && kept.is_none() {
@@ -736,6 +754,9 @@ impl App {
             } else {
                 self.clamp_selection();
             }
+        }
+        if self.view.source_complete {
+            self.view.select = None;
         }
         if source_failed {
             self.show_errors = true;
@@ -1157,7 +1178,9 @@ impl App {
                 None => {}
             },
             Some(Action::ActionMenu) => self.open_action_menu(),
-            Some(Action::Goto { view, with, .. }) => self.goto(&view, &with),
+            Some(Action::Goto {
+                view, with, select, ..
+            }) => self.goto(&view, &with, select.as_deref()),
             Some(Action::Shell {
                 command,
                 mode,
@@ -1192,7 +1215,7 @@ impl App {
     fn run_action(&mut self, action: &ActionConfig) {
         match action {
             ActionConfig::Shell(command) => self.run_command(command),
-            ActionConfig::Goto(goto) => self.goto(&goto.view, &goto.with),
+            ActionConfig::Goto(goto) => self.goto(&goto.view, &goto.with, goto.select.as_deref()),
         }
     }
 
@@ -1281,10 +1304,11 @@ impl App {
                             Action::Goto {
                                 view,
                                 with,
+                                select,
                                 help: _,
                             },
                             ActionConfig::Goto(goto),
-                        ) => (view, with) == (&goto.view, &goto.with),
+                        ) => (view, with, select) == (&goto.view, &goto.with, &goto.select),
                         _ => false,
                     })
                     .map(|(key, _)| keymap::key_display(key))
@@ -1461,7 +1485,7 @@ impl App {
             view: first,
             args: Vec::new(),
         };
-        self.visit(target, false);
+        self.visit(target, false, None);
     }
 
     /// An opened file, by name. Every location names one.
@@ -1472,8 +1496,9 @@ impl App {
             .expect("a location's file is open")
     }
 
-    /// Open another view of this file, with values taken from the selected item.
-    fn goto(&mut self, view: &str, with: &BTreeMap<String, String>) {
+    /// Open another view of this file, with values worked out from the selected
+    /// item and this view's vars, and the cursor on the item `select` names.
+    fn goto(&mut self, view: &str, with: &BTreeMap<String, String>, select: Option<&str>) {
         let file = self.view.file.clone();
         let Some(target) = self
             .open_file(&file)
@@ -1494,38 +1519,53 @@ impl App {
         let mut arguments = Vec::new();
         for (var, source) in with {
             match Argument::compile(source, &format!("with.{var}")) {
-                Ok(argument) => arguments.push((var, argument)),
+                Ok(argument) => arguments.push((format!("with.{var}"), Some(var), argument)),
                 Err(error) => return self.report(view.into(), error),
             }
         }
-        if !arguments.is_empty() {
-            let item = self.current_item().cloned();
-            if item.is_none() && arguments.iter().any(|(_, argument)| argument.needs_item()) {
-                return;
+        if let Some(select) = select {
+            match Argument::compile(select, "select") {
+                Ok(argument) => arguments.push(("select".to_string(), None, argument)),
+                Err(error) => return self.report(view.into(), error),
             }
-            let own = self
-                .open_file(&file)
-                .views
+        }
+        let item = self.current_item().cloned();
+        if item.is_none()
+            && arguments
                 .iter()
-                .find(|candidate| candidate.name == self.view.name)
-                .map(|config| config.vars.clone())
-                .unwrap_or_default();
-            for (var, argument) in arguments {
-                match argument.evaluate(item.as_ref(), &own, &self.view.args) {
-                    Ok(value) if value.contains('\0') => {
-                        let error =
-                            anyhow::anyhow!("with.{var}: it holds a NUL, which can't be passed on");
-                        return self.report(view.into(), error);
-                    }
-                    Ok(value) => {
-                        args.insert(var.clone(), value);
-                    }
-                    Err(message) => {
-                        let error = anyhow::anyhow!("with.{var}: {message}");
-                        return self.report(view.into(), error);
-                    }
+                .any(|(_, _, argument)| argument.needs_item())
+        {
+            return;
+        }
+        let own = self
+            .open_file(&file)
+            .views
+            .iter()
+            .find(|candidate| candidate.name == self.view.name)
+            .map(|config| config.vars.clone())
+            .unwrap_or_default();
+        let mut select = None;
+        for (path, var, argument) in arguments {
+            let value = match argument.evaluate_optional(item.as_ref(), &own, &self.view.args) {
+                Ok(value) => value,
+                Err(message) => {
+                    return self.report(view.into(), anyhow::anyhow!("{path}: {message}"));
                 }
-            }
+            };
+            // A cursor with nowhere to go is no reason to stay put.
+            let Some(var) = var else {
+                select = value;
+                continue;
+            };
+            let message = match value {
+                None => "gave no value (`null`)",
+                Some(value) if value.contains('\0') => "holds a NUL, which can't be passed on",
+                Some(value) => {
+                    args.insert(var.clone(), value);
+                    continue;
+                }
+            };
+            return self.report(view.into(), anyhow::anyhow!("{path}: {message}"));
         }
         let target = Location {
             file,
@@ -1533,12 +1573,12 @@ impl App {
             args: args.into_iter().collect(),
         };
         // Going somewhere lists it afresh; going back shows what was left.
-        self.visit(target, true);
+        self.visit(target, true, select);
     }
 
     /// Go somewhere new, so that `back` returns here. Somewhere already open
     /// is shown as it was left, unless it's to be listed afresh.
-    fn visit(&mut self, target: Location, fresh: bool) {
+    fn visit(&mut self, target: Location, fresh: bool, select: Option<String>) {
         let here = self.view.location();
         if target == here {
             return;
@@ -1552,6 +1592,7 @@ impl App {
         }
         self.forward.clear();
         self.show_location(&target);
+        self.view.select = select;
         self.prune();
     }
 
@@ -3560,6 +3601,101 @@ command = "true"
         assert_eq!(kept(&app), 1, "the one just left is still a way forward");
     }
 
+    /// A file whose first view can go to a list of letters, with the cursor on one.
+    const LETTERS: &str = r#"
+[views.repos.source]
+command = "true"
+[views.repos.actions]
+at_c = { view = "letters", select = "c" }
+at_item = { view = "letters", select = '{item.path}' }
+at_none = { view = "letters", select = '{item.nothing}' }
+at_nowhere = { view = "letters", select = "zzz" }
+at_root = { view = "letters", select = '{absolute(vars.where)}' }
+[views.repos.vars]
+where = "/a/b/../c"
+[views.repos.keybindings]
+"c" = "at_c"
+"i" = "at_item"
+"n" = "at_none"
+"z" = "at_nowhere"
+"r" = "at_root"
+
+[views.letters.source]
+command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
+"#;
+
+    /// An app on `LETTERS`, with one repository to select from.
+    fn app_on_letters() -> App {
+        let mut app = App::new(Config::from_str(LETTERS).unwrap(), None, None);
+        let mut item = Item::new("/code/one");
+        item.set_value("path", serde_json::Value::String("d".into()));
+        app.view.upsert_item(item);
+        app.recompute_cache();
+        app
+    }
+
+    fn selected_id(app: &App) -> Option<&str> {
+        app.current_item().map(|item| item.id.as_str())
+    }
+
+    #[tokio::test]
+    async fn a_goto_puts_the_cursor_on_the_item_it_selects_once_the_list_has_it() {
+        let mut app = app_on_letters();
+
+        press(&mut app, KeyCode::Char('c'));
+        assert_eq!(app.view.name, "letters");
+        assert!(app.view.items.is_empty(), "nothing is listed yet");
+        wait_for_sources(&mut app).await;
+
+        assert_eq!(selected_id(&app), Some("c"));
+        assert!(app.selection_moved);
+        assert_eq!(app.view.select, None, "it was asked for once");
+    }
+
+    #[tokio::test]
+    async fn what_a_goto_selects_can_come_from_the_item_or_the_vars() {
+        let mut app = app_on_letters();
+        press(&mut app, KeyCode::Char('i'));
+        wait_for_sources(&mut app).await;
+        assert_eq!(selected_id(&app), Some("d"));
+
+        // `absolute` works out `..`, and where Portal is for a relative path.
+        let mut app = app_on_letters();
+        press(&mut app, KeyCode::Char('r'));
+        wait_for_sources(&mut app).await;
+        assert_eq!(selected_id(&app), Some("/a/c"));
+    }
+
+    #[tokio::test]
+    async fn a_selection_nothing_matches_leaves_the_cursor_at_the_top() {
+        for key in ['z', 'n'] {
+            let mut app = app_on_letters();
+
+            press(&mut app, KeyCode::Char(key));
+            wait_for_sources(&mut app).await;
+
+            assert_eq!(app.view.name, "letters", "{key}: it still went there");
+            assert_eq!(selected_id(&app), Some("a"), "{key}");
+            assert!(!app.selection_moved, "{key}");
+            assert_eq!(app.view.select, None, "{key}: and let it go");
+            assert!(app.errors.is_empty(), "{key}: nothing was wrong");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cursor_the_user_moved_is_left_where_it_is() {
+        let mut app = app_on_letters();
+        press(&mut app, KeyCode::Char('c'));
+        app.selection_moved = true;
+        app.selected = 0;
+        app.view.upsert_item(Item::new("a"));
+
+        app.apply_select();
+
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.view.select, None);
+    }
+
     #[tokio::test]
     async fn going_to_the_view_already_on_screen_does_nothing() {
         let mut app = app_on_repos(&["/code/one"]);
@@ -3569,6 +3705,7 @@ command = "true"
         app.goto(
             "branches",
             &BTreeMap::from([("repo".into(), "{item.path}".into())]),
+            None,
         );
 
         assert_eq!(app.back.len(), depth);
@@ -3583,7 +3720,7 @@ command = "true"
             } else {
                 "tags"
             };
-            app.goto(view, &BTreeMap::new());
+            app.goto(view, &BTreeMap::new(), None);
         }
         assert_eq!(app.back.len(), MAX_HISTORY);
     }

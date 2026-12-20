@@ -114,8 +114,6 @@ not to touch the network.
 
 Each on its own, when someone needs it:
 
-- `select` puts the cursor on an item of the target, so going up a directory
-  lands on the one you left.
 - A target chosen per item, such as a viewer by extension: `view` as an
   expression, like `with`, reading the item's fields. A key names one action, so
   the action has to choose. A literal is still checked at load; an expression
@@ -127,39 +125,6 @@ Each on its own, when someone needs it:
 - `when`, to say that an action doesn't apply to some rows.
 - Prompting for a value, typing a path to open, say (see `source-prompts`).
 
-### go-up — Go up with a `goto`
-
-`goto` goes in, and the only way back is `[`, which is history and reads as
-"undo". What Yazi's `h` does is different: it goes to the parent of where you
-are, whatever way you came, so starting in `~/code/portal/src` it still reaches
-`~/code/portal`. Portal's views aren't about any one subject, so this stays a
-`goto` written in the view that needs it, with a key, and not a new action or a
-parent a view declares.
-
-- **`dirs`:** done as an `up` action in the `a` menu, with no key yet: `with`
-  values are CEL (see `cel-uniform`), and `root = '{vars.root + "/.."}'` reads
-  the view's own root, so it works in an empty directory. The title shows the
-  value as written, so it reads `./..` and then `./../..`. Make the source or
-  the title tidy that, or let an expression normalise it.
-- **`worktrees`:** `up = { view = "repos" }`, with nothing to hand over. Going up
-  from a repository's worktrees to the list of repositories is just switching
-  views, since `repos` has its own `roots`. It lists afresh, so the `Trees`
-  count is current, which `[` doesn't give (see `goto-later`). Done, on `h`.
-- **`select` is what makes it feel right.** Going up lands at the top of the
-  list, not on the directory or repository you came from. `select` in
-  `goto-later` puts the cursor on an item of the target, and `up` would use it.
-  Do the two together.
-- **Keys:** done. Help is `?`, as in Lazygit, k9s, and Yazi, and `search_backward`
-  has no default key (it's still an action; `/`, `n`, and `N` stay). That frees
-  `h` and `l` for a view to bind as up and in: `dirs` binds both, and `worktrees`
-  binds `h` to up (`repos`). `repos` has nothing above it in its file, so it binds
-  nothing until `space-gotos`.
-- **`Esc` isn't part of this.** It clears the filter and the search, and stays
-  that way.
-
-Not proposed: a view that declares its parent. A built-in view's destination is
-written in its own action, and `dirs` computes it.
-
 ### cel-uniform — Use CEL wherever Portal takes a value
 
 Elements take literal text or one whole-field `{expression}` over `item` and
@@ -170,8 +135,6 @@ thing to learn. The rest of Portal's values should follow, each its own change:
 - `confirm` (see below): `'{"Remove worktree " + item.name + "?"}'`, which also
   makes a conditional question free.
 - `view` on a goto, for a target chosen per item (see `goto-later`).
-- `select` on a goto, for the item the cursor lands on in the target: `'{item.id}'`
-  or `'{vars.root}'`, matched against the target's ids.
 - `when` on an action, a boolean over `item`: `'{item.remote == "gone"}'`.
 - `title` (see `title-format`), over `vars`, the counts, and the sort.
 
@@ -249,7 +212,8 @@ digits shadow other bindings of them while in a space.
 
 ### space-gotos — Go to another space
 
-A `goto` that leaves the file: it opens another view file, at its first view or at
+A `goto` that leaves the file (and gives `repos` something to go up to with `h`,
+as `worktrees` goes up to it): it opens another view file, at its first view or at
 a named one, with arguments of its own, since nothing carries across. It uses the
 same history, loads fresh, and `[` comes back.
 
@@ -555,8 +519,9 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   does
 
 - `goto` — an action with a `view` and no `run` opens another view of the same
-  file, and `with` sets that view's `vars` from fields of the selected item
-  (`with = { repo = "path" }`). Nothing is prompted for and nothing comes back.
+  file, and `with` sets that view's `vars` to literal text or a CEL expression
+  over the selected item and the vars of the view it leaves
+  (`with = { repo = '{item.path}' }`). Nothing is prompted for and nothing comes back.
   The view is listed afresh; `[` and `]` return to a location as it was left and
   run nothing. A location is a file, a view, and its arguments, history keeps the
   last hundred, and a view opened with arguments is let go once history forgets
@@ -570,6 +535,15 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   never pushed, tracking), unpushed commits, whether it's merged, the age of its
   last commit, and uncommitted changes, and removes a worktree, with its branch
   where the remote's is gone
+
+- `go-up` — going up is a `goto` written in the view that needs it, not an
+  action Portal knows or a parent a view declares. `dirs` goes up on `h`, with
+  `root = '{absolute(vars.root + "/..")}'`, which needs no selected item and so
+  works in an empty directory; `worktrees` goes up to `repos` on `h`. `select`
+  on a goto puts the cursor on an item of the view it goes to once that lists
+  it, so going up lands on the row you left. `absolute(path)` works out `.` and
+  `..` as text, which keeps the title short and gives `select` an ID. Help moved
+  to `?`, and `search_backward` has no default key, which freed `h` and `l`
 
 ## Rejected (don't re-litigate)
 

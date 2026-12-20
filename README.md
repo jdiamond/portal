@@ -117,7 +117,7 @@ under.
 ### `dirs`
 
 `l` goes into the selected directory, and `h` goes to the one above the current
-root, as in Yazi. Each is the same view again, with `root` set by the
+root, as in Yazi, with the cursor on the one you left. Each is the same view again, with `root` set by the
 [`view` action](#going-to-another-view), and the title bar says where you are.
 `[` comes back, and `]` goes forward again.
 
@@ -139,7 +139,7 @@ press `f` first to learn which branches were deleted on the remote.
 | Key | Action in `worktrees` |
 |---|---|
 | `Enter` | Go to the worktree's directory |
-| `h` | Go up to the list of repositories, listed afresh |
+| `h` | Go up to the list of repositories, listed afresh, with the cursor on this one |
 | `d` | Remove the worktree, after asking. Git refuses one with changes in it, and the branch stays |
 | `D` | Remove the worktree and delete its branch, after asking. A branch whose remote is `gone` is deleted with `-D`, since a squash merge never looks merged to `-d`; any other with `-d`, which refuses an unmerged one |
 | `f` | Fetch, dropping the branches that were deleted on the remote |
@@ -426,7 +426,19 @@ log = { view = "commits", with = { branch = "main" } }
 ```
 
 The result must be text or a number: a `null`, such as `item.path` for an item
-without one, or a list, is an error, and you stay where you are. The view's own
+without one, or a list, is an error, and you stay where you are.
+
+`select` puts the cursor on an item of the view you go to, once it's listed: the
+ID of the item, as text or an expression like a `with` value. Going up from a
+directory lands on the directory you left:
+
+```toml
+up = { view = "dirs", with = { root = '{absolute(vars.root + "/..")}' }, select = '{absolute(vars.root)}' }
+```
+
+An item the view doesn't list, or a `select` that comes to `null`, only leaves
+the cursor at the top. Moving the cursor before the item arrives keeps it where
+you put it. The view's own
 `vars` are its parameters, with defaults for when nothing is passed. Loading
 checks that `view` is in the same file, that `with` sets only vars it declares,
 and that the expressions compile. Values come only from these, never from a
@@ -546,6 +558,7 @@ them freely. JSON whole numbers are ints. Portal adds two functions, since CEL h
 |---|---|
 | `fixed(number, digits)` | The number with that many decimals: `fixed(1.5, 2)` is `"1.50"` |
 | `truncate(text, max)` | The text cut to `max` characters, ending in `…` if it was cut |
+| `absolute(path)` | The path from the root, with `.` and `..` worked out as text, without looking at the disk. A relative one starts where Portal did: `absolute("./..")` is the directory above |
 
 Expressions are checked when the view loads, and a mistake is reported with its
 place, such as `views.repos.table.columns[1].elements[0].format`. One that fails

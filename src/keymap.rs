@@ -96,8 +96,10 @@ pub enum Action {
     /// Open another view of the file, with values from the selected item.
     Goto {
         view: String,
-        /// For each var of the view, the field of the selected item that fills it.
+        /// For each var of the view, what to set it to.
         with: BTreeMap<String, String>,
+        /// The ID of the item of the view to put the cursor on.
+        select: Option<String>,
         /// Help text for the popup; falls back to the view's name if absent.
         help: Option<String>,
     },
@@ -137,6 +139,10 @@ pub struct GotoConfig {
     /// The vars to set in the view, each with what to set it to: literal text,
     /// or an expression over the selected item and this view's vars.
     pub with: BTreeMap<String, String>,
+    /// The ID of the item of the view to put the cursor on, as text or an
+    /// expression like a `with` value. Nothing happens if the view has no such
+    /// item.
+    pub select: Option<String>,
     /// Help text shown in the help popup; falls back to the view's name.
     pub help: Option<String>,
 }
@@ -177,6 +183,7 @@ struct RawAction {
     help: Option<String>,
     view: Option<String>,
     with: Option<BTreeMap<String, String>>,
+    select: Option<String>,
 }
 
 impl TryFrom<RawAction> for ActionConfig {
@@ -191,8 +198,10 @@ impl TryFrom<RawAction> for ActionConfig {
                 Err("an action needs `run`, a command to run, or `view`, a view to go to".into())
             }
             (Some(run), None) => {
-                if raw.with.is_some() {
-                    return Err("`with` is for an action that goes to a `view`".into());
+                if raw.with.is_some() || raw.select.is_some() {
+                    return Err(
+                        "`with` and `select` are for an action that goes to a `view`".into(),
+                    );
                 }
                 Ok(ActionConfig::Shell(CommandConfig {
                     run,
@@ -211,6 +220,7 @@ impl TryFrom<RawAction> for ActionConfig {
                 Ok(ActionConfig::Goto(GotoConfig {
                     view,
                     with: raw.with.unwrap_or_default(),
+                    select: raw.select,
                     help: raw.help,
                 }))
             }
@@ -231,6 +241,7 @@ impl From<&ActionConfig> for Action {
             ActionConfig::Goto(goto) => Action::Goto {
                 view: goto.view.clone(),
                 with: goto.with.clone(),
+                select: goto.select.clone(),
                 help: goto.help.clone(),
             },
         }
@@ -1160,6 +1171,7 @@ mod tests {
             Some(Action::Goto {
                 view: "branches".into(),
                 with: BTreeMap::from([("repo".to_string(), "path".to_string())]),
+                select: None,
                 help: Some("Its branches".into()),
             })
         );
@@ -1170,6 +1182,7 @@ mod tests {
         let goto = Action::Goto {
             view: "branches".into(),
             with: BTreeMap::new(),
+            select: None,
             help: None,
         };
         assert_eq!(goto.desc(), "Go to branches");
@@ -1184,6 +1197,8 @@ mod tests {
         assert!(both.to_string().contains("exclusive"), "{both}");
         let neither = action("help = \"x\"\n").unwrap_err();
         assert!(neither.to_string().contains("needs `run`"), "{neither}");
+        let select = action("run = \"ls\"\nselect = \"b\"\n").unwrap_err();
+        assert!(select.to_string().contains("`select`"), "{select}");
         let with = action("run = \"ls\"\nwith = { a = \"b\" }\n").unwrap_err();
         assert!(with.to_string().contains("`with`"), "{with}");
         let mode = action("view = \"x\"\nmode = \"background\"\n").unwrap_err();

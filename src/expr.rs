@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::item::{FieldValue, Item};
 
 /// The functions Portal adds to CEL's own, since CEL has no `printf`.
-const HELPERS: [&str; 2] = ["fixed", "truncate"];
+const HELPERS: [&str; 3] = ["fixed", "truncate", "absolute"];
 
 /// What a row shows in place of text it couldn't work out.
 pub const ERROR_MARKER: &str = "⚠";
@@ -313,8 +313,19 @@ impl Argument {
         vars: &toml::Table,
         args: &[(String, String)],
     ) -> Result<String, String> {
+        self.evaluate_optional(item, vars, args)?
+            .ok_or_else(|| "gave no value (`null`)".to_string())
+    }
+
+    /// As `evaluate`, but `null` is no value and not an error.
+    pub fn evaluate_optional(
+        &self,
+        item: Option<&Item>,
+        vars: &toml::Table,
+        args: &[(String, String)],
+    ) -> Result<Option<String>, String> {
         let expression = match &self.text {
-            Text::Literal(text) => return Ok(text.clone()),
+            Text::Literal(text) => return Ok(Some(text.clone())),
             Text::Expression(expression) => expression,
         };
         let mut context = Context::with_env(ENV.clone());
@@ -330,9 +341,9 @@ impl Argument {
             .execute(&context)
             .map_err(|error| error.to_string())?
         {
-            Cel::Null => Err("gave no value (`null`)".into()),
+            Cel::Null => Ok(None),
             Cel::List(_) | Cel::Map(_) => Err("must give text or a number, not a list".into()),
-            other => Ok(natural(&other)),
+            other => Ok(Some(natural(&other))),
         }
     }
 }
@@ -462,6 +473,40 @@ fn add_helpers(context: &mut Context) {
             if max == 0 { kept } else { format!("{kept}…") }
         })
         .expect("`truncate` is not a CEL function");
+    context
+        .add_function(
+            "absolute",
+            |path: Arc<String>| -> Result<Cel, ExecutionError> {
+                absolute_path(&path)
+                    .map(|path| Cel::String(Arc::new(path)))
+                    .map_err(|error| ExecutionError::function_error("absolute", error))
+            },
+        )
+        .expect("`absolute` is not a CEL function");
+}
+
+/// A path from the root, with `.` and `..` worked out as text, without looking
+/// at the disk. One that isn't from the root starts where Portal did.
+fn absolute_path(path: &str) -> Result<String, String> {
+    let mut parts: Vec<String> = Vec::new();
+    let start = if path.starts_with('/') {
+        String::new()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("can't tell where Portal is: {error}"))?
+            .to_string_lossy()
+            .into_owned()
+    };
+    for part in start.split('/').chain(path.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part.to_string()),
+        }
+    }
+    Ok(format!("/{}", parts.join("/")))
 }
 
 /// The fields an expression reads off `item`: `item.name` and `item["name"]`.
@@ -938,5 +983,43 @@ mod tests {
         // `vars` is no variable of an element.
         let error = Element::compile("{vars.x}", None, None, "test").unwrap_err();
         assert!(error.to_string().contains("use `item`"), "{error}");
+    }
+
+    #[test]
+    fn absolute_works_out_dots_without_looking_at_the_disk() {
+        let vars = vars("");
+        let evaluate = |source: &str| argument(source).evaluate(None, &vars, &[]);
+
+        assert_eq!(evaluate("{absolute(\"/a/b/../c/.\")}"), Ok("/a/c".into()));
+        assert_eq!(evaluate("{absolute(\"/a//b/\")}"), Ok("/a/b".into()));
+        assert_eq!(
+            evaluate("{absolute(\"/..\")}"),
+            Ok("/".into()),
+            "no further up"
+        );
+        assert_eq!(evaluate("{absolute(\"/\")}"), Ok("/".into()));
+
+        let here = std::env::current_dir().unwrap();
+        let here = here.to_string_lossy();
+        assert_eq!(evaluate("{absolute(\".\")}"), Ok(here.to_string()));
+        let parent = std::path::Path::new(&*here).parent().unwrap();
+        assert_eq!(
+            evaluate("{absolute(\"./..\")}"),
+            Ok(parent.to_string_lossy().into_owned())
+        );
+    }
+
+    #[test]
+    fn an_optional_argument_may_come_to_nothing() {
+        let item = item(&[("path", Value::from("/x"))]);
+        let vars = vars("");
+        let optional = |source: &str| argument(source).evaluate_optional(Some(&item), &vars, &[]);
+
+        assert_eq!(optional("{item.nothing}"), Ok(None));
+        assert_eq!(optional("{item.path}"), Ok(Some("/x".into())));
+        assert!(
+            optional("{item.path + 1}").is_err(),
+            "a mistake still is one"
+        );
     }
 }

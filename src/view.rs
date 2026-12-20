@@ -91,6 +91,9 @@ pub struct View {
     pub file: String,
     /// The values it was opened with, which stand in for its vars' defaults.
     pub(crate) args: Vec<(String, String)>,
+    /// The ID of the item to put the cursor on once the list has it, asked for
+    /// by whatever opened the view. Dropped when the list is complete.
+    pub(crate) select: Option<String>,
     /// Where the user was when they last left.
     pub(crate) place: Place,
     pub name: String,
@@ -292,6 +295,7 @@ impl View {
             env,
             file: String::new(),
             args,
+            select: None,
             place: Place::default(),
             label: config.label.unwrap_or_else(|| config.name.clone()),
             name: config.name,

@@ -460,8 +460,9 @@ elements = [
 ]
 
 [views.worktrees.actions]
-# Back to the list of repositories, listed afresh, so counts are current.
-up = { view = "repos", help = "List the repositories" }
+# Back to the list of repositories, listed afresh so counts are current, with
+# the cursor on this one.
+up = { view = "repos", select = '{absolute(vars.repo)}', help = "List the repositories" }
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to worktree" }
 # Asks first, and Git itself refuses a worktree with changes in it. The branch
