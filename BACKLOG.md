@@ -30,15 +30,6 @@ when a theme came from `--theme` and not the config.
 A hex color shows wrongly in macOS's Terminal.app. When `COLORTERM` isn't
 `truecolor` or `24bit`, round hex colors to the nearest of the 256 indexed ones.
 
-### drop-local-sidecar — Remove `.local.toml` view sidecars
-
-Tweaks live in `config.toml` under `[views.NAME]`, keeping one config file for
-all of Portal's settings, the way Starship keeps all its modules in one
-`starship.toml`. Delete sidecar discovery in `open()` by name and by path, the
-filter in `available()` that hides `.local` files, the sidecar tests, and the
-README text. Existing `[views.NAME]` overlays in `config.toml` stay; there is
-no replacement for a per-file sidecar for now.
-
 ### hidden-views — Hide a view with a view property
 
 `hidden = true` on `[views.NAME]`, false by default; `false` unhides through
@@ -375,6 +366,8 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `drop-local-sidecar` — `.local.toml` view sidecars are gone; tweaks live only
+  in `config.toml` under `[views.NAME]`
 - `incremental-search` — search keeps the whole list, moves to the first match
   as you type, and highlights matches; `/` searches forward, `?` backward, `n`/`N`
   step between matches, and filtering moved to `=`

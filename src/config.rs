@@ -1,8 +1,8 @@
 /// Config loading from `~/.config/portal/config.toml`.
 ///
 /// Views are `[views.NAME]` tables in view files, and Portal opens one file at
-/// a time. Its `NAME.local.toml` files and the config are laid over it: a later
-/// definition of a view merges into the earlier one.
+/// a time. The config is laid over it: a later definition of a view merges into
+/// the earlier one.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -703,7 +703,6 @@ impl Config {
             .files()?
             .iter()
             .filter_map(|path| file_name(path))
-            .filter(|name| !name.ends_with(".local"))
             .map(str::to_string)
             .collect();
         names.extend(BUILTIN_VIEWS.map(|view| view.name.to_string()));
@@ -714,14 +713,12 @@ impl Config {
     /// its views, in the order written.
     pub fn open(&self, view: &str) -> Result<(String, Vec<ViewConfig>)> {
         let files = self.library.files()?;
-        let (name, base, local) = if is_path(view) {
+        let (name, base) = if is_path(view) {
             let path = expand_home(view, Path::new(""))?;
             let name = file_name(&path)
                 .with_context(|| format!("{view} doesn't name a view file"))?
                 .to_string();
-            let beside = path.with_file_name(format!("{name}.local.toml"));
-            let local = Vec::from_iter(beside.is_file().then_some(beside));
-            (name, read_view_file(&path)?, local)
+            (name, read_view_file(&path)?)
         } else {
             let base = match files.iter().find(|path| file_name(path) == Some(view)) {
                 Some(path) => read_view_file(path)?,
@@ -733,18 +730,10 @@ impl Config {
                     ),
                 },
             };
-            let local_name = format!("{view}.local");
-            let local = files
-                .into_iter()
-                .filter(|path| file_name(path) == Some(&local_name))
-                .collect();
-            (view.to_string(), base, local)
+            (view.to_string(), base)
         };
 
         let mut layers = vec![base];
-        for path in &local {
-            layers.push(read_view_file(path)?);
-        }
         // Tweaks in the config are for whichever file has the view they name.
         let present: HashSet<&String> = layers.iter().flat_map(|l| l.views.keys()).collect();
         let tweaks: toml::Table = self
@@ -1964,24 +1953,6 @@ drop = false
     }
 
     #[test]
-    fn a_local_file_applies_over_its_namesake_only() {
-        let patch = |run: &str| format!("[views.base.actions.pull]\nrun = \"{run}\"\n");
-        let (_temp, path) = config_with(
-            "default_view = \"base\"\n",
-            &[
-                // Sorts before `base.toml`, yet still applies over it.
-                ("views/base.local.toml", patch("local")),
-                ("views/base.toml", BASE.to_string()),
-                ("views/other.toml", patch("unrelated")),
-            ],
-        );
-
-        let config = Config::load(Some(path)).unwrap();
-
-        assert_eq!(shell(&config.views[0].actions["pull"]).run, "local");
-    }
-
-    #[test]
     fn a_tweak_can_turn_off_the_question_of_a_built_in_action() {
         let (_temp, path) = config_dir("[views.worktrees.actions.remove]\nconfirm = false\n");
 
@@ -2160,20 +2131,14 @@ drop = false
     }
 
     #[test]
-    fn a_view_opens_by_path_with_the_local_file_beside_it() {
-        let (temp, path) = config_with(
-            "",
-            &[
-                ("elsewhere/adhoc.toml", running("one", "written")),
-                ("elsewhere/adhoc.local.toml", running("two", "added")),
-            ],
-        );
+    fn a_view_opens_by_path() {
+        let (temp, path) = config_with("", &[("elsewhere/adhoc.toml", running("one", "written"))]);
         let file = temp.path().join("elsewhere/adhoc.toml");
 
         let config = open(&path, file.to_str().unwrap()).unwrap();
 
         assert_eq!(config.file, "adhoc");
-        assert_eq!(names(&config), ["one", "two"]);
+        assert_eq!(names(&config), ["one"]);
     }
 
     #[test]

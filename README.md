@@ -212,10 +212,7 @@ help = "Fast-forward"       # change one setting of an action
 ```
 
 These apply when the file you open has a view of that name, and are ignored
-otherwise, so check the spelling if a change seems to do nothing. To tie changes
-to one file, or to add to a file you share with others, put them in a
-`.local.toml` file of the same name, such as `views/repos.local.toml`. That works
-for built-in views too.
+otherwise, so check the spelling if a change seems to do nothing.
 
 - Tables merge key by key. Other values, including lists (such as
   `table.columns`) and scripts, are replaced whole.
@@ -223,7 +220,7 @@ for built-in views too.
   `default_sort`, or `details`, and turns off a view's
   `startup_single_match_action`.
 
-The view file applies first, then its `.local.toml`, then `config.toml`.
+The view file applies first, then `config.toml`.
 
 ### Variables
 
