@@ -385,7 +385,7 @@ run in the `path` directory when an item has one.
 |---|---|
 | `mode` | See [shell modes](#shell-modes) |
 | `all = true` | Run once for each visible item (background only) |
-| `refresh = true` | Rerun the view's source afterwards (foreground only) |
+| `refresh = true` | Rerun the view's source afterwards (not for a handoff). A background action does it once, after the last item it ran on |
 | `refresh = "details"` | Rerun details for the items it ran on |
 | `confirm` | Ask first; see [below](#asking-first) |
 | `view`, `with`, `select` | Go to another view instead of running a command; see [below](#going-to-another-view) |
@@ -789,7 +789,7 @@ fixed keys: `Esc` or `Ctrl+C` closes them.
 ### Shell modes
 
 - `"foreground"` — suspend the TUI, run the command, then return. Good for `lazygit`, `nvim`, `git log`.
-- `"background"` — the TUI stays active; a failure is reported against its item. Good for `git fetch`, `open .`.
+- `"background"` — the TUI stays active; a failure is reported against its item, with what the command printed to stderr, in the status bar and the errors (`e`). Good for `git fetch`, `open .`.
 - `"handoff"` — portal writes a shell script with `ITEM` and `ITEM_NAME` variables plus your command, then quits. The shell wrapper `source`s the script, so the command can change your shell's directory.
 
 ## Shell integration

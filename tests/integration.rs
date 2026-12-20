@@ -48,24 +48,9 @@ impl Home {
     }
 
     /// Run a view's command for `repo`, answering what it asks with `input`.
-    fn answer(&self, script: &str, repo: &Path, input: &str) -> Output {
-        use std::io::Write;
-        use std::process::Stdio;
-        let mut child = self
-            .command(script)
-            .env("repo", repo)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
+    /// Run a script of a view with `repo` set, as Portal does.
+    fn act(&self, script: &str, repo: &Path) -> Output {
+        self.command(script).env("repo", repo).output().unwrap()
     }
 
     fn run(&self, script: &str) -> String {
@@ -754,10 +739,10 @@ fn the_repos_details_count_the_other_worktrees() {
 
 /// Run one of the `worktrees` view's actions on one of its rows, answering
 /// what it asks with `input`.
-fn act_on(home: &Home, repo: &Path, action: &str, name: &str, input: &str) -> std::process::Output {
+fn act_on(home: &Home, repo: &Path, action: &str, name: &str) -> std::process::Output {
     let rows = listed_worktrees(home, repo);
     let command = worktrees_view().actions[action].run().unwrap().to_string();
-    home.answer(&fill_item(&command, &rows[name]), repo, input)
+    home.act(&fill_item(&command, &rows[name]), repo)
 }
 
 fn branches(home: &Home, repo: &Path) -> Vec<String> {
@@ -775,7 +760,7 @@ fn removing_a_worktree_keeps_its_branch() {
     let home = Home::new();
     let repo = repo_with_worktrees(&home);
 
-    let removed = act_on(&home, &repo, "remove", "merged", "");
+    let removed = act_on(&home, &repo, "remove", "merged");
 
     assert!(removed.status.success());
     assert!(!home.path("merged").exists());
@@ -822,8 +807,13 @@ fn removing_the_repository_itself_is_refused() {
 
     // It's the main worktree, listed under its directory's name.
     for action in ["remove", "remove_branch"] {
-        let refused = act_on(&home, &repo, action, "local", "\n");
+        let refused = act_on(&home, &repo, action, "local");
         assert!(!refused.status.success(), "{action}");
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            said.contains("repository itself") || said.contains("no worktree"),
+            "{said}"
+        );
         assert!(repo.join(".git").exists(), "{action}");
     }
 }
@@ -834,7 +824,7 @@ fn removing_with_the_branch_forces_only_where_the_remote_is_gone() {
     let repo = repo_with_worktrees(&home);
 
     // Its remote is gone, so a branch that was squashed away is deleted.
-    let gone = act_on(&home, &repo, "remove_branch", "gone", "");
+    let gone = act_on(&home, &repo, "remove_branch", "gone");
     assert!(
         gone.status.success(),
         "{}",
@@ -845,13 +835,13 @@ fn removing_with_the_branch_forces_only_where_the_remote_is_gone() {
 
     // Never pushed and not merged, so Git won't delete it: the worktree goes
     // and the branch with its commit stays.
-    let wip = act_on(&home, &repo, "remove_branch", "wip", "\n");
+    let wip = act_on(&home, &repo, "remove_branch", "wip");
     assert!(!wip.status.success());
     assert!(!home.path("wip").exists());
     assert!(branches(&home, &repo).contains(&"wip".to_string()));
 
     // Merged, so the safe delete does it.
-    let merged = act_on(&home, &repo, "remove_branch", "merged", "");
+    let merged = act_on(&home, &repo, "remove_branch", "merged");
     assert!(
         merged.status.success(),
         "{}",
@@ -866,7 +856,7 @@ fn a_worktree_with_changes_is_not_removed() {
     let repo = repo_with_worktrees(&home);
     std::fs::write(home.path("merged/file"), "changed").unwrap();
 
-    let output = act_on(&home, &repo, "remove", "merged", "\n");
+    let output = act_on(&home, &repo, "remove", "merged");
 
     assert!(!output.status.success());
     assert!(home.path("merged").exists(), "Git refuses, so it stays");
@@ -887,7 +877,7 @@ fn fetching_drops_the_branches_deleted_on_the_remote() {
     );
 
     let command = worktrees_view().actions["fetch"].run().unwrap().to_string();
-    let output = home.answer(&command, &repo, "");
+    let output = home.act(&command, &repo);
     assert!(output.status.success());
 
     assert_eq!(listed_worktrees(&home, &repo)["topic"]["remote"], "gone");

@@ -1282,10 +1282,7 @@ fn validate_question(command: &CommandConfig, path: &str) -> Result<()> {
 }
 
 fn validate_action(mode: &ShellMode, refresh: Refresh, all: bool, name: &str) -> Result<()> {
-    if refresh == Refresh::View && *mode != ShellMode::Foreground {
-        anyhow::bail!("{name}: `refresh = true` requires foreground mode");
-    }
-    if refresh == Refresh::Details && *mode == ShellMode::Handoff {
+    if refresh != Refresh::None && *mode == ShellMode::Handoff {
         anyhow::bail!("{name}: a handoff quits Portal, so it cannot refresh");
     }
     if all && *mode != ShellMode::Background {
@@ -2410,6 +2407,20 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     }
 
     #[test]
+    fn an_action_can_reload_the_view_in_the_foreground_or_the_background_but_not_by_handoff() {
+        let config = |mode: &str| {
+            Config::from_str(&format!(
+                "[views.v.source]\ncommand = \"true\"\n[views.v.actions]\nrm = {{ run = \"rm\", mode = \"{mode}\", refresh = true }}\n"
+            ))
+        };
+
+        assert!(config("foreground").is_ok());
+        assert!(config("background").is_ok());
+        let handoff = format!("{:#}", config("handoff").unwrap_err());
+        assert!(handoff.contains("a handoff quits Portal"), "{handoff}");
+    }
+
+    #[test]
     fn a_global_command_cannot_go_to_a_view() {
         let error = Config::from_str(&format!("{GOTO}\n[commands.there]\nview = \"branches\"\n"))
             .unwrap_err();
@@ -2494,7 +2505,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         ));
         for name in ["remove", "remove_branch", "fetch"] {
             let command = shell(&view.actions[name]);
-            assert_eq!(command.mode, ShellMode::Foreground, "{name}");
+            assert_eq!(command.mode, ShellMode::Background, "{name}");
             assert_eq!(command.refresh, Refresh::View, "{name}");
         }
     }

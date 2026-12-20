@@ -570,6 +570,7 @@ impl App {
             targets,
             self.view.action_tx.clone(),
             refresh == Refresh::Details,
+            refresh == Refresh::View,
             workers::ACTION_CONCURRENCY,
             &self.queued_actions,
         );
@@ -654,12 +655,14 @@ impl App {
         let mut active_rows_replaced = false;
         let mut source_failed = false;
         let mut received = false;
+        let mut reload_active = false;
         for (view_index, view) in std::iter::once(&mut self.view)
             .chain(&mut self.other_views)
             .enumerate()
         {
             let active = view_index == 0;
             let mut stale = Vec::new();
+            let mut reload = false;
             loop {
                 let update = view
                     .status_rx
@@ -716,7 +719,9 @@ impl App {
                         name,
                         error,
                         refresh_details,
+                        reload: reload_source,
                     } => {
+                        reload |= reload_source;
                         finish(&mut view.actions_running, &id);
                         if let Some(message) = error {
                             errors.push((name, message));
@@ -747,6 +752,11 @@ impl App {
             }
             let stale: Vec<usize> = stale.iter().filter_map(|id| view.index_of(id)).collect();
             view.mark_stale(stale);
+            if reload && active {
+                reload_active = true;
+            } else if reload && let Err(error) = start_view_source(view) {
+                errors.push((view.name.clone(), error.to_string()));
+            }
         }
         self.redraw |= received;
         if active_items_changed {
@@ -775,6 +785,9 @@ impl App {
         }
         for (name, message) in errors {
             self.push_error(name, message);
+        }
+        if reload_active {
+            self.load_view();
         }
     }
 
@@ -4617,6 +4630,73 @@ command = "printf package"
         for (x, y) in [(0, 0), (29, 5), (15, 3)] {
             assert_eq!(buffer[(x, y)].bg, base, "at {x},{y}");
         }
+    }
+
+    // ── background actions that reload ────────────────────────────────
+
+    /// An app on a directory of files, listed by a source that logs each run.
+    fn files_app(temp: &tempfile::TempDir, action: &str) -> App {
+        let dir = temp.path().join("files");
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let (dir, log) = (
+            dir.display(),
+            temp.path().join("runs").display().to_string(),
+        );
+        let config = Config::from_str(&format!(
+            r#"
+[views.files.source]
+command = "echo run >> '{log}'; ls '{dir}'"
+[views.files.actions]
+drop = {{ run = "{action}", mode = "background", refresh = true, all = true }}
+[views.files.keybindings]
+"x" = "drop"
+"#
+        ))
+        .unwrap();
+        App::new(config, None, None)
+    }
+
+    fn runs(temp: &tempfile::TempDir) -> usize {
+        std::fs::read_to_string(temp.path().join("runs"))
+            .map(|log| log.lines().count())
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn a_background_action_that_refreshes_lists_the_view_again_once_all_are_done() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("files").display().to_string();
+        let mut app = files_app(&temp, &format!("rm '{dir}/{{{{id}}}}'"));
+        app.load_view();
+        wait_for_sources(&mut app).await;
+        assert_eq!(app.view.items.len(), 3);
+        assert_eq!(runs(&temp), 1);
+
+        press(&mut app, KeyCode::Char('x'));
+        drain_until(&mut app, |app| {
+            app.view.items.is_empty() && app.view.source_complete
+        })
+        .await;
+
+        assert_eq!(runs(&temp), 2, "once, not once for each of the three");
+        assert!(app.errors.is_empty(), "{:?}", app.errors);
+    }
+
+    #[tokio::test]
+    async fn a_failed_action_still_lists_again_and_says_what_went_wrong() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = files_app(&temp, "echo no >&2; exit 1");
+        app.load_view();
+        wait_for_sources(&mut app).await;
+
+        press(&mut app, KeyCode::Char('x'));
+        drain_until(&mut app, |app| runs(&temp) == 2 && app.errors.len() == 3).await;
+
+        assert_eq!(app.view.items.len(), 3, "nothing was removed");
+        assert!(app.errors.iter().all(|(_, message)| message == "no"));
     }
 
     // ── confirming ───────────────────────────────────────────────────

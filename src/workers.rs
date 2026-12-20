@@ -36,15 +36,19 @@ pub(crate) fn spawn_action_workers(
     targets: Vec<ActionTarget>,
     tx: UpdateSender,
     refresh_details: bool,
+    reload: bool,
     concurrency: usize,
     queued: &Arc<AtomicUsize>,
 ) {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
     queued.fetch_add(targets.len(), Ordering::Relaxed);
+    // How many are still to finish, so that the last one can say to reload.
+    let unfinished = Arc::new(AtomicUsize::new(targets.len()));
     for target in targets {
         let tx = tx.clone();
         let sem = semaphore.clone();
         let queued = queued.clone();
+        let unfinished = unfinished.clone();
 
         tokio::spawn(async move {
             let Ok(_permit) = sem.acquire().await else {
@@ -59,11 +63,13 @@ pub(crate) fn spawn_action_workers(
                 .await
                 .err()
                 .map(|error| format!("{error:#}"));
+            let last = unfinished.fetch_sub(1, Ordering::Relaxed) == 1;
             let _ = tx.send(StatusUpdate::ActionFinished {
                 id,
                 name,
                 error,
                 refresh_details,
+                reload: reload && last,
             });
         });
     }

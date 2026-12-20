@@ -148,18 +148,6 @@ stays a list) or as the text a command sees, and what an expression sees when
 there is no selected item (`item` is `null` now, and an expression that reads it
 isn't run).
 
-### confirm-background — Reload after a background action
-
-`confirm` lets `remove` and `remove_branch` in the worktrees view stay in the
-TUI, but they are still foreground actions: a reload (`refresh = true`) is for
-foreground ones only, so Portal leaves the screen to run `git worktree remove`,
-and the scripts keep a `Press Enter` for when it fails. A background action that
-reloads the source when it finishes would let them run in the background, with a
-failure going to the errors list (see `error-status`) and the scripts losing
-their `read`s.
-
-Also open: a theme class so a destructive question stands out.
-
 ### view-spaces — A view file is a space, and shows its views
 
 A view file is a **view space**: views about one subject, such as a repository's
@@ -371,7 +359,9 @@ to the cast.
 
 ### error-status — Make errors visible without knowing `e`
 
-Most errors already auto-open the popup; `e` reopens the log. Add a visible hint
+Most errors already auto-open the popup; `e` reopens the log. A background
+action's failure doesn't open it: it shows only as the last error in the status
+bar, cut to 40 characters, so a refused `git worktree remove` is easy to miss. Add a visible hint
 when errors exist, such as "2 errors · e to show", so `e` isn't hidden knowledge.
 The same hint can carry config warnings (see `config-warnings`). Overlaps
 `bars`; a minimal version can land earlier.
@@ -531,6 +521,13 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   and nothing runs, and `confirm = false` in a tweak turns one off. Loading
   compiles the expression. The worktrees view's `remove` and `remove_branch`
   ask this way, not by reading from the shell
+
+- `confirm-background` — `refresh = true` works on a background action too: the
+  view's source runs again once, after the last of the items the action ran on
+  has finished, whether or not they succeeded. The worktrees view's `remove`,
+  `remove_branch`, and `fetch` run in the background, so Portal no longer leaves
+  the screen, and their `read`s are gone: what a script prints to stderr is the
+  error in the status bar and `e`
 
 ## Rejected (don't re-litigate)
 

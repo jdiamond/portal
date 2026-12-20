@@ -46,6 +46,9 @@ pub enum StatusUpdate {
         error: Option<String>,
         /// The action changed the item, so its details are out of date.
         refresh_details: bool,
+        /// The last of the action's items to finish, and the action changed the
+        /// list, so the source is to be run again.
+        reload: bool,
     },
     /// A sort's score command finished.
     Scores {
