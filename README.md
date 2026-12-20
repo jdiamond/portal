@@ -736,8 +736,10 @@ theme styles the same classes, so every theme works with every view.
 | `success`, `info`, `warning`, `error`, `critical` | What a value means, from good to bad |
 
 Press `t` to choose a theme. Each one is shown as you move through the list,
-`Enter` keeps it, and `Esc` goes back to the one you had. To use one every time,
-put its name in `~/.config/portal/config.toml`, or use `--theme NAME` once:
+`Enter` keeps it and saves it as `theme` in `~/.config/portal/config.toml`
+(keeping the file's comments and layout), and `Esc` goes back to the one you
+had. `--theme NAME` uses a theme for one run without changing the config; while
+it is in use, the picker marks it `from --theme`:
 
 ```toml
 theme = "catppuccin-mocha"

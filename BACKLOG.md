@@ -16,15 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### theme-persistence — Remember the theme picked with `t`
-
-The picker lasts for the session. Save the choice by setting `theme` in
-`config.toml` with `toml_edit`, which keeps comments and layout: replace the
-value if the key is there, and otherwise add it among the top-level keys, before
-the first table. Write through a symlink rather than replacing it, since the
-config is often a dotfile, and refuse to write a file that doesn't parse. Show
-when a theme came from `--theme` and not the config.
-
 ### theme-colors — Hex colors on terminals without 24-bit color
 
 A hex color shows wrongly in macOS's Terminal.app. When `COLORTERM` isn't
@@ -366,6 +357,11 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `theme-persistence` — the theme picked with `t` is saved as `theme` in
+  `config.toml` with `toml_edit`: an existing value is replaced, else the key is
+  added among the top-level keys before the first table, keeping comments and
+  layout. It writes through a symlink, refuses a config that doesn't parse, and
+  the picker marks a theme that came from `--theme` and not the config
 - `drop-local-sidecar` — `.local.toml` view sidecars are gone; tweaks live only
   in `config.toml` under `[views.NAME]`
 - `incremental-search` — search keeps the whole list, moves to the first match

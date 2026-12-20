@@ -93,6 +93,8 @@ pub struct App {
     pub(crate) theme: Theme,
     /// The theme in use, and the one to return to if the picker is cancelled.
     theme_name: String,
+    /// Whether the theme in use came from `--theme` and not the config.
+    theme_from_cli: bool,
     theme_before_picker: Option<String>,
     pub view: View,
     /// The views kept besides the one on screen: each opened view as it was
@@ -164,6 +166,7 @@ impl App {
         initial_filter: Option<String>,
     ) -> Self {
         let theme_name = config.theme_name().to_string();
+        let theme_from_cli = config.theme_from_cli;
         let theme = Theme::resolve(&config.themes, &theme_name);
         let open_file = OpenFile::new(&config.file, config.view_configs());
         let mut view = View::with_wake(config.views[0].clone(), Wake::default());
@@ -175,6 +178,7 @@ impl App {
             config,
             theme,
             theme_name,
+            theme_from_cli,
             theme_before_picker: None,
             view,
             other_views: Vec::new(),
@@ -1644,7 +1648,11 @@ impl App {
             .keys()
             .map(|name| MenuEntry {
                 keys: if *name == self.theme_name {
-                    "(current)".into()
+                    if self.theme_from_cli {
+                        "(current, from --theme)".into()
+                    } else {
+                        "(current)".into()
+                    }
                 } else {
                     String::new()
                 },
@@ -1685,7 +1693,12 @@ impl App {
             MenuOutcome::Run(target) => {
                 self.theme_before_picker = None;
                 if let MenuTarget::Theme(name) = target {
-                    self.use_theme(name);
+                    let name = name.clone();
+                    self.use_theme(&name);
+                    match self.config.save_theme(&name) {
+                        Ok(()) => self.theme_from_cli = false,
+                        Err(error) => self.report("theme".into(), error),
+                    }
                 }
             }
         }
@@ -5116,6 +5129,77 @@ command = "printf package"
         press(&mut app, KeyCode::Enter);
         assert!(app.menu.is_none());
         assert_eq!(app.theme_name, "catppuccin-mocha");
+    }
+
+    fn app_from_config_file(config: &str) -> (tempfile::TempDir, PathBuf, App) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(&path, config).unwrap();
+        let app = App::new(Config::load(Some(path.clone())).unwrap(), None, None);
+        (temp, path, app)
+    }
+
+    #[test]
+    fn choosing_a_theme_saves_it_to_the_config_file() {
+        let (_temp, path, mut app) = app_from_config_file("border = \"rounded\" # keep\n");
+
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.theme_name, "catppuccin-mocha");
+        assert!(!app.theme_from_cli);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "border = \"rounded\" # keep\ntheme = \"catppuccin-mocha\"\n"
+        );
+        assert_eq!(
+            Config::load(Some(path)).unwrap().theme_name(),
+            "catppuccin-mocha"
+        );
+    }
+
+    #[test]
+    fn the_theme_picker_says_when_the_theme_came_from_the_command_line() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(&path, "theme = \"catppuccin-latte\"\n").unwrap();
+        let mut config = Config::load(Some(path.clone())).unwrap();
+        config.use_theme("catppuccin-mocha").unwrap();
+        let mut app = App::new(config, None, None);
+
+        press(&mut app, KeyCode::Char('t'));
+        let menu = app.menu.as_ref().unwrap();
+        let entry = |name: &str| {
+            menu.visible()
+                .into_iter()
+                .find(|entry| entry.label == name)
+                .unwrap()
+        };
+        assert_eq!(entry("catppuccin-mocha").keys, "(current, from --theme)");
+        assert_eq!(entry("catppuccin-latte").keys, "");
+
+        // Keeping it writes it to the config, so it is no longer just the flag.
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.theme_from_cli);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "theme = \"catppuccin-mocha\"\n"
+        );
+    }
+
+    #[test]
+    fn the_theme_picker_does_not_call_a_configured_theme_a_command_line_one() {
+        let (_temp, _path, mut app) = app_from_config_file("theme = \"catppuccin-mocha\"\n");
+
+        press(&mut app, KeyCode::Char('t'));
+        let menu = app.menu.as_ref().unwrap();
+        let current = menu
+            .visible()
+            .into_iter()
+            .find(|entry| entry.label == "catppuccin-mocha")
+            .unwrap();
+        assert_eq!(current.keys, "(current)");
     }
 
     #[test]

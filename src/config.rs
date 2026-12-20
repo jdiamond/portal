@@ -27,6 +27,10 @@ pub struct Config {
     pub keybindings: HashMap<String, KeyBindingConfig>,
     /// The theme to use; `default` when none is chosen.
     pub theme: Option<String>,
+    /// Whether `--theme` set the theme to something the config doesn't say.
+    pub theme_from_cli: bool,
+    /// Where the config came from, so the theme can be written back to it.
+    path: Option<PathBuf>,
     /// How tables are framed, unless a view's table says otherwise.
     pub border: Border,
     /// Whether views whose own `startup_single_match_action` is unset run
@@ -671,6 +675,7 @@ impl Config {
             let themes = parse_theme_file(&contents, &file.display().to_string())?;
             merge_themes(&mut config.themes, themes);
         }
+        config.path = Some(path.clone());
         config.apply(user);
 
         // A path in the config is relative to it, wherever Portal is run from.
@@ -794,8 +799,26 @@ impl Config {
 
     /// Use another theme, which must exist.
     pub fn use_theme(&mut self, name: &str) -> Result<()> {
+        self.theme_from_cli = self.theme.as_deref() != Some(name);
         self.theme = Some(name.to_string());
         self.check_theme()
+    }
+
+    /// Save the theme to the config file, replacing an existing value or adding
+    /// a top-level `theme` key without disturbing comments or layout.
+    pub fn save_theme(&mut self, name: &str) -> Result<()> {
+        if !self.themes.contains_key(name) {
+            let names = self.themes.keys().cloned().collect::<Vec<_>>().join(", ");
+            anyhow::bail!("there is no theme `{name}`; the themes are {names}");
+        }
+        let path = self
+            .path
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("no config file to save the theme to"))?;
+        write_theme(path, name)?;
+        self.theme = Some(name.to_string());
+        self.theme_from_cli = false;
+        Ok(())
     }
 
     fn check_theme(&self) -> Result<()> {
@@ -1454,6 +1477,36 @@ fn validate_table(table: &TableConfig, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Set `theme` in the config file at `path`, refusing to touch a file that
+/// doesn't parse. Writes in place so a symlinked dotfile stays a symlink.
+fn write_theme(path: &Path, theme: &str) -> Result<()> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading config {}", path.display()));
+        }
+    };
+    let mut document: toml_edit::DocumentMut = contents
+        .parse()
+        .with_context(|| format!("parsing config {}", path.display()))?;
+    match document.get_mut("theme") {
+        Some(item) => {
+            let decor = item.as_value().map(|value| value.decor().clone());
+            let mut value = toml_edit::Value::from(theme);
+            if let Some(decor) = decor {
+                *value.decor_mut() = decor;
+            }
+            *item = toml_edit::Item::Value(value);
+        }
+        None => {
+            document.insert("theme", toml_edit::value(theme));
+        }
+    }
+    std::fs::write(path, document.to_string())
+        .with_context(|| format!("writing config {}", path.display()))
+}
+
 pub fn config_path() -> Result<PathBuf> {
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("no home dir found"))?;
     let dir = home.join(".config").join("portal");
@@ -2066,6 +2119,123 @@ drop = false
         assert!(config.use_theme("nope").is_err());
         config.use_theme("catppuccin-latte").unwrap();
         assert_eq!(config.theme_name(), "catppuccin-latte");
+    }
+
+    #[test]
+    fn saving_the_theme_replaces_the_value_and_keeps_comments_and_layout() {
+        let before = "# My Portal config\n\
+                      border = \"rounded\" # keep this comment\n\
+                      theme = \"catppuccin-latte\" # old choice\n\
+                      \n\
+                      # Keys below.\n\
+                      [keybindings]\n\
+                      \"q\" = \"quit\"\n";
+        let (_temp, path) = config_dir(before);
+        let mut config = Config::load(Some(path.clone())).unwrap();
+
+        config.save_theme("catppuccin-mocha").unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before.replace("catppuccin-latte", "catppuccin-mocha")
+        );
+        assert_eq!(config.theme_name(), "catppuccin-mocha");
+    }
+
+    #[test]
+    fn saving_the_theme_adds_the_key_before_the_first_table() {
+        let before = "# My Portal config\n\
+                      border = \"rounded\"\n\
+                      \n\
+                      # Keys below.\n\
+                      [keybindings]\n\
+                      \"q\" = \"quit\"\n";
+        let (_temp, path) = config_dir(before);
+        let mut config = Config::load(Some(path.clone())).unwrap();
+
+        config.save_theme("catppuccin-mocha").unwrap();
+
+        let after = std::fs::read_to_string(&path).unwrap();
+        let theme_at = after
+            .find("theme = \"catppuccin-mocha\"")
+            .unwrap_or_else(|| panic!("missing theme in:\n{after}"));
+        let table_at = after.find("[keybindings]").unwrap();
+        assert!(
+            theme_at < table_at,
+            "theme should be before the table:\n{after}"
+        );
+        assert!(after.contains("# My Portal config\nborder = \"rounded\"\n"));
+        assert!(after.contains("# Keys below.\n[keybindings]"));
+    }
+
+    #[test]
+    fn saving_the_theme_creates_a_missing_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+
+        write_theme(&path, "catppuccin-mocha").unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "theme = \"catppuccin-mocha\"\n"
+        );
+    }
+
+    #[test]
+    fn saving_the_theme_refuses_a_config_that_does_not_parse() {
+        let (_temp, path) = config_dir("");
+        let mut config = Config::load(Some(path.clone())).unwrap();
+        let broken = "theme = \"unclosed\n";
+        std::fs::write(&path, broken).unwrap();
+
+        let error = config.save_theme("catppuccin-mocha").unwrap_err();
+
+        assert!(format!("{error:#}").contains("parsing config"), "{error:#}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        assert_eq!(config.theme_name(), "default");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_the_theme_writes_through_a_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let real_dir = temp.path().join("dotfiles");
+        std::fs::create_dir(&real_dir).unwrap();
+        let real = real_dir.join("config.toml");
+        std::fs::write(&real, "border = \"top\"\n").unwrap();
+        let link = temp.path().join("config.toml");
+        symlink(&real, &link).unwrap();
+        let mut config = Config::load(Some(link.clone())).unwrap();
+
+        config.save_theme("catppuccin-mocha").unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&real).unwrap(),
+            "border = \"top\"\ntheme = \"catppuccin-mocha\"\n"
+        );
+    }
+
+    #[test]
+    fn a_cli_theme_is_marked_only_when_the_config_does_not_say_it() {
+        let (_temp, path) = config_dir("theme = \"catppuccin-latte\"\n");
+        let mut config = Config::load(Some(path)).unwrap();
+        assert!(!config.theme_from_cli);
+
+        config.use_theme("catppuccin-mocha").unwrap();
+        assert!(config.theme_from_cli);
+
+        let (_temp, path) = config_dir("theme = \"catppuccin-mocha\"\n");
+        let mut config = Config::load(Some(path)).unwrap();
+        config.use_theme("catppuccin-mocha").unwrap();
+        assert!(!config.theme_from_cli);
     }
 
     #[test]
