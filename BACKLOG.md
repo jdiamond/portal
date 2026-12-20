@@ -149,11 +149,10 @@ parent a view declares.
   list, not on the directory or repository you came from. `select` in
   `goto-later` puts the cursor on an item of the target, and `up` would use it.
   Do the two together.
-- **Keys:** `h` is help and `?` is backward search today. Lazygit, k9s, and Yazi
-  all use `?` for help. Move help to `?` and leave `search_backward` unbound by
-  default (it's still an action; `/`, `n`, and `N` stay), which frees `h` and `l`
-  for a view to bind as up and in. `dirs` binds both; `repos` and `worktrees` bind
-  `h` to up.
+- **Keys:** done. Help is `?`, as in Lazygit, k9s, and Yazi, and `search_backward`
+  has no default key (it's still an action; `/`, `n`, and `N` stay). That frees
+  `h` and `l` for a view to bind as up and in: `dirs` binds both. `repos` and
+  `worktrees` bind `h` to up when they have one.
 - **`Esc` isn't part of this.** It clears the filter and the search, and stays
   that way.
 

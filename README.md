@@ -116,8 +116,8 @@ under.
 
 ### `dirs`
 
-`l` goes into the selected directory, and `up` (in the `a` menu) goes to the one
-above the current root. Each is the same view again, with `root` set by the
+`l` goes into the selected directory, and `h` goes to the one above the current
+root, as in Yazi. Each is the same view again, with `root` set by the
 [`view` action](#going-to-another-view), and the title bar says where you are.
 `[` comes back, and `]` goes forward again.
 
@@ -387,7 +387,7 @@ run in the `path` directory when an item has one.
 | `refresh = true` | Rerun the view's source afterwards (foreground only) |
 | `refresh = "details"` | Rerun details for the items it ran on |
 | `view`, `with` | Go to another view instead of running a command; see [below](#going-to-another-view) |
-| `help` | Label in the action menu and `h` popup |
+| `help` | Label in the action menu and `?` popup |
 
 See [`config/views/npm-global.toml`](config/views/npm-global.toml) for a complete view.
 
@@ -679,11 +679,12 @@ your filter, search, and cursor until you return to it. A view that was opened
 with values is let go once going somewhere else drops it from `]`, and Portal
 remembers the last hundred places.
 
-Press `/` to search forward incrementally, or `?` to search backward. Search
+Press `/` to search forward incrementally. Backward search is the `search_backward`
+action, with no key until you bind one, such as `"?" = "search_backward"`. Search
 matches substrings with smart case (case-insensitive unless the query contains
 an uppercase letter), keeps the whole list, moves the cursor to the first match
 as you type, and highlights matched characters. `n` repeats the search in the
-direction it ran (up after `?`), and `N` reverses it. `Enter` keeps the search;
+direction it ran (up after a backward search), and `N` reverses it. `Enter` keeps the search;
 `Enter` on an empty prompt clears the search and its highlights, and `Esc`
 cancels the prompt without changing the active search. The status bar shows the
 active search with `↓` for forward or `↑` for backward.
@@ -695,7 +696,7 @@ quits.
 
 ## Keybindings
 
-Press `h` in the TUI to see the keys in effect. A view's keys are listed under
+Press `?` in the TUI to see the keys in effect. A view's keys are listed under
 its name.
 
 There are two levels, with the same syntax. A view's `[views.NAME.keybindings]` apply
@@ -719,11 +720,10 @@ Global keys:
 "R" = "refresh"
 "s" = "next_sort"
 "/" = "search"
-"?" = "search_backward"
 "n" = "search_next"
 "N" = "search_previous"
 "=" = "filter"
-"h" = "help"
+"?" = "help"
 "q" = "quit"
 "<Enter>" = "default_action"
 "a" = "action_menu"

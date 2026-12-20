@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use portal::config::{Config, ViewConfig};
+use portal::keymap::KeyBindingConfig;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -240,6 +241,21 @@ fn the_dirs_view_lists_everything_below_the_current_directory() {
             "with space"
         ]
     );
+}
+
+#[test]
+fn the_dirs_view_goes_in_with_l_and_up_with_h() {
+    let view = loaded("");
+    for (key, action) in [("l", "into"), ("h", "up")] {
+        assert!(
+            view.actions.contains_key(action),
+            "`{action}` is an action of the view"
+        );
+        assert!(
+            matches!(view.keybindings.get(key), Some(KeyBindingConfig::Action(name)) if name == action),
+            "`{key}` is bound to `{action}`"
+        );
+    }
 }
 
 #[test]

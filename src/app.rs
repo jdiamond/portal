@@ -3967,9 +3967,11 @@ command = "printf package"
 
     /// An app using the embedded defaults over a simple list of named items.
     fn searchable_app(names: &[&str]) -> App {
+        // `?` searches backward only where it's bound to, which it isn't by default.
         let config = Config::from_str(&format!(
             "{}\n[views.v.source]\ncommand = \"true\"\n",
             include_str!("../config/defaults.toml")
+                .replace("\"?\" = \"help\"", "\"?\" = \"search_backward\"")
         ))
         .unwrap();
         let mut app = App::new(config, None, None);
@@ -4099,7 +4101,11 @@ command = "printf package"
             .unwrap();
         }
         let path = temp.path().join("config.toml");
-        std::fs::write(&path, "default_view = \"a\"\n").unwrap();
+        std::fs::write(
+            &path,
+            "default_view = \"a\"\n[keybindings]\n\"?\" = \"search_backward\"\n",
+        )
+        .unwrap();
         let mut app = App::new(Config::load(Some(path)).unwrap(), None, None);
         for id in ["one", "two", "three", "four"] {
             let mut item = Item::new(id);

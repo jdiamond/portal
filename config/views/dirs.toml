@@ -65,4 +65,5 @@ into = { view = "dirs", with = { root = '{item.id}' }, help = "List the director
 up = { view = "dirs", with = { root = '{vars.root + "/.."}' }, help = "List the directories above" }
 
 [views.dirs.keybindings]
+"h" = "up"
 "l" = "into"

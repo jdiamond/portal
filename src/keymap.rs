@@ -976,11 +976,18 @@ mod tests {
         let map = default_keymap();
         let action = |c| map.get(&Key::from(KeyCode::Char(c))).cloned();
         assert_eq!(action('/'), Some(Action::Search));
-        assert_eq!(action('?'), Some(Action::SearchBackward));
+        assert_eq!(action('?'), Some(Action::Help));
+        assert_eq!(
+            map.values()
+                .filter(|a| matches!(a, Action::SearchBackward))
+                .count(),
+            0,
+            "searching backward is an action to bind, with no key by default"
+        );
         assert_eq!(action('n'), Some(Action::SearchNext));
         assert_eq!(action('N'), Some(Action::SearchPrevious));
         assert_eq!(action('='), Some(Action::Filter));
-        assert_eq!(action('h'), Some(Action::Help));
+        assert_eq!(action('h'), None, "views bind `h` to go up");
         assert_eq!(map.get(&Key::from(KeyCode::Esc)), Some(&Action::Clear));
         assert_eq!(
             map.values()
