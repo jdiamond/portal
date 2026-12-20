@@ -460,6 +460,8 @@ elements = [
 ]
 
 [views.worktrees.actions]
+# Back to the list of repositories, listed afresh, so counts are current.
+up = { view = "repos", help = "List the repositories" }
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to worktree" }
 # Asks first, and Git itself refuses a worktree with changes in it. The branch
@@ -502,6 +504,7 @@ read -r answer
 fetch = { run = 'echo Fetching...; git -C "$repo" fetch --prune --quiet', mode = "foreground", refresh = true, help = "Fetch, dropping branches deleted on the remote" }
 
 [views.worktrees.keybindings]
+"h" = "up"
 "d" = "remove"
 "D" = "remove_branch"
 "f" = "fetch"

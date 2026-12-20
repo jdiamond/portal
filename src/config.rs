@@ -2414,6 +2414,15 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         assert_eq!(view.source.format, SourceFormat::Jsonl);
         assert!(view.details.is_some());
         assert_eq!(view.default_sort.as_deref(), Some("oldest"));
+        let ActionConfig::Goto(up) = &view.actions["up"] else {
+            panic!("`up` goes to a view");
+        };
+        assert_eq!(up.view, "repos");
+        assert!(up.with.is_empty(), "repos has vars of its own");
+        assert!(matches!(
+            view.keybindings.get("h"),
+            Some(KeyBindingConfig::Action(name)) if name == "up"
+        ));
         for name in ["remove", "remove_branch", "fetch"] {
             let command = shell(&view.actions[name]);
             assert_eq!(command.mode, ShellMode::Foreground, "{name}");

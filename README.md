@@ -139,6 +139,7 @@ press `f` first to learn which branches were deleted on the remote.
 | Key | Action in `worktrees` |
 |---|---|
 | `Enter` | Go to the worktree's directory |
+| `h` | Go up to the list of repositories, listed afresh |
 | `d` | Remove the worktree, after asking. Git refuses one with changes in it, and the branch stays |
 | `D` | Remove the worktree and delete its branch, after asking. A branch whose remote is `gone` is deleted with `-D`, since a squash merge never looks merged to `-d`; any other with `-d`, which refuses an unmerged one |
 | `f` | Fetch, dropping the branches that were deleted on the remote |

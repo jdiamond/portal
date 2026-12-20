@@ -144,15 +144,16 @@ parent a view declares.
 - **`worktrees`:** `up = { view = "repos" }`, with nothing to hand over. Going up
   from a repository's worktrees to the list of repositories is just switching
   views, since `repos` has its own `roots`. It lists afresh, so the `Trees`
-  count is current, which `[` doesn't give (see `goto-later`). Not written yet.
+  count is current, which `[` doesn't give (see `goto-later`). Done, on `h`.
 - **`select` is what makes it feel right.** Going up lands at the top of the
   list, not on the directory or repository you came from. `select` in
   `goto-later` puts the cursor on an item of the target, and `up` would use it.
   Do the two together.
 - **Keys:** done. Help is `?`, as in Lazygit, k9s, and Yazi, and `search_backward`
   has no default key (it's still an action; `/`, `n`, and `N` stay). That frees
-  `h` and `l` for a view to bind as up and in: `dirs` binds both. `repos` and
-  `worktrees` bind `h` to up when they have one.
+  `h` and `l` for a view to bind as up and in: `dirs` binds both, and `worktrees`
+  binds `h` to up (`repos`). `repos` has nothing above it in its file, so it binds
+  nothing until `space-gotos`.
 - **`Esc` isn't part of this.** It clears the filter and the search, and stays
   that way.
 
