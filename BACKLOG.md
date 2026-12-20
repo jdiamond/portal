@@ -71,10 +71,12 @@ magic sidecar; no config key.
 ### hidden-views — Hide a view with a view property
 
 `hidden = true` on `[views.NAME]`, false by default; `false` unhides through
-overlays. Hidden views are skipped by `v` and resolution and by `Tab`/`Shift+Tab`;
-when every view in a file is hidden, the file is hidden too. Hiding a built-in
-is `[views.npm-global] hidden = true` in `config.toml`. The built-in views list
-gets a "show hidden" toggle.
+overlays. Hidden views are skipped by `v` and resolution and by a space's bar and
+`Tab` (see `view-spaces`); when every view in a file is hidden, the file is
+hidden too. A view made only to be jumped to, such as a viewer for one kind of
+file, is what this is for: it doesn't show in `v`, and `jump` still reaches it.
+Hiding a built-in is `[views.npm-global] hidden = true` in `config.toml`. The
+built-in views list gets a "show hidden" toggle.
 
 ### view-output — Show a command's output
 
@@ -92,7 +94,7 @@ television are better.
 ### view-downloads — Views from the network (next)
 
 The `examples` view reads an index from the repository with `curl`: a JSON
-object per line with each view's file name, title, description, and the programs
+object per line with each view's file name, label, description, and the programs
 it needs. It shows whether your copy is installed or differs, and can read,
 install, or diff one. The address is a setting, so a `file://` one works before
 the repository is published. Then only `dirs` and `examples` stay built in.
@@ -107,21 +109,130 @@ view could replace them, with actions to open, read, copy, and edit. It needs a
 view setting to start typing a filter, the cursor to move while typing, and `v`
 not to touch the network.
 
-### view-keys — Keys that open a view
+### labels — Call a display name a `label`, and keep `title` for the title bar
 
-Bind a key to a view, such as `1` for `repos`, for the few used most.
+`title` is the display name of a view and of a sort, the text of the title bar, a
+theme class, and the heading of a popup. A name a person reads in a list isn't a
+title, and more are coming (`picker-labels`, `theme-labels`, `view-spaces`). Use
+one word for each role:
 
-### subviews — Moving between views with a selection
+- **name** — the key a thing is filed under and what you type: `repos`,
+  `--theme default`;
+- **label** — what a person sees for it in a list, picker, or bar:
+  "Repositories", "most used", "Catppuccin Mocha". `MenuEntry` already calls it
+  that;
+- **help** — a longer description, as actions have;
+- **title** — the title bar. It shows a view's `label` unless the view sets a
+  `title`, a format for the bar (see `title-format`).
 
-A key on an item opens another view that takes something from it:
+Rename the `title` key of views and sorts to `label` in the code, the built-in
+views, the README, and the tests, before anything else uses it. The `title` theme
+class stays, being the title bar's. The popup's heading could become `heading` so
+that `title` means one thing in the code. Finished items below still say `title`,
+as they did when they were done.
 
-- the versions of an outdated npm package, to install a chosen one;
-- the branches of a repository, to check one out;
-- a directory's files, then a view of one file through `bat` or a hex dump.
+### jump — Open another view of the file from the selected item
 
-This amounts to views that take parameters, plus a way back. Decide how values
-are passed in and returned before building any of it. Views that only sit side
-by side, without passing anything, can share a file today.
+An action with a `view` and no `run` opens another view of the same file, handing
+it values from the selected item, and any key can be bound to it. A file whose
+first view lists repositories can have `b` open that repository's branches; one
+that lists outdated npm packages can open a package's versions. `view-spaces`
+names such a file.
+
+```toml
+[views.repos.actions]
+branches = { view = "branches", with = { repo = "path" } }
+
+[views.repos.keybindings]
+"b" = "branches"
+
+[views.branches.vars]
+repo = "."
+```
+
+- **The values are `vars`.** `with` names a var of the target and the field of
+  the selected item that fills it, as a column's `selector` names a field. The
+  target sees it as it sees any var, an environment variable, in place of its
+  default. A target's `vars` are its parameters, and they always have defaults, so
+  the view still opens on its own. Loading checks that `view` names a view of the
+  file and that `with` names only vars it declares.
+- **Nothing is prompted for.** Values come only from the selected item, so typing
+  a path to open isn't possible, at first.
+- **Arguments carry.** A jump to another view of the file keeps the arguments the
+  current one was opened with, except those `with` sets.
+- **No return values.** The target does the work, since it has the context: a
+  package's versions get the package as a var, and their action installs the
+  chosen one.
+- **A location is a view and its arguments, and history is a stack of
+  locations.** A jump pushes one and loads the target fresh. `[` and `]` restore
+  a location as it was left and run nothing, as they do now. A new jump drops
+  what was forward, and a dropped view cancels its running commands. Jumps back
+  and forth would grow the stack, so cap it or collapse repeats.
+- **The title bar says what the view was opened with**, or you can't tell where
+  you are. That needs `labels`, and `title-format` seeing the view's vars.
+- **`Tab` and `Shift+Tab` stop cycling** (`next_view`, `previous_view`, their
+  keys, and the `views` hint), since cycling can't carry arguments or show
+  what's there. `view-spaces` brings back a visible version.
+- The core doesn't know what the values mean. A directory's `parent` or a file's
+  `ext` are fields the source prints.
+
+Later, each on its own:
+
+- `select` puts the cursor on an item of the target, so going up a directory
+  lands on the one you left.
+- A target chosen per item, such as a viewer by extension: an expression in the
+  action, like those in elements, reading the item's fields. A key names one
+  action, so the action has to choose.
+- `refresh_on_return`, which refreshes the row you jumped from when you come
+  back, since checking out a branch leaves the repository's row stale.
+- A way to set a view's vars from the command line for one run.
+- `when`, to say that an action doesn't apply to some rows.
+
+Replaces `subviews`. Jumps to another file are `space-jumps`.
+
+### view-spaces — A view file is a space, and shows its views
+
+A view file is a **view space**: views about one subject, such as a repository's
+list, branches, worktrees, and commits. The first is the one that opens, the
+others are reached by `jump`, and file order is their order. A view belongs to
+one space only, and the space is the unit that is shared (`view-downloads`
+fetches a file); a shared library of views can wait until someone asks. `OpenFile`
+is this in everything but name, and `Tab` cycles through its views with no sign of
+what is there, which `jump` removes. This item brings back a visible version:
+
+- a bar listing the members, numbered and labelled, when there is more than one;
+- `1`–`9` to go to a member by position, and `Tab` and `Shift+Tab` to the next and
+  previous. These move sideways: they carry the arguments, don't push history,
+  and members keep their place and load when first shown.
+
+Later, when the repetition shows up: keys and actions (so jumps) set for a whole
+space instead of repeated in each view, shared `vars`, and a label for the space
+(until then a file takes the label of its first view; see `picker-labels`). Those
+need top-level tables in a view file, which holds only `[views.NAME]` today, and
+a way to tweak them in the config.
+
+A catch: a `[views.NAME]` tweak in `config.toml` applies to any opened file that
+has a view of that name, so two spaces that each have a `branches` are both
+tweaked. Keep names distinct, or let a tweak name its space.
+
+Questions: where the bar goes (see `bars`); what happens past nine members; the
+digits shadow other bindings of them while in a space.
+
+### space-jumps — Jump to another space
+
+A `jump` that leaves the file: it opens another view file, at its first view or at
+a named one, with arguments of its own, since nothing carries across. It uses the
+same history, loads fresh, and `[` comes back.
+
+The address could follow HTML, so there is no second property: `#branches` is a
+view of this file, `repo` is a file's first view, and `repo#branches` is one view
+of another file. A bare name would then mean a file, not a view of this one, so
+decide whether `jump` should write `#branches` from the start.
+
+Also here, from the old `view-keys`: a key for the few spaces used most, such as
+`1` for `repos`, which clashes with `1`–`9` going to a member inside a space. A
+view that exists only to be jumped to, such as a viewer for one kind of file,
+shouldn't show in `v` (see `hidden-views`).
 
 ### hint-config — Choose the hints and their labels
 
@@ -138,12 +249,13 @@ dirty": the number of items with a given field set.
 
 ### title-format — A format string for the title
 
-The title bar is fixed: the view's `title`, a `·`, the count, and on the right the
-sort. A view could write its own as a format string with values such as the
-count, the visible count, and the sort, already formatted (`3 / 32` while
-filtering), so no conditionals are needed. Commands already take `{{field}}`
-placeholders, so those would look familiar, under their own names to keep them
-from item fields.
+The title bar is fixed: the view's `label`, a `·`, the count, and on the right the
+sort. A view could write its own `title` (see `labels`) as a format string with
+values such as the label, the count, the visible count, the sort, and the view's
+vars, already formatted (`3 / 32` while filtering), so no conditionals are
+needed. `jump` needs the vars, so that a view says what it was opened with.
+Commands already take `{{field}}` placeholders, so those would look familiar,
+under their own names to keep them from item fields.
 
 Open question: whether anything needs more than substitution. Counts over the
 items (see `bars`) do. CEL expressions now run in elements (see
@@ -180,28 +292,29 @@ An action, perhaps with a default key, that steps through `full`, `rounded`,
 All four toggles last for the session at first, like the theme picker. Keeping
 them is the same question as `theme-persistence`.
 
-### picker-titles — Show titles in the pickers and the help
+### picker-labels — Show labels in the pickers and the help
 
-The view picker lists names. It should show titles. The help popup's section
-heading ("repos view") needn't name the view at all: the section is the keys that
-apply only in the view on screen, so "This view" or "Only in this view" will do.
+The view picker lists names. It should show labels (see `labels`). The help
+popup's section heading ("repos view") needn't name the view at all: the section
+is the keys that apply only in the view on screen, so "This view" or "Only in
+this view" will do.
 
-The picker lists view files, and a file can hold several views (`Tab` moves
-between them), so a file needs a title. A view file holds only `[views.NAME]`
-tables today, so a title for the file would be a top-level `title` key, a
-deliberate exception. Without one, a file takes the title of its first view, so
-a file with one view (nearly all of them) sets it once; and without that, its
-name.
+The picker lists view files, which are spaces (see `view-spaces`) and can hold
+several views, so a file needs a label. A view file holds only `[views.NAME]`
+tables today, so a label for the file would be a top-level `label` key, a
+deliberate exception that `view-spaces` may make ordinary. Without one, a file
+takes the label of its first view, so a file with one view (nearly all of them)
+sets it once; and without that, its name.
 
-### theme-titles — Titles for themes, and the default first
+### theme-labels — Labels for themes, and the default first
 
 The theme picker sorts by name, so `default` lands after every `catppuccin-*`.
-Put it first, and give themes titles to show ("Catppuccin Mocha") while the name
+Put it first, and give themes labels to show ("Catppuccin Mocha") while the name
 stays what `--theme` and `theme` take.
 
-A theme's keys are its classes, and `title` is a class, so a theme's own title
-can't be called `title`. Choose another key, or move the classes under their own
-table.
+A theme's keys are its classes, so a theme's own label sits among them, and a
+class that someday shares its name would clash. Move the classes under their own
+table, which settles that for any key a theme gains.
 
 ### view-sources — Your views and the built-in ones in the picker
 
@@ -214,7 +327,7 @@ which a name is.
 ### sort-picker — Choose a sort from a list
 
 `s` (`next_sort`) cycles, which is slow with several sorts. Add `select_sort`
-beside `select_view` and `select_theme`, a picker listing the sorts by title
+beside `select_view` and `select_theme`, a picker listing the sorts by label
 with the one in use marked, bound to `S` by default. Decide whether to keep both
 keys.
 
@@ -439,6 +552,9 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   concurrent pull.
 - Lazygit's `git.autoForwardBranches` fast-forwards branches that are only
   behind, so a repository's behind count can drop without a pull.
+- Words for what a thing is called: the **name** is the key and what you type,
+  the **label** is what a person sees in a list, picker, or bar, **help** is a
+  longer description, and **title** is only the title bar. See `labels`.
 - The parts of the screen: the **title bar** is the top line, the **header** is
   the row of column headers under it, the rows are the **content**, and the
   **status bar** is the bottom line. The classes and settings follow: `title`,
