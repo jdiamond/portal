@@ -7,8 +7,7 @@ in this file's Git history.
 ## Principles
 
 - **No unrequested work.** Portal runs a command only for something you are
-  looking at or asked to refresh, whether or not it touches the network. A view
-  says how eagerly its details load; refreshing never fetches more than that.
+  looking at or asked to refresh. A view says how eagerly its details load; refreshing never fetches more than that.
 - **Opinions live in the default config**, where they can be overridden, not in
   the code.
 - **The core doesn't know what a view is about.** Git, npm, and zoxide appear
@@ -71,25 +70,26 @@ magic sidecar; no config key.
 ### hidden-views — Hide a view with a view property
 
 `hidden = true` on `[views.NAME]`, false by default; `false` unhides through
-overlays. Hidden views are skipped by `v` and resolution and by a space's bar and
-the bar (see `view-spaces`); when every view in a file is hidden, the file is
+overlays. Hidden views are skipped by `v`, by resolution, and by a space's bar (see
+`view-spaces`); when every view in a file is hidden, the file is
 hidden too. A view made only to be gone to, such as a viewer for one kind of
 file, is what this is for: it doesn't show in `v`, and `goto` still reaches it.
-Hiding a built-in is `[views.npm-global] hidden = true` in `config.toml`. The
-built-in views list gets a "show hidden" toggle.
+Hiding a built-in is `[views.npm-global] hidden = true` in `config.toml`. The `v`
+picker gets a "show hidden" toggle (design it with `view-sources` and
+`picker-labels`, which also add to the picker).
 
 ### view-output — Show a command's output
 
 An action mode that captures stdout and shows it in a scrollable popup, for
 things like `git log` or `npm view`. A foreground action piped to a pager does
-much of this today.
+much of this today. It isn't a preview pane (see Rejected): it shows what one
+action printed, and goes away.
 
-### view-cookbook — More example views
+### view-cookbook — More views to ship
 
-Ones where a row has a status to show or something to do to it: SSH hosts and
+Views for `config/`, built in, where a row has a status to show or something to do to it: SSH hosts and
 outdated Homebrew packages first; then Git branches (reached from `repos` with a
-`goto`, as `worktrees` is), containers,
-and `just` recipes. Not plain searches, such as shell history, where fzf and
+`goto`, as `worktrees` is), containers, and `just` recipes. Not plain searches, such as shell history, where fzf and
 television are better.
 
 ### goto-later — What goto leaves out
@@ -104,17 +104,20 @@ Each on its own, when someone needs it:
 - `when`, to say that an action doesn't apply to some rows.
 - Prompting for a value, typing a path to open, say (see `source-prompts`).
 
+The target and `when` are CEL over `item` and `vars`, like `with`
+(see `cel-uniform`); `when` is a boolean, such as `'{item.remote == "gone"}'`.
+
 ### cel-uniform — Use CEL wherever Portal takes a value
 
-Elements take literal text or one whole-field `{expression}` over `item` and
-`value`. A `goto`'s `with` now does too, over `item` and `vars` (the vars of the
-view you leave, with what it was opened with), so the expression language is one
-thing to learn. The rest of Portal's values should follow, each its own change:
+A value is literal text or one whole-field `{expression}`, so the expression
+language is one thing to learn. Elements read `item` and `value`; the rest read
+`item` and `vars` (the vars of the view you leave, with what it was opened with).
+The rest of Portal's values should follow, each its own change:
 
-- `confirm`: done, as `'{"Remove worktree " + item.name + "?"}'`.
-- `view` on a goto, for a target chosen per item (see `goto-later`).
-- `when` on an action, a boolean over `item`: `'{item.remote == "gone"}'`.
+- `view` on a goto, and `when` on an action (see `goto-later`).
 - `title` (see `title-format`), over `vars`, the counts, and the sort.
+
+Already CEL: elements, `with`, `select`, `confirm`, and `invalidates.item`.
 
 Left alone: the `{{field}}` placeholders in a command's `run`. They are text
 with holes in it, so the whole-field rule can't fit, and they shell-quote what
@@ -132,9 +135,7 @@ isn't run).
 A view file is a **view space**: views about one subject, such as a repository's
 list, branches, worktrees, and commits. The first is the one that opens, the
 others are reached by a `goto` action, and file order is their order. A view
-belongs to one space only, and the space is the unit that is shared
-a shared library of views can wait until
-someone asks. `OpenFile` is this in everything but name, and nothing shows which
+belongs to one space only, and the space is the unit you copy. `OpenFile` is this in everything but name, and nothing shows which
 views a file has. This item adds a visible version:
 
 - a bar listing the members, numbered and labelled, when there is more than one;
@@ -167,10 +168,9 @@ view of this file, `repo` is a file's first view, and `repo#branches` is one vie
 of another file. A bare name would then mean a file, not a view of this one, so
 decide whether `view` should write `#branches` from the start.
 
-Also here, from the old `view-keys`: a key for the few spaces used most, such as
-`1` for `repos`, which clashes with `1`–`9` going to a member inside a space. A
-view that exists only to be gone to, such as a viewer for one kind of file,
-shouldn't show in `v` (see `hidden-views`).
+Also here: a key for the few spaces used most, such as `1` for `repos`, which
+clashes with `1`–`9` going to a member inside a space. A view that exists only to
+be gone to shouldn't show in `v` (see `hidden-views`).
 
 ### hint-config — Choose the hints and their labels
 
@@ -185,21 +185,17 @@ the filter, the status, or else key hints. A bar would be a list of named pieces
 chosen in config, including counts over the items, such as "3 behind" or "5
 dirty": the number of items with a given field set.
 
-### title-format — A format string for the title
+### title-format — An expression for the title
 
 The title bar is fixed: the view's `label`, a `·`, the count, and on the right the
-sort. A view could write its own `title` (see `labels`) as a format string with
-values such as the label, the count, the visible count, the sort, and the view's
-vars, already formatted (`3 / 32` while filtering), so no conditionals are
-needed. The title shows the arguments a view was opened with, as `label: a, b`;
-this would let a view write that itself.
-Commands already take `{{field}}` placeholders, so those would look familiar,
-under their own names to keep them from item fields.
+sort. A view could write its own `title` (see `labels`) as a CEL expression, like
+every other value (see `cel-uniform`), over what the title shows today: the
+label, the count, the visible count, the sort, and the view's vars. The title
+shows the arguments a view was opened with, as `label: a, b`; this would let a
+view write that itself.
 
-Open question: whether anything needs more than substitution. Counts over the
-items (see `bars`) do. CEL expressions now run in elements (see
-`element-expressions`); reuse that engine rather than adding another format
-language. Don't build it for the title alone.
+Counts over the items (see `bars`) are the same need, so build them once. Don't
+build this for the title alone.
 
 ### translations — Portal's own words in other languages
 
@@ -340,10 +336,10 @@ to the cast.
 
 Most errors already auto-open the popup; `e` reopens the log. A background
 action's failure doesn't open it: it shows only as the last error in the status
-bar, cut to 40 characters, so a refused `git worktree remove` is easy to miss. Add a visible hint
-when errors exist, such as "2 errors · e to show", so `e` isn't hidden knowledge.
-The same hint can carry config warnings (see `config-warnings`). Overlaps
-`bars`; a minimal version can land earlier.
+bar, cut to 40 characters, so a refused `git worktree remove` is easy to miss. Add a visible hint when
+errors exist, such as "2 errors · e to show", so `e` isn't hidden knowledge. The
+same hint can carry config warnings (see `config-warnings`). Overlaps `bars`; a
+minimal version can land earlier.
 
 ### config-warnings — Warn about soft config mistakes without refusing to start
 
@@ -376,8 +372,7 @@ module rather than widening production visibility.
 
 ### decompose-modules — Split the big orchestrators by seam
 
-After tests move out, `app.rs` is still about 1,700 lines and `config.rs` about
-1,300. Don't split by line count or scatter `impl App` across arbitrary files.
+After tests move out, `app.rs` and `config.rs` are still large. Don't split by line count or scatter `impl App` across arbitrary files.
 Extract cohesive pieces when touched: from `app.rs`, shell command
 templating/quoting/execution and view history (`OpenFile`, back/forward,
 `Place`), plus narrower accessors or a screen view-model instead of many
@@ -414,10 +409,10 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 - `borders` — `border = "full" | "rounded" | "top" | "none"`, set for every
   table and overridden by a view; `top` by default. The title bar has its own
   `title` class, and `selected` is only a background so rows keep their colors
-- `view-names` — a view and each of its sorts can set a `title`, shown in the
-  title bar in place of its name; the sort is right-aligned as `sort: most used`,
-  and the view's place among the views is gone (the `views` hint says there are
-  several)
+- `view-names` — a view and each of its sorts can set a name to show (a `title`
+  then, a `label` since `labels`), shown in the title bar in place of its name;
+  the sort is right-aligned as `sort: most used`, and the view's place among the
+  views is gone (the `views` hint says there are several)
 - `fetch-pull-errors`, `structured-ahead-behind`, `kill-fetch-column`,
   `kill-tree-view`
 - `error-truncation` — long error messages in the footer truncate by characters
@@ -459,7 +454,6 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   only the title bar and its theme class, and `name`, `label`, and `help` are
   the other words for what a thing is called, what a person sees, and what it
   does
-
 - `goto` — an action with a `view` and no `run` opens another view of the same
   file, and `with` sets that view's `vars` to literal text or a CEL expression
   over the selected item and the vars of the view it leaves
@@ -477,7 +471,6 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   never pushed, tracking), unpushed commits, whether it's merged, the age of its
   last commit, and uncommitted changes, and removes a worktree, with its branch
   where the remote's is gone
-
 - `go-up` — going up is a `goto` written in the view that needs it, not an
   action Portal knows or a parent a view declares. `dirs` goes up on `h`, with
   `root = '{absolute(vars.root + "/..")}'`, which needs no selected item and so
@@ -486,7 +479,6 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   it, so going up lands on the row you left. `absolute(path)` works out `.` and
   `..` as text, which keeps the title short and gives `select` an ID. Help moved
   to `?`, and `search_backward` has no default key, which freed `h` and `l`
-
 - `confirm` — an action can ask a question before it runs, as literal text or a
   CEL expression over `item`, `vars`, and `count` (how many items it will run
   on). It is a popup over the list: `Enter` or `y` runs it, and any other key
@@ -495,14 +487,12 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   and nothing runs, and `confirm = false` in a tweak turns one off. Loading
   compiles the expression. The worktrees view's `remove` and `remove_branch`
   ask this way, not by reading from the shell
-
 - `confirm-background` — `refresh = true` works on a background action too: the
   view's source runs again once, after the last of the items the action ran on
   has finished, whether or not they succeeded. The worktrees view's `remove`,
   `remove_branch`, and `fetch` run in the background, so Portal no longer leaves
   the screen, and their `read`s are gone: what a script prints to stderr is the
   error in the status bar and `e`
-
 - `invalidates` — an action that changes something shown in another view of the
   file says which rows: `invalidates = { view = "repos", item = '{absolute(vars.repo)}' }`.
   When it finishes, those rows have their details run again the next time they're
@@ -533,7 +523,6 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   expressions decide missing values and text formatting; see
   `element-expressions`.
 - **Dimming rows by frecency** — old repositories don't warrant a gradient.
-
 - **Colors in views, or theme classes only a view knows** — a view names one of
   the classes every theme styles, so every theme works with every view. To look
   different somewhere, tweak the theme in the config.
