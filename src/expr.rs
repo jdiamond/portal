@@ -1,9 +1,10 @@
-/// CEL expressions in view elements.
+/// CEL expressions in view elements, and in what an action hands to a view.
 ///
-/// A string field of an element is either literal text or one expression
-/// wrapped in curlies, as in `"{item.branch}"`. Text and expressions don't mix.
-/// Expressions are compiled when the config loads and evaluated while rows are
-/// prepared, so a mistake in one is a config error or a marker in the row.
+/// A string field is either literal text or one expression wrapped in curlies,
+/// as in `"{item.branch}"`. Text and expressions don't mix. Expressions are
+/// compiled when the config loads and evaluated while rows are prepared, or when
+/// an action runs, so a mistake in one is a config error, a marker in the row, or
+/// a message.
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
@@ -94,12 +95,12 @@ impl Element {
             anyhow::bail!("{path}.selector: cannot be empty");
         }
         Ok(Self {
-            selector: Text::compile(selector, &format!("{path}.selector"), false)?,
+            selector: Text::compile(selector, &format!("{path}.selector"), &["item"])?,
             format: format
-                .map(|text| Text::compile(text, &format!("{path}.format"), true))
+                .map(|text| Text::compile(text, &format!("{path}.format"), &["item", "value"]))
                 .transpose()?,
             class: class
-                .map(|text| Text::compile(text, &format!("{path}.class"), true))
+                .map(|text| Text::compile(text, &format!("{path}.class"), &["item", "value"]))
                 .transpose()?,
         })
     }
@@ -162,19 +163,19 @@ fn error_marker(path: &str, message: &str, report: &mut impl FnMut(&str, &str)) 
 
 impl Text {
     /// Literal text, or the expression inside one pair of curlies spanning it.
-    fn compile(source: &str, path: &str, allow_value: bool) -> Result<Self> {
+    fn compile(source: &str, path: &str, variables: &[&str]) -> Result<Self> {
         let Some(inner) = source
             .strip_prefix('{')
             .and_then(|rest| rest.strip_suffix('}'))
         else {
             return Ok(Text::Literal(source.to_string()));
         };
-        Expression::compile(inner, path, allow_value).map(Text::Expression)
+        Expression::compile(inner, path, variables).map(Text::Expression)
     }
 }
 
 impl Expression {
-    fn compile(source: &str, path: &str, allow_value: bool) -> Result<Self> {
+    fn compile(source: &str, path: &str, variables: &[&str]) -> Result<Self> {
         if source.trim().is_empty() {
             anyhow::bail!("{path}: the expression between the curlies is empty");
         }
@@ -184,14 +185,12 @@ impl Expression {
         })?;
         let references = program.references();
         for variable in references.variables() {
-            let known = variable == "item" || (allow_value && variable == "value");
-            if !known {
-                let names = if allow_value {
-                    "`item` and `value`"
-                } else {
-                    "`item`"
-                };
-                anyhow::bail!("{path}: there is no variable `{variable}`; use {names}");
+            if !variables.contains(&variable) {
+                let names: Vec<String> = variables.iter().map(|name| format!("`{name}`")).collect();
+                anyhow::bail!(
+                    "{path}: there is no variable `{variable}`; use {}",
+                    names.join(" and ")
+                );
             }
         }
         for function in references.functions() {
@@ -254,24 +253,122 @@ impl<'a> Row<'a> {
     /// The CEL context with `item` bound, made on first use.
     fn context(&mut self) -> &mut Context<'static, 'static> {
         self.context.get_or_insert_with(|| {
-            let mut fields: HashMap<Key, Cel> = HashMap::new();
-            for name in &self.named {
-                fields.insert(Key::from(*name), Cel::Null);
-            }
-            fields.insert(Key::from("id"), Cel::String(Arc::new(self.item.id.clone())));
-            for (name, value) in self.item.fields() {
-                fields.insert(Key::from(name), field_to_cel(value));
-            }
             let mut context = Context::with_env(ENV.clone());
             add_helpers(&mut context);
-            context.add_variable_from_value(
-                "item",
-                Cel::Map(Map {
-                    map: Arc::new(fields),
-                }),
-            );
+            context.add_variable_from_value("item", item_map(self.item, &self.named));
             context
         })
+    }
+}
+
+/// An item's fields as a CEL map, with `id`, and with each of `named` that the
+/// item lacks as `null`.
+fn item_map(item: &Item, named: &[&str]) -> Cel {
+    let mut fields: HashMap<Key, Cel> = HashMap::new();
+    for name in named {
+        fields.insert(Key::from(*name), Cel::Null);
+    }
+    fields.insert(Key::from("id"), Cel::String(Arc::new(item.id.clone())));
+    for (name, value) in item.fields() {
+        fields.insert(Key::from(name), field_to_cel(value));
+    }
+    Cel::Map(Map {
+        map: Arc::new(fields),
+    })
+}
+
+/// What an action hands to the view it goes to for one of that view's vars:
+/// literal text, or one expression that sees `item`, the selected item, and
+/// `vars`, the vars of the view it goes from, with what it was opened with.
+#[derive(Debug, Clone)]
+pub struct Argument {
+    text: Text,
+}
+
+impl Argument {
+    /// Compile what was written at `path`.
+    pub fn compile(source: &str, path: &str) -> Result<Self> {
+        Text::compile(source, path, &["item", "vars"]).map(|text| Self { text })
+    }
+
+    /// Whether it reads the selected item, so that it can't be worked out with
+    /// none.
+    pub fn needs_item(&self) -> bool {
+        match &self.text {
+            Text::Literal(_) => false,
+            Text::Expression(expression) => expression
+                .program
+                .references()
+                .variables()
+                .contains(&"item"),
+        }
+    }
+
+    /// The text to set the var to. `args` stand in for the defaults in `vars`.
+    /// A result that is `null` or a list or map is an error, since the var
+    /// would have no text.
+    pub fn evaluate(
+        &self,
+        item: Option<&Item>,
+        vars: &toml::Table,
+        args: &[(String, String)],
+    ) -> Result<String, String> {
+        let expression = match &self.text {
+            Text::Literal(text) => return Ok(text.clone()),
+            Text::Expression(expression) => expression,
+        };
+        let mut context = Context::with_env(ENV.clone());
+        add_helpers(&mut context);
+        let named: Vec<&str> = expression.fields.iter().map(String::as_str).collect();
+        context.add_variable_from_value(
+            "item",
+            item.map_or(Cel::Null, |item| item_map(item, &named)),
+        );
+        context.add_variable_from_value("vars", vars_map(vars, args));
+        match expression
+            .program
+            .execute(&context)
+            .map_err(|error| error.to_string())?
+        {
+            Cel::Null => Err("gave no value (`null`)".into()),
+            Cel::List(_) | Cel::Map(_) => Err("must give text or a number, not a list".into()),
+            other => Ok(natural(&other)),
+        }
+    }
+}
+
+/// A view's vars as a CEL map: a list stays a list, and what the view was
+/// opened with replaces the default as text.
+fn vars_map(vars: &toml::Table, args: &[(String, String)]) -> Cel {
+    let mut map: HashMap<Key, Cel> = vars
+        .iter()
+        .map(|(name, value)| (Key::from(name.as_str()), toml_to_cel(value)))
+        .collect();
+    for (name, value) in args {
+        map.insert(
+            Key::from(name.as_str()),
+            Cel::String(Arc::new(value.clone())),
+        );
+    }
+    Cel::Map(Map { map: Arc::new(map) })
+}
+
+fn toml_to_cel(value: &toml::Value) -> Cel {
+    match value {
+        toml::Value::String(text) => Cel::String(Arc::new(text.clone())),
+        toml::Value::Integer(number) => Cel::Int(*number),
+        toml::Value::Float(number) => Cel::Float(*number),
+        toml::Value::Boolean(value) => Cel::Bool(*value),
+        toml::Value::Datetime(date) => Cel::String(Arc::new(date.to_string())),
+        toml::Value::Array(items) => Cel::List(Arc::new(items.iter().map(toml_to_cel).collect())),
+        toml::Value::Table(table) => Cel::Map(Map {
+            map: Arc::new(
+                table
+                    .iter()
+                    .map(|(name, value)| (Key::from(name.as_str()), toml_to_cel(value)))
+                    .collect(),
+            ),
+        }),
     }
 }
 
@@ -768,5 +865,78 @@ mod tests {
             item_fields(r#"item.a + item . b + item["c"] + "item.d" + other.item.e + item.f.g"#),
             ["a", "b", "c", "f"]
         );
+    }
+
+    fn argument(source: &str) -> Argument {
+        Argument::compile(source, "test").unwrap()
+    }
+
+    fn vars(toml: &str) -> toml::Table {
+        toml::from_str(toml).unwrap()
+    }
+
+    #[test]
+    fn an_argument_is_text_or_an_expression_over_the_item_and_the_vars() {
+        let item = item(&[
+            ("path", Value::from("/code/one")),
+            ("count", Value::from(3)),
+        ]);
+        let vars = vars("root = \".\"\nroots = [\"a\", \"b\"]\nlimit = 5\n");
+        let evaluate = |source: &str| argument(source).evaluate(Some(&item), &vars, &[]);
+
+        assert_eq!(evaluate("path"), Ok("path".into()), "text is text");
+        assert_eq!(evaluate("{item.path}"), Ok("/code/one".into()));
+        assert_eq!(evaluate("{item.id}"), Ok("item-1".into()));
+        assert_eq!(evaluate("{vars.root + \"/..\"}"), Ok("./..".into()));
+        assert_eq!(evaluate("{vars.roots[1]}"), Ok("b".into()));
+        assert_eq!(evaluate("{item.count + vars.limit}"), Ok("8".into()));
+        assert_eq!(evaluate("{truncate(item.path, 5)}"), Ok("/cod…".into()));
+    }
+
+    #[test]
+    fn what_a_view_was_opened_with_replaces_the_default_in_vars() {
+        let vars = vars("root = \".\"\n");
+        let args = [("root".to_string(), "/a/b".to_string())];
+        assert_eq!(
+            argument("{vars.root + \"/..\"}").evaluate(None, &vars, &args),
+            Ok("/a/b/..".into())
+        );
+    }
+
+    #[test]
+    fn an_argument_says_when_it_needs_the_item() {
+        assert!(argument("{item.path}").needs_item());
+        assert!(argument("{vars.root + item.id}").needs_item());
+        assert!(!argument("{vars.root}").needs_item());
+        assert!(!argument("item.path").needs_item(), "that is text");
+    }
+
+    #[test]
+    fn an_argument_must_come_to_text_or_a_number() {
+        let item = item(&[
+            ("path", Value::from("/x")),
+            ("tags", Value::from(vec!["a"])),
+        ]);
+        let vars = vars("");
+        let evaluate = |source: &str| argument(source).evaluate(Some(&item), &vars, &[]);
+
+        let missing = evaluate("{item.nothing}").unwrap_err();
+        assert!(missing.contains("no value"), "{missing}");
+        let list = evaluate("{item.tags}").unwrap_err();
+        assert!(list.contains("text or a number"), "{list}");
+        assert!(evaluate("{item.path + 1}").is_err(), "CEL is strict");
+        assert_eq!(evaluate("{1 + 1}"), Ok("2".into()));
+        assert_eq!(evaluate("{true}"), Ok("true".into()));
+    }
+
+    #[test]
+    fn an_argument_knows_item_and_vars_and_nothing_else() {
+        let error = Argument::compile("{value}", "views.a.with.b").unwrap_err();
+        let error = error.to_string();
+        assert!(error.starts_with("views.a.with.b:"), "{error}");
+        assert!(error.contains("use `item` and `vars`"), "{error}");
+        // `vars` is no variable of an element.
+        let error = Element::compile("{vars.x}", None, None, "test").unwrap_err();
+        assert!(error.to_string().contains("use `item`"), "{error}");
     }
 }

@@ -18,6 +18,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::{Frame, Terminal};
 
 use crate::config::{Config, DetailsLoad, ViewConfig};
+use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, ShellMode};
 use crate::menu::{ActionMenu, MenuEntry, MenuOutcome, MenuTarget};
@@ -1490,25 +1491,39 @@ impl App {
             .filter(|(var, _)| target.vars.contains_key(var))
             .cloned()
             .collect();
-        if !with.is_empty() {
-            let Some(item) = self.current_item() else {
+        let mut arguments = Vec::new();
+        for (var, source) in with {
+            match Argument::compile(source, &format!("with.{var}")) {
+                Ok(argument) => arguments.push((var, argument)),
+                Err(error) => return self.report(view.into(), error),
+            }
+        }
+        if !arguments.is_empty() {
+            let item = self.current_item().cloned();
+            if item.is_none() && arguments.iter().any(|(_, argument)| argument.needs_item()) {
                 return;
-            };
-            for (var, field) in with {
-                let value = if field == "id" && item.field(field).is_none() {
-                    Ok(item.id.clone())
-                } else {
-                    template_value(field, item.field(field))
-                };
-                match value {
+            }
+            let own = self
+                .open_file(&file)
+                .views
+                .iter()
+                .find(|candidate| candidate.name == self.view.name)
+                .map(|config| config.vars.clone())
+                .unwrap_or_default();
+            for (var, argument) in arguments {
+                match argument.evaluate(item.as_ref(), &own, &self.view.args) {
                     Ok(value) if value.contains('\0') => {
-                        let error = anyhow::anyhow!("`{field}` can't be passed on: it holds a NUL");
-                        return self.report(item.display_name().into(), error);
+                        let error =
+                            anyhow::anyhow!("with.{var}: it holds a NUL, which can't be passed on");
+                        return self.report(view.into(), error);
                     }
                     Ok(value) => {
                         args.insert(var.clone(), value);
                     }
-                    Err(error) => return self.report(item.display_name().into(), error),
+                    Err(message) => {
+                        let error = anyhow::anyhow!("with.{var}: {message}");
+                        return self.report(view.into(), error);
+                    }
                 }
             }
         }
@@ -3296,7 +3311,7 @@ default_view = "git"
 [views.repos.source]
 command = "true"
 [views.repos.actions]
-branches = { view = "branches", with = { repo = "path" }, help = "Its branches" }
+branches = { view = "branches", with = { repo = '{item.path}' }, help = "Its branches" }
 bare = { view = "tags" }
 [views.repos.keybindings]
 "b" = "branches"
@@ -3310,9 +3325,13 @@ untouched = "x"
 [views.branches.actions]
 commits = { view = "commits" }
 other = { view = "elsewhere" }
+up = { view = "branches", with = { repo = '{vars.repo + "/.."}' } }
+pin = { view = "commits", with = { repo = "/pinned" } }
 [views.branches.keybindings]
 "c" = "commits"
 "o" = "other"
+"u" = "up"
+"p" = "pin"
 
 [views.commits.source]
 command = "true"
@@ -3426,8 +3445,45 @@ command = "true"
         assert_eq!(app.view.name, "repos");
         assert!(app.show_errors);
         let (name, message) = app.errors.back().unwrap();
-        assert_eq!(name, "no path");
-        assert!(message.contains("no field `path`"), "{message}");
+        assert_eq!(name, "branches");
+        assert!(message.starts_with("with.repo: gave no value"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_goto_that_reads_the_item_needs_one() {
+        let mut app = app_on_repos(&[]);
+
+        press(&mut app, KeyCode::Char('b'));
+
+        assert_eq!(app.view.name, "repos");
+        assert!(
+            app.errors.is_empty(),
+            "nothing is selected, so nothing is said"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_goto_can_work_out_a_value_from_the_vars_of_the_view_it_leaves() {
+        let mut app = app_on_repos(&["/code/one"]);
+
+        // Going up needs no item: it reads what `branches` was opened with.
+        press(&mut app, KeyCode::Char('b'));
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(app.view.name, "branches");
+        assert_eq!(args(&app), [("repo", "/code/one/..")]);
+
+        // Each time it reads what it was opened with, not the default.
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(args(&app), [("repo", "/code/one/../..")]);
+    }
+
+    #[tokio::test]
+    async fn a_goto_can_hand_over_text_as_it_is() {
+        let mut app = app_on_repos(&["/code/one"]);
+        press_all(&mut app, &[KeyCode::Char('b'), KeyCode::Char('p')]);
+
+        assert_eq!(app.view.name, "commits");
+        assert_eq!(args(&app), [("repo", "/pinned")]);
     }
 
     #[tokio::test]
@@ -3512,7 +3568,7 @@ command = "true"
 
         app.goto(
             "branches",
-            &BTreeMap::from([("repo".into(), "path".into())]),
+            &BTreeMap::from([("repo".into(), "{item.path}".into())]),
         );
 
         assert_eq!(app.back.len(), depth);

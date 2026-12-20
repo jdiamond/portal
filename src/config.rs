@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use ratatui::layout::Constraint;
 
-use crate::expr::Element;
+use crate::expr::{Argument, Element};
 use crate::keymap::{
     ActionConfig, GotoConfig, KeyBindingConfig, Refresh, ShellMode, parse_action, parse_key,
 };
@@ -1248,7 +1248,7 @@ fn validate_goto(goto: &GotoConfig, views: &[ViewConfig], path: &str) -> Result<
             names.join(", ")
         );
     };
-    for (var, field) in &goto.with {
+    for (var, source) in &goto.with {
         if !target.vars.contains_key(var) {
             let declared: Vec<&str> = target.vars.keys().map(String::as_str).collect();
             let declared = if declared.is_empty() {
@@ -1261,9 +1261,7 @@ fn validate_goto(goto: &GotoConfig, views: &[ViewConfig], path: &str) -> Result<
                 target.name
             );
         }
-        if field.trim().is_empty() {
-            anyhow::bail!("{path}.with.{var}: name the field of the item to take it from");
-        }
+        Argument::compile(source, &format!("{path}.with.{var}"))?;
     }
     Ok(())
 }
@@ -2264,7 +2262,7 @@ act = {action}
 [views.repos.source]
 command = "true"
 [views.repos.actions]
-branches = { view = "branches", with = { repo = "path" } }
+branches = { view = "branches", with = { repo = '{item.path}' } }
 [views.branches.source]
 command = "true"
 [views.branches.vars]
@@ -2283,7 +2281,7 @@ repo = "."
             panic!("a view and no command");
         };
         assert_eq!(goto.view, "branches");
-        assert_eq!(goto.with["repo"], "path");
+        assert_eq!(goto.with["repo"], "{item.path}");
     }
 
     #[test]
@@ -2295,7 +2293,7 @@ command = "true"
 [views.dirs.vars]
 root = "."
 [views.dirs.actions]
-into = { view = "dirs", with = { root = "id" } }
+into = { view = "dirs", with = { root = '{item.id}' } }
 "#,
         )
         .unwrap();
@@ -2320,13 +2318,27 @@ into = { view = "dirs", with = { root = "id" } }
             "{missing}"
         );
 
-        let undeclared = error(&GOTO.replace("repo = \"path\"", "owner = \"path\""));
+        let undeclared = error(&GOTO.replace("with = { repo", "with = { owner"));
         assert!(undeclared.contains("with.owner"), "{undeclared}");
         assert!(undeclared.contains("no var `owner`"), "{undeclared}");
         assert!(undeclared.contains("its vars are repo"), "{undeclared}");
 
-        let empty = error(&GOTO.replace("repo = \"path\"", "repo = \" \""));
-        assert!(empty.contains("name the field"), "{empty}");
+        let empty = error(&GOTO.replace("'{item.path}'", "'{ }'"));
+        assert!(
+            empty.contains("views.repos.actions.branches.with.repo"),
+            "{empty}"
+        );
+        assert!(empty.contains("is empty"), "{empty}");
+
+        let unknown = error(&GOTO.replace("{item.path}", "{row.path}"));
+        assert!(unknown.contains("with.repo"), "{unknown}");
+        assert!(
+            unknown.contains("no variable `row`; use `item` and `vars`"),
+            "{unknown}"
+        );
+
+        let broken = error(&GOTO.replace("{item.path}", "{item.path +}"));
+        assert!(broken.contains("with.repo"), "{broken}");
     }
 
     #[test]
@@ -2388,7 +2400,7 @@ into = { view = "dirs", with = { root = "id" } }
             panic!("`worktrees` goes to a view");
         };
         assert_eq!(goto.view, "worktrees");
-        assert_eq!(goto.with["repo"], "path");
+        assert_eq!(goto.with["repo"], "{item.path}");
         assert!(views[1].vars.contains_key("repo"));
     }
 

@@ -134,8 +134,8 @@ pub struct CommandConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GotoConfig {
     pub view: String,
-    /// The vars to set in the view, each with the field of the selected item
-    /// to take it from.
+    /// The vars to set in the view, each with what to set it to: literal text,
+    /// or an expression over the selected item and this view's vars.
     pub with: BTreeMap<String, String>,
     /// Help text shown in the help popup; falls back to the view's name.
     pub help: Option<String>,

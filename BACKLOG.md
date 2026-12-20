@@ -116,9 +116,10 @@ Each on its own, when someone needs it:
 
 - `select` puts the cursor on an item of the target, so going up a directory
   lands on the one you left.
-- A target chosen per item, such as a viewer by extension: an expression in the
-  action, like those in elements, reading the item's fields. A key names one
-  action, so the action has to choose.
+- A target chosen per item, such as a viewer by extension: `view` as an
+  expression, like `with`, reading the item's fields. A key names one action, so
+  the action has to choose. A literal is still checked at load; an expression
+  can't be.
 - `refresh_on_return`, which refreshes the row you left when you come back. After
   removing a worktree, `repos` still shows the old `Trees` count until `r`;
   checking out a branch leaves the repository's row stale the same way.
@@ -135,16 +136,15 @@ are, whatever way you came, so starting in `~/code/portal/src` it still reaches
 `goto` written in the view that needs it, with a key, and not a new action or a
 parent a view declares.
 
-- **`dirs`:** `h` goes to `dirs` with `root` set to `{{root}}/..`. This can't be
-  written today. `with` reads fields of the selected item, whose `parent` is
-  `root` itself, and an empty directory has no item. So `with` also needs to read
-  the view's own vars, as a template like the `{{field}}` placeholders in
-  commands. The source already resolves `root` with `cd`, so `..` works. Check
-  that the title doesn't then show the raw `..`.
+- **`dirs`:** done as an `up` action in the `a` menu, with no key yet: `with`
+  values are CEL (see `cel-uniform`), and `root = '{vars.root + "/.."}'` reads
+  the view's own root, so it works in an empty directory. The title shows the
+  value as written, so it reads `./..` and then `./../..`. Make the source or
+  the title tidy that, or let an expression normalise it.
 - **`worktrees`:** `up = { view = "repos" }`, with nothing to hand over. Going up
   from a repository's worktrees to the list of repositories is just switching
   views, since `repos` has its own `roots`. It lists afresh, so the `Trees`
-  count is current, which `[` doesn't give (see `goto-later`).
+  count is current, which `[` doesn't give (see `goto-later`). Not written yet.
 - **`select` is what makes it feel right.** Going up lands at the top of the
   list, not on the directory or repository you came from. `select` in
   `goto-later` puts the cursor on an item of the target, and `up` would use it.
@@ -160,6 +160,32 @@ parent a view declares.
 Not proposed: a view that declares its parent. A built-in view's destination is
 written in its own action, and `dirs` computes it.
 
+### cel-uniform — Use CEL wherever Portal takes a value
+
+Elements take literal text or one whole-field `{expression}` over `item` and
+`value`. A `goto`'s `with` now does too, over `item` and `vars` (the vars of the
+view you leave, with what it was opened with), so the expression language is one
+thing to learn. The rest of Portal's values should follow, each its own change:
+
+- `confirm` (see below): `'{"Remove worktree " + item.name + "?"}'`, which also
+  makes a conditional question free.
+- `view` on a goto, for a target chosen per item (see `goto-later`).
+- `select` on a goto, for the item the cursor lands on in the target: `'{item.id}'`
+  or `'{vars.root}'`, matched against the target's ids.
+- `when` on an action, a boolean over `item`: `'{item.remote == "gone"}'`.
+- `title` (see `title-format`), over `vars`, the counts, and the sort.
+
+Left alone: the `{{field}}` placeholders in a command's `run`. They are text
+with holes in it, so the whole-field rule can't fit, and they shell-quote what
+they paste in, which is a safety property. Retiring them means handing item
+fields to commands some other way, such as environment variables as `vars` are;
+that is its own item.
+
+Also decide then: whether `vars` in an expression gives a var as written (a list
+stays a list) or as the text a command sees, and what an expression sees when
+there is no selected item (`item` is `null` now, and an expression that reads it
+isn't run).
+
 ### confirm — Ask before an action runs
 
 The worktrees view asks `Remove worktree X? [y/N]` by running as a foreground
@@ -171,8 +197,8 @@ say so instead:
 remove = { run = '…', confirm = "Remove worktree {{name}}?", refresh = true }
 ```
 
-- **A popup, not the shell.** The text takes the same `{{field}}` placeholders as
-  a command, and is shown over the list. `y` confirms; `n` and `Esc` cancel.
+- **A popup, not the shell.** The text is literal, or an expression like those
+  in `cel-uniform`, and is shown over the list. `y` confirms; `n` and `Esc` cancel.
   Whether `Enter` confirms (as in lazygit) or does nothing, since it is also the
   key that runs default actions, is open.
 - **Any mode.** With the question out of the script, `remove` can run in the
@@ -180,13 +206,13 @@ remove = { run = '…', confirm = "Remove worktree {{name}}?", refresh = true }
   with changes in it, then needs to be visible: it goes to the errors list, so
   this depends on `error-status`.
 - **Several items.** An action that runs on many rows (`all`) asks once, with a
-  `{{count}}`, not once per row.
+  `count`, not once per row.
 - **Turning it off.** A tweak in `config.toml` can set `confirm = false` on one
   action, for people who don't want the question, as `false` removes things in
   overlays elsewhere.
-- **Later:** a `confirm` that is an expression, so `D` can say "unmerged, deleting
-  the branch loses commits" only when it does, and a theme class so a
-  destructive question stands out.
+- **Later:** a theme class so a destructive question stands out. As an
+  expression, `D` can already say "unmerged, deleting the branch loses commits"
+  only when it does.
 - Global `[commands]` can use it too.
 
 When done, `remove` and `remove_branch` in `config/views/repos.toml` drop their

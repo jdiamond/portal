@@ -264,6 +264,8 @@ fn the_dirs_view_lists_below_its_root_when_given_one() {
     // Names are relative to the root, and ids are full paths.
     assert_eq!(list("a"), ["deep", "deep/nested", "other"]);
     assert_eq!(list("a/deep"), ["nested"]);
+    // Going up is the same root with `/..` on it.
+    assert_eq!(list("a/deep/.."), list("a"));
     let output = home.sh_in(
         &home.path(""),
         &format!("root='a/deep'\n{}", view.source.command),

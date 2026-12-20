@@ -59,7 +59,10 @@ order = "desc"
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi', mode = "handoff", help = "Go to directory" }
 # The same view again, below the selected directory. `[` comes back.
-into = { view = "dirs", with = { root = "id" }, help = "List the directories in it" }
+into = { view = "dirs", with = { root = '{item.id}' }, help = "List the directories in it" }
+# The same view again, above the directory it lists: it needs no selected item,
+# so it works in a directory with nothing in it.
+up = { view = "dirs", with = { root = '{vars.root + "/.."}' }, help = "List the directories above" }
 
 [views.dirs.keybindings]
 "l" = "into"

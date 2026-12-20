@@ -116,10 +116,10 @@ under.
 
 ### `dirs`
 
-`l` goes into the selected directory: the same view again, listing what is below
-it, with the title bar saying where you are. `[` comes back, and `]` goes forward
-again. It is the [`view` action](#going-to-another-view) pointed at itself, with
-`root` set to the directory.
+`l` goes into the selected directory, and `up` (in the `a` menu) goes to the one
+above the current root. Each is the same view again, with `root` set by the
+[`view` action](#going-to-another-view), and the title bar says where you are.
+`[` comes back, and `]` goes forward again.
 
 ### `worktrees`
 
@@ -398,7 +398,7 @@ An action with a `view` and no `run` opens another view of the same file, and
 
 ```toml
 [views.repos.actions]
-branches = { view = "branches", with = { repo = "path" }, help = "List its branches" }
+branches = { view = "branches", with = { repo = '{item.path}' }, help = "List its branches" }
 
 [views.repos.keybindings]
 "b" = "branches"
@@ -410,11 +410,26 @@ repo = "."      # what it lists when opened on its own
 command = 'git -C "$repo" branch --format "%(refname:short)"'
 ```
 
-Each name in `with` is a [var](#variables) of the view, and what it's set to is
-the named field of the selected item: here `$repo` is the item's `path`. The
-view's own `vars` are its parameters, with defaults for when nothing is passed.
-Loading checks that `view` is in the same file and that `with` sets only vars it
-declares. Values come only from the item, never from a prompt.
+Each name in `with` is a [var](#variables) of the view, and each value is what
+to set it to, written like an [element's](#columns) fields: literal text, or one
+expression in curlies. Here `$repo` is the selected item's `path`. An expression
+sees `item`, the selected item's fields, and `vars`, the vars of the view you're
+leaving, as it was opened. A `with` that reads `item` needs one selected, and
+that needs nothing else does not:
+
+```toml
+# Above the directory the view lists, even where it lists nothing.
+up = { view = "dirs", with = { root = '{vars.root + "/.."}' } }
+# The same text each time.
+log = { view = "commits", with = { branch = "main" } }
+```
+
+The result must be text or a number: a `null`, such as `item.path` for an item
+without one, or a list, is an error, and you stay where you are. The view's own
+`vars` are its parameters, with defaults for when nothing is passed. Loading
+checks that `view` is in the same file, that `with` sets only vars it declares,
+and that the expressions compile. Values come only from these, never from a
+prompt.
 
 - The view is listed afresh each time. `[` goes back to where you were, with
   your filter, search, and cursor, and `]` forward again, and neither runs
