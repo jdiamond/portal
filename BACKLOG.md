@@ -58,10 +58,11 @@ an action. Boolean only, since action names are view-scoped.
 A global-only property (`disable_startup_single_match_action = true` or
 `no_startup_single_match_action = true`) ignores every view's
 `startup_single_match_action`, so one setting reliably disables the shortcut
-without auditing views. A CLI flag (`--no-startup-single-match` or similar) does
-the same for one run while still applying the positional filter. Precedence: CLI
-flag, global veto, per-view `startup_single_match_action` (view file, config
-overlay), global default, `default_action`.
+without auditing views. A CLI flag (`--no-startup-actions`) does the same for
+one run while still applying the positional filter; its shorter name reads as a
+safety veto against anything running automatically. Precedence: CLI flag, global
+veto, per-view `startup_single_match_action` (view file, config overlay), global
+default, `default_action`.
 
 ### drop-local-sidecar — Remove `.local.toml` view sidecars
 
