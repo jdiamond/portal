@@ -109,28 +109,6 @@ view could replace them, with actions to open, read, copy, and edit. It needs a
 view setting to start typing a filter, the cursor to move while typing, and `v`
 not to touch the network.
 
-### labels — Call a display name a `label`, and keep `title` for the title bar
-
-`title` is the display name of a view and of a sort, the text of the title bar, a
-theme class, and the heading of a popup. A name a person reads in a list isn't a
-title, and more are coming (`picker-labels`, `theme-labels`, `view-spaces`). Use
-one word for each role:
-
-- **name** — the key a thing is filed under and what you type: `repos`,
-  `--theme default`;
-- **label** — what a person sees for it in a list, picker, or bar:
-  "Repositories", "most used", "Catppuccin Mocha". `MenuEntry` already calls it
-  that;
-- **help** — a longer description, as actions have;
-- **title** — the title bar. It shows a view's `label` unless the view sets a
-  `title`, a format for the bar (see `title-format`).
-
-Rename the `title` key of views and sorts to `label` in the code, the built-in
-views, the README, and the tests, before anything else uses it. The `title` theme
-class stays, being the title bar's. The popup's heading could become `heading` so
-that `title` means one thing in the code. Finished items below still say `title`,
-as they did when they were done.
-
 ### jump — Open another view of the file from the selected item
 
 An action with a `view` and no `run` opens another view of the same file, handing
@@ -169,7 +147,7 @@ repo = "."
   what was forward, and a dropped view cancels its running commands. Jumps back
   and forth would grow the stack, so cap it or collapse repeats.
 - **The title bar says what the view was opened with**, or you can't tell where
-  you are. That needs `labels`, and `title-format` seeing the view's vars.
+  you are. That needs `title-format` to see the view's vars.
 - **`Tab` and `Shift+Tab` stop cycling** (`next_view`, `previous_view`, their
   keys, and the `views` hint), since cycling can't carry arguments or show
   what's there. `view-spaces` brings back a visible version.
@@ -519,6 +497,11 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   `value` is bound by sharing the value. Evaluating 10,000 items went from about
   230 ms to about 46 ms (about 4.6 µs a row, from 23 µs). Registering the
   helpers per row costs nothing measurable, so they stay out of the environment
+- `labels` — a display name is a `label`: a view's and a sort's `title` key
+  became `label`, and the popup's `title` became `heading`. `title` now means
+  only the title bar and its theme class, and `name`, `label`, and `help` are
+  the other words for what a thing is called, what a person sees, and what it
+  does
 
 ## Rejected (don't re-litigate)
 

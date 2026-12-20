@@ -1293,8 +1293,8 @@ impl App {
             keys: reload_keys.join(" / "),
             target: MenuTarget::Reload,
         });
-        let title = item.display_name().to_string();
-        self.menu = Some(ActionMenu::new(item.id.clone(), title, entries));
+        let heading = item.display_name().to_string();
+        self.menu = Some(ActionMenu::new(item.id.clone(), heading, entries));
     }
 
     fn handle_menu_key(&mut self, key: KeyEvent) {
@@ -3896,7 +3896,7 @@ command = "printf package"
         assert_eq!(app.theme_name, "default");
 
         press(&mut app, KeyCode::Char('t'));
-        assert_eq!(app.menu.as_ref().unwrap().title, "Themes");
+        assert_eq!(app.menu.as_ref().unwrap().heading, "Themes");
         // The list is alphabetical and starts on the theme in use.
         press(&mut app, KeyCode::Up);
         assert_eq!(app.theme_name, "catppuccin-mocha");

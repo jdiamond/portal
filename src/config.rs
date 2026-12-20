@@ -219,9 +219,10 @@ pub fn builtin_view(name: &str) -> Result<&'static str> {
 pub struct ViewConfig {
     /// Taken from the `[views.NAME]` header.
     pub name: String,
-    /// What the title bar calls the view; its name when unset.
+    /// What a person sees the view called, in the title bar and in lists; its
+    /// name when unset.
     #[serde(default)]
-    pub title: Option<String>,
+    pub label: Option<String>,
     /// Settings passed to the view's commands as environment variables.
     #[serde(default)]
     pub vars: toml::Table,
@@ -259,9 +260,9 @@ pub struct ViewConfig {
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SortConfig {
-    /// What the title bar calls this sort; its name when unset.
+    /// What a person sees this sort called; its name when unset.
     #[serde(default)]
-    pub title: Option<String>,
+    pub label: Option<String>,
     #[serde(default)]
     pub field: Option<String>,
     /// Prints a score and an item ID per line.

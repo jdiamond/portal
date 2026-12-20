@@ -386,7 +386,7 @@ default_sort = "frecency"   # the first sort if unset
 field = "name"
 
 [views.repos.sorts.frecency]
-title = "most used"         # what the title bar says; the name if unset
+label = "most used"         # what the title bar says; the name if unset
 command = "command -v zoxide >/dev/null || exit 0; zoxide query --list --score"
 order = "desc"              # the default is "asc"
 ```
@@ -491,12 +491,12 @@ column_spacing = 1
 
 The title bar, the top line, says what the view is and how many items it
 shows (`Repositories · 3 / 40` while filtering), with the sort in use on the
-right. A view sets its own words with `title`, and a sort with its own `title`.
+right. A view sets its own words with `label`, and a sort with its own `label`.
 Without one, the name is shown:
 
 ```toml
 [views.repos]
-title = "Repositories"
+label = "Repositories"
 ```
 
 `border` in

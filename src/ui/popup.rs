@@ -106,7 +106,7 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
     let block = Block::default()
         .borders(Borders::ALL)
         .padding(Padding::new(1, 1, 0, 0))
-        .title(format!(" {} ", menu.title))
+        .title(format!(" {} ", menu.heading))
         .border_style(theme.style("border"));
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);

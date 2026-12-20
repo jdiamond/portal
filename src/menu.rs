@@ -37,7 +37,7 @@ pub enum MenuOutcome {
 #[derive(Debug)]
 pub struct ActionMenu {
     /// The item the actions apply to, or what the list is of.
-    pub title: String,
+    pub heading: String,
     /// The item's ID, so a reload can't move the actions onto another one.
     pub item: String,
     entries: Vec<MenuEntry>,
@@ -47,10 +47,10 @@ pub struct ActionMenu {
 }
 
 impl ActionMenu {
-    pub fn new(item: String, title: String, entries: Vec<MenuEntry>) -> Self {
+    pub fn new(item: String, heading: String, entries: Vec<MenuEntry>) -> Self {
         Self {
             item,
-            title,
+            heading,
             entries,
             query: String::new(),
             selected: 0,

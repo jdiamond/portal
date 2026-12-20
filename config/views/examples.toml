@@ -2,7 +2,7 @@
 # `i` copies it into your config folder, where your copy replaces it. Portal sets
 # `PORTAL` to its own path and `PORTAL_CONFIG_DIR` to your config folder.
 [views.examples]
-title = "Example views"
+label = "Example views"
 default_action = "read"
 search_fields = ["name", "description"]
 

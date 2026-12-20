@@ -82,8 +82,8 @@ pub struct View {
     /// Where the user was when they last left.
     pub(crate) place: Place,
     pub name: String,
-    /// What the title bar calls the view.
-    pub title: String,
+    /// What a person sees the view called.
+    pub label: String,
     pub table: TableConfig,
     pub search_fields: Vec<String>,
     /// Environment variables for the view's commands.
@@ -273,7 +273,7 @@ impl View {
             env,
             file: String::new(),
             place: Place::default(),
-            title: config.title.unwrap_or_else(|| config.name.clone()),
+            label: config.label.unwrap_or_else(|| config.name.clone()),
             name: config.name,
             table: config.table,
             search_fields,
@@ -329,10 +329,10 @@ impl View {
         Some(name)
     }
 
-    /// What the title bar calls the sort in effect.
-    pub fn sort_title(&self) -> Option<&str> {
+    /// What a person sees the sort in effect called.
+    pub fn sort_label(&self) -> Option<&str> {
         let (name, sort) = self.sorts.get(self.active_sort?)?;
-        Some(sort.title.as_deref().unwrap_or(name))
+        Some(sort.label.as_deref().unwrap_or(name))
     }
 
     /// Order two items under the sort in effect, if there is one.

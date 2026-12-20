@@ -112,7 +112,7 @@ mod tests {
             item("two", Value::from(2)),
         ];
         let mut sort = SortConfig {
-            title: None,
+            label: None,
             field: Some("size".into()),
             command: None,
             order: SortOrder::Asc,
@@ -134,7 +134,7 @@ mod tests {
             item("/a dir/high", Value::Null),
         ];
         let sort = SortConfig {
-            title: None,
+            label: None,
             field: None,
             command: Some("scores".into()),
             order: SortOrder::Desc,

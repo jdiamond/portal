@@ -114,12 +114,12 @@ pub(crate) fn view_title(app: &crate::app::App, count: usize) -> String {
     } else {
         format!("{count} / {total}")
     };
-    format!("{} · {count}", app.view.title)
+    format!("{} · {count}", app.view.label)
 }
 
 /// The right of the title bar: the sort in effect, if the view has any.
 pub(crate) fn sort_title(app: &crate::app::App) -> Option<String> {
-    app.view.sort_title().map(|title| format!("sort: {title}"))
+    app.view.sort_label().map(|label| format!("sort: {label}"))
 }
 
 /// The visible text of a rendered line.

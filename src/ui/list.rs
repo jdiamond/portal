@@ -371,9 +371,9 @@ width = "auto"
             .map(|b| format!("border = \"{b}\"\n"))
             .unwrap_or_default();
         let config = Config::from_str(&format!(
-            "{setting}[views.things]\ntitle = \"Things\"\n\
+            "{setting}[views.things]\nlabel = \"Things\"\n\
              [views.things.source]\ncommand = \"true\"\n\
-             [views.things.sorts.name]\nfield = \"name\"\ntitle = \"A to Z\"\n"
+             [views.things.sorts.name]\nfield = \"name\"\nlabel = \"A to Z\"\n"
         ))
         .unwrap();
         let mut app = App::new(config, None, None);
@@ -443,22 +443,22 @@ width = "auto"
     }
 
     #[test]
-    fn a_title_is_the_views_name_unless_it_says_otherwise() {
+    fn the_title_bar_calls_a_view_by_its_name_unless_it_has_a_label() {
         let app = make_app(false, "");
         assert_eq!(title(&app, 0), "repos · 0");
         let config = Config::from_str(
-            "[views.repos]\ntitle = \"Repositories\"\n[views.repos.source]\ncommand = \"true\"\n",
+            "[views.repos]\nlabel = \"Repositories\"\n[views.repos.source]\ncommand = \"true\"\n",
         )
         .unwrap();
         assert_eq!(title(&App::new(config, None, None), 0), "Repositories · 0");
     }
 
     #[test]
-    fn a_sort_is_called_by_its_name_unless_it_has_a_title() {
+    fn a_sort_is_called_by_its_name_unless_it_has_a_label() {
         let config = Config::from_str(
             "[views.v.source]\ncommand = \"true\"\n\
              [views.v.sorts.name]\nfield = \"name\"\n\
-             [views.v.sorts.used]\ncommand = \"x\"\ntitle = \"most used\"\n",
+             [views.v.sorts.used]\ncommand = \"x\"\nlabel = \"most used\"\n",
         )
         .unwrap();
         let mut app = App::new(config, None, None);
