@@ -105,7 +105,7 @@ folders) for Git repositories. To start on it every time, set
 | `f` / `F` | Fetch the selected repo / all visible repos |
 | `p` / `P` | Pull (fast-forward only) the selected repo / all visible repos |
 | `r` | Refresh the selected repo's status |
-| `R` | Reload the list and status; with a filter on, only refresh matches |
+| `R` | Refresh the status of all repos, or only matching repos while filtering |
 | `l` | Open Lazygit |
 | `w` | Go to the repository's [worktrees](#worktrees) |
 | `s` / `S` | Sort by frecency or by name / choose a sort |
@@ -361,17 +361,21 @@ Sorting by a field that details provide only orders the items fetched so far, so
 
 ## Refreshing
 
+Refresh updates details; reload lists the source again.
+
 | Key | No filter | Filter on |
 |---|---|---|
 | `r` | The selected item's details | The same |
-| `R` | Reload: list again, then details and sort scores | Details of matching items, without listing again |
+| `R` | Details of all items | Details of matching items |
 
 Refreshing never fetches more than `load` would. In a `"selected"` view, other
 rows keep their old values, dimmed, until the cursor reaches them.
 
-A view without details has nothing to refresh per item, so both keys reload it.
-"Reload everything" is also in the `a` picker's **View** tab (and **All**), for
-reloading while filtered, and you can bind a key to `reload`.
+Refresh never lists the source again. A view without details has nothing to
+refresh, so `r` and `R` do nothing there. `Reload` is the explicit list
+operation: it lists the source again, then refreshes details and sort scores.
+Choose "Reload everything" in the `a` picker's **View** tab (and **All**), or
+bind a key to `reload` (it has no default key).
 
 A reload keeps the rows and cursor in place until the new list is complete, and
 keeps the old list if the source fails. Running actions carry on.
@@ -399,7 +403,7 @@ the list, and press `Enter` to run one. The picker has tabs by scope:
 | Tab | Shows |
 |---|---|
 | **Item** | The view's actions for the selected item, with the view's default action first |
-| **View** | Actions for the current view or session: reload, refresh, refresh the selected item, next sort, choose sort, and clear the sort |
+| **View** | Actions for the current view or session: reload, refresh details, refresh the selected item's details, next sort, choose sort, and clear the sort. Refresh entries are hidden when the view has no details |
 | **Global** | App-wide actions: choose view, choose theme, toggle help, show error log, and quit |
 | **All** | Item, then View, then Global |
 
@@ -901,6 +905,7 @@ Global keys:
 "<C-c>" = "clear"
 "r" = "refresh_selected"
 "R" = "refresh"
+# "L" = "reload"             # reload has no default key
 "s" = "next_sort"
 "S" = "select_sort"
 "/" = "search"

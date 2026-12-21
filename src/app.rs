@@ -695,8 +695,12 @@ impl App {
         }
     }
 
-    /// Refresh the item under the cursor.
+    /// Refresh the details of the item under the cursor. Without details there
+    /// is nothing to refresh, so this does nothing.
     fn refresh_selected(&mut self) {
+        if self.view.details.is_none() {
+            return;
+        }
         let Some(id) = self.current_item().map(|item| item.id.clone()) else {
             return;
         };
@@ -704,19 +708,22 @@ impl App {
         self.requested = Some(id);
     }
 
-    /// Reload the view. With a filter on, only refresh what matches it, without
-    /// listing again, and say so.
+    /// Refresh details of the filtered items, or of all items when no filter is
+    /// on, without listing the source again. Without details there is nothing
+    /// to refresh, so this does nothing.
     fn refresh(&mut self) {
-        if self.view.details.is_none() || self.filter_text().is_empty() {
-            self.load_view();
+        if self.view.details.is_none() {
             return;
         }
         let matching = self.filtered_cache.clone();
+        let filtered = !self.filter_text().is_empty();
         let count = matching.len();
         self.view.mark_stale(matching);
         self.requested = self.current_item().map(|item| item.id.clone());
-        let message = format!("Refreshing {count} matching, list not reloaded");
-        self.notice = Some((message, Instant::now()));
+        if filtered {
+            let message = format!("Refreshing {count} matching, list not reloaded");
+            self.notice = Some((message, Instant::now()));
+        }
     }
 
     /// Drain all pending status updates without blocking.
@@ -1582,7 +1589,11 @@ impl App {
             }
         }
         let has_item_entries = !entries.is_empty();
+        let has_details = self.view.details.is_some();
         for action in VIEW_SCOPE_ACTIONS {
+            if !has_details && matches!(action, Action::Refresh | Action::RefreshSelected) {
+                continue;
+            }
             entries.push(self.builtin_entry(action.clone(), MenuGroup::View));
         }
         for action in GLOBAL_SCOPE_ACTIONS {
@@ -2448,22 +2459,12 @@ fn item_path(item: &Item) -> Option<PathBuf> {
 }
 
 /// The global keys and the view's own keys, both able to name the view's
-/// actions.
+/// actions. Refresh stays refresh and reload stays reload, even without details.
 fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, HashMap<Key, Action>) {
-    let mut keymaps = (
+    (
         keymap::build_keymap(&config.keybindings, &view.actions),
         keymap::build_keymap(&view.keybindings, &view.actions),
-    );
-    // Without details there is nothing to refresh per item, so say and do what
-    // the refresh keys really mean.
-    if view.details.is_none() {
-        for action in keymaps.0.values_mut().chain(keymaps.1.values_mut()) {
-            if matches!(action, Action::RefreshSelected | Action::Refresh) {
-                *action = Action::Reload;
-            }
-        }
-    }
-    keymaps
+    )
 }
 
 impl OpenFile {
@@ -3361,7 +3362,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
         }
         assert_eq!(fetched(&temp), ["a", "b"]);
 
-        app.handle_key(KeyEvent::from(KeyCode::Char('R')));
+        app.dispatch_action(Action::Reload);
         drain_until(&mut app, |app| app.view.source_complete).await;
         tokio::time::sleep(CURSOR_REST).await;
         finish_operations(&mut app).await;
@@ -3373,7 +3374,24 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
     }
 
     #[tokio::test]
-    async fn refresh_reloads_unless_a_filter_narrows_it() {
+    async fn refresh_without_a_filter_refreshes_all_details_without_listing_again() {
+        let (mut app, temp) = logging_app("", "apple\nbanana\n");
+        show(&mut app, 10).await;
+        fetched(&temp);
+        std::fs::write(temp.path().join("list"), "apple\nbanana\napricot\n").unwrap();
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('R')));
+        finish_operations(&mut app).await;
+
+        assert!(!app.view.loading, "the source did not run again");
+        assert_eq!(fetched(&temp), ["apple", "banana"]);
+        assert_eq!(app.view.items.len(), 2, "not listed again");
+        assert!(app.notice.is_none(), "no reload notice");
+        assert!(app.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn refresh_with_a_filter_refreshes_only_matching_details_without_listing_again() {
         let (mut app, temp) = logging_app("", "apple\nbanana\n");
         show(&mut app, 10).await;
         fetched(&temp);
@@ -3384,21 +3402,33 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
         app.handle_key(KeyEvent::from(KeyCode::Char('R')));
         finish_operations(&mut app).await;
 
+        assert!(!app.view.loading, "the source did not run again");
         assert_eq!(fetched(&temp), ["apple"]);
         assert_eq!(app.view.items.len(), 2, "not listed again");
         assert_eq!(
             app.footer_text().unwrap().split(" │ ").last(),
             Some("Refreshing 1 matching, list not reloaded")
         );
+        assert!(app.errors.is_empty());
+    }
 
-        app.filter_textarea = ratatui_textarea::TextArea::default();
-        app.after_filter_change();
+    #[tokio::test]
+    async fn refresh_without_a_filter_still_follows_the_load_policy() {
+        let (mut app, temp) = logging_app("load = \"selected\"", "a\nb\n");
+        finish_source(&mut app).await;
+        app.schedule_details();
+        tokio::time::sleep(CURSOR_REST).await;
+        finish_operations(&mut app).await;
+        assert_eq!(fetched(&temp), ["a"]);
+
         app.handle_key(KeyEvent::from(KeyCode::Char('R')));
-        drain_until(&mut app, |app| app.view.source_complete).await;
         finish_operations(&mut app).await;
 
-        assert_eq!(app.view.items.len(), 3);
-        assert_eq!(fetched(&temp), ["apple", "apricot", "banana"]);
+        assert_eq!(fetched(&temp), ["a"], "only the selected row loads");
+        assert!(
+            app.view.stale.contains("b"),
+            "the other row waits for the cursor"
+        );
     }
 
     #[tokio::test]
@@ -3415,17 +3445,69 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
     }
 
     #[test]
-    fn without_details_both_refresh_keys_reload() {
+    fn refresh_keys_stay_refresh_without_details() {
         let config = Config::from_str(
-            "[views.v.source]\ncommand = \"true\"\n\
-             [keybindings]\n\"r\" = \"refresh_selected\"\n\"R\" = \"refresh\"\n",
+            r#"
+[views.v.source]
+command = "true"
+
+[views.v.keybindings]
+"x" = "refresh_selected"
+"y" = "refresh"
+
+[keybindings]
+"r" = "refresh_selected"
+"R" = "refresh"
+"#,
         )
         .unwrap();
         let app = App::new(config, None, None);
+        let key = |c| app.keymap.get(&Key::from(KeyCode::Char(c)));
 
-        let keys: Vec<_> = app.keymap.values().collect();
+        assert_eq!(key('r'), Some(&Action::RefreshSelected));
+        assert_eq!(key('R'), Some(&Action::Refresh));
+        assert_eq!(key('x'), Some(&Action::RefreshSelected));
+        assert_eq!(key('y'), Some(&Action::Refresh));
+        assert!(
+            !app.keymap
+                .values()
+                .any(|action| matches!(action, Action::Reload)),
+            "nothing was rewritten to Reload"
+        );
+    }
 
-        assert_eq!(keys, [&Action::Reload, &Action::Reload]);
+    #[tokio::test]
+    async fn refresh_keys_do_nothing_on_a_view_without_details() {
+        let temp = tempfile::tempdir().unwrap();
+        let list = temp.path().join("list");
+        std::fs::write(&list, "one\n").unwrap();
+        let config = Config::from_str(&format!(
+            r#"
+[views.v.source]
+command = "cat '{}'"
+
+[keybindings]
+"r" = "refresh_selected"
+"R" = "refresh"
+"G" = "jump_bottom"
+"#,
+            list.display()
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+        assert_eq!(shown(&app), ["one"]);
+
+        std::fs::write(&list, "two\n").unwrap();
+        for key in ['r', 'R'] {
+            app.handle_key(KeyEvent::from(KeyCode::Char(key)));
+            assert!(!app.view.loading, "{key}: the source did not run again");
+            assert_eq!(shown(&app), ["one"], "{key}");
+            assert!(app.view.stale.is_empty(), "{key}");
+            assert!(app.errors.is_empty(), "{key}");
+        }
+        app.drain_status();
+        assert_eq!(shown(&app), ["one"], "neither key reloaded the list");
     }
 
     #[test]
@@ -3866,12 +3948,16 @@ command = "echo alpha"
             offered(&app),
             [
                 ("Reload everything".into(), String::new()),
-                ("Reload, or refresh filtered rows".into(), String::new()),
-                ("Refresh this item".into(), String::new()),
                 ("Next sort".into(), String::new()),
                 ("Choose sort".into(), String::new()),
                 ("Clear the sort".into(), String::new()),
             ]
+        );
+        assert!(
+            offered(&app)
+                .iter()
+                .all(|(label, _)| !label.contains("Refresh")),
+            "refresh entries are hidden without details"
         );
         let menu = app.menu.as_ref().unwrap();
         let reload = menu
@@ -3905,8 +3991,6 @@ command = "echo alpha"
         cycle_to_tab(&mut app, "View");
         let view = expected(&[
             ("Reload everything", ""),
-            ("Reload, or refresh filtered rows", ""),
-            ("Refresh this item", ""),
             ("Next sort", ""),
             ("Choose sort", ""),
             ("Clear the sort", ""),
@@ -3929,7 +4013,7 @@ command = "echo alpha"
     }
 
     #[test]
-    fn the_action_picker_keeps_trailing_key_hints_at_40_columns() {
+    fn the_action_picker_keeps_the_refresh_key_hint_at_40_columns() {
         let config = Config::from_str(
             r#"
 [views.v.source]
@@ -3950,7 +4034,7 @@ command = "true"
         assert!(
             offered(&app)
                 .iter()
-                .any(|(label, keys)| label == "Reload, or refresh filtered rows" && keys == "R"),
+                .any(|(label, keys)| label == "Refresh details" && keys == "R"),
             "the live keymap binds Refresh to R"
         );
 
@@ -3973,25 +4057,59 @@ command = "true"
         let at_40 = screen(40);
         let line = at_40
             .lines()
-            .find(|line| line.contains("Reload, or refresh"))
+            .find(|line| line.contains("Refresh details"))
             .unwrap_or_else(|| panic!("the View tab entry is shown:\n{at_40}"));
-        assert!(line.contains('…'), "the label is shortened:\n{at_40}");
         assert!(
-            line.contains("…  R"),
-            "the trailing R key hint stays visible:\n{at_40}"
+            line.contains("Refresh details  R"),
+            "the label and R key hint fit at 40 columns:\n{at_40}"
         );
 
         let wide = screen(70);
         assert!(
-            wide.contains("Reload, or refresh filtered rows  R"),
+            wide.contains("Refresh details  R"),
             "wide terminals show the whole entry:\n{wide}"
         );
 
-        let narrow = screen(24);
+        let narrow = screen(20);
         assert!(
-            narrow.contains('…'),
-            "narrow terminals still truncate:\n{narrow}"
+            narrow.contains('…') && narrow.contains("…  R"),
+            "narrower popups ellipsize the label but keep the key hint:\n{narrow}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_view_tab_hides_refresh_entries_without_details_and_shows_them_with_details() {
+        for (details, expect_refresh) in [
+            ("", false),
+            ("[views.v.details]\ncommand = \"true\"\n", true),
+        ] {
+            let config = Config::from_str(&format!(
+                r#"
+[views.v.source]
+command = "echo alpha"
+{details}
+[keybindings]
+"a" = "action_menu"
+"r" = "refresh_selected"
+"R" = "refresh"
+"#
+            ))
+            .unwrap();
+            let mut app = App::new(config, None, None);
+            finish_source(&mut app).await;
+            press(&mut app, KeyCode::Char('a'));
+            cycle_to_tab(&mut app, "View");
+            let labels: Vec<String> = offered(&app).into_iter().map(|(label, _)| label).collect();
+            assert!(labels.contains(&"Reload everything".to_string()));
+            assert_eq!(
+                labels.contains(&"Refresh details".to_string()),
+                expect_refresh
+            );
+            assert_eq!(
+                labels.contains(&"Refresh this item".to_string()),
+                expect_refresh
+            );
+        }
     }
 
     #[tokio::test]
@@ -4171,7 +4289,7 @@ command = "true"
             offered(&app),
             [
                 ("Reload everything".into(), String::new()),
-                ("Reload, or refresh filtered rows".into(), "R".into()),
+                ("Refresh details".into(), "R".into()),
                 ("Refresh this item".into(), "r".into()),
                 ("Next sort".into(), "s".into()),
                 ("Choose sort".into(), "S".into()),
@@ -5925,12 +6043,13 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
     }
 
     #[tokio::test]
-    async fn refreshing_a_command_view_reloads_its_source_items() {
+    async fn reload_lists_a_command_view_source_items_again() {
         let temp = tempfile::tempdir().unwrap();
         let source_file = temp.path().join("version");
         std::fs::write(&source_file, "v1\n").unwrap();
         let config = Config::from_str(&format!(
-            "[views.version.source]\ncommand = \"cat {}\"\n",
+            "[views.version.source]\ncommand = \"cat {}\"\n\
+             [keybindings]\n\"L\" = \"reload\"\n",
             source_file.display()
         ))
         .unwrap();
@@ -5941,7 +6060,7 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
         assert_eq!(app.view.items[0].text("name"), Some("v1"));
 
         std::fs::write(&source_file, "v2\n").unwrap();
-        app.load_view();
+        app.handle_key(KeyEvent::from(KeyCode::Char('L')));
         wait_for_sources(&mut app).await;
 
         assert_eq!(app.view.items.len(), 1);

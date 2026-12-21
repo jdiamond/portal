@@ -32,19 +32,6 @@ tests don't touch the real clipboard (platform copy commands are the fallback
 if a crate isn't wanted). Report failures in the status/error log. No default
 key: views bind it where it makes sense.
 
-### refresh-reload — Keep refresh about details and reload about the list
-
-Refresh means details; reload means list the source again from scratch (which
-also refreshes details). `keymaps_for_view` currently rewrites keys bound to
-`RefreshSelected` and `Refresh` into `Reload` when a view has no details (added
-in 20eb406), so `r` reloads a details-less view while the action picker's
-Refresh this item does nothing, and the README documents both keys reloading.
-Decide the key behavior explicitly: likely drop that implicit rewrite so
-refresh without details does nothing (or is unavailable) rather than becoming
-reload, and update the README. Also hide Refresh and Refresh this item from the
-action picker's View tab when the view has no details, so only Reload appears
-there. Keep Reload as the explicit list operation and update tests/docs.
-
 ### view-output — Show a command's output
 
 An action mode that captures stdout and shows it in a scrollable popup, for
@@ -284,6 +271,15 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `refresh-reload` — refresh is about details and reload is about the list.
+  `keymaps_for_view` no longer rewrites `RefreshSelected`/`Refresh` into `Reload`
+  for views without details: `r` refreshes the selected item's details, `R`
+  refreshes details of matching items while filtered or all items otherwise
+  (following `load`), and both do nothing without details, never listing the
+  source again. `Reload` remains the explicit list operation, unbound by
+  default, in the View/All action picker, where Refresh and Refresh this item
+  are hidden for views without details. Labels, help, and the README now say
+  Refresh this item / Refresh details / Reload everything.
 - `action-picker-tabs` — the `a` picker has **Item**, **View**, **Global**, and
   **All** tabs. Item lists the selected item's view actions with the default
   first; View lists Reload, Refresh, RefreshSelected, NextSort, SelectSort, and

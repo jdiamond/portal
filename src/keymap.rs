@@ -80,10 +80,11 @@ pub enum Action {
     SearchNext,
     /// Move to the previous match of the active search.
     SearchPrevious,
+    /// Refresh the selected item's details.
     RefreshSelected,
-    /// Reload the view, or only refresh the filtered rows if a filter is on.
+    /// Refresh details for the filtered rows, or all items without a filter.
     Refresh,
-    /// List again and refresh everything, filtered or not.
+    /// List the source again, then refresh details and sort scores.
     Reload,
     ShowErrors,
     NextSort,
@@ -526,7 +527,7 @@ impl Action {
             Action::SearchNext => "Next match".into(),
             Action::SearchPrevious => "Previous match".into(),
             Action::RefreshSelected => "Refresh this item".into(),
-            Action::Refresh => "Reload, or refresh filtered rows".into(),
+            Action::Refresh => "Refresh details".into(),
             Action::Reload => "Reload everything".into(),
             Action::ShowErrors => "Show error log".into(),
             Action::NextSort => "Next sort".into(),
@@ -1136,6 +1137,45 @@ mod tests {
             0,
             "unsort is an action to bind, with no key by default"
         );
+    }
+
+    #[test]
+    fn defaults_bind_refresh_to_details_and_leave_reload_unbound() {
+        let map = default_keymap();
+        assert_eq!(
+            map.get(&Key::from(KeyCode::Char('r'))),
+            Some(&Action::RefreshSelected)
+        );
+        assert_eq!(
+            map.get(&Key::from(KeyCode::Char('R'))),
+            Some(&Action::Refresh)
+        );
+        assert_eq!(
+            map.values()
+                .filter(|action| matches!(action, Action::Reload))
+                .count(),
+            0,
+            "reload is an action to bind, with no key by default"
+        );
+    }
+
+    #[test]
+    fn refresh_actions_describe_refreshing_details() {
+        assert_eq!(Action::RefreshSelected.desc(), "Refresh this item");
+        assert_eq!(Action::Refresh.desc(), "Refresh details");
+        assert_eq!(Action::Reload.desc(), "Reload everything");
+
+        let mut map = HashMap::new();
+        map.insert(parse_key("r").unwrap(), Action::RefreshSelected);
+        map.insert(parse_key("R").unwrap(), Action::Refresh);
+        map.insert(parse_key("L").unwrap(), Action::Reload);
+        let entries: Vec<(String, String)> = help_entries(&map, &HashMap::new(), None)
+            .into_iter()
+            .flat_map(|section| section.entries)
+            .collect();
+        assert!(entries.contains(&("r".into(), "Refresh this item".into())));
+        assert!(entries.contains(&("R".into(), "Refresh details".into())));
+        assert!(entries.contains(&("L".into(), "Reload everything".into())));
     }
 
     #[test]
