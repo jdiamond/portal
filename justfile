@@ -21,6 +21,10 @@ clippy:
 test:
     cargo test
 
+# Show test coverage (needs cargo-llvm-cov and `rustup component add llvm-tools`)
+coverage:
+    cargo llvm-cov --summary-only --ignore-filename-regex 'app/perf\.rs'
+
 # Time drawing and searching rows (release build; compare runs before and after a change)
 perf:
     cargo test --release --lib perf -- --ignored --nocapture
