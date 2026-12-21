@@ -32,6 +32,19 @@ tests don't touch the real clipboard (platform copy commands are the fallback
 if a crate isn't wanted). Report failures in the status/error log. No default
 key: views bind it where it makes sense.
 
+### refresh-reload — Keep refresh about details and reload about the list
+
+Refresh means details; reload means list the source again from scratch (which
+also refreshes details). `keymaps_for_view` currently rewrites keys bound to
+`RefreshSelected` and `Refresh` into `Reload` when a view has no details (added
+in 20eb406), so `r` reloads a details-less view while the action picker's
+Refresh this item does nothing, and the README documents both keys reloading.
+Decide the key behavior explicitly: likely drop that implicit rewrite so
+refresh without details does nothing (or is unavailable) rather than becoming
+reload, and update the README. Also hide Refresh and Refresh this item from the
+action picker's View tab when the view has no details, so only Reload appears
+there. Keep Reload as the explicit list operation and update tests/docs.
+
 ### view-output — Show a command's output
 
 An action mode that captures stdout and shows it in a scrollable popup, for
