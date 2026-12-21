@@ -3432,6 +3432,22 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
     }
 
     #[tokio::test]
+    async fn refresh_without_a_filter_on_a_visible_view_fetches_only_on_screen_rows() {
+        let (mut app, temp) = logging_app("load = \"visible\"", "a\nb\nc\n");
+        show(&mut app, 1).await;
+        assert_eq!(fetched(&temp), ["a"]);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('R')));
+        finish_operations(&mut app).await;
+
+        assert_eq!(fetched(&temp), ["a"], "only the on-screen row is fetched");
+        assert!(app.view.stale.contains("b"));
+        assert!(app.view.stale.contains("c"));
+        assert_eq!(app.view.items[1].field("seen"), None);
+        assert_eq!(app.view.items[2].field("seen"), None);
+    }
+
+    #[tokio::test]
     async fn details_run_only_a_few_at_a_time() {
         let lines: String = (0..20).map(|n| format!("{n}\n")).collect();
         let (mut app, temp) = logging_app("", &lines);
@@ -3941,6 +3957,12 @@ command = "echo alpha"
                 .iter()
                 .any(|(label, _)| label == "Reload everything"),
             "Reload moved from Item to View, so All still offers it"
+        );
+        assert!(
+            offered(&app)
+                .iter()
+                .all(|(label, _)| !label.contains("Refresh")),
+            "All also hides refresh entries without details"
         );
 
         cycle_to_tab(&mut app, "View");
