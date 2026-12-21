@@ -1738,7 +1738,7 @@ impl App {
                 } else {
                     String::new()
                 },
-                label: sort.label.as_deref().unwrap_or(name).to_string(),
+                label: sort.display_label(name).to_string(),
                 target: MenuTarget::Sort(name.clone()),
                 source: None,
                 hidden: false,
@@ -2928,6 +2928,7 @@ order = "desc"
 "s" = "next_sort"
 "S" = "select_sort"
 "u" = "unsort"
+"j" = "navigate_down"
 "#,
         )
         .unwrap();
@@ -2936,10 +2937,17 @@ order = "desc"
         assert_eq!(app.view.sort_name(), Some("name"));
         assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
 
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(current(&app), "charlie");
+        assert_eq!(app.list_selected(), 1, "the cursor is on a non-top row");
+
         press(&mut app, KeyCode::Char('u'));
         assert_eq!(app.view.sort_name(), None);
         assert_eq!(ui::sort_title(&app), None);
         assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
+        assert_eq!(current(&app), "charlie", "the selected item stays selected");
+        assert_eq!(app.list_selected(), 1);
         assert_eq!(app.view.scoring_name(), None);
         assert!(!app.footer_text().unwrap_or_default().contains("Sorting"));
 
@@ -2957,6 +2965,89 @@ order = "desc"
 
         press_s(&mut app);
         assert_eq!(app.view.sort_name(), Some("name"), "the view stays usable");
+    }
+
+    #[tokio::test]
+    async fn blank_sort_labels_fall_back_to_the_stable_name() {
+        let config = Config::from_str(
+            r#"
+[views.v]
+default_sort = "spaces"
+
+[views.v.source]
+command = """printf 'alpha\\n'"""
+
+[views.v.sorts.empty]
+field = "name"
+label = ""
+
+[views.v.sorts.spaces]
+field = "name"
+label = "   "
+
+[views.v.sorts.named]
+field = "name"
+label = "A to Z"
+
+[keybindings]
+"S" = "select_sort"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: spaces"));
+
+        press(&mut app, KeyCode::Char('S'));
+        assert_eq!(
+            offered(&app),
+            [
+                ("empty".to_string(), String::new()),
+                ("spaces".to_string(), "(current)".to_string()),
+                ("A to Z".to_string(), String::new()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sort_picker_chooses_by_stable_name_when_labels_are_the_same() {
+        let config = Config::from_str(
+            r#"
+[views.v]
+default_sort = "first"
+
+[views.v.source]
+command = """printf 'beta\\nalpha\\n'"""
+
+[views.v.sorts.first]
+label = "Same"
+field = "name"
+order = "asc"
+
+[views.v.sorts.second]
+label = "Same"
+field = "name"
+order = "desc"
+
+[keybindings]
+"S" = "select_sort"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+        assert_eq!(shown(&app), ["alpha", "beta"]);
+
+        press(&mut app, KeyCode::Char('S'));
+        assert_eq!(menu_labels(&app), ["Same", "Same"]);
+        for c in "second".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert_eq!(menu_labels(&app), ["Same"]);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.sort_name(), Some("second"));
+        assert_eq!(shown(&app), ["beta", "alpha"]);
     }
 
     #[tokio::test]
@@ -3714,7 +3805,7 @@ open_shell = {{ run = 'echo sh', mode = "handoff" }}
 default_action = "change"
 
 [views.v.source]
-command = "printf 'alpha\n'"
+command = """printf 'alpha\\n'"""
 
 [views.v.actions]
 change = { run = "exit 0" }

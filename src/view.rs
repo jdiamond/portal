@@ -388,7 +388,7 @@ impl View {
     /// What a person sees the sort in effect called.
     pub fn sort_label(&self) -> Option<&str> {
         let (name, sort) = self.sorts.get(self.active_sort?)?;
-        Some(sort.label.as_deref().unwrap_or(name))
+        Some(sort.display_label(name))
     }
 
     /// Order two items under the sort in effect, if there is one.

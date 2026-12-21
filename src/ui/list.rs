@@ -479,6 +479,21 @@ width = "auto"
     }
 
     #[test]
+    fn a_blank_sort_label_falls_back_to_the_name_in_the_title_bar() {
+        let config = Config::from_str(
+            "[views.v]\ndefault_sort = \"empty\"\n\
+             [views.v.source]\ncommand = \"true\"\n\
+             [views.v.sorts.empty]\nfield = \"name\"\nlabel = \"\"\n\
+             [views.v.sorts.spaces]\nfield = \"name\"\nlabel = \"   \"\n",
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: empty"));
+        app.view.active_sort = Some(1);
+        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: spaces"));
+    }
+
+    #[test]
     fn an_unsorted_view_leaves_the_right_of_the_title_bar_empty() {
         let config = Config::from_str(
             "border = \"top\"\n[views.things]\nlabel = \"Things\"\n\

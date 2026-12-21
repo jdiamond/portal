@@ -385,6 +385,17 @@ pub struct SortConfig {
     pub order: SortOrder,
 }
 
+impl SortConfig {
+    /// The label to show for this sort; its name when it has none or its label
+    /// is blank.
+    pub fn display_label<'a>(&'a self, name: &'a str) -> &'a str {
+        self.label
+            .as_deref()
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or(name)
+    }
+}
+
 #[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SortOrder {
@@ -2299,6 +2310,21 @@ drop = false
         // A blank tweak doesn't erase the built-in theme's own label.
         let mocha = &config.themes["catppuccin-mocha"];
         assert_eq!(mocha.display_label("catppuccin-mocha"), "Catppuccin Mocha");
+    }
+
+    #[test]
+    fn a_blank_sort_label_behaves_as_unset() {
+        let config = Config::from_str(
+            "[views.v.source]\ncommand = \"true\"\n\
+             [views.v.sorts.empty]\nfield = \"name\"\nlabel = \"\"\n\
+             [views.v.sorts.spaces]\nfield = \"name\"\nlabel = \"   \"\n\
+             [views.v.sorts.named]\nfield = \"name\"\nlabel = \"A to Z\"\n",
+        )
+        .unwrap();
+        let sorts = &config.views[0].sorts;
+        assert_eq!(sorts["empty"].display_label("empty"), "empty");
+        assert_eq!(sorts["spaces"].display_label("spaces"), "spaces");
+        assert_eq!(sorts["named"].display_label("named"), "A to Z");
     }
 
     #[test]
