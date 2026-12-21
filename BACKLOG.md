@@ -155,30 +155,36 @@ build this for the title alone.
 Labels such as "search", "filter", and the hints are English in the code. Not
 needed yet; worth knowing before more text is added.
 
-### toggle-headers — Turn the column headers on and off
-
-An action, perhaps with a default key, that flips `show_header` for the view on
-screen, for the session. The rows it frees go to the table.
-
-### toggle-title — Turn the title bar on and off
-
-The same for the title bar. With a `top` border the rule stays and only the title
-goes; with `none` the row is given back. Whether `full` and `rounded` can lose
-the title without losing the box is for whoever builds it to look at.
-
 ### toggle-columns — Show and hide columns
 
-An action, perhaps with a default key, that shows or hides a column, so a wide
-view can be narrowed to what you are looking at. It needs a way to name the
-column: a menu of the view's columns, or one action per column.
+An unbound action (no default key) exposed through the action picker (see
+`action-picker-tabs`) that shows or hides a column for the view on screen, for
+the session, so a wide view can be narrowed to what you are looking at. It
+needs a way to name the column: a menu of the view's columns, or one action per
+column.
 
-### cycle-border — Cycle the border style
+### action-picker-tabs — Split the action picker by scope
 
-An action, perhaps with a default key, that steps through `full`, `rounded`,
-`top` and `none`, as `s` steps through sorts.
+The `a` picker lists the selected item's actions plus Reload. Give it tabs by
+scope:
 
-All four toggles last for the session at first, like the theme picker. Keeping
-them is the same question as `theme-persistence`.
+- **Item**: actions that act on the selected item (view actions and any other
+  item-scoped actions), with the view's default action first.
+- **View**: actions for the current view or session, such as reload/refresh and
+  sort actions.
+- **Global**: app-wide built-in actions such as `select_view`, `select_theme`,
+  `help`, `show_errors`, and `quit`.
+- **All**: Item, then View, then Global.
+
+Keep **Item** as the default tab so `a` still leads with the default action and
+`Enter` behaves as before; `Tab` and `Shift+Tab` cycle, carrying the query and
+resetting selection like the other tabbed pickers. On a view with no selected
+item, open on Global or All since Item is empty. Unbound actions such as
+`unsort` (and future view-scoped actions like `toggle-columns`) appear with no
+key hint; bound keys come from the live keymap. No new default keybinding: the
+existing `action_menu` key opens the tabbed picker. Generalize the menu tab
+filter beyond view sources, plug built-in actions into the action menu targets,
+and dispatch Global actions through the normal action path.
 
 ### narrow-terminals — Handle terminals too narrow to use
 
@@ -507,6 +513,10 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   sideways switching. `goto` with history is the preferred navigation between
   views; repo-scoped tabs for worktrees, branches, and commits can be considered
   separately if needed.
+- **`toggle-headers`, `toggle-title`, `cycle-border`** — rarely used cosmetic
+  toggles that don't justify default keybindings. Header/title visibility is a
+  config setting; runtime toggles would add keymap clutter. If needed later,
+  unbound actions exposed through the action picker are enough.
 - **A source registry separate from views** — a view's columns and actions
   depend on its source's fields.
 - **Merging sources inside Portal, or reshaping their output** — do it in the
