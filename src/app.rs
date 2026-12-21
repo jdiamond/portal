@@ -23,7 +23,7 @@ use crate::config::{
 use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, ShellMode};
-use crate::menu::{ActionMenu, MenuEntry, MenuOutcome, MenuTab, MenuTarget};
+use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
 use crate::search::SearchDirection;
 use crate::ui;
 use crate::ui::sync::SyncWriter;
@@ -50,6 +50,26 @@ const NOTICE: Duration = Duration::from_secs(3);
 const DONE_FLASH: Duration = Duration::from_millis(1500);
 /// How long each step of the spinner lasts.
 const SPINNER_STEP_MS: u64 = 120;
+
+/// Built-in actions the action picker offers for the current view or session.
+const VIEW_SCOPE_ACTIONS: &[Action] = &[
+    Action::Reload,
+    Action::Refresh,
+    Action::RefreshSelected,
+    Action::NextSort,
+    Action::SelectSort,
+    Action::Unsort,
+];
+
+/// App-wide built-in actions the action picker offers, leaving out basic
+/// navigation, search, and filter keys that have their own bindings.
+const GLOBAL_SCOPE_ACTIONS: &[Action] = &[
+    Action::SelectView,
+    Action::SelectTheme,
+    Action::Help,
+    Action::ShowErrors,
+    Action::Quit,
+];
 
 /// The active search before a prompt opened, restored when it is cancelled.
 struct SearchPromptState {
@@ -1276,61 +1296,69 @@ impl App {
             return;
         }
 
-        match self.action_for(key) {
-            Some(Action::Quit) => {
+        if let Some(action) = self.action_for(key) {
+            self.dispatch_action(action);
+        }
+    }
+
+    /// Do what a built-in or view action says. Keys and the action picker both
+    /// go through here.
+    fn dispatch_action(&mut self, action: Action) {
+        match action {
+            Action::Quit => {
                 if self.may_leave() {
                     self.running = false;
                 }
             }
-            Some(Action::Clear) => {
+            Action::Clear => {
                 self.clear_search();
                 if !self.filter_text().is_empty() {
                     self.clear_filter();
                 }
             }
-            Some(Action::ClearFilter) => {
+            Action::ClearFilter => {
                 if !self.filter_text().is_empty() {
                     self.clear_filter();
                 }
             }
-            Some(Action::ClearSearch) => self.clear_search(),
-            Some(Action::Back) => self.go_back(),
-            Some(Action::Forward) => self.go_forward(),
-            Some(Action::NavigateDown) => self.move_selection(1),
-            Some(Action::NavigateUp) => self.move_selection(-1),
-            Some(Action::JumpTop) => self.jump_top(),
-            Some(Action::JumpBottom) => self.jump_bottom(),
+            Action::ClearSearch => self.clear_search(),
+            Action::Back => self.go_back(),
+            Action::Forward => self.go_forward(),
+            Action::NavigateDown => self.move_selection(1),
+            Action::NavigateUp => self.move_selection(-1),
+            Action::JumpTop => self.jump_top(),
+            Action::JumpBottom => self.jump_bottom(),
 
-            Some(Action::Help) => self.show_help = true,
-            Some(Action::ShowErrors) => {
+            Action::Help => self.show_help = true,
+            Action::ShowErrors => {
                 if !self.errors.is_empty() {
                     self.show_errors = true;
                 }
             }
-            Some(Action::Filter) => self.filtering = true,
-            Some(Action::Search) => self.start_search(SearchDirection::Forward),
-            Some(Action::SearchBackward) => self.start_search(SearchDirection::Backward),
-            Some(Action::SearchNext) => self.step_search(self.search_direction),
-            Some(Action::SearchPrevious) => self.step_search(self.search_direction.opposite()),
-            Some(Action::NextSort) => self.next_sort(),
-            Some(Action::SelectSort) => self.open_sort_picker(),
-            Some(Action::Unsort) => self.unsort(),
-            Some(Action::SelectView) => self.open_view_picker(),
-            Some(Action::SelectTheme) => self.open_theme_picker(),
-            Some(Action::RefreshSelected) => self.refresh_selected(),
-            Some(Action::Refresh) => self.refresh(),
-            Some(Action::Reload) => self.load_view(),
-            Some(Action::DefaultAction) => match self.default_action() {
+            Action::Filter => self.filtering = true,
+            Action::Search => self.start_search(SearchDirection::Forward),
+            Action::SearchBackward => self.start_search(SearchDirection::Backward),
+            Action::SearchNext => self.step_search(self.search_direction),
+            Action::SearchPrevious => self.step_search(self.search_direction.opposite()),
+            Action::NextSort => self.next_sort(),
+            Action::SelectSort => self.open_sort_picker(),
+            Action::Unsort => self.unsort(),
+            Action::SelectView => self.open_view_picker(),
+            Action::SelectTheme => self.open_theme_picker(),
+            Action::RefreshSelected => self.refresh_selected(),
+            Action::Refresh => self.refresh(),
+            Action::Reload => self.load_view(),
+            Action::DefaultAction => match self.default_action() {
                 Some(action) => self.run_action(&action),
                 // Only where there is something to act with.
                 None if !self.view.actions.is_empty() => self.open_action_menu(),
                 None => {}
             },
-            Some(Action::ActionMenu) => self.open_action_menu(),
-            Some(Action::Goto {
+            Action::ActionMenu => self.open_action_menu(),
+            Action::Goto {
                 view, with, select, ..
-            }) => self.goto(&view, &with, select.as_deref()),
-            Some(Action::Shell {
+            } => self.goto(&view, &with, select.as_deref()),
+            Action::Shell {
                 command,
                 mode,
                 refresh,
@@ -1338,7 +1366,7 @@ impl App {
                 confirm,
                 invalidates,
                 help,
-            }) => self.run_command(&CommandConfig {
+            } => self.run_command(&CommandConfig {
                 run: command,
                 mode,
                 refresh,
@@ -1347,7 +1375,6 @@ impl App {
                 invalidates,
                 help,
             }),
-            None => {}
         }
     }
 
@@ -1489,23 +1516,20 @@ impl App {
         }
     }
 
-    /// Offer the view's actions, its default first, and Reload.
+    /// Offer actions in tabs: on the selected item, for the view or session,
+    /// and app-wide. Item opens first when there is an item to act on;
+    /// otherwise All opens so the picker isn't blank.
     fn open_action_menu(&mut self) {
-        let Some(item) = self
-            .current_index()
-            .and_then(|index| self.view.items.get(index))
-            .filter(|_| !self.current_indices().is_empty())
-        else {
-            return;
-        };
-        let mut names: Vec<&String> = self.view.actions.keys().collect();
-        let default = self.view.default_action.as_ref();
-        names.sort_by_key(|name| Some(*name) != default);
-
-        let mut entries: Vec<MenuEntry> = names
-            .into_iter()
-            .filter_map(|name| {
-                let command = self.command(name)?.clone();
+        let item = self.current_item().cloned();
+        let mut entries: Vec<MenuEntry> = Vec::new();
+        if item.is_some() {
+            let mut names: Vec<&String> = self.view.actions.keys().collect();
+            let default = self.view.default_action.as_ref();
+            names.sort_by_key(|name| Some(*name) != default);
+            for name in names {
+                let Some(command) = self.command(name).cloned() else {
+                    continue;
+                };
                 let mut keys: Vec<String> = self
                     .keymap
                     .iter()
@@ -1548,31 +1572,72 @@ impl App {
                     .map(|(key, _)| keymap::key_display(key))
                     .collect();
                 keys.sort_by_key(|key| (key.starts_with('<'), key.clone()));
-                Some(MenuEntry {
+                entries.push(MenuEntry {
                     label: command.help().map_or_else(|| name.clone(), str::to_string),
                     keys: keys.join(" / "),
                     target: MenuTarget::Action(command),
-                    source: None,
+                    group: Some(MenuGroup::Item),
                     hidden: false,
-                })
-            })
-            .collect();
-        let mut reload_keys: Vec<String> = self
+                });
+            }
+        }
+        let has_item_entries = !entries.is_empty();
+        for action in VIEW_SCOPE_ACTIONS {
+            entries.push(self.builtin_entry(action.clone(), MenuGroup::View));
+        }
+        for action in GLOBAL_SCOPE_ACTIONS {
+            entries.push(self.builtin_entry(action.clone(), MenuGroup::Global));
+        }
+        let (item_id, heading) = match item {
+            Some(item) => {
+                let heading = item.display_name().to_string();
+                (item.id, heading)
+            }
+            None => (String::new(), self.view.label.clone()),
+        };
+        let mut menu = ActionMenu::new(item_id, heading, entries);
+        menu.tabs = vec![
+            MenuTab {
+                label: "Item",
+                group: Some(MenuGroup::Item),
+            },
+            MenuTab {
+                label: "View",
+                group: Some(MenuGroup::View),
+            },
+            MenuTab {
+                label: "Global",
+                group: Some(MenuGroup::Global),
+            },
+            MenuTab {
+                label: "All",
+                group: None,
+            },
+        ];
+        if !has_item_entries {
+            menu.active_tab = 3;
+        }
+        self.menu = Some(menu);
+    }
+
+    /// A built-in action as an action-picker entry, with the keys the live
+    /// keymap binds to it.
+    fn builtin_entry(&self, action: Action, group: MenuGroup) -> MenuEntry {
+        let mut keys: Vec<String> = self
             .keymap
             .iter()
-            .filter(|(_, action)| **action == Action::Reload)
+            .filter(|(_, bound)| **bound == action)
             .map(|(key, _)| keymap::key_display(key))
             .collect();
-        reload_keys.sort();
-        entries.push(MenuEntry {
-            label: Action::Reload.desc(),
-            keys: reload_keys.join(" / "),
-            target: MenuTarget::Reload,
-            source: None,
+        keys.sort_by_key(|key| (key.starts_with('<'), key.clone()));
+        let label = action.desc();
+        MenuEntry {
+            label,
+            keys: keys.join(" / "),
+            target: MenuTarget::Builtin(action),
+            group: Some(group),
             hidden: false,
-        });
-        let heading = item.display_name().to_string();
-        self.menu = Some(ActionMenu::new(item.id.clone(), heading, entries));
+        }
     }
 
     fn handle_menu_key(&mut self, key: KeyEvent) {
@@ -1598,10 +1663,6 @@ impl App {
                     self.apply_sort(Some(sort));
                 }
             }
-            MenuOutcome::Run(MenuTarget::Reload) => {
-                self.menu = None;
-                self.load_view();
-            }
             MenuOutcome::Run(MenuTarget::View(name)) => {
                 self.menu = None;
                 self.open_view(&name);
@@ -1613,6 +1674,10 @@ impl App {
                     self.selected = index;
                     self.run_action(&action);
                 }
+            }
+            MenuOutcome::Run(MenuTarget::Builtin(action)) => {
+                self.menu = None;
+                self.dispatch_action(action);
             }
         }
     }
@@ -1646,7 +1711,7 @@ impl App {
                 },
                 target: MenuTarget::View(name),
                 label,
-                source: Some(origin),
+                group: Some(MenuGroup::Origin(origin)),
                 hidden,
             })
             .collect();
@@ -1658,15 +1723,15 @@ impl App {
         menu.tabs = vec![
             MenuTab {
                 label: "Yours",
-                source: Some(ViewOrigin::Yours),
+                group: Some(MenuGroup::Origin(ViewOrigin::Yours)),
             },
             MenuTab {
                 label: "Built-in",
-                source: Some(ViewOrigin::Builtin),
+                group: Some(MenuGroup::Origin(ViewOrigin::Builtin)),
             },
             MenuTab {
                 label: "All",
-                source: None,
+                group: None,
             },
         ];
         menu.active_tab = 2;
@@ -1695,7 +1760,7 @@ impl App {
                 },
                 label: self.config.themes[name].display_label(name).to_string(),
                 target: MenuTarget::Theme(name.clone()),
-                source: None,
+                group: None,
                 hidden: false,
             })
             .collect();
@@ -1727,7 +1792,7 @@ impl App {
                 },
                 label: sort.display_label(name).to_string(),
                 target: MenuTarget::Sort(name.clone()),
-                source: None,
+                group: None,
                 hidden: false,
             })
             .collect();
@@ -3710,6 +3775,18 @@ remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", all = true }}
             .collect()
     }
 
+    /// Press Tab until the open picker's active tab has this label.
+    fn cycle_to_tab(app: &mut App, label: &str) {
+        for _ in 0..4 {
+            let menu = app.menu.as_ref().expect("a picker is open");
+            if menu.tabs[menu.active_tab].label == label {
+                return;
+            }
+            press(app, KeyCode::Tab);
+        }
+        panic!("no tab named {label}");
+    }
+
     fn handed_off(temp: &tempfile::TempDir) -> String {
         std::fs::read_to_string(temp.path().join("handoff")).unwrap()
     }
@@ -3736,16 +3813,17 @@ remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", all = true }}
                 ("Upgrade".into(), "u".into()),
                 ("remove".into(), String::new()),
                 ("remove_all".into(), "U".into()),
-                ("Reload everything".into(), String::new()),
             ]
         );
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 0, "Item opens by default");
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
         assert!(handed_off(&temp).ends_with("echo rm 'alpha'\n"));
     }
 
     #[tokio::test]
-    async fn enter_does_nothing_on_a_view_without_actions_and_a_still_offers_reload() {
+    async fn a_view_without_actions_opens_the_action_picker_on_all_with_reload_in_view() {
         let config = Config::from_str(
             r#"
 [views.v.source]
@@ -3760,10 +3838,408 @@ command = "echo alpha"
         finish_source(&mut app).await;
 
         press(&mut app, KeyCode::Enter);
-        assert!(app.menu.is_none());
+        assert!(
+            app.menu.is_none(),
+            "Enter still does nothing without actions"
+        );
 
         press(&mut app, KeyCode::Char('a'));
+        let menu = app.menu.as_ref().expect("the action picker opened");
+        assert_eq!(menu.active_tab, 3, "Item is empty, so All opens");
+        assert_eq!(
+            menu.tabs.iter().map(|tab| tab.label).collect::<Vec<_>>(),
+            ["Item", "View", "Global", "All"]
+        );
+        assert_eq!(
+            offered(&app)[0],
+            ("Reload everything".into(), String::new())
+        );
+        assert!(
+            offered(&app)
+                .iter()
+                .any(|(label, _)| label == "Reload everything"),
+            "Reload moved from Item to View, so All still offers it"
+        );
+
+        cycle_to_tab(&mut app, "View");
+        assert_eq!(
+            offered(&app),
+            [
+                ("Reload everything".into(), String::new()),
+                ("Reload, or refresh filtered rows".into(), String::new()),
+                ("Refresh this item".into(), String::new()),
+                ("Next sort".into(), String::new()),
+                ("Choose sort".into(), String::new()),
+                ("Clear the sort".into(), String::new()),
+            ]
+        );
+        let menu = app.menu.as_ref().unwrap();
+        let reload = menu
+            .visible()
+            .into_iter()
+            .find(|entry| entry.label == "Reload everything")
+            .unwrap();
+        assert!(matches!(reload.target, MenuTarget::Builtin(Action::Reload)));
+    }
+
+    #[tokio::test]
+    async fn the_action_picker_tabs_split_item_view_global_and_all_in_order() {
+        let (mut app, _temp) = listed_menu_app(r#"default_action = "remove""#).await;
+        let expected = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(label, keys)| (label.to_string(), keys.to_string()))
+                .collect()
+        };
+
+        press(&mut app, KeyCode::Char('a'));
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(
+            menu.tabs.iter().map(|tab| tab.label).collect::<Vec<_>>(),
+            ["Item", "View", "Global", "All"]
+        );
+        assert_eq!(menu.active_tab, 0, "Item opens by default");
+        let item = expected(&[("remove", "<Enter>"), ("Upgrade", "u"), ("remove_all", "U")]);
+        assert_eq!(offered(&app), item);
+
+        cycle_to_tab(&mut app, "View");
+        let view = expected(&[
+            ("Reload everything", ""),
+            ("Reload, or refresh filtered rows", ""),
+            ("Refresh this item", ""),
+            ("Next sort", ""),
+            ("Choose sort", ""),
+            ("Clear the sort", ""),
+        ]);
+        assert_eq!(offered(&app), view);
+
+        cycle_to_tab(&mut app, "Global");
+        let global = expected(&[
+            ("Choose view", ""),
+            ("Choose theme", ""),
+            ("Toggle help", ""),
+            ("Show error log", ""),
+            ("Quit", ""),
+        ]);
+        assert_eq!(offered(&app), global);
+
+        cycle_to_tab(&mut app, "All");
+        let all: Vec<_> = item.into_iter().chain(view).chain(global).collect();
+        assert_eq!(offered(&app), all, "All lists Item, then View, then Global");
+    }
+
+    #[tokio::test]
+    async fn a_then_enter_runs_the_default_item_action() {
+        let (mut app, temp) = listed_menu_app(r#"default_action = "remove""#).await;
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(app.menu.as_ref().unwrap().active_tab, 0);
+        assert_eq!(offered(&app)[0], ("remove".into(), "<Enter>".into()));
+
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert!(handed_off(&temp).ends_with("echo rm 'alpha'\n"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_list_opens_the_action_picker_on_all_without_item_actions() {
+        let config = Config::from_str(
+            r#"
+[views.empty]
+label = "Empty View"
+
+[views.empty.source]
+command = "true"
+
+[views.empty.actions]
+open = { run = "true", help = "Open" }
+
+[keybindings]
+"a" = "action_menu"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+        assert!(app.view.items.is_empty());
+
+        press(&mut app, KeyCode::Char('a'));
+        let menu = app.menu.as_ref().expect("the action picker opened");
+        assert_eq!(menu.heading, "Empty View");
+        assert_eq!(menu.active_tab, 3, "Item is empty, so All opens");
+        let labels: Vec<String> = menu
+            .visible()
+            .into_iter()
+            .map(|entry| entry.label.clone())
+            .collect();
+        assert_eq!(labels[0], "Reload everything");
+        assert!(!labels.contains(&"Open".to_string()));
+
+        cycle_to_tab(&mut app, "Item");
+        assert!(app.menu.as_ref().unwrap().visible().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cycling_action_picker_tabs_keeps_the_query_and_resets_selection() {
+        let (mut app, _temp) = listed_menu_app(r#"default_action = "remove""#).await;
+        press(&mut app, KeyCode::Char('a'));
+        type_keys(&mut app, "o");
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!((menu.active_tab, menu.query.as_str()), (0, "o"));
+        assert_eq!(menu.selected, 0);
+        assert!(menu.visible().len() > 1);
+
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.menu.as_ref().unwrap().selected, 1);
+
+        press(&mut app, KeyCode::Tab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 1);
+        assert_eq!(menu.query, "o", "the typed query stays");
+        assert_eq!(menu.selected, 0, "the selection goes back to the top");
+        assert!(menu.visible().len() > 1);
+
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.menu.as_ref().unwrap().selected, 1);
+        press(&mut app, KeyCode::BackTab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!((menu.active_tab, menu.query.as_str()), (0, "o"));
+        assert_eq!(menu.selected, 0);
+
+        press(&mut app, KeyCode::BackTab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 3, "backward from Item wraps to All");
+        assert_eq!(menu.query, "o");
+        assert_eq!(menu.selected, 0);
+
+        press(&mut app, KeyCode::Tab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 0, "forward from All wraps to Item");
+        assert_eq!(menu.query, "o");
+        assert_eq!(menu.selected, 0);
+
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT));
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 3, "Shift+Tab goes backward");
+        assert_eq!(menu.query, "o");
+        assert_eq!(menu.selected, 0);
+    }
+
+    #[tokio::test]
+    async fn unsort_is_offered_in_view_with_no_key_and_runs_from_the_picker() {
+        let config = Config::from_str(
+            r#"
+[views.v]
+default_sort = "name"
+
+[views.v.source]
+command = "printf 'beta\\nalpha\\n'"
+
+[views.v.sorts.name]
+field = "name"
+
+[keybindings]
+"a" = "action_menu"
+"s" = "next_sort"
+"S" = "select_sort"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+        assert_eq!(app.view.sort_name(), Some("name"));
+        assert_eq!(shown(&app), ["alpha", "beta"]);
+
+        press(&mut app, KeyCode::Char('a'));
+        cycle_to_tab(&mut app, "View");
+        let menu = app.menu.as_ref().unwrap();
+        let entry = |label: &str| {
+            menu.visible()
+                .into_iter()
+                .find(|entry| entry.label == label)
+                .unwrap_or_else(|| panic!("{label} is offered"))
+        };
+        assert_eq!(entry("Next sort").keys, "s");
+        assert_eq!(entry("Choose sort").keys, "S");
+        let unsort = entry("Clear the sort");
+        assert_eq!(unsort.keys, "", "unbound actions have no key hint");
+        assert!(matches!(unsort.target, MenuTarget::Builtin(Action::Unsort)));
+
+        type_keys(&mut app, "clear");
+        assert_eq!(offered(&app), [("Clear the sort".into(), String::new())]);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.sort_name(), None);
+        assert_eq!(shown(&app), ["beta", "alpha"]);
+    }
+
+    #[test]
+    fn built_in_action_picker_entries_show_keys_from_the_live_keymap() {
+        let config = Config::from_str(
+            r#"
+[views.v.source]
+command = "true"
+
+[views.v.details]
+command = "true"
+
+[keybindings]
+"a" = "action_menu"
+"v" = "select_view"
+"t" = "select_theme"
+"?" = "help"
+"q" = "quit"
+"s" = "next_sort"
+"S" = "select_sort"
+"r" = "refresh_selected"
+"R" = "refresh"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        app.keymap
+            .insert(keymap::parse_key("<C-e>").unwrap(), Action::ShowErrors);
+
+        press(&mut app, KeyCode::Char('a'));
+        cycle_to_tab(&mut app, "View");
+        assert_eq!(
+            offered(&app),
+            [
+                ("Reload everything".into(), String::new()),
+                ("Reload, or refresh filtered rows".into(), "R".into()),
+                ("Refresh this item".into(), "r".into()),
+                ("Next sort".into(), "s".into()),
+                ("Choose sort".into(), "S".into()),
+                ("Clear the sort".into(), String::new()),
+            ]
+        );
+
+        cycle_to_tab(&mut app, "Global");
+        assert_eq!(
+            offered(&app),
+            [
+                ("Choose view".into(), "v".into()),
+                ("Choose theme".into(), "t".into()),
+                ("Toggle help".into(), "?".into()),
+                ("Show error log".into(), "<C-e>".into()),
+                ("Quit".into(), "q".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_in_the_view_tab_runs_from_the_picker() {
+        let temp = tempfile::tempdir().unwrap();
+        let list = temp.path().join("list");
+        std::fs::write(&list, "one\n").unwrap();
+        let config = Config::from_str(&format!(
+            r#"
+[views.v.source]
+command = "cat '{}'"
+
+[keybindings]
+"a" = "action_menu"
+"#,
+            list.display()
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+        assert_eq!(shown(&app), ["one"]);
+
+        std::fs::write(&list, "two\n").unwrap();
+        press(&mut app, KeyCode::Char('a'));
+        cycle_to_tab(&mut app, "View");
+        type_keys(&mut app, "everything");
         assert_eq!(offered(&app), [("Reload everything".into(), String::new())]);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        finish_source(&mut app).await;
+        assert_eq!(shown(&app), ["two"]);
+    }
+
+    #[tokio::test]
+    async fn a_global_action_runs_from_the_action_picker() {
+        let (mut app, _temp) = listed_menu_app("").await;
+        press(&mut app, KeyCode::Char('a'));
+        cycle_to_tab(&mut app, "Global");
+        type_keys(&mut app, "toggle help");
+        assert_eq!(offered(&app), [("Toggle help".into(), String::new())]);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert!(app.show_help);
+
+        press(&mut app, KeyCode::Char('x'));
+        assert!(!app.show_help);
+    }
+
+    #[tokio::test]
+    async fn another_picker_opened_from_the_action_picker_replaces_it_cleanly() {
+        let config = Config::from_str(
+            r#"
+[views.v.source]
+command = "printf 'beta\\nalpha\\n'"
+
+[views.v.sorts.name]
+label = "A to Z"
+field = "name"
+
+[keybindings]
+"a" = "action_menu"
+"v" = "select_view"
+"t" = "select_theme"
+"S" = "select_sort"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+
+        // Choose view from the action picker: the view picker replaces it.
+        press(&mut app, KeyCode::Char('a'));
+        cycle_to_tab(&mut app, "Global");
+        type_keys(&mut app, "choose view");
+        assert_eq!(offered(&app), [("Choose view".into(), "v".into())]);
+        press(&mut app, KeyCode::Enter);
+        let menu = app.menu.as_ref().expect("the view picker opened");
+        assert_eq!(menu.heading, "Views");
+        assert_eq!(menu.active_tab, 2);
+        assert!(menu.query.is_empty());
+        assert_eq!(
+            menu.tabs.iter().map(|tab| tab.label).collect::<Vec<_>>(),
+            ["Yours", "Built-in", "All"]
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(app.menu.is_none());
+
+        // Choose theme: the theme picker opens and previews, then Esc returns.
+        press(&mut app, KeyCode::Char('a'));
+        cycle_to_tab(&mut app, "Global");
+        type_keys(&mut app, "choose theme");
+        press(&mut app, KeyCode::Enter);
+        let menu = app.menu.as_ref().expect("the theme picker opened");
+        assert_eq!(menu.heading, "Themes");
+        assert_eq!(menu.active_tab, 0);
+        assert!(menu.query.is_empty());
+        assert_eq!(app.theme_before_picker.as_deref(), Some("default"));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.theme_name, "catppuccin-frappe");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.menu.is_none());
+        assert_eq!(app.theme_name, "default");
+
+        // Choose sort: the sort picker opens and applies the choice.
+        press(&mut app, KeyCode::Char('a'));
+        cycle_to_tab(&mut app, "View");
+        type_keys(&mut app, "choose sort");
+        press(&mut app, KeyCode::Enter);
+        let menu = app.menu.as_ref().expect("the sort picker opened");
+        assert_eq!(menu.heading, "Sorts");
+        assert_eq!(menu.active_tab, 0);
+        assert!(menu.query.is_empty());
+        assert_eq!(offered(&app), [("A to Z".into(), String::new())]);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.sort_name(), Some("name"));
     }
 
     #[tokio::test]
@@ -4578,7 +5054,7 @@ command = "true"
         let current = &menu.visible()[menu.selected];
         assert_eq!(current.label, "Path File");
         assert!(matches!(&current.target, MenuTarget::View(name) if name == "custom"));
-        assert_eq!(current.source, Some(ViewOrigin::Yours));
+        assert_eq!(current.view_origin(), Some(ViewOrigin::Yours));
 
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.menu.as_ref().unwrap().active_tab, 0);
@@ -4615,7 +5091,7 @@ command = "true"
                 (
                     name.clone(),
                     entry.label.clone(),
-                    entry.source.expect("a view entry has a source"),
+                    entry.view_origin().expect("a view entry has an origin"),
                 )
             })
             .collect()
@@ -4861,17 +5337,17 @@ command = "true"
     }
 
     #[tokio::test]
-    async fn only_the_view_picker_has_tabs() {
+    async fn only_the_view_and_action_pickers_have_tabs() {
         let (mut app, _temp) = listed_menu_app("").await;
         press(&mut app, KeyCode::Char('a'));
         let menu = app.menu.as_ref().unwrap();
-        assert!(menu.tabs.is_empty(), "the action menu stays single-list");
-        let offered = menu.visible().len();
-        press(&mut app, KeyCode::Tab);
-        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(
+            menu.tabs.iter().map(|tab| tab.label).collect::<Vec<_>>(),
+            ["Item", "View", "Global", "All"]
+        );
         assert_eq!(menu.active_tab, 0);
-        assert_eq!(menu.query, "");
-        assert_eq!(menu.visible().len(), offered);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.menu.as_ref().unwrap().active_tab, 1);
 
         press(&mut app, KeyCode::Esc);
         let mut app = themed_app();

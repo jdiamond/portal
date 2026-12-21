@@ -5,7 +5,20 @@ use nucleo_matcher::Matcher;
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 
 use crate::config::ViewOrigin;
-use crate::keymap::ActionConfig;
+use crate::keymap::{Action, ActionConfig};
+
+/// Which tab a menu entry belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuGroup {
+    /// An action on the selected item.
+    Item,
+    /// A built-in action for the current view or session.
+    View,
+    /// An app-wide built-in action.
+    Global,
+    /// A view file's origin, in the view picker.
+    Origin(ViewOrigin),
+}
 
 /// One action on offer.
 #[derive(Debug, Clone)]
@@ -14,20 +27,28 @@ pub struct MenuEntry {
     /// The keys that run it without the menu, if any.
     pub keys: String,
     pub target: MenuTarget,
-    /// Which list a view entry belongs to, when the menu has source tabs.
-    pub source: Option<ViewOrigin>,
+    /// Which tab or scope an entry belongs to, when the menu has tabs.
+    pub group: Option<MenuGroup>,
     /// Whether this is a view file whose views are all hidden.
     pub hidden: bool,
 }
 
 impl MenuEntry {
+    /// The view origin a view-picker entry belongs to, if it is one.
+    pub fn view_origin(&self) -> Option<ViewOrigin> {
+        match self.group {
+            Some(MenuGroup::Origin(origin)) => Some(origin),
+            _ => None,
+        }
+    }
+
     /// The muted notes shown after an entry's label: which source a view is,
     /// whether it is hidden, its stable name when that differs from the label,
     /// and its keys or marker.
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        if let Some(source) = self.source {
-            notes.push(source.label().to_string());
+        if let Some(origin) = self.view_origin() {
+            notes.push(origin.label().to_string());
         }
         if self.hidden {
             notes.push("hidden".to_string());
@@ -44,20 +65,20 @@ impl MenuEntry {
     }
 }
 
-/// One tab of a picker: the entries it shows are those whose source matches,
-/// or all of them when the tab names no source.
+/// One tab of a picker: the entries it shows are those in its group, or all of
+/// them when the tab names no group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuTab {
     pub label: &'static str,
-    pub source: Option<ViewOrigin>,
+    pub group: Option<MenuGroup>,
 }
 
 /// What an entry does.
 #[derive(Debug, Clone)]
 pub enum MenuTarget {
     Action(ActionConfig),
-    /// Built in, so a view can be reloaded while a filter is on.
-    Reload,
+    /// A built-in action, dispatched the same way as its keybinding.
+    Builtin(Action),
     /// Open a view file.
     View(String),
     /// Use a theme.
@@ -80,7 +101,7 @@ pub struct ActionMenu {
     /// The item's ID, so a reload can't move the actions onto another one.
     pub item: String,
     entries: Vec<MenuEntry>,
-    /// Tabs splitting the entries by source; empty for a single-list menu.
+    /// Tabs splitting the entries by group; empty for a single-list menu.
     pub tabs: Vec<MenuTab>,
     /// Which of `tabs` is showing.
     pub active_tab: usize,
@@ -110,10 +131,10 @@ impl ActionMenu {
 
     /// The entries the active tab includes, before narrowing by the query.
     fn tab_entries(&self) -> impl Iterator<Item = &MenuEntry> {
-        let source = self.tabs.get(self.active_tab).and_then(|tab| tab.source);
+        let group = self.tabs.get(self.active_tab).and_then(|tab| tab.group);
         let show_hidden = self.show_hidden;
         self.entries.iter().filter(move |entry| {
-            (source.is_none() || entry.source == source) && (show_hidden || !entry.hidden)
+            (group.is_none() || entry.group == group) && (show_hidden || !entry.hidden)
         })
     }
 

@@ -101,7 +101,7 @@ folders) for Git repositories. To start on it every time, set
 | Key | Action in `repos` |
 |---|---|
 | `Enter` | Go to the directory (with zoxide's `z` if your shell has it) |
-| `a` | Choose from all actions |
+| `a` | Choose an action from the picker |
 | `f` / `F` | Fetch the selected repo / all visible repos |
 | `p` / `P` | Pull (fast-forward only) the selected repo / all visible repos |
 | `r` | Refresh the selected repo's status |
@@ -370,8 +370,8 @@ Refreshing never fetches more than `load` would. In a `"selected"` view, other
 rows keep their old values, dimmed, until the cursor reaches them.
 
 A view without details has nothing to refresh per item, so both keys reload it.
-"Reload everything" is also in the `a` menu, for reloading while filtered, and
-you can bind a key to `reload`.
+"Reload everything" is also in the `a` picker's **View** tab (and **All**), for
+reloading while filtered, and you can bind a key to `reload`.
 
 A reload keeps the rows and cursor in place until the new list is complete, and
 keeps the old list if the source fails. Running actions carry on.
@@ -393,10 +393,23 @@ fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", all = 
 "F" = "fetch_all"
 ```
 
-A key binding is optional. Press `a` to list every action for the selected item,
-type to narrow the list, and press `Enter` to run one. `Shift+Enter` opens the
-same menu in terminals that can tell it apart from `Enter`, such as Ghostty,
-kitty, and WezTerm; tmux needs `extended-keys` set up for it.
+A key binding is optional. Press `a` to open the action picker: type to narrow
+the list, and press `Enter` to run one. The picker has tabs by scope:
+
+| Tab | Shows |
+|---|---|
+| **Item** | The view's actions for the selected item, with the view's default action first |
+| **View** | Actions for the current view or session: reload, refresh, refresh the selected item, next sort, choose sort, and clear the sort |
+| **Global** | App-wide actions: choose view, choose theme, toggle help, show error log, and quit |
+| **All** | Item, then View, then Global |
+
+`Tab` goes to the next tab and `Shift+Tab` to the previous one, wrapping around.
+Switching tabs keeps the typed query and resets the selection to the top match.
+The picker opens on **Item** when there is an action for the selected item;
+otherwise it opens on **All**. Keys shown beside actions come from your keymap,
+and unbound actions such as `unsort` appear with no key hint. `Shift+Enter`
+opens the same picker in terminals that can tell it apart from `Enter`, such as
+Ghostty, kitty, and WezTerm; tmux needs `extended-keys` set up for it.
 
 Actions belong to their view. If several views need the same command, define it
 in each view's `[views.NAME.actions]`, or add it to each view through a
@@ -417,7 +430,7 @@ run in the `path` directory when an item has one.
 | `invalidates` | Make rows of another view stale; see [below](#invalidating-another-view) |
 | `confirm` | Ask first; see [below](#asking-first) |
 | `view`, `with`, `select` | Go to another view instead of running a command; see [below](#going-to-another-view) |
-| `help` | Label in the action menu and `?` popup |
+| `help` | Label in the action picker and `?` popup |
 
 See [`config/views/npm-global.toml`](config/views/npm-global.toml) for a complete view.
 
@@ -553,7 +566,7 @@ run = "cd -- {{path}}"      # always cd, even if zoxide is installed
 mode = "handoff"
 ```
 
-In a view with actions but no `default_action`, `Enter` opens the action menu;
+In a view with actions but no `default_action`, `Enter` opens the action picker;
 a view with no actions does nothing.
 
 A view can also name the action a single startup filter match runs:
@@ -627,8 +640,9 @@ in the status bar and does nothing for either key.
 
 The `unsort` action clears the active sort so items return to source order and
 cancels any running score command. It has no default key; bind one in
-`[keybindings]` if you want it, such as `"u" = "unsort"`. Unsorted is not a
-picker entry or a cycle step, and neither `Esc` nor `clear` changes the sort.
+`[keybindings]` if you want it, such as `"u" = "unsort"`, or choose it from the
+`a` picker's **View** tab. Unsorted is not a sort-picker entry or a cycle step,
+and neither `Esc` nor `clear` changes the sort.
 
 A score command prints a number, whitespace, and an item ID on each line, which
 is the shape `zoxide query --list --score` and `du -sk` print. It runs only
@@ -912,8 +926,8 @@ only some can tell `<S-Enter>` from `<Enter>`.
 While you're typing a filter or search query, characters are text. In the
 filter prompt, a key bound to `clear` or `clear_filter` still works if it isn't a
 character, such as `<Esc>` or `<C-u>`. In the search prompt, `Esc` cancels the
-prompt and restores the active search, while `Enter` commits it. The menus have
-fixed keys: `Esc` or `Ctrl+C` closes them.
+prompt and restores the active search, while `Enter` commits it. The pickers have fixed keys: `Esc` or `Ctrl+C` closes them, and `Tab`/`Shift+Tab`
+cycles tabs when there are tabs.
 
 ### Shell modes
 

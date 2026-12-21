@@ -157,34 +157,11 @@ needed yet; worth knowing before more text is added.
 
 ### toggle-columns — Show and hide columns
 
-An unbound action (no default key) exposed through the action picker (see
-`action-picker-tabs`) that shows or hides a column for the view on screen, for
-the session, so a wide view can be narrowed to what you are looking at. It
-needs a way to name the column: a menu of the view's columns, or one action per
-column.
-
-### action-picker-tabs — Split the action picker by scope
-
-The `a` picker lists the selected item's actions plus Reload. Give it tabs by
-scope:
-
-- **Item**: actions that act on the selected item (view actions and any other
-  item-scoped actions), with the view's default action first.
-- **View**: actions for the current view or session, such as reload/refresh and
-  sort actions.
-- **Global**: app-wide built-in actions such as `select_view`, `select_theme`,
-  `help`, `show_errors`, and `quit`.
-- **All**: Item, then View, then Global.
-
-Keep **Item** as the default tab so `a` still leads with the default action and
-`Enter` behaves as before; `Tab` and `Shift+Tab` cycle, carrying the query and
-resetting selection like the other tabbed pickers. On a view with no selected
-item, open on Global or All since Item is empty. Unbound actions such as
-`unsort` (and future view-scoped actions like `toggle-columns`) appear with no
-key hint; bound keys come from the live keymap. No new default keybinding: the
-existing `action_menu` key opens the tabbed picker. Generalize the menu tab
-filter beyond view sources, plug built-in actions into the action menu targets,
-and dispatch Global actions through the normal action path.
+An unbound action (no default key) exposed through the action picker's **View**
+tab (see `action-picker-tabs`) that shows or hides a column for the view on
+screen, for the session, so a wide view can be narrowed to what you are looking
+at. It needs a way to name the column: a menu of the view's columns, or one
+action per column.
 
 ### narrow-terminals — Handle terminals too narrow to use
 
@@ -307,6 +284,17 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `action-picker-tabs` — the `a` picker has **Item**, **View**, **Global**, and
+  **All** tabs. Item lists the selected item's view actions with the default
+  first; View lists Reload, Refresh, RefreshSelected, NextSort, SelectSort, and
+  Unsort; Global lists Choose view, Choose theme, Toggle help, Show error log,
+  and Quit; All lists Item, then View, then Global. It opens on Item when there
+  are item actions and otherwise on All, and Tab/Shift+Tab cycle tabs keeping
+  the query and resetting selection. Keys come from the live keymap, unbound
+  actions show no key hint, and built-in View/Global actions dispatch through
+  the normal action path, including opening other pickers. No new default
+  keybinding. Menu tab filtering is now by scope/group rather than view source
+  alone.
 - `remove-global-commands` — the top-level `[commands]` table is gone, along
   with global-command resolution in `[keybindings]`, view keybindings,
   `default_action`, `startup_single_match_action`, and the action menu. Global
