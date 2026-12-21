@@ -79,11 +79,22 @@ pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>
         lines.extend(wrap_error(&prefix, msg, inner_width));
     }
 
+    let full_title = " Errors (c clears, any other key dismisses) ";
+    let short_title = " Errors (c clears) ";
+    let room = usize::from(popup_area.width.saturating_sub(2)).max(1);
+    let title = if text_width(full_title) <= room {
+        full_title.to_string()
+    } else if text_width(short_title) <= room {
+        short_title.to_string()
+    } else {
+        truncate_text(short_title, room)
+    };
+
     let paragraph = Paragraph::new(lines).block(
         Block::default()
             .borders(Borders::ALL)
             .padding(Padding::new(1, 1, 0, 0))
-            .title(" Errors (c clears, any other key dismisses) ")
+            .title(title)
             .border_style(theme.style("error"))
             .title_style(theme.style("error")),
     );
@@ -97,19 +108,31 @@ pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>
 fn wrap_error(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     let prefix_width = text_width(prefix);
-    let (prefix, indent) = if prefix_width < width {
-        (prefix.to_string(), " ".repeat(prefix_width))
+    // Hanging under the prefix is only useful if a reasonable block of message
+    // text still fits on each line; otherwise the prefix gets its own line and
+    // the message uses a small indent.
+    let min_message = 8usize.min(width / 2).max(1);
+    let fallback_indent = if width > 2 {
+        "  ".to_string()
     } else {
-        // A prefix too long for a line is shortened visibly, and its message
-        // starts below it with a small indent.
-        (truncate_text(prefix, width), "  ".to_string())
+        " ".repeat(width.saturating_sub(1))
     };
-    let indent_width = text_width(&indent);
-
     let mut out: Vec<String> = Vec::new();
-    let mut current = prefix;
-    let mut current_width = text_width(&current);
-    let mut base_width = current_width;
+    let (indent, mut current, mut current_width, mut base_width, mut has_content) =
+        if prefix_width + min_message <= width {
+            let indent = " ".repeat(prefix_width);
+            (indent, prefix.to_string(), prefix_width, prefix_width, true)
+        } else {
+            out.push(if prefix_width > width {
+                truncate_text(prefix, width)
+            } else {
+                prefix.trim_end().to_string()
+            });
+            let indent = fallback_indent;
+            let indent_width = text_width(&indent);
+            (indent.clone(), indent, indent_width, indent_width, false)
+        };
+    let indent_width = text_width(&indent);
 
     for (segment_index, segment) in message.split('\n').enumerate() {
         if segment_index > 0 {
@@ -117,6 +140,7 @@ fn wrap_error(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>> {
             current = indent.clone();
             current_width = indent_width;
             base_width = indent_width;
+            has_content = false;
         }
         let mut chars = segment.chars().peekable();
         while let Some(&first) = chars.peek() {
@@ -133,45 +157,62 @@ fn wrap_error(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>> {
             if current_width + token_width <= width {
                 current.push_str(&token);
                 current_width += token_width;
+                has_content = true;
                 continue;
             }
             if whitespace {
                 // Wrapping before whitespace: start the next line at the hang.
-                if current_width > base_width {
+                if has_content {
                     out.push(std::mem::take(&mut current));
                     current = indent.clone();
                     current_width = indent_width;
                     base_width = indent_width;
+                    has_content = false;
                 }
                 continue;
             }
-            if current_width > base_width {
+            if has_content {
                 out.push(std::mem::take(&mut current));
                 current = indent.clone();
                 current_width = indent_width;
                 base_width = indent_width;
+                has_content = false;
             }
             if current_width + token_width <= width {
                 current.push_str(&token);
                 current_width += token_width;
+                has_content = true;
                 continue;
             }
             // A word longer than a line, or than what's left of this one:
             // break it by character.
             for ch in token.chars() {
                 let ch_width = char_width(ch);
-                if current_width + ch_width > width && current_width > base_width {
-                    out.push(std::mem::take(&mut current));
-                    current = indent.clone();
-                    current_width = indent_width;
-                    base_width = indent_width;
+                if current_width + ch_width > width {
+                    if has_content || current_width > base_width {
+                        out.push(std::mem::take(&mut current));
+                        current = indent.clone();
+                        current_width = indent_width;
+                        base_width = indent_width;
+                        has_content = false;
+                    }
+                    if current_width + ch_width > width && !has_content && current_width > 0 {
+                        // Even a fresh indented line can't fit this wide
+                        // character; drop the indent to give it room.
+                        current.clear();
+                        current_width = 0;
+                        base_width = 0;
+                    }
                 }
                 current.push(ch);
                 current_width += ch_width;
+                has_content = true;
             }
         }
     }
-    out.push(current);
+    if has_content || out.is_empty() {
+        out.push(current);
+    }
     out.into_iter().map(Line::from).collect()
 }
 
@@ -573,7 +614,7 @@ mod tests {
             .map(|i| ("v".to_string(), format!("error {i}")))
             .collect();
         log.push((
-            "alpha".to_string(),
+            "v".to_string(),
             "one two three four five six seven".to_string(),
         ));
         let lines = error_body(&log, 40, 20);
@@ -583,9 +624,9 @@ mod tests {
             .filter(|line| !line.is_empty())
             .collect();
 
-        assert!(shown[0].starts_with("  12. alpha: "), "got: {:?}", shown);
-        // "  12. alpha: " is 13 columns.
-        let indent = " ".repeat(13);
+        assert!(shown[0].starts_with("  12. v: "), "got: {:?}", shown);
+        // "  12. v: " is 9 columns.
+        let indent = " ".repeat(9);
         let first_entry: Vec<&str> = shown[1..]
             .iter()
             .take_while(|line| !line.starts_with("  ") || line.starts_with(&indent))
@@ -603,6 +644,59 @@ mod tests {
         for line in &shown {
             assert!(line.chars().count() <= 20, "clipped line: {:?}", line);
         }
+    }
+
+    #[test]
+    fn long_prefix_starts_the_message_on_the_next_line_without_losing_text() {
+        // "  1. 1234567890123: " is exactly the 20-column inner width of a
+        // 40-column popup.
+        let exact = [("1234567890123".to_string(), "hello world".to_string())];
+        let shown: Vec<String> = error_body(&exact, 40, 20)
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(shown, ["  1. 1234567890123:", "  hello world"]);
+
+        // A prefix wider than the line is ellipsized, and the message still
+        // starts fresh on the next line with its first character intact.
+        let longer = [(
+            "1234567890123456789012345".to_string(),
+            "hello world".to_string(),
+        )];
+        let shown: Vec<String> = error_body(&longer, 40, 20)
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert!(shown[0].ends_with('…'), "got: {:?}", shown);
+        assert!(text_width(&shown[0]) <= 20, "clipped row: {:?}", shown);
+        assert_eq!(shown[1], "  hello world");
+    }
+
+    #[test]
+    fn near_full_prefix_falls_back_to_a_small_indent_for_wide_text() {
+        // "  1. 123456789012: " is 19 of the 20 columns, leaving no usable
+        // hanging-indent room.
+        let prefix = "  1. 123456789012: ";
+        assert_eq!(text_width(prefix), 19);
+        let message = "中文测试中文测试中文测试";
+        let lines: Vec<String> = wrap_error(prefix, message, 20)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect();
+
+        assert_eq!(lines[0], "  1. 123456789012:");
+        assert!(lines.len() > 2);
+        for line in &lines[1..] {
+            assert!(line.starts_with("  "), "bad indent: {:?}", lines);
+            assert!(
+                !line.starts_with("   "),
+                "still using hanging indent: {:?}",
+                lines
+            );
+            assert!(text_width(line) <= 20, "clipped line: {:?}", lines);
+        }
+        let text: String = lines[1..].iter().map(|line| line.trim_start()).collect();
+        assert_eq!(text, message, "the wide text was clipped: {:?}", lines);
     }
 
     #[test]
@@ -637,5 +731,21 @@ mod tests {
             top.contains("Errors (c clears, any other key dismisses)"),
             "got: {top}"
         );
+    }
+
+    #[test]
+    fn the_title_fits_a_40_column_popup() {
+        let mut terminal = Terminal::new(TestBackend::new(40, 20)).unwrap();
+        let mut log = VecDeque::new();
+        log.push_back(("v".to_string(), "broke".to_string()));
+        let theme = Theme::default();
+        terminal
+            .draw(|frame| errors(frame, frame.area(), &log, &theme))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let top: String = (0..40).map(|x| buffer[(x, 3)].symbol()).collect();
+        assert!(top.contains("Errors (c clears)"), "got: {top}");
+        assert!(!top.contains("dismisses"), "got: {top}");
+        assert!(!top.contains('…'), "title was clipped: {top}");
     }
 }
