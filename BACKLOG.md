@@ -21,18 +21,6 @@ in this file's Git history.
 A hex color shows wrongly in macOS's Terminal.app. When `COLORTERM` isn't
 `truecolor` or `24bit`, round hex colors to the nearest of the 256 indexed ones.
 
-### hidden-views — Hide a view with a view property
-
-`hidden = true` on `[views.NAME]`, false by default; `false` unhides through
-overlays. Hidden views are skipped by `v` and by resolution; when every view in
-a file is hidden, the file is hidden too. A view made only to be gone to, such
-as a viewer for one kind of file, is what this is for: it doesn't show in `v`,
-and `goto` still reaches it.
-Hiding a built-in is `[views.npm-global] hidden = true` in `config.toml`. The `v`
-picker gets a "show hidden" toggle, beside its **Yours**, **Built-in**, and
-**All** tabs (see `view-sources`); hidden views stay out of all three until it
-is on.
-
 ### view-output — Show a command's output
 
 An action mode that captures stdout and shows it in a scrollable popup, for
@@ -110,7 +98,8 @@ of another file. A bare name would then mean a file, not a view of this one, so
 decide whether `view` should write `#branches` from the start.
 
 Also here: a key for the few files used most, such as `1` for `repos`. A view
-that exists only to be gone to shouldn't show in `v` (see `hidden-views`).
+that exists only to be gone to can be hidden with `hidden = true` (see
+`hidden-views`).
 
 ### hint-config — Choose the hints and their labels
 
@@ -307,6 +296,17 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `hidden-views` — `hidden = true` on `[views.NAME]` hides a view, false by
+  default and `false` in `config.toml` unhides it through overlays, including a
+  built-in's view (`[views.npm-global] hidden = true`). Hidden views are left
+  out of `v`, `available()`, `--list-views`, and normal opening; a file whose
+  views are all hidden is hidden too, a partly hidden file opens on its first
+  visible view, and opening an all-hidden file reports that every view in it is
+  hidden. `goto` and `invalidates` still reach hidden views of the open file,
+  which keeps all its views. The `v` picker has a per-open `Ctrl+H` show-hidden
+  toggle beside its tabs that lists hidden files in **Yours**, **Built-in**, and
+  **All** with a `hidden` note. Label, origin, and name resolution stay the
+  same.
 - `view-sources` — the `v` picker splits your view files from the built-ins
   with **Yours**, **Built-in**, and **All** tabs, starting on **All**. `Tab`
   and `Shift+Tab` cycle the tabs and wrap, keeping the typed query, applying it

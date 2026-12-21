@@ -151,7 +151,7 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
             Line::from(spans)
         })
         .collect();
-    let tab_tokens: Vec<(String, ratatui::style::Style)> = menu
+    let mut tab_tokens: Vec<(String, ratatui::style::Style)> = menu
         .tabs
         .iter()
         .enumerate()
@@ -170,6 +170,19 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
             (text, style)
         })
         .collect();
+    if menu.hidden_toggle {
+        let text = if menu.show_hidden {
+            "show hidden: on"
+        } else {
+            "show hidden: off"
+        };
+        let style = if menu.show_hidden {
+            theme.style("accent")
+        } else {
+            theme.style("muted")
+        };
+        tab_tokens.push((text.to_string(), style));
+    }
     let tab_width = if tab_tokens.is_empty() {
         0
     } else {

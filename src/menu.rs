@@ -16,15 +16,21 @@ pub struct MenuEntry {
     pub target: MenuTarget,
     /// Which list a view entry belongs to, when the menu has source tabs.
     pub source: Option<ViewOrigin>,
+    /// Whether this is a view file whose views are all hidden.
+    pub hidden: bool,
 }
 
 impl MenuEntry {
     /// The muted notes shown after an entry's label: which source a view is,
-    /// its stable name when that differs from the label, and its keys or marker.
+    /// whether it is hidden, its stable name when that differs from the label,
+    /// and its keys or marker.
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
         if let Some(source) = self.source {
             notes.push(source.label().to_string());
+        }
+        if self.hidden {
+            notes.push("hidden".to_string());
         }
         if let MenuTarget::View(name) = &self.target
             && name != &self.label
@@ -76,6 +82,10 @@ pub struct ActionMenu {
     pub tabs: Vec<MenuTab>,
     /// Which of `tabs` is showing.
     pub active_tab: usize,
+    /// Whether this menu has the show-hidden toggle (the view picker).
+    pub hidden_toggle: bool,
+    /// Whether hidden entries are shown; starts off whenever the menu opens.
+    pub show_hidden: bool,
     pub query: String,
     /// Position among the visible entries.
     pub selected: usize,
@@ -89,6 +99,8 @@ impl ActionMenu {
             entries,
             tabs: Vec::new(),
             active_tab: 0,
+            hidden_toggle: false,
+            show_hidden: false,
             query: String::new(),
             selected: 0,
         }
@@ -97,9 +109,10 @@ impl ActionMenu {
     /// The entries the active tab includes, before narrowing by the query.
     fn tab_entries(&self) -> impl Iterator<Item = &MenuEntry> {
         let source = self.tabs.get(self.active_tab).and_then(|tab| tab.source);
-        self.entries
-            .iter()
-            .filter(move |entry| source.is_none() || entry.source == source)
+        let show_hidden = self.show_hidden;
+        self.entries.iter().filter(move |entry| {
+            (source.is_none() || entry.source == source) && (show_hidden || !entry.hidden)
+        })
     }
 
     /// The entries matching what has been typed, best first. A view or theme
@@ -164,6 +177,10 @@ impl ActionMenu {
                 self.cycle_tab(!key.modifiers.contains(KeyModifiers::SHIFT));
             }
             KeyCode::BackTab => self.cycle_tab(false),
+            KeyCode::Char('h') if control && self.hidden_toggle => {
+                self.show_hidden = !self.show_hidden;
+                self.selected = 0;
+            }
             KeyCode::Backspace => {
                 self.query.pop();
                 self.selected = 0;

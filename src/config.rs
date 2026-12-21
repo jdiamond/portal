@@ -328,6 +328,10 @@ pub struct ViewConfig {
     /// name when unset.
     #[serde(default)]
     pub label: Option<String>,
+    /// Whether the view is left out of the view picker and normal opening;
+    /// `goto` still reaches it. A file whose views are all hidden is hidden too.
+    #[serde(default)]
+    pub hidden: bool,
     /// Settings passed to the view's commands as environment variables.
     #[serde(default)]
     pub vars: toml::Table,
@@ -668,12 +672,14 @@ impl ColumnAlign {
 }
 
 impl Config {
-    /// The view Portal starts on. Loading guarantees there is one.
+    /// The view Portal starts on: the file's first visible view. Loading
+    /// guarantees there is one.
     pub fn active_view(&self) -> ViewConfig {
         self.views
-            .first()
+            .iter()
+            .find(|view| !view.hidden)
             .cloned()
-            .expect("a loaded config has a view")
+            .expect("a loaded config has a visible view")
     }
 
     pub fn view_configs(&self) -> Vec<ViewConfig> {
@@ -741,6 +747,9 @@ impl Config {
 
         let view = view.or(default_view.as_deref()).unwrap_or(DEFAULT_VIEW);
         let (file, views, label) = config.open_with_label(view)?;
+        if !views.iter().any(|view| !view.hidden) {
+            anyhow::bail!("every view in view file `{file}` is hidden");
+        }
         let origin = config.origin_of(view)?;
         config.file = file;
         config.views = views;
@@ -749,17 +758,15 @@ impl Config {
         Ok(config)
     }
 
-    /// The names that can be opened: every view file found, and the built-ins.
+    /// The names that can be opened: every visible view file found, and the
+    /// visible built-ins.
     pub fn available(&self) -> Result<Vec<String>> {
-        let mut names: BTreeSet<String> = self
-            .library
-            .files()?
-            .iter()
-            .filter_map(|path| file_name(path))
-            .map(str::to_string)
-            .collect();
-        names.extend(BUILTIN_VIEWS.map(|view| view.name.to_string()));
-        Ok(names.into_iter().collect())
+        Ok(self
+            .available_entries_with_hidden()?
+            .into_iter()
+            .filter(|(_, _, _, hidden)| !hidden)
+            .map(|(name, _, _, _)| name)
+            .collect())
     }
 
     /// Whether a view file, named or by path, is yours or built in.
@@ -779,10 +786,23 @@ impl Config {
         })
     }
 
-    /// Each view there is, sorted by name: its name, its label, and whether it
-    /// is yours or built in. A file of yours with a built-in's name replaces
-    /// the built-in, so the name appears once and counts as yours.
+    /// Each visible view there is, sorted by name: its name, its label, and
+    /// whether it is yours or built in. A file of yours with a built-in's name
+    /// replaces the built-in, so the name appears once and counts as yours.
     pub fn available_entries(&self) -> Result<Vec<(String, String, ViewOrigin)>> {
+        Ok(self
+            .available_entries_with_hidden()?
+            .into_iter()
+            .filter(|(_, _, _, hidden)| !hidden)
+            .map(|(name, label, origin, _)| (name, label, origin))
+            .collect())
+    }
+
+    /// Every view file there is, sorted by name, including files whose views
+    /// are all hidden: its name, its label, its origin, and whether it is
+    /// hidden. The view picker lists hidden files when its show-hidden toggle
+    /// is on; normal resolution leaves them out.
+    pub fn available_entries_with_hidden(&self) -> Result<Vec<(String, String, ViewOrigin, bool)>> {
         let files = self.library.files()?;
         let yours: HashSet<String> = files
             .iter()
@@ -799,11 +819,14 @@ impl Config {
                 } else {
                     ViewOrigin::Builtin
                 };
-                let label = self
-                    .open_with_label(&name)
-                    .map(|(_, _, label)| label)
-                    .unwrap_or_else(|_| name.clone());
-                (name, label, origin)
+                let (label, hidden) = match self.open_with_label(&name) {
+                    Ok((_, views, label)) => {
+                        let hidden = !views.is_empty() && views.iter().all(|view| view.hidden);
+                        (label, hidden)
+                    }
+                    Err(_) => (name.clone(), false),
+                };
+                (name, label, origin, hidden)
             })
             .collect())
     }
@@ -3301,5 +3324,171 @@ enter = { run = "true", mode = "handoff" }
             load(&disabled, "[views.base.actions]\ndrop = false\n"),
             Some(ViewStartupAction::Disabled)
         );
+    }
+
+    #[test]
+    fn hidden_defaults_false_and_must_be_a_bool() {
+        let config = Config::from_str(&view_toml("plain")).unwrap();
+        assert!(!config.views[0].hidden);
+
+        let config = Config::from_str(
+            "[views.plain]\nhidden = true\n[views.plain.source]\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        assert!(config.views[0].hidden);
+
+        for value in ["\"yes\"", "1"] {
+            let error = format!(
+                "{:#}",
+                Config::from_str(&format!(
+                    "[views.plain]\nhidden = {value}\n[views.plain.source]\ncommand = \"true\"\n"
+                ))
+                .unwrap_err()
+            );
+            assert!(error.contains("hidden"), "{error}");
+        }
+    }
+
+    #[test]
+    fn hidden_false_unhides_through_an_overlay_and_is_not_dropped() {
+        let file = format!("{BASE}\n[views.base]\nhidden = true\n");
+        let (_temp, path) = config_with(
+            "view_files = [\"base.toml\"]\ndefault_view = \"base\"\n[views.base]\nhidden = false\n",
+            &[("base.toml", file)],
+        );
+
+        let config = Config::load(Some(path)).unwrap();
+        assert!(
+            !config.views[0].hidden,
+            "a config overlay's `hidden = false` unhides the view"
+        );
+        assert_eq!(shell(&config.views[0].actions["pull"]).run, "old");
+
+        // `hidden = false` in a view file itself also survives removal.
+        let config = Config::from_str(
+            "[views.plain]\nhidden = false\n[views.plain.source]\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        assert!(!config.views[0].hidden);
+    }
+
+    #[test]
+    fn hidden_views_are_skipped_and_an_all_hidden_file_is_hidden() {
+        let (temp, path) = config_with(
+            "",
+            &[
+                (
+                    "views/all_hidden.toml",
+                    "label = \"All Hidden\"\n\
+                     [views.only]\nhidden = true\n\
+                     [views.only.source]\ncommand = \"true\"\n"
+                        .into(),
+                ),
+                (
+                    "views/mixed.toml",
+                    "label = \"Mixed File\"\n\
+                     [views.secret]\nhidden = true\n\
+                     [views.secret.source]\ncommand = \"true\"\n\
+                     [views.shown]\nlabel = \"Shown\"\n\
+                     [views.shown.source]\ncommand = \"true\"\n"
+                        .into(),
+                ),
+            ],
+        );
+        let config = Config::load(Some(path.clone())).unwrap();
+
+        assert_eq!(
+            config.available().unwrap(),
+            ["brew", "dirs", "mixed", "npm-global", "repos"]
+        );
+        let entries = config.available_entries().unwrap();
+        assert!(!entries.iter().any(|(name, ..)| name == "all_hidden"));
+        assert!(entries.iter().any(|(name, label, origin)| name == "mixed"
+            && label == "Mixed File"
+            && *origin == ViewOrigin::Yours));
+        let all = config.available_entries_with_hidden().unwrap();
+        let hidden_entry = all
+            .iter()
+            .find(|(name, ..)| name == "all_hidden")
+            .expect("the hidden file is there for the picker's toggle");
+        assert_eq!(hidden_entry.1, "All Hidden");
+        assert_eq!(hidden_entry.2, ViewOrigin::Yours);
+        assert!(hidden_entry.3);
+
+        // Opening a partly hidden file starts on its first visible view, by
+        // name or by path, and keeps the hidden view for `goto`.
+        let opened = open(&path, "mixed").unwrap();
+        assert_eq!(opened.active_view().name, "shown");
+        assert_eq!(names(&opened), ["secret", "shown"]);
+        let file = temp.path().join("views/mixed.toml");
+        let by_path = open(&path, file.to_str().unwrap()).unwrap();
+        assert_eq!(by_path.active_view().name, "shown");
+        assert_eq!(names(&by_path), ["secret", "shown"]);
+
+        // Every explicit way of opening an all-hidden file reports it.
+        let all_hidden = temp.path().join("views/all_hidden.toml");
+        for view in ["all_hidden", all_hidden.to_str().unwrap()] {
+            let error = format!("{:#}", open(&path, view).unwrap_err());
+            assert!(error.contains("every view"), "{error}");
+            assert!(error.contains("hidden"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_config_overlay_can_hide_a_built_in_view_file() {
+        let (_temp, path) = config_with(
+            "[views.npm-global]\nhidden = true\n[views.repos]\nhidden = true\n",
+            &[],
+        );
+        let config = Config::load(Some(path.clone())).unwrap();
+
+        let available = config.available().unwrap();
+        assert!(!available.contains(&"npm-global".to_string()));
+        assert!(
+            available.contains(&"repos".to_string()),
+            "repos still has its visible worktrees view"
+        );
+        let entries = config.available_entries().unwrap();
+        assert!(!entries.iter().any(|(name, ..)| name == "npm-global"));
+        let all = config.available_entries_with_hidden().unwrap();
+        let npm = all.iter().find(|(name, ..)| name == "npm-global").unwrap();
+        assert_eq!(npm.1, "Global npm packages");
+        assert_eq!(npm.2, ViewOrigin::Builtin);
+        assert!(npm.3);
+
+        let repos = open(&path, "repos").unwrap();
+        assert_eq!(repos.active_view().name, "worktrees");
+        let error = format!("{:#}", open(&path, "npm-global").unwrap_err());
+        assert!(error.contains("every view"), "{error}");
+        assert!(error.contains("hidden"), "{error}");
+    }
+
+    #[test]
+    fn goto_and_invalidates_may_target_a_hidden_view() {
+        let config = Config::from_str(
+            r#"
+[views.repos.source]
+command = "true"
+[views.repos.actions]
+open = { view = "viewer" }
+rm = { run = "true", mode = "background", invalidates = { view = "viewer" } }
+[views.viewer]
+hidden = true
+[views.viewer.source]
+command = "true"
+"#,
+        )
+        .unwrap();
+
+        let viewer = config
+            .views
+            .iter()
+            .find(|view| view.name == "viewer")
+            .unwrap();
+        assert!(viewer.hidden);
+        let ActionConfig::Goto(goto) = &config.views[0].actions["open"] else {
+            panic!("`open` goes to a view");
+        };
+        assert_eq!(goto.view, "viewer");
     }
 }

@@ -166,9 +166,15 @@ file at a time. The view picker shows the file's top-level `label`, else its
 first view's `label`, else its file name; a blank label counts as unset.
 
 A file with several views is a set of related ones, such as a list of
-repositories and the worktrees of one. Portal shows the first, and the others
-are reached by an action that [goes to a view](#going-to-another-view). Quote a
-name that has spaces: `[views."git dirs".source]`.
+repositories and the worktrees of one. Portal shows the first visible one, and
+the others are reached by an action that
+[goes to a view](#going-to-another-view). A view can be hidden with
+`hidden = true`, false by default. Hidden views stay out of the view picker and
+normal opening, while an action that goes to a view can still reach one. When
+every view in a file is hidden, the file is hidden too; a partly hidden file
+opens on its first visible view, and opening an all-hidden file reports that
+every view in it is hidden. Quote a name that has spaces:
+`[views."git dirs".source]`.
 
 ```toml
 # ~/.config/portal/config.toml
@@ -221,6 +227,13 @@ otherwise, so check the spelling if a change seems to do nothing.
 - `false` removes an action, a sort, a key (global keys too), `default_action`,
   `default_sort`, or `details`, and turns off a view's
   `startup_single_match_action`.
+- `hidden = true` hides a view; `hidden = false` unhides a hidden view through
+  an overlay. To hide a built-in, set it in `config.toml`:
+
+  ```toml
+  [views.npm-global]
+  hidden = true
+  ```
 
 The view file applies first, then `config.toml`.
 
@@ -800,9 +813,12 @@ tabs keeps the typed query, narrows the new tab's entries by it, and resets the
 selection to the top match. Each entry says whether it is yours or built in,
 and shows the file name when that differs from the label. A file of yours with
 a built-in's name replaces the built-in: it appears under **Yours** and
-**All**, and the built-in no longer appears under **Built-in**. Another view of
-the file you're in is reached by an action that [goes to
-it](#going-to-another-view).
+**All**, and the built-in no longer appears under **Built-in**. Hidden files
+stay out of all three tabs until you press `Ctrl+H` to show hidden; with it on,
+they appear in the tabs that apply to them with a `hidden` note beside the
+label. The toggle starts off each time the picker opens and keeps its state
+while you switch tabs. Another view of the file you're in is reached by an
+action that [goes to it](#going-to-another-view).
 
 A view runs its commands the first time you show it, and keeps its results while
 you're elsewhere.

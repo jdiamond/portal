@@ -88,7 +88,8 @@ struct OpenFile {
     label: String,
     /// Whether the file is yours or built in.
     origin: ViewOrigin,
-    /// Its views, in the order written. The first is the one that opens.
+    /// Its views, in the order written, including hidden ones. The first
+    /// visible view is the one that opens; hidden views remain for `goto`.
     views: Vec<ViewConfig>,
 }
 
@@ -180,7 +181,7 @@ impl App {
             config.file_label.clone(),
             config.file_origin,
         );
-        let mut view = View::with_wake(config.views[0].clone(), Wake::default());
+        let mut view = View::with_wake(config.active_view(), Wake::default());
         view.file = config.file.clone();
         let keymap = keymap_for_view(&config, &view);
         let filter_textarea = filter_input(&theme, initial_filter.unwrap_or_default());
@@ -1563,6 +1564,7 @@ impl App {
                     keys: keys.join(" / "),
                     target: MenuTarget::Action(command),
                     source: None,
+                    hidden: false,
                 })
             })
             .collect();
@@ -1578,6 +1580,7 @@ impl App {
             keys: reload_keys.join(" / "),
             target: MenuTarget::Reload,
             source: None,
+            hidden: false,
         });
         let heading = item.display_name().to_string();
         self.menu = Some(ActionMenu::new(item.id.clone(), heading, entries));
@@ -1616,25 +1619,26 @@ impl App {
 
     /// Offer every view there is to open, by label, narrowed by typing. Tabs
     /// split your files from the built-ins, with all of them showing by default.
+    /// Hidden files appear only when the show-hidden toggle is on.
     fn open_view_picker(&mut self) {
-        let mut views: BTreeMap<String, (String, ViewOrigin)> =
-            match self.config.available_entries() {
+        let mut views: BTreeMap<String, (String, ViewOrigin, bool)> =
+            match self.config.available_entries_with_hidden() {
                 Ok(entries) => entries
                     .into_iter()
-                    .map(|(name, label, origin)| (name, (label, origin)))
+                    .map(|(name, label, origin, hidden)| (name, (label, origin, hidden)))
                     .collect(),
                 Err(error) => return self.report("views".into(), error),
             };
         // A file opened by its path is listed too, to get back to it.
         for file in &self.open_files {
-            views.insert(file.name.clone(), (file.label.clone(), file.origin));
+            let hidden = file.views.iter().all(|view| view.hidden);
+            views.insert(file.name.clone(), (file.label.clone(), file.origin, hidden));
         }
 
         let current = self.view.file.clone();
-        let selected = views.keys().position(|name| name == &current);
-        let entries = views
+        let entries: Vec<MenuEntry> = views
             .into_iter()
-            .map(|(name, (label, origin))| MenuEntry {
+            .map(|(name, (label, origin, hidden))| MenuEntry {
                 keys: if name == current {
                     "(current)".into()
                 } else {
@@ -1643,8 +1647,13 @@ impl App {
                 target: MenuTarget::View(name),
                 label,
                 source: Some(origin),
+                hidden,
             })
             .collect();
+        let selected = entries
+            .iter()
+            .filter(|entry| !entry.hidden)
+            .position(|entry| matches!(&entry.target, MenuTarget::View(name) if name == &current));
         let mut menu = ActionMenu::new(String::new(), "Views".into(), entries);
         menu.tabs = vec![
             MenuTab {
@@ -1661,6 +1670,7 @@ impl App {
             },
         ];
         menu.active_tab = 2;
+        menu.hidden_toggle = true;
         menu.selected = selected.unwrap_or_default();
         self.menu = Some(menu);
     }
@@ -1686,6 +1696,7 @@ impl App {
                 label: self.config.themes[name].display_label(name).to_string(),
                 target: MenuTarget::Theme(name.clone()),
                 source: None,
+                hidden: false,
             })
             .collect();
         let selected = entries.iter().position(
@@ -1750,25 +1761,39 @@ impl App {
         self.search_textarea.set_style(self.theme.style("status"));
     }
 
-    /// Show a view file's first view, loading the file the first time.
+    /// Show a view file's first visible view, loading the file the first time.
     fn open_view(&mut self, name: &str) {
         let file = match self.open_files.iter().find(|file| file.name == name) {
             Some(file) => file.name.clone(),
             None => {
                 let origin = self.config.origin_of(name).unwrap_or(ViewOrigin::Yours);
                 match self.config.open_with_label(name) {
-                    Ok((name, configs, label)) => {
-                        if !self.open_files.iter().any(|file| file.name == name) {
-                            self.open_files
-                                .push(OpenFile::new(&name, configs, label, origin));
+                    Ok((file, configs, label)) => {
+                        if !configs.iter().any(|view| !view.hidden) {
+                            return self.report(
+                                file.clone(),
+                                anyhow::anyhow!("every view in view file `{file}` is hidden"),
+                            );
                         }
-                        name
+                        if !self.open_files.iter().any(|open| open.name == file) {
+                            self.open_files
+                                .push(OpenFile::new(&file, configs, label, origin));
+                        }
+                        file
                     }
                     Err(error) => return self.report(name.into(), error),
                 }
             }
         };
-        let first = self.open_file(&file).views[0].name.clone();
+        let first = match self.open_file(&file).first_visible() {
+            Some(view) => view.name.clone(),
+            None => {
+                return self.report(
+                    file.clone(),
+                    anyhow::anyhow!("every view in view file `{file}` is hidden"),
+                );
+            }
+        };
         let target = Location {
             file,
             view: first,
@@ -2332,6 +2357,11 @@ impl OpenFile {
             origin,
             views,
         }
+    }
+
+    /// The view that opens normally, skipping hidden ones.
+    fn first_visible(&self) -> Option<&ViewConfig> {
+        self.views.iter().find(|view| !view.hidden)
     }
 }
 
@@ -6553,5 +6583,213 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
         let mut app = themed_app();
         let mut events = stream::iter(Vec::<std::io::Result<Event>>::new());
         assert!(!app.wait_for_something(&mut events).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_file_opens_on_its_first_visible_view_and_goto_reaches_hidden_ones() {
+        let (_temp, mut app) = picker_app(
+            &[
+                (
+                    "mixed",
+                    "label = \"Mixed File\"\n\
+                     [views.secret]\nhidden = true\n\
+                     [views.secret.source]\ncommand = \"true\"\n\
+                     [views.shown]\nlabel = \"Shown\"\n\
+                     [views.shown.source]\ncommand = \"true\"\n\
+                     [views.shown.actions]\npeek = { view = \"secret\" }\n\
+                     [views.shown.keybindings]\n\"p\" = \"peek\"\n",
+                ),
+                ("other", "[views.other.source]\ncommand = \"true\"\n"),
+            ],
+            "mixed",
+        );
+
+        assert_eq!(app.view.name, "shown", "starts on the first visible view");
+        press(&mut app, KeyCode::Char('p'));
+        assert_eq!(app.view.name, "secret", "goto reaches a hidden view");
+
+        press(&mut app, KeyCode::Char('['));
+        assert_eq!(app.view.name, "shown");
+        app.open_view("other");
+        assert_eq!(app.view.name, "other");
+        app.open_view("mixed");
+        assert_eq!(
+            app.view.name, "shown",
+            "an already-open file also opens on its first visible view"
+        );
+    }
+
+    #[test]
+    fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
+        let temp = tempfile::tempdir().unwrap();
+        let views = temp.path().join("views");
+        std::fs::create_dir(&views).unwrap();
+        std::fs::write(
+            views.join("visible.toml"),
+            "[views.visible.source]\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            views.join("mixed.toml"),
+            "label = \"Mixed File\"\n\
+             [views.secret]\nhidden = true\n\
+             [views.secret.source]\ncommand = \"true\"\n\
+             [views.shown]\n[views.shown.source]\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            views.join("secret.toml"),
+            "label = \"Secret File\"\n\
+             [views.secret]\nhidden = true\n\
+             [views.secret.source]\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        let config_path = temp.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            "default_view = \"visible\"\n[views.npm-global]\nhidden = true\n",
+        )
+        .unwrap();
+        let mut app = App::new(Config::load(Some(config_path)).unwrap(), None, None);
+
+        press(&mut app, KeyCode::Char('v'));
+        let menu = app.menu.as_ref().unwrap();
+        assert!(menu.hidden_toggle);
+        assert!(!menu.show_hidden, "the toggle starts off");
+        assert_eq!(menu.active_tab, 2);
+        assert_eq!(
+            menu.tabs.iter().map(|tab| tab.label).collect::<Vec<_>>(),
+            ["Yours", "Built-in", "All"]
+        );
+        let entries = picker_entries(&app);
+        let names = picker_names(&entries);
+        assert!(names.contains(&"mixed"), "a partly hidden file is listed");
+        assert!(!names.contains(&"secret"));
+        assert!(!names.contains(&"npm-global"));
+
+        let screen = |app: &App, width: u16| {
+            use ratatui::Terminal;
+            use ratatui::backend::TestBackend;
+            let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..20)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let off = screen(&app, 80);
+        assert!(off.contains("show hidden: off"), "{off}");
+        assert!(!off.contains("Secret File"), "{off}");
+
+        type_keys(&mut app, "secret");
+        assert!(
+            app.menu.as_ref().unwrap().visible().is_empty(),
+            "hidden files stay out even when the query matches"
+        );
+
+        ctrl(&mut app, 'h');
+        let menu = app.menu.as_ref().unwrap();
+        assert!(menu.show_hidden);
+        assert_eq!(menu.query, "secret", "the typed query stays");
+        assert_eq!(menu.selected, 0);
+        let visible = menu.visible();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].label, "Secret File");
+        assert!(visible[0].hidden);
+        assert_eq!(visible[0].notes(), ["yours", "hidden", "secret"]);
+
+        let on = screen(&app, 80);
+        assert!(on.contains("show hidden: on"), "{on}");
+        assert!(on.contains("Secret File"), "{on}");
+        assert!(on.contains("yours · hidden · secret"), "{on}");
+
+        press(&mut app, KeyCode::Tab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 0, "All wraps to Yours");
+        assert_eq!(menu.query, "secret");
+        assert_eq!(menu.selected, 0);
+        assert_eq!(picker_names(&picker_entries(&app)), ["secret"]);
+
+        press(&mut app, KeyCode::BackTab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 2);
+        assert_eq!(menu.query, "secret");
+        assert_eq!(picker_names(&picker_entries(&app)), ["secret"]);
+
+        press(&mut app, KeyCode::BackTab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 1, "Built-in");
+        assert_eq!(menu.query, "secret");
+        assert!(picker_entries(&app).is_empty());
+
+        for _ in 0.."secret".len() {
+            press(&mut app, KeyCode::Backspace);
+        }
+        let builtin = picker_entries(&app);
+        let names = picker_names(&builtin);
+        assert!(names.contains(&"npm-global"));
+        assert!(!names.contains(&"secret"), "secret is yours, not built-in");
+        let npm = builtin
+            .iter()
+            .find(|(name, ..)| name == "npm-global")
+            .unwrap();
+        assert_eq!(npm.1, "Global npm packages");
+        assert_eq!(npm.2, ViewOrigin::Builtin);
+        let menu = app.menu.as_ref().unwrap();
+        let notes = menu
+            .visible()
+            .into_iter()
+            .find(|entry| matches!(&entry.target, MenuTarget::View(name) if name == "npm-global"))
+            .unwrap()
+            .notes();
+        assert_eq!(notes, ["built-in", "hidden", "npm-global"]);
+        let builtin_screen = screen(&app, 80);
+        assert!(
+            builtin_screen.contains("built-in · hidden · npm-global"),
+            "{builtin_screen}"
+        );
+
+        ctrl(&mut app, 'h');
+        assert!(!app.menu.as_ref().unwrap().show_hidden);
+        assert!(!picker_names(&picker_entries(&app)).contains(&"npm-global"));
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.menu.as_ref().unwrap().active_tab, 2);
+        let all_entries = picker_entries(&app);
+        let all = picker_names(&all_entries);
+        assert!(!all.contains(&"secret"));
+        assert!(!all.contains(&"npm-global"));
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.menu.as_ref().unwrap().active_tab, 0);
+        assert!(!picker_names(&picker_entries(&app)).contains(&"secret"));
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('v'));
+        let menu = app.menu.as_ref().unwrap();
+        assert!(
+            !menu.show_hidden,
+            "each picker open starts with the toggle off"
+        );
+        assert_eq!(menu.active_tab, 2);
+        assert!(!picker_names(&picker_entries(&app)).contains(&"secret"));
+
+        ctrl(&mut app, 'h');
+        let narrow = screen(&app, 24);
+        assert!(narrow.contains("[All]"), "{narrow}");
+        assert!(narrow.contains("show hidden: on"), "{narrow}");
+        assert!(narrow.contains('…'), "{narrow}");
+
+        type_keys(&mut app, "secret");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.name, "visible");
+        assert!(app.show_errors);
+        let (_, message) = app.errors.back().unwrap();
+        assert!(message.contains("every view"), "{message}");
+        assert!(message.contains("hidden"), "{message}");
     }
 }
