@@ -21,6 +21,30 @@ in this file's Git history.
 A hex color shows wrongly in macOS's Terminal.app. When `COLORTERM` isn't
 `truecolor` or `24bit`, round hex colors to the nearest of the 256 indexed ones.
 
+### remove-global-commands — Remove top-level `[commands]`
+
+The top-level `[commands]` table predates view actions: named shell commands
+shared by every view. Once Portal is view-driven, item actions belong to the
+view (or to `[views.NAME]` overlays in `config.toml`); a generic cross-view
+action has to assume fields and intent that differ across views (copy a
+worktree path, a branch name, or a commit SHA). Remove the table, global-command
+resolution in keybindings, `default_action`, `startup_single_match_action`, the
+action menu, and its docs/tests. Keep built-in actions, view actions, and their
+config overlays. If shared actions are ever needed, reconsider them with
+concrete use cases under a unified action namespace. Update README/backlog uses
+of "global command".
+
+### copy-field — Copy an item field to the clipboard
+
+Let a view define an action that copies an item's field, given as a CEL
+expression over `item` (such as a worktree's branch or commit SHA), to the
+system clipboard without shelling out. For example a `copy` action taking the
+value expression, or a built-in copy action configured on the view. Use a
+cross-platform clipboard crate such as `arboard` behind a small interface so
+tests don't touch the real clipboard (platform copy commands are the fallback
+if a crate isn't wanted). Report failures in the status/error log. No default
+key: views bind it where it makes sense.
+
 ### view-output — Show a command's output
 
 An action mode that captures stdout and shows it in a scrollable popup, for
