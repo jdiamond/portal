@@ -205,11 +205,22 @@ to the cast.
 The error list only grows: the newest 100 are kept, the oldest are dropped, and
 nothing removes one you've read. The popup lists the newest first (up to 30), and
 the status bar reports the newest and a total, so an old error keeps showing up
-in the status bar until later ones push it out. Add a way to clear the log, and
-maybe to clear one error, so an error you've seen stops reminding you. The status
-bar shows only the first line of a message; the popup shows all of it, but wraps
-the lines after the first to the left edge, under the number, and should indent
-them instead.
+in the status bar until later ones push it out. Add a way to clear the whole log:
+while the errors popup is visible, a fixed local key (say `c`) clears the log and
+closes the popup, and any other key dismisses as today; show the key in the
+popup title/hint like other local popup keys. No individual error clearing for
+now. The status bar shows only the first line of a message; the popup shows all
+of it, but wraps the lines after the first to the left edge, under the number,
+and should indent them instead.
+
+### scoped-keybindings — Rebindable keys for popups and other modes
+
+Popups and prompts handle keys locally: confirm uses `Enter`/`y`, pickers use
+`Tab`, `BackTab`, `Enter`, and `Esc`, and the error log uses a fixed clear key.
+Those keys are not rebindable through `[keybindings]`. Consider scoped
+keybindings for modes or popups (for example errors, help, and pickers),
+keeping in mind that pickers type-to-filter from an insert-mode-like state while
+normal mode does not. Low priority: hardcoded local keys are practical for now.
 
 ### status-steady — Keep the status bar from jumping
 
