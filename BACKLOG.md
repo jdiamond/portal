@@ -167,6 +167,14 @@ An action, perhaps with a default key, that steps through `full`, `rounded`,
 All four toggles last for the session at first, like the theme picker. Keeping
 them is the same question as `theme-persistence`.
 
+### narrow-terminals — Handle terminals too narrow to use
+
+Portal's tables and pickers assume a reasonably wide terminal. On very narrow
+terminals, columns and single words such as picker tab labels can clip silently.
+Decide whether to fail fast with a clear minimum-size message or degrade as
+gracefully as practical. Low priority: the tabular layout isn't practical at
+such sizes.
+
 ### sort-picker — Choose a sort from a list
 
 `s` (`next_sort`) cycles, which is slow with several sorts. Add `select_sort`
