@@ -81,13 +81,27 @@ pub struct ThemeDef {
 }
 
 impl ThemeDef {
+    /// The label to show in the picker; the theme's name when it has none or
+    /// its label is blank.
+    pub fn display_label<'a>(&'a self, name: &'a str) -> &'a str {
+        self.label
+            .as_deref()
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or(name)
+    }
+
     /// Lay another definition of the same theme over this one.
     fn merge(&mut self, other: ThemeDef) {
-        if other.label.is_some() {
-            self.label = other.label;
+        let ThemeDef {
+            label,
+            palette,
+            classes,
+        } = other;
+        if let Some(label) = label.filter(|label| !label.trim().is_empty()) {
+            self.label = Some(label);
         }
-        self.palette.extend(other.palette);
-        self.classes.extend(other.classes);
+        self.palette.extend(palette);
+        self.classes.extend(classes);
     }
 }
 
@@ -773,7 +787,7 @@ impl Config {
             (view.to_string(), base)
         };
 
-        let file_label = base.label.clone();
+        let file_label = base.label.clone().filter(|label| !label.trim().is_empty());
         let mut layers = vec![base];
         // Tweaks in the config are for whichever file has the view they name.
         let present: HashSet<&String> = layers.iter().flat_map(|l| l.views.keys()).collect();
@@ -794,7 +808,12 @@ impl Config {
 
         let mut views = build_views(layers)?;
         let label = file_label
-            .or_else(|| views.first().and_then(|view| view.label.clone()))
+            .or_else(|| {
+                views
+                    .first()
+                    .and_then(|view| view.label.clone())
+                    .filter(|label| !label.trim().is_empty())
+            })
             .unwrap_or_else(|| name.clone());
         for view in &mut views {
             view.portal_env = self.library.portal_env.clone();
@@ -2172,6 +2191,32 @@ drop = false
     }
 
     #[test]
+    fn a_theme_label_can_be_overridden_in_the_config() {
+        let (_temp, path) = config_with("[themes.catppuccin-mocha]\nlabel = \"Mocha Dark\"\n", &[]);
+        let config = Config::load(Some(path)).unwrap();
+        let mocha = &config.themes["catppuccin-mocha"];
+        assert_eq!(mocha.label.as_deref(), Some("Mocha Dark"));
+        assert_eq!(mocha.display_label("catppuccin-mocha"), "Mocha Dark");
+    }
+
+    #[test]
+    fn a_blank_theme_label_behaves_as_unset() {
+        let (_temp, path) = config_with(
+            "[themes.blank]\nlabel = \"   \"\n[themes.blank.classes]\nerror = \"red\"\n\
+             [themes.catppuccin-mocha]\nlabel = \"\"\n",
+            &[],
+        );
+        let config = Config::load(Some(path)).unwrap();
+
+        let blank = &config.themes["blank"];
+        assert_eq!(blank.label, None);
+        assert_eq!(blank.display_label("blank"), "blank");
+        // A blank tweak doesn't erase the built-in theme's own label.
+        let mocha = &config.themes["catppuccin-mocha"];
+        assert_eq!(mocha.display_label("catppuccin-mocha"), "Catppuccin Mocha");
+    }
+
+    #[test]
     fn a_theme_has_a_label_its_classes_and_a_palette_and_nothing_else() {
         let (_temp, path) = config_with(
             "[themes.mine]\nlabel = \"Mine\"\n[themes.mine.classes]\nerror = \"red\"\n\
@@ -2409,6 +2454,55 @@ drop = false
         assert_eq!(labels["broken"], "broken", "a broken file keeps its name");
         assert_eq!(labels["dirs"], "Directories", "built-ins are read too");
         assert_eq!(labels["repos"], "Repositories");
+    }
+
+    #[test]
+    fn a_blank_view_file_label_behaves_as_unset() {
+        let (_temp, path) = config_with(
+            "",
+            &[
+                (
+                    "views/top_blank.toml",
+                    "label = \"\"\n\
+                     [views.one]\nlabel = \"First\"\n\
+                     [views.one.source]\ncommand = \"true\"\n"
+                        .into(),
+                ),
+                (
+                    "views/top_space.toml",
+                    "label = \"   \"\n\
+                     [views.one.source]\ncommand = \"true\"\n"
+                        .into(),
+                ),
+                (
+                    "views/view_blank.toml",
+                    "[views.one]\nlabel = \"  \"\n\
+                     [views.one.source]\ncommand = \"true\"\n"
+                        .into(),
+                ),
+            ],
+        );
+        let config = Config::load(Some(path)).unwrap();
+
+        let labels: BTreeMap<String, String> =
+            config.available_labels().unwrap().into_iter().collect();
+        assert_eq!(labels["top_blank"], "First");
+        assert_eq!(labels["top_space"], "top_space");
+        assert_eq!(labels["view_blank"], "view_blank");
+    }
+
+    #[test]
+    fn a_config_overlay_label_is_a_files_first_view_label() {
+        let (_temp, path) = config_with(
+            "[views.mine]\nlabel = \"Overlaid\"\n",
+            &[("views/mine.toml", view_toml("mine"))],
+        );
+        let config = Config::load(Some(path)).unwrap();
+
+        let labels: BTreeMap<String, String> =
+            config.available_labels().unwrap().into_iter().collect();
+        assert_eq!(labels["mine"], "Overlaid");
+        assert_eq!(config.open_with_label("mine").unwrap().2, "Overlaid");
     }
 
     #[test]

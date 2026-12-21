@@ -1655,10 +1655,7 @@ impl App {
                 } else {
                     String::new()
                 },
-                label: self.config.themes[name]
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| name.clone()),
+                label: self.config.themes[name].display_label(name).to_string(),
                 target: MenuTarget::Theme(name.clone()),
             })
             .collect();
@@ -3953,6 +3950,10 @@ command = "true"
              [views.beta.source]\ncommand = \"true\"\n",
         );
         write("plain", "[views.plain.source]\ncommand = \"true\"\n");
+        write(
+            "blank",
+            "label = \"   \"\n[views.blank.source]\ncommand = \"true\"\n",
+        );
         write("broken", "not toml [");
         let config_path = temp.path().join("config.toml");
         std::fs::write(&config_path, "default_view = \"alpha\"\n").unwrap();
@@ -3970,6 +3971,7 @@ command = "true"
             [
                 "Alpha File",
                 "Beta View",
+                "blank",
                 "Outdated Homebrew packages",
                 "broken",
                 "Directories",
@@ -3980,7 +3982,7 @@ command = "true"
         );
         assert_eq!(menu.selected, 0, "the current file is selected by name");
 
-        // Filtering goes by the label, while choosing opens by the file name.
+        // Filtering matches the label or the file name; choosing opens by name.
         type_keys(&mut app, "Beta");
         let menu = app.menu.as_ref().unwrap();
         assert_eq!(menu.visible().len(), 1);
@@ -3996,6 +3998,62 @@ command = "true"
         let menu = app.menu.as_ref().unwrap();
         assert_eq!(menu.visible().len(), 1);
         assert_eq!(menu.visible()[0].label, "broken");
+    }
+
+    #[tokio::test]
+    async fn the_view_picker_filters_by_label_or_file_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let views = temp.path().join("views");
+        std::fs::create_dir(&views).unwrap();
+        std::fs::write(
+            views.join("git.toml"),
+            "label = \"Branches\"\n[views.git.source]\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        let config_path = temp.path().join("config.toml");
+        std::fs::write(&config_path, "default_view = \"git\"\n").unwrap();
+        let mut app = App::new(Config::load(Some(config_path)).unwrap(), None, None);
+
+        press(&mut app, KeyCode::Char('v'));
+        type_keys(&mut app, "git");
+        let menu = app.menu.as_ref().unwrap();
+        let visible = menu.visible();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].label, "Branches");
+        assert!(matches!(&visible[0].target, MenuTarget::View(name) if name == "git"));
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('v'));
+        type_keys(&mut app, "Branches");
+        let menu = app.menu.as_ref().unwrap();
+        let visible = menu.visible();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].label, "Branches");
+        assert!(matches!(&visible[0].target, MenuTarget::View(name) if name == "git"));
+    }
+
+    #[tokio::test]
+    async fn the_view_picker_shows_the_label_of_a_file_opened_by_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let elsewhere = temp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let config_path = temp.path().join("config.toml");
+        std::fs::write(&config_path, "").unwrap();
+        let view_path = elsewhere.join("custom.toml");
+        std::fs::write(
+            &view_path,
+            "label = \"Path File\"\n[views.custom.source]\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        let config =
+            Config::load_view(Some(config_path), Some(view_path.to_str().unwrap())).unwrap();
+        let mut app = App::new(config, None, None);
+
+        press(&mut app, KeyCode::Char('v'));
+        let menu = app.menu.as_ref().unwrap();
+        let current = &menu.visible()[menu.selected];
+        assert_eq!(current.label, "Path File");
+        assert!(matches!(&current.target, MenuTarget::View(name) if name == "custom"));
     }
 
     fn ctrl(app: &mut App, c: char) {
@@ -5246,6 +5304,62 @@ command = "printf package"
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].label, "Catppuccin Mocha");
         assert_eq!(app.theme_name, "catppuccin-mocha");
+    }
+
+    #[test]
+    fn the_theme_picker_filters_by_theme_name_as_well_as_label() {
+        let (_temp, _path, mut app) = app_from_config_file(
+            "[themes.mine]\nlabel = \"Solarized\"\n[themes.mine.classes]\nerror = \"red\"\n",
+        );
+
+        press(&mut app, KeyCode::Char('t'));
+        type_keys(&mut app, "mine");
+        let menu = app.menu.as_ref().unwrap();
+        let visible = menu.visible();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].label, "Solarized");
+        assert!(matches!(&visible[0].target, MenuTarget::Theme(name) if name == "mine"));
+        assert_eq!(app.theme_name, "mine");
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('t'));
+        type_keys(&mut app, "Solarized");
+        let menu = app.menu.as_ref().unwrap();
+        let visible = menu.visible();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].label, "Solarized");
+        assert_eq!(app.theme_name, "mine");
+    }
+
+    #[test]
+    fn a_theme_with_a_blank_label_shows_its_name_in_the_picker() {
+        let (_temp, _path, mut app) = app_from_config_file(
+            "[themes.blank]\nlabel = \"   \"\n[themes.blank.classes]\nerror = \"red\"\n",
+        );
+
+        press(&mut app, KeyCode::Char('t'));
+        let menu = app.menu.as_ref().unwrap();
+        let entry = menu
+            .visible()
+            .into_iter()
+            .find(|entry| matches!(&entry.target, MenuTarget::Theme(name) if name == "blank"))
+            .unwrap();
+        assert_eq!(entry.label, "blank");
+    }
+
+    #[test]
+    fn the_theme_picker_shows_a_config_label_for_a_built_in_theme() {
+        let (_temp, _path, mut app) =
+            app_from_config_file("[themes.catppuccin-mocha]\nlabel = \"Mocha Dark\"\n");
+
+        press(&mut app, KeyCode::Char('t'));
+        let menu = app.menu.as_ref().unwrap();
+        let entry = menu
+            .visible()
+            .into_iter()
+            .find(|entry| matches!(&entry.target, MenuTarget::Theme(name) if name == "catppuccin-mocha"))
+            .unwrap();
+        assert_eq!(entry.label, "Mocha Dark");
     }
 
     fn app_from_config_file(config: &str) -> (tempfile::TempDir, PathBuf, App) {

@@ -29,8 +29,8 @@ a file is hidden, the file is hidden too. A view made only to be gone to, such
 as a viewer for one kind of file, is what this is for: it doesn't show in `v`,
 and `goto` still reaches it.
 Hiding a built-in is `[views.npm-global] hidden = true` in `config.toml`. The `v`
-picker gets a "show hidden" toggle (design it with `view-sources` and
-`picker-labels`, which also add to the picker).
+picker gets a "show hidden" toggle (design it with `view-sources`; build on the
+picker's label display).
 
 ### view-output — Show a command's output
 
@@ -168,11 +168,11 @@ them is the same question as `theme-persistence`.
 
 ### view-sources — Your views and the built-in ones in the picker
 
-The picker lists your view files and the built-in views together by name, so a
-built-in one sits among yours and a file of yours with a built-in's name hides it
-without saying so. Sort them out: tabs for yours, the built-in ones, and all,
-so that a view seen once can still be found after you write your first. Also say
-which a name is.
+The picker lists your view files and the built-in views together in one list,
+so a built-in one sits among yours and a file of yours with a built-in's name
+hides it without saying so. Sort them out: tabs for yours, the built-in ones,
+and all, so that a view seen once can still be found after you write your first.
+Also say which a label is, and its name when they differ.
 
 ### sort-picker — Choose a sort from a list
 
@@ -309,13 +309,14 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 - `picker-labels` — the `v` picker shows each view file's label: its top-level
   `label`, else its first view's `label`, else its name, read when the picker
   opens (a file that fails to parse falls back to its name). Choosing still
-  opens the file by name, filtering matches the label, and the help popup's
-  per-view section is titled "This view"
+  opens the file by name, filtering matches the label or file name, blank
+  labels fall back, and the help popup's per-view section is titled "This view"
 - `theme-labels` — themes have a `label` and put their styles under
   `[themes.NAME.classes]`, so a theme's own keys don't share a table with class
   names. The theme picker shows `default` first and lists themes by label while
-  `--theme` and `theme` still take names, and selection and the current marker
-  go by name
+  `--theme` and `theme` still take names; filtering matches label or theme name,
+  blank labels fall back to the name, and selection and the current marker go by
+  name
 - `theme-persistence` — the theme picked with `t` is saved as `theme` in
   `config.toml` with `toml_edit`: an existing value is replaced, else the key is
   added among the top-level keys before the first table, keeping comments and

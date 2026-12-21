@@ -163,7 +163,7 @@ A view file is TOML holding one or more `[views.NAME]` tables, plus an optional
 top-level `label` for the file. Its file name is what you open it by:
 `views/git.toml` in your config folder is `portal -v git`. Portal reads one view
 file at a time. The view picker shows the file's top-level `label`, else its
-first view's `label`, else its file name.
+first view's `label`, else its file name; a blank label counts as unset.
 
 A file with several views is a set of related ones, such as a list of
 repositories and the worktrees of one. Portal shows the first, and the others
@@ -738,11 +738,12 @@ theme styles the same classes, so every theme works with every view.
 | `success`, `info`, `warning`, `error`, `critical` | What a value means, from good to bad |
 
 Press `t` to choose a theme. The picker shows each theme's label, with
-`default` first, and shows each as you move through the list. `Enter` keeps it
-and saves its name as `theme` in `~/.config/portal/config.toml` (keeping the
-file's comments and layout), and `Esc` goes back to the one you had. `--theme
-NAME` uses a theme by name for one run without changing the config; while it is
-in use, the picker marks it `from --theme`:
+`default` first, shows each as you move through the list, and narrows by label
+or theme name as you type. `Enter` keeps it and saves its name as `theme` in
+`~/.config/portal/config.toml` (keeping the file's comments and layout), and
+`Esc` goes back to the one you had. `--theme NAME` uses a theme by name for one
+run without changing the config; while it is in use, the picker marks it
+`from --theme`:
 
 ```toml
 theme = "catppuccin-mocha"
@@ -755,7 +756,8 @@ colors, which need a terminal with 24-bit color. (macOS's Terminal.app doesn't
 have it.) They also paint the screen's background, which `body = ""` turns off.
 
 A theme is a `[themes.NAME]` table with a `label` to show in the picker and a
-`classes` table of `class = "style"` (the label falls back to the name). A style
+`classes` table of `class = "style"` (the label falls back to the name, and a
+blank label counts as unset). A style
 is `"fg on bg modifiers"`: colors are names like `red` or `lightblue`, hex like
 `#ff0000`, or 256-color numbers, and the modifiers are `bold`, `dim`, `italic`,
 `underline`, `reversed`, and `crossed_out`. A class a theme leaves out is styled
@@ -789,10 +791,10 @@ are in [`config/themes/`](config/themes/).
 
 ## Switching views
 
-Press `v` to open another view: type to narrow the list, move with the arrow
-keys, and press `Enter`. It lists every view file found and the built-in ones by
-label, and opens the file by its name. Another view of the file you're in is
-reached by an action that [goes to it](#going-to-another-view).
+Press `v` to open another view: type to narrow the list by label or file name,
+move with the arrow keys, and press `Enter`. It lists every view file found and
+the built-in ones by label, and opens the file by its name. Another view of the
+file you're in is reached by an action that [goes to it](#going-to-another-view).
 
 A view runs its commands the first time you show it, and keeps its results while
 you're elsewhere.

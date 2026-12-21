@@ -57,7 +57,8 @@ impl ActionMenu {
         }
     }
 
-    /// The entries matching what has been typed, best first.
+    /// The entries matching what has been typed, best first. A view or theme
+    /// entry matches its displayed label or its stable name.
     pub fn visible(&self) -> Vec<&MenuEntry> {
         if self.query.is_empty() {
             return self.entries.iter().collect();
@@ -74,8 +75,21 @@ impl ActionMenu {
             .entries
             .iter()
             .filter_map(|entry| {
-                let text = nucleo_matcher::Utf32Str::new(&entry.label, &mut buffer);
-                Some((pattern.score(text, &mut matcher)?, entry))
+                let mut score_text = |text: &str| {
+                    let text = nucleo_matcher::Utf32Str::new(text, &mut buffer);
+                    pattern.score(text, &mut matcher)
+                };
+                let mut score = score_text(&entry.label);
+                let name = match &entry.target {
+                    MenuTarget::View(name) | MenuTarget::Theme(name) => Some(name),
+                    _ => None,
+                };
+                if let Some(name) = name
+                    && let Some(named) = score_text(name)
+                {
+                    score = Some(score.map_or(named, |current| current.max(named)));
+                }
+                Some((score?, entry))
             })
             .collect();
         scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
