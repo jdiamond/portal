@@ -1,10 +1,11 @@
 //! Copying text to the system clipboard, behind a small interface so tests can
 //! record copies without touching the real clipboard.
 //!
-//! The system backend uses `arboard`, which doesn't need a shell command and
-//! works on macOS, Windows, X11, and Wayland. Clipboards can fail to open
-//! without a display or session, so failures come back as messages for the
-//! error log rather than panicking.
+//! The system backend uses `arboard`'s text support, which doesn't need a shell
+//! command and works on macOS, Windows, X11, and Wayland (through its
+//! `wayland-data-control` feature). Clipboards can fail to open without a
+//! display or session, so failures come back as messages for the error log
+//! rather than panicking.
 
 /// Where a copy action sends its text.
 pub trait Clipboard {
