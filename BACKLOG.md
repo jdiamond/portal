@@ -200,19 +200,6 @@ the new README, either an animated GIF/WebP committed to the repository (convert
 `demo/portal-demo.cast`, e.g. with `agg`) or the asciinema.org SVG preview linked
 to the cast.
 
-### error-log — Clear errors, and show long ones well
-
-The error list only grows: the newest 100 are kept, the oldest are dropped, and
-nothing removes one you've read. The popup lists the newest first (up to 30), and
-the status bar reports the newest and a total, so an old error keeps showing up
-in the status bar until later ones push it out. Add a way to clear the whole log:
-while the errors popup is visible, a fixed local key (say `c`) clears the log and
-closes the popup, and any other key dismisses as today; show the key in the
-popup title/hint like other local popup keys. No individual error clearing for
-now. The status bar shows only the first line of a message; the popup shows all
-of it, but wraps the lines after the first to the left edge, under the number,
-and should indent them instead.
-
 ### scoped-keybindings — Rebindable keys for popups and other modes
 
 Popups and prompts handle keys locally: confirm uses `Enter`/`y`, pickers use
@@ -271,6 +258,12 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `error-log` — while the error log popup is visible, a fixed local `c` clears
+  the whole log and closes the popup, and any other key dismisses it without
+  clearing; the title says so. Clearing stops the status bar's error report.
+  Wrapped continuation lines and explicit newlines indent under the message
+  after the number/name prefix, including multi-digit numbers and near-40-column
+  popups; newest-first order and the 30-error limit are unchanged.
 - `copy-field` — an action can have `copy = "..."` instead of `run` or `view`,
   copying a literal or one whole-field CEL expression over `item` and `vars`
   to the system clipboard with `arboard`, with optional `help` and no default

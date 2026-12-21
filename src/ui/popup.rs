@@ -70,30 +70,119 @@ pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>
     let popup_area = centered_rect(60, 70, area);
     clear(frame, popup_area, theme);
 
-    let body: String = errors
-        .iter()
-        .rev()
-        .take(30)
-        .enumerate()
-        .map(|(i, (name, msg))| {
-            let num = errors.len() - i;
-            format!("  {}. {}: {}", num, name, msg)
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    // The room inside the border and padding, for hanging-indent wrapping.
+    let inner_width = usize::from(popup_area.width.saturating_sub(4)).max(1);
+    let mut lines = Vec::new();
+    for (i, (name, msg)) in errors.iter().rev().take(30).enumerate() {
+        let num = errors.len() - i;
+        let prefix = format!("  {}. {}: ", num, name);
+        lines.extend(wrap_error(&prefix, msg, inner_width));
+    }
 
-    let paragraph = Paragraph::new(body)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .padding(Padding::new(1, 1, 0, 0))
-                .title(" Errors (press any key to dismiss) ")
-                .border_style(theme.style("error"))
-                .title_style(theme.style("error")),
-        )
-        .wrap(Wrap { trim: false });
+    let paragraph = Paragraph::new(lines).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .padding(Padding::new(1, 1, 0, 0))
+            .title(" Errors (c clears, any other key dismisses) ")
+            .border_style(theme.style("error"))
+            .title_style(theme.style("error")),
+    );
 
     frame.render_widget(paragraph, popup_area);
+}
+
+/// Wrap one error under its number/name prefix, indenting every continuation
+/// line to line up with the message after the prefix. Explicit newlines in the
+/// message also start indented lines.
+fn wrap_error(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let prefix_width = text_width(prefix);
+    let (prefix, indent) = if prefix_width < width {
+        (prefix.to_string(), " ".repeat(prefix_width))
+    } else {
+        // A prefix too long for a line is shortened visibly, and its message
+        // starts below it with a small indent.
+        (truncate_text(prefix, width), "  ".to_string())
+    };
+    let indent_width = text_width(&indent);
+
+    let mut out: Vec<String> = Vec::new();
+    let mut current = prefix;
+    let mut current_width = text_width(&current);
+    let mut base_width = current_width;
+
+    for (segment_index, segment) in message.split('\n').enumerate() {
+        if segment_index > 0 {
+            out.push(std::mem::take(&mut current));
+            current = indent.clone();
+            current_width = indent_width;
+            base_width = indent_width;
+        }
+        let mut chars = segment.chars().peekable();
+        while let Some(&first) = chars.peek() {
+            let whitespace = first.is_whitespace();
+            let mut token = String::new();
+            while let Some(&ch) = chars.peek() {
+                if ch.is_whitespace() != whitespace {
+                    break;
+                }
+                token.push(ch);
+                chars.next();
+            }
+            let token_width = text_width(&token);
+            if current_width + token_width <= width {
+                current.push_str(&token);
+                current_width += token_width;
+                continue;
+            }
+            if whitespace {
+                // Wrapping before whitespace: start the next line at the hang.
+                if current_width > base_width {
+                    out.push(std::mem::take(&mut current));
+                    current = indent.clone();
+                    current_width = indent_width;
+                    base_width = indent_width;
+                }
+                continue;
+            }
+            if current_width > base_width {
+                out.push(std::mem::take(&mut current));
+                current = indent.clone();
+                current_width = indent_width;
+                base_width = indent_width;
+            }
+            if current_width + token_width <= width {
+                current.push_str(&token);
+                current_width += token_width;
+                continue;
+            }
+            // A word longer than a line, or than what's left of this one:
+            // break it by character.
+            for ch in token.chars() {
+                let ch_width = char_width(ch);
+                if current_width + ch_width > width && current_width > base_width {
+                    out.push(std::mem::take(&mut current));
+                    current = indent.clone();
+                    current_width = indent_width;
+                    base_width = indent_width;
+                }
+                current.push(ch);
+                current_width += ch_width;
+            }
+        }
+    }
+    out.push(current);
+    out.into_iter().map(Line::from).collect()
+}
+
+/// The display width of text in columns.
+fn text_width(text: &str) -> usize {
+    Line::from(text).width()
+}
+
+/// The display width of one character in columns.
+fn char_width(ch: char) -> usize {
+    Span::raw(ch.to_string()).width()
 }
 
 /// Ask a question that `Enter` or `y` answers and any other key declines.
@@ -383,4 +472,170 @@ fn centered_rect_with_height(width: u16, height: u16, area: Rect) -> Rect {
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
     Rect::new(x, y, popup_width, popup_height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    /// The popup's text rows with the border and padding trimmed off.
+    fn error_body(log: &[(String, String)], width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut error_log = VecDeque::new();
+        for (name, message) in log {
+            error_log.push_back((name.clone(), message.clone()));
+        }
+        let theme = Theme::default();
+        terminal
+            .draw(|frame| errors(frame, frame.area(), &error_log, &theme))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let cells: Vec<Vec<String>> = (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect()
+            })
+            .collect();
+        let popup_width = (width * 60 / 100).min(width);
+        let popup_height = (height * 70 / 100).min(height);
+        let x = (width - popup_width) / 2;
+        let y = (height - popup_height) / 2;
+        let content_x = usize::from(x + 2);
+        let inner = usize::from(popup_width.saturating_sub(4));
+        (usize::from(y + 1)..usize::from(y + popup_height - 1))
+            .map(|row| {
+                cells[row][content_x..content_x + inner]
+                    .concat()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn long_single_line_errors_wrap_under_the_message() {
+        let log = [(
+            "alpha".to_string(),
+            "one two three four five six seven eight nine ten".to_string(),
+        )];
+        let lines = error_body(&log, 40, 20);
+        let shown: Vec<&str> = lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| !line.is_empty())
+            .collect();
+
+        assert!(shown[0].starts_with("  1. alpha: one"), "got: {:?}", shown);
+        // "  1. alpha: " is 12 columns, so continuation lines start at 12.
+        assert!(shown.len() > 1, "the message wrapped: {:?}", shown);
+        for line in &shown[1..] {
+            assert!(
+                line.starts_with(&" ".repeat(12)),
+                "continuation not aligned: {:?}",
+                line
+            );
+            assert!(!line.trim().is_empty(), "empty continuation: {:?}", shown);
+        }
+        let text = shown.join(" ");
+        for word in "one two three four five six seven eight nine ten".split(' ') {
+            assert!(text.contains(word), "{word} missing from {:?}", shown);
+        }
+        for line in &shown {
+            assert!(line.chars().count() <= 20, "clipped line: {:?}", line);
+        }
+    }
+
+    #[test]
+    fn multi_line_errors_indent_every_continuation_line() {
+        let log = [(
+            "v".to_string(),
+            "first line\nsecond line\nthird".to_string(),
+        )];
+        let lines = error_body(&log, 40, 20);
+        let shown: Vec<&str> = lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| !line.is_empty())
+            .collect();
+
+        assert_eq!(
+            shown,
+            ["  1. v: first line", "        second line", "        third"]
+        );
+    }
+
+    #[test]
+    fn multi_digit_error_numbers_wrap_under_the_message() {
+        let mut log: Vec<(String, String)> = (0..11)
+            .map(|i| ("v".to_string(), format!("error {i}")))
+            .collect();
+        log.push((
+            "alpha".to_string(),
+            "one two three four five six seven".to_string(),
+        ));
+        let lines = error_body(&log, 40, 20);
+        let shown: Vec<&str> = lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| !line.is_empty())
+            .collect();
+
+        assert!(shown[0].starts_with("  12. alpha: "), "got: {:?}", shown);
+        // "  12. alpha: " is 13 columns.
+        let indent = " ".repeat(13);
+        let first_entry: Vec<&str> = shown[1..]
+            .iter()
+            .take_while(|line| !line.starts_with("  ") || line.starts_with(&indent))
+            .copied()
+            .collect();
+        assert!(!first_entry.is_empty(), "the message wrapped: {:?}", shown);
+        for line in first_entry {
+            assert!(
+                line.starts_with(&indent),
+                "continuation not aligned: {:?}",
+                line
+            );
+            assert!(!line.trim().is_empty());
+        }
+        for line in &shown {
+            assert!(line.chars().count() <= 20, "clipped line: {:?}", line);
+        }
+    }
+
+    #[test]
+    fn errors_stay_newest_first_and_show_at_most_thirty() {
+        let log: Vec<(String, String)> = (1..=35)
+            .map(|i| ("v".to_string(), format!("m{i}")))
+            .collect();
+        let lines = error_body(&log, 40, 60);
+        let shown: Vec<&str> = lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| !line.is_empty())
+            .collect();
+
+        assert_eq!(shown.len(), 30);
+        assert!(shown[0].starts_with("  35. v: m35"), "got: {:?}", shown[0]);
+        assert!(shown[29].starts_with("  6. v: m6"), "got: {:?}", shown[29]);
+    }
+
+    #[test]
+    fn the_title_says_c_clears_and_other_keys_dismiss() {
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        let mut log = VecDeque::new();
+        log.push_back(("v".to_string(), "broke".to_string()));
+        let theme = Theme::default();
+        terminal
+            .draw(|frame| errors(frame, frame.area(), &log, &theme))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let top: String = (0..80).map(|x| buffer[(x, 3)].symbol()).collect();
+        assert!(
+            top.contains("Errors (c clears, any other key dismisses)"),
+            "got: {top}"
+        );
+    }
 }

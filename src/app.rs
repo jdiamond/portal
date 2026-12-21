@@ -1257,6 +1257,10 @@ impl App {
             return;
         }
         if self.show_errors {
+            // The error log is modal: `c` clears it, any other key dismisses.
+            if key.code == KeyCode::Char('c') && key.modifiers.is_empty() {
+                self.errors.clear();
+            }
             self.show_errors = false;
             return;
         }
@@ -3778,6 +3782,78 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
         assert!(!app.show_errors);
         let footer = app.footer_text().unwrap();
         assert!(footer.ends_with("(1 total) · e to show"), "got: {footer}");
+    }
+
+    #[test]
+    fn c_clears_the_error_log_and_closes_the_popup() {
+        let config = Config::from_str(
+            "[views.v.source]\ncommand = \"true\"\n[keybindings]\n\"c\" = \"quit\"\n",
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        app.push_error("v".into(), "first".into());
+        app.push_error("v".into(), "second".into());
+        app.show_errors = true;
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+
+        assert!(!app.show_errors);
+        assert!(app.errors.is_empty());
+        assert!(app.running, "the popup's c replaced its normal binding");
+        assert!(
+            !app.footer_text().unwrap_or_default().contains('⚠'),
+            "the status bar still reports errors"
+        );
+    }
+
+    #[test]
+    fn any_other_key_dismisses_the_error_popup_without_clearing() {
+        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let mut app = App::new(config, None, None);
+        app.push_error("v".into(), "broke".into());
+        app.show_errors = true;
+
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+
+        assert!(!app.show_errors);
+        assert_eq!(app.errors.len(), 1);
+        assert!(
+            app.footer_text().unwrap().contains("⚠ v: broke"),
+            "the error is still reported"
+        );
+    }
+
+    #[test]
+    fn uppercase_or_modified_c_only_dismisses_the_error_popup() {
+        for key in [
+            KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ] {
+            let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+            let mut app = App::new(config, None, None);
+            app.push_error("v".into(), "broke".into());
+            app.show_errors = true;
+
+            app.handle_key(key);
+
+            assert!(!app.show_errors);
+            assert_eq!(app.errors.len(), 1, "only a bare lowercase c clears");
+        }
+    }
+
+    #[test]
+    fn c_outside_the_error_popup_keeps_its_binding_and_errors() {
+        let config = Config::from_str(
+            "[views.v.source]\ncommand = \"true\"\n[keybindings]\n\"c\" = \"quit\"\n",
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        app.push_error("v".into(), "broke".into());
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+
+        assert!(!app.running, "c still ran its global binding");
+        assert_eq!(app.errors.len(), 1);
     }
 
     #[test]
