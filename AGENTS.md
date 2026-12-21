@@ -14,6 +14,11 @@ just one of them.
   need it, stop and tell the owner what and why, with the safe crate that could
   do it. Don't change the lint.
 - `BACKLOG.md` lists what's open and what was rejected.
+- Portal targets terminals at least 40 columns wide (half of an 80-column
+  terminal, such as a tmux split). Below 40 columns, layout is best-effort and
+  tracked by `narrow-terminals`; don't block changes on clipping that only
+  happens below 40 columns. At 40+ columns, popups and pickers should wrap or
+  ellipsize rather than clip silently.
 
 Before committing after code changes, run `just` to check formatting, linting,
 and tests. `just install` updates the installed binary, which embeds `config/`.

@@ -158,11 +158,15 @@ them is the same question as `theme-persistence`.
 
 ### narrow-terminals — Handle terminals too narrow to use
 
-Portal's tables and pickers assume a reasonably wide terminal. On very narrow
-terminals, columns and single words such as picker tab labels can clip silently.
-Decide whether to fail fast with a clear minimum-size message or degrade as
-gracefully as practical. Low priority: the tabular layout isn't practical at
-such sizes.
+Portal targets terminals at least 40 columns wide (half of a classic 80-column
+terminal, such as a tmux split). Below 40, columns and single words such as
+picker tab tokens can clip silently; review findings that only appear below 40
+are deferred here. Decide whether to fail fast with a clear minimum-size
+message or degrade gracefully as practical. A horizontal-scroll or wrap toggle
+like less/vim is another option, but Ratatui's `Table` has no horizontal
+scrolling (`Paragraph` has a horizontal scroll offset, which would need custom
+row rendering), so fail-fast may be simplest for a tabular UI. Low priority:
+the tabular layout isn't practical at such sizes.
 
 ### sort-picker — Choose a sort from a list
 
