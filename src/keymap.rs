@@ -109,6 +109,13 @@ pub enum Action {
         /// Help text for the popup; falls back to the view's name if absent.
         help: Option<String>,
     },
+    /// Copy a literal or expression for the selected item to the clipboard.
+    Copy {
+        /// The literal text or one expression in curlies.
+        value: String,
+        /// Help text for the popup; falls back to `Copy {value}` if absent.
+        help: Option<String>,
+    },
     Shell {
         command: String,
         mode: ShellMode,
@@ -179,12 +186,22 @@ pub struct GotoConfig {
     pub help: Option<String>,
 }
 
-/// A named action: a shell command to run, or a view to go to.
+/// Where an action copies a value from: a literal string or one expression over
+/// the selected item and this view's vars.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyConfig {
+    pub copy: String,
+    /// Help text shown in the action picker and help popup.
+    pub help: Option<String>,
+}
+
+/// A named action: a shell command to run, a view to go to, or a value to copy.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(try_from = "RawAction")]
 pub enum ActionConfig {
     Shell(CommandConfig),
     Goto(GotoConfig),
+    Copy(CopyConfig),
 }
 
 impl ActionConfig {
@@ -192,7 +209,7 @@ impl ActionConfig {
     pub fn run(&self) -> Option<&str> {
         match self {
             ActionConfig::Shell(command) => Some(&command.run),
-            ActionConfig::Goto(_) => None,
+            ActionConfig::Goto(_) | ActionConfig::Copy(_) => None,
         }
     }
 
@@ -200,6 +217,7 @@ impl ActionConfig {
         match self {
             ActionConfig::Shell(command) => command.help.as_deref(),
             ActionConfig::Goto(goto) => goto.help.as_deref(),
+            ActionConfig::Copy(copy) => copy.help.as_deref(),
         }
     }
 }
@@ -242,41 +260,61 @@ struct RawAction {
     view: Option<String>,
     with: Option<BTreeMap<String, String>>,
     select: Option<String>,
+    copy: Option<String>,
 }
 
 impl TryFrom<RawAction> for ActionConfig {
     type Error = String;
 
     fn try_from(raw: RawAction) -> Result<Self, Self::Error> {
-        match (raw.run, raw.view) {
-            (Some(_), Some(_)) => Err(
-                "`run` and `view` are exclusive: an action runs a command or goes to a view".into(),
+        let RawAction {
+            run,
+            mode,
+            refresh,
+            all,
+            confirm,
+            invalidates,
+            help,
+            view,
+            with,
+            select,
+            copy,
+        } = raw;
+        let kinds =
+            usize::from(run.is_some()) + usize::from(view.is_some()) + usize::from(copy.is_some());
+        if kinds > 1 {
+            return Err(
+                "`run`, `view`, and `copy` are exclusive: an action runs a command, goes to a view, or copies a value"
+                    .into(),
+            );
+        }
+        match (run, view, copy) {
+            (None, None, None) => Err(
+                "an action needs `run`, a command to run, `view`, a view to go to, or `copy`, a value to copy"
+                    .into(),
             ),
-            (None, None) => {
-                Err("an action needs `run`, a command to run, or `view`, a view to go to".into())
-            }
-            (Some(run), None) => {
-                if raw.with.is_some() || raw.select.is_some() {
+            (Some(run), None, None) => {
+                if with.is_some() || select.is_some() {
                     return Err(
                         "`with` and `select` are for an action that goes to a `view`".into(),
                     );
                 }
                 Ok(ActionConfig::Shell(CommandConfig {
                     run,
-                    mode: raw.mode.unwrap_or_default(),
-                    refresh: raw.refresh.unwrap_or_default(),
-                    all: raw.all.unwrap_or_default(),
-                    confirm: raw.confirm.map(Question::text).transpose()?.flatten(),
-                    invalidates: raw.invalidates,
-                    help: raw.help,
+                    mode: mode.unwrap_or_default(),
+                    refresh: refresh.unwrap_or_default(),
+                    all: all.unwrap_or_default(),
+                    confirm: confirm.map(Question::text).transpose()?.flatten(),
+                    invalidates,
+                    help,
                 }))
             }
-            (None, Some(view)) => {
-                if raw.mode.is_some()
-                    || raw.refresh.is_some()
-                    || raw.all.is_some()
-                    || raw.confirm.is_some()
-                    || raw.invalidates.is_some()
+            (None, Some(view), None) => {
+                if mode.is_some()
+                    || refresh.is_some()
+                    || all.is_some()
+                    || confirm.is_some()
+                    || invalidates.is_some()
                 {
                     return Err(
                         "`mode`, `refresh`, `all`, `confirm`, and `invalidates` are for an action that runs a command"
@@ -285,11 +323,28 @@ impl TryFrom<RawAction> for ActionConfig {
                 }
                 Ok(ActionConfig::Goto(GotoConfig {
                     view,
-                    with: raw.with.unwrap_or_default(),
-                    select: raw.select,
-                    help: raw.help,
+                    with: with.unwrap_or_default(),
+                    select,
+                    help,
                 }))
             }
+            (None, None, Some(copy)) => {
+                if mode.is_some()
+                    || refresh.is_some()
+                    || all.is_some()
+                    || confirm.is_some()
+                    || invalidates.is_some()
+                    || with.is_some()
+                    || select.is_some()
+                {
+                    return Err(
+                        "`mode`, `refresh`, `all`, `confirm`, `invalidates`, `with`, and `select` are not for an action that copies a value"
+                            .into(),
+                    );
+                }
+                Ok(ActionConfig::Copy(CopyConfig { copy, help }))
+            }
+            _ => unreachable!("the kinds check excludes more than one"),
         }
     }
 }
@@ -311,6 +366,10 @@ impl From<&ActionConfig> for Action {
                 with: goto.with.clone(),
                 select: goto.select.clone(),
                 help: goto.help.clone(),
+            },
+            ActionConfig::Copy(copy) => Action::Copy {
+                value: copy.copy.clone(),
+                help: copy.help.clone(),
             },
         }
     }
@@ -541,6 +600,10 @@ impl Action {
                 Some(help) => help.clone(),
                 None => format!("Go to {view}"),
             },
+            Action::Copy { value, help } => match help {
+                Some(help) => help.clone(),
+                None => format!("Copy {value}"),
+            },
             Action::Shell {
                 command,
                 mode,
@@ -578,6 +641,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::DefaultAction => (1, 0, 0, ""),
         Action::ActionMenu => (1, 1, 0, ""),
         Action::Goto { view, .. } => (1, 2, 0, view.as_str()),
+        Action::Copy { value, .. } => (1, 3, 0, value.as_str()),
         Action::RefreshSelected => (1, 4, 0, ""),
         Action::Refresh => (1, 5, 0, ""),
         Action::Reload => (1, 5, 1, ""),
@@ -974,6 +1038,43 @@ mod tests {
                 invalidates: None,
                 help: None,
             })
+        );
+    }
+
+    #[test]
+    fn parse_copy_action_reference_and_describe_it() {
+        let mut actions = IndexMap::new();
+        actions.insert(
+            "copy_branch".into(),
+            ActionConfig::Copy(CopyConfig {
+                copy: "{item.branch}".into(),
+                help: Some("Copy branch".into()),
+            }),
+        );
+        let cfg = KeyBindingConfig::Action("copy_branch".into());
+        let action = parse_action(&cfg, &actions).unwrap();
+        assert_eq!(
+            action,
+            Action::Copy {
+                value: "{item.branch}".into(),
+                help: Some("Copy branch".into()),
+            }
+        );
+        assert_eq!(action.desc(), "Copy branch");
+
+        let plain = Action::Copy {
+            value: "{item.sha}".into(),
+            help: None,
+        };
+        assert_eq!(plain.desc(), "Copy {item.sha}");
+
+        let global = HashMap::from([(parse_key("y").unwrap(), action)]);
+        let sections = help_entries(&global, &HashMap::new(), None);
+        assert_eq!(sections[0].label, "Item");
+        assert!(
+            sections[0]
+                .entries
+                .contains(&("y".into(), "Copy branch".into()))
         );
     }
 

@@ -14,8 +14,8 @@ use ratatui::layout::Constraint;
 
 use crate::expr::{Argument, Element};
 use crate::keymap::{
-    ActionConfig, CommandConfig, GotoConfig, KeyBindingConfig, Refresh, ShellMode, parse_action,
-    parse_key,
+    ActionConfig, CommandConfig, CopyConfig, GotoConfig, KeyBindingConfig, Refresh, ShellMode,
+    parse_action, parse_key,
 };
 
 #[derive(Debug, Default)]
@@ -1100,6 +1100,7 @@ impl Config {
                         }
                     }
                     ActionConfig::Goto(goto) => validate_goto(goto, views, &path)?,
+                    ActionConfig::Copy(copy) => validate_copy(copy, &path)?,
                 }
             }
             validate_table(&view.table, &format!("views.{}.table", view.name))?;
@@ -1516,6 +1517,15 @@ fn validate_goto(goto: &GotoConfig, views: &[ViewConfig], path: &str) -> Result<
     Ok(())
 }
 
+/// A copy action's value must be non-empty, and an expression must compile.
+fn validate_copy(copy: &CopyConfig, path: &str) -> Result<()> {
+    if copy.copy.trim().is_empty() {
+        anyhow::bail!("{path}: `copy` cannot be empty");
+    }
+    Argument::compile(&copy.copy, &format!("{path}.copy"))?;
+    Ok(())
+}
+
 /// What an action invalidates must be a view of the same file, and the rows it
 /// names an expression that compiles.
 fn validate_invalidates(command: &CommandConfig, views: &[ViewConfig], path: &str) -> Result<()> {
@@ -1669,6 +1679,7 @@ mod tests {
         match action {
             ActionConfig::Shell(command) => command,
             ActionConfig::Goto(_) => panic!("{action:?} goes to a view"),
+            ActionConfig::Copy(_) => panic!("{action:?} copies a value"),
         }
     }
 
@@ -2892,6 +2903,125 @@ act = {action}
         assert!(error(r#"{ run = "x", all = true }"#).contains("requires background"));
         assert!(error(r#"{ run = "x", refresh = "details" }"#).contains("requires `details`"));
         assert!(error(r#"{ run = "x", refresh = "rows" }"#).contains("refresh"));
+    }
+
+    // ── copy actions ────────────────────────────────────────────────
+
+    const COPY: &str = r#"
+[views.listed.source]
+command = "true"
+
+[views.listed.vars]
+prefix = "refs/heads/"
+
+[views.listed.actions]
+copy_branch = { copy = '{item.branch}', help = "Copy branch" }
+copy_literal = { copy = "main" }
+copy_with_vars = { copy = '{vars.prefix + item.id}' }
+"#;
+
+    #[test]
+    fn an_action_can_copy_a_literal_or_an_expression_with_optional_help() {
+        let config = Config::from_str(COPY).unwrap();
+        let view = &config.views[0];
+        let ActionConfig::Copy(branch) = &view.actions["copy_branch"] else {
+            panic!("`copy_branch` copies a value");
+        };
+        assert_eq!(branch.copy, "{item.branch}");
+        assert_eq!(branch.help.as_deref(), Some("Copy branch"));
+
+        let ActionConfig::Copy(literal) = &view.actions["copy_literal"] else {
+            panic!("`copy_literal` copies a value");
+        };
+        assert_eq!(literal.copy, "main");
+        assert_eq!(literal.help, None);
+
+        assert!(matches!(
+            &view.actions["copy_with_vars"],
+            ActionConfig::Copy(copy) if copy.copy == "{vars.prefix + item.id}"
+        ));
+        assert_eq!(view.actions["copy_branch"].help(), Some("Copy branch"));
+        assert_eq!(view.actions["copy_branch"].run(), None);
+    }
+
+    #[test]
+    fn a_copy_expression_must_compile_and_names_the_action() {
+        let error = |action: &str| {
+            Config::from_str(&format!(
+                "[views.v.source]\ncommand = \"true\"\n[views.v.actions]\ncopy_branch = {action}\n"
+            ))
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}"))
+        };
+
+        assert!(error(r#"{ copy = '{item.branch}' }"#).is_ok());
+        assert!(error(r#"{ copy = "a literal" }"#).is_ok());
+
+        let broken = error(r#"{ copy = '{item.branch +}' }"#).unwrap_err();
+        assert!(
+            broken.contains("views.v.actions.copy_branch.copy"),
+            "{broken}"
+        );
+
+        let unknown = error(r#"{ copy = '{row.branch}' }"#).unwrap_err();
+        assert!(
+            unknown.contains("views.v.actions.copy_branch.copy"),
+            "{unknown}"
+        );
+        assert!(
+            unknown.contains("no variable `row`; use `item` and `vars`"),
+            "{unknown}"
+        );
+
+        let empty = error(r#"{ copy = "  " }"#).unwrap_err();
+        assert!(empty.contains("views.v.actions.copy_branch"), "{empty}");
+        assert!(empty.contains("cannot be empty"), "{empty}");
+    }
+
+    #[test]
+    fn copy_is_exclusive_with_run_and_view_and_rejects_their_options() {
+        let error = |action: &str| {
+            Config::from_str(&format!(
+                "[views.v.source]\ncommand = \"true\"\n[views.v.actions]\nact = {action}\n"
+            ))
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}"))
+        };
+
+        let with_run = error(r#"{ run = "x", copy = "y" }"#).unwrap_err();
+        assert!(with_run.contains("exclusive"), "{with_run}");
+        let with_view = error(r#"{ view = "v", copy = "y" }"#).unwrap_err();
+        assert!(with_view.contains("exclusive"), "{with_view}");
+        let none = error("{}").unwrap_err();
+        assert!(none.contains("copy"), "{none}");
+
+        for option in [
+            r#"mode = "foreground""#,
+            "refresh = true",
+            "all = true",
+            r#"confirm = "Sure?""#,
+            r#"invalidates = { view = "v" }"#,
+            r#"with = { x = "y" }"#,
+            r#"select = "x""#,
+        ] {
+            let message = error(&format!(r#"{{ copy = "x", {option} }}"#)).unwrap_err();
+            assert!(message.contains("copies a value"), "{option}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_copy_action_can_be_the_default_action_and_have_a_key() {
+        let config = Config::from_str(&format!(
+            "{COPY}\n[views.listed]\ndefault_action = \"copy_branch\"\n\
+             [views.listed.keybindings]\n\"y\" = \"copy_branch\"\n"
+        ))
+        .unwrap();
+        let view = &config.views[0];
+        assert_eq!(view.default_action.as_deref(), Some("copy_branch"));
+        assert!(matches!(
+            view.keybindings.get("y"),
+            Some(KeyBindingConfig::Action(name)) if name == "copy_branch"
+        ));
     }
 
     // ── actions that go to a view ────────────────────────────────────

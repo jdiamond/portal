@@ -21,17 +21,6 @@ in this file's Git history.
 A hex color shows wrongly in macOS's Terminal.app. When `COLORTERM` isn't
 `truecolor` or `24bit`, round hex colors to the nearest of the 256 indexed ones.
 
-### copy-field — Copy an item field to the clipboard
-
-Let a view define an action that copies an item's field, given as a CEL
-expression over `item` (such as a worktree's branch or commit SHA), to the
-system clipboard without shelling out. For example a `copy` action taking the
-value expression, or a built-in copy action configured on the view. Use a
-cross-platform clipboard crate such as `arboard` behind a small interface so
-tests don't touch the real clipboard (platform copy commands are the fallback
-if a crate isn't wanted). Report failures in the status/error log. No default
-key: views bind it where it makes sense.
-
 ### view-output — Show a command's output
 
 An action mode that captures stdout and shows it in a scrollable popup, for
@@ -271,6 +260,16 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `copy-field` — an action can have `copy = "..."` instead of `run` or `view`,
+  copying a literal or one whole-field CEL expression over `item` and `vars`
+  to the system clipboard with `arboard`, with optional `help` and no default
+  key. It is validated at load (expression errors name the action path), is
+  exclusive with `run` and `view`, and rejects shell/goto-only options
+  (`mode`, `refresh`, `all`, `confirm`, `invalidates`, `with`, `select`). It
+  copies only the selected item (a no-op without one), shows a `Copied`
+  notice, and reports evaluation or clipboard failures in the error log. The
+  clipboard sits behind a small interface so tests record copies without
+  touching the real clipboard.
 - `refresh-reload` — refresh is about details and reload is about the list.
   `keymaps_for_view` no longer rewrites `RefreshSelected`/`Refresh` into `Reload`
   for views without details: `r` refreshes the selected item's details, `R`

@@ -385,7 +385,7 @@ A startup filter such as `portal stickr` can skip the list: see
 
 ## Actions
 
-Actions are a view's own commands:
+Actions are a view's own commands, or values to copy to the clipboard:
 
 ```toml
 [views.packages.actions]
@@ -434,9 +434,38 @@ run in the `path` directory when an item has one.
 | `invalidates` | Make rows of another view stale; see [below](#invalidating-another-view) |
 | `confirm` | Ask first; see [below](#asking-first) |
 | `view`, `with`, `select` | Go to another view instead of running a command; see [below](#going-to-another-view) |
+| `copy` | Copy a literal or expression to the clipboard instead of running a command; see [below](#copying-a-field) |
 | `help` | Label in the action picker and `?` popup |
 
 See [`config/views/npm-global.toml`](config/views/npm-global.toml) for a complete view.
+
+### Copying a field
+
+An action with `copy` copies a value for the selected item to the system
+clipboard instead of running a shell command. The value is literal text or one
+CEL expression in curlies, like a `with` value, seeing `item` and the view's
+`vars` (with what the view was opened with):
+
+```toml
+[views.worktrees.actions]
+copy_branch = { copy = '{item.branch}', help = "Copy branch" }
+copy_sha = { copy = '{item.sha}' }
+
+[views.worktrees.keybindings]
+"y" = "copy_branch"
+```
+
+`copy` is exclusive with `run` and `view`, and doesn't take their options
+(`mode`, `refresh`, `all`, `confirm`, `invalidates`, `with`, or `select`). A
+`copy` expression is compiled when the config loads, with mistakes reported at
+the action's path. Copying applies only to the selected item: it does nothing
+when nothing is selected, never runs for every item, and doesn't ask for
+confirmation. On success a short `Copied` notice appears in the status bar; a
+value that fails to evaluate, such as one that comes to `null` or a list, or a
+clipboard that can't be opened (for example without a display) is reported in
+the error log. `help` is its label in the action picker and the `?` popup; bind
+it with a key like any view action, use it as `default_action`, or choose it
+from the action picker's **Item** tab. There is no default key.
 
 ### Asking first
 

@@ -17,6 +17,7 @@ use futures_util::{Stream, StreamExt};
 use ratatui::backend::CrosstermBackend;
 use ratatui::{Frame, Terminal};
 
+use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::config::{
     Config, DEFAULT_THEME, DetailsLoad, ViewConfig, ViewOrigin, ViewStartupAction,
 };
@@ -135,6 +136,8 @@ pub struct App {
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
     pub search_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
+    /// Where a copy action sends its text.
+    clipboard: Box<dyn Clipboard>,
     /// The CLI's `--no-startup-actions`: never run an action at startup.
     no_startup_actions: bool,
     pub running: bool,
@@ -221,6 +224,7 @@ impl App {
             filter_textarea,
             search_textarea,
             handoff_file,
+            clipboard: Box::new(SystemClipboard::default()),
             no_startup_actions: false,
             running: true,
             show_help: false,
@@ -1365,6 +1369,7 @@ impl App {
             Action::Goto {
                 view, with, select, ..
             } => self.goto(&view, &with, select.as_deref()),
+            Action::Copy { value, .. } => self.copy_value(&value),
             Action::Shell {
                 command,
                 mode,
@@ -1400,6 +1405,37 @@ impl App {
         match action {
             ActionConfig::Shell(command) => self.run_command(command),
             ActionConfig::Goto(goto) => self.goto(&goto.view, &goto.with, goto.select.as_deref()),
+            ActionConfig::Copy(copy) => self.copy_value(&copy.copy),
+        }
+    }
+
+    /// Copy a literal or expression for the selected item to the clipboard.
+    /// Copying is about one item, so it does nothing when none is selected and
+    /// failures go to the error log.
+    fn copy_value(&mut self, source: &str) {
+        let Some(item) = self.current_item().cloned() else {
+            return;
+        };
+        let name = item.display_name().to_string();
+        let argument = match Argument::compile(source, "copy") {
+            Ok(argument) => argument,
+            Err(error) => return self.report(name, error),
+        };
+        let vars = self.own_vars();
+        let text = match argument.evaluate(Some(&item), &vars, &self.view.args) {
+            Ok(text) => text,
+            Err(message) => {
+                return self.report(name, anyhow::anyhow!("copy: {message}"));
+            }
+        };
+        match self.clipboard.copy(&text) {
+            Ok(()) => {
+                self.notice = Some(("Copied".into(), Instant::now()));
+                self.redraw = true;
+            }
+            Err(error) => {
+                self.report(name, anyhow::anyhow!("copy: {error}"));
+            }
         }
     }
 
@@ -1574,6 +1610,9 @@ impl App {
                             },
                             ActionConfig::Goto(goto),
                         ) => (view, with, select) == (&goto.view, &goto.with, &goto.select),
+                        (Action::Copy { value, help: _ }, ActionConfig::Copy(copy)) => {
+                            value == &copy.copy
+                        }
                         _ => false,
                     })
                     .map(|(key, _)| keymap::key_display(key))
@@ -3887,6 +3926,241 @@ remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", all = true }}
 
     fn handed_off(temp: &tempfile::TempDir) -> String {
         std::fs::read_to_string(temp.path().join("handoff")).unwrap()
+    }
+
+    // ── copy actions ────────────────────────────────────────────────
+
+    struct RecordingClipboard {
+        copied: Arc<std::sync::Mutex<Vec<String>>>,
+        error: Option<String>,
+    }
+
+    impl Clipboard for RecordingClipboard {
+        fn copy(&mut self, text: &str) -> Result<(), String> {
+            if let Some(error) = &self.error {
+                return Err(error.clone());
+            }
+            self.copied.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+    }
+
+    fn recording_clipboard() -> (Box<dyn Clipboard>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let copied = Arc::new(std::sync::Mutex::new(Vec::new()));
+        (
+            Box::new(RecordingClipboard {
+                copied: copied.clone(),
+                error: None,
+            }),
+            copied,
+        )
+    }
+
+    fn copy_app() -> (App, Arc<std::sync::Mutex<Vec<String>>>) {
+        let config = Config::from_str(
+            r#"
+[views.copying]
+default_action = "copy_branch"
+
+[views.copying.vars]
+prefix = "refs/heads/"
+
+[views.copying.source]
+command = "printf 'alpha\\n'"
+
+[views.copying.actions]
+copy_branch = { copy = '{vars.prefix + item.branch}', help = "Copy branch" }
+copy_literal = { copy = "main" }
+copy_number = { copy = '{item.count + 1}' }
+copy_missing = { copy = '{item.nothing}' }
+copy_list = { copy = '{item.tags}' }
+
+[views.copying.keybindings]
+"y" = "copy_branch"
+"l" = "copy_literal"
+"n" = "copy_number"
+"m" = "copy_missing"
+"t" = "copy_list"
+
+[keybindings]
+"<Enter>" = "default_action"
+"a" = "action_menu"
+"?" = "help"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        let (clipboard, copied) = recording_clipboard();
+        app.clipboard = clipboard;
+        (app, copied)
+    }
+
+    async fn started_copy_app() -> (App, Arc<std::sync::Mutex<Vec<String>>>) {
+        let (mut app, copied) = copy_app();
+        finish_source(&mut app).await;
+        let item = &mut app.view.items[0];
+        item.set_value("branch", serde_json::Value::String("feature/x".into()));
+        item.set_value("count", serde_json::Value::from(41));
+        item.set_value("tags", serde_json::Value::from(vec!["a"]));
+        app.recompute_cache();
+        (app, copied)
+    }
+
+    #[tokio::test]
+    async fn copy_action_evaluates_item_vars_and_args_and_shows_notice() {
+        let (mut app, copied) = started_copy_app().await;
+
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(*copied.lock().unwrap(), ["refs/heads/feature/x"]);
+        assert_eq!(
+            app.notice.as_ref().map(|(message, _)| message.as_str()),
+            Some("Copied")
+        );
+        assert!(app.errors.is_empty());
+
+        // What the view was opened with stands in for the var's default.
+        app.view.args = vec![("prefix".into(), "origin/".into())];
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(copied.lock().unwrap()[1], "origin/feature/x");
+
+        press(&mut app, KeyCode::Char('l'));
+        assert_eq!(copied.lock().unwrap()[2], "main");
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(copied.lock().unwrap()[3], "42");
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_evaluates_to_null_or_a_list_is_reported() {
+        let (mut app, copied) = started_copy_app().await;
+
+        press(&mut app, KeyCode::Char('m'));
+        assert!(copied.lock().unwrap().is_empty());
+        assert!(app.notice.is_none());
+        assert_eq!(app.errors.len(), 1);
+        let (name, message) = &app.errors[0];
+        assert_eq!(name, "alpha");
+        assert!(message.starts_with("copy: "), "{message}");
+        assert!(message.contains("no value"), "{message}");
+
+        // Dismiss the error log before trying again, as the next key would.
+        app.show_errors = false;
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.errors.len(), 2);
+        let (name, message) = &app.errors[1];
+        assert_eq!(name, "alpha");
+        assert!(message.starts_with("copy: "), "{message}");
+        assert!(message.contains("text or a number"), "{message}");
+        assert!(copied.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_clipboard_failure_is_reported_without_panicking() {
+        let (mut app, _copied) = started_copy_app().await;
+        let copied = Arc::new(std::sync::Mutex::new(Vec::new()));
+        app.clipboard = Box::new(RecordingClipboard {
+            copied: copied.clone(),
+            error: Some("no display".into()),
+        });
+
+        press(&mut app, KeyCode::Char('y'));
+
+        assert!(copied.lock().unwrap().is_empty());
+        assert!(app.notice.is_none());
+        assert_eq!(app.errors.len(), 1);
+        assert_eq!(app.errors[0].0, "alpha");
+        assert!(
+            app.errors[0].1.contains("copy: no display"),
+            "got: {:?}",
+            app.errors[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn copy_without_a_selected_item_does_nothing() {
+        let (mut app, copied) = copy_app();
+
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Char('l'));
+
+        assert!(copied.lock().unwrap().is_empty());
+        assert!(app.errors.is_empty());
+        assert!(app.notice.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_copy_action_can_be_the_default_action() {
+        let (mut app, copied) = started_copy_app().await;
+
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(*copied.lock().unwrap(), ["refs/heads/feature/x"]);
+        assert_eq!(
+            app.notice.as_ref().map(|(message, _)| message.as_str()),
+            Some("Copied")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_copy_action_is_in_the_item_picker_with_its_help_and_keys() {
+        let (mut app, copied) = started_copy_app().await;
+
+        press(&mut app, KeyCode::Char('a'));
+
+        let menu = app.menu.as_ref().expect("the action picker opened");
+        assert_eq!(menu.active_tab, 0, "Item opens by default");
+        assert_eq!(
+            offered(&app)[0],
+            ("Copy branch".into(), "y / <Enter>".into())
+        );
+        assert!(
+            offered(&app)
+                .iter()
+                .any(|(label, keys)| label == "copy_literal" && keys == "l")
+        );
+
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(*copied.lock().unwrap(), ["refs/heads/feature/x"]);
+    }
+
+    #[tokio::test]
+    async fn copy_help_uses_its_label_and_live_keys() {
+        let (app, _copied) = copy_app();
+
+        let (global, own) = keymaps_for_view(&app.config, &app.view);
+        let entries: Vec<(String, String)> =
+            keymap::help_entries(&global, &own, Some("Copy branch"))
+                .into_iter()
+                .flat_map(|section| section.entries)
+                .collect();
+
+        assert!(entries.contains(&("y".into(), "Copy branch".into())));
+        assert!(entries.contains(&("<Enter>".into(), "Copy branch".into())));
+    }
+
+    #[tokio::test]
+    async fn a_copy_default_action_does_not_run_from_the_startup_filter() {
+        let config = Config::from_str(
+            r#"
+[views.v]
+default_action = "copy_branch"
+
+[views.v.source]
+command = """printf 'alpha\\n'"""
+
+[views.v.actions]
+copy_branch = { copy = '{item.id}' }
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, Some("alpha".into()));
+        let (clipboard, copied) = recording_clipboard();
+        app.clipboard = clipboard;
+        finish_source(&mut app).await;
+
+        assert!(!app.jump_to_only_match());
+        assert!(copied.lock().unwrap().is_empty());
+        assert!(app.pending_spawn.is_none());
+        assert!(app.running);
     }
 
     #[tokio::test]
