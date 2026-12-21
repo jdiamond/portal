@@ -296,10 +296,10 @@ impl View {
         } else {
             config.search_fields
         };
-        let active_sort = match &config.default_sort {
-            Some(name) => config.sorts.get_index_of(name),
-            None => (!config.sorts.is_empty()).then_some(0),
-        };
+        let active_sort = config
+            .default_sort
+            .as_ref()
+            .and_then(|name| config.sorts.get_index_of(name));
         let (action_tx, action_rx) = updates::channel(&wake);
         Self {
             wake,

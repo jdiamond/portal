@@ -39,7 +39,7 @@ With no config, Portal shows the [`dirs`](config/views/dirs.toml) view: every
 directory below the one you're in, leaving out hidden ones, `node_modules`,
 `target`, and `~/Library`. `Enter` goes to the selected one (which needs
 [shell integration](#shell-integration)), `s` sorts by frecency (with zoxide) or
-by name, and `v` opens another view.
+by name, `S` opens a picker of the sorts, and `v` opens another view.
 
 To leave out other directories, set them in `~/.config/portal/config.toml`:
 
@@ -108,7 +108,7 @@ folders) for Git repositories. To start on it every time, set
 | `R` | Reload the list and status; with a filter on, only refresh matches |
 | `l` | Open Lazygit |
 | `w` | Go to the repository's [worktrees](#worktrees) |
-| `s` | Sort by frecency or by name |
+| `s` / `S` | Sort by frecency or by name / choose a sort |
 
 The `Trees` column counts a repository's worktrees besides the repository
 itself, and is blank when it has none.
@@ -596,21 +596,35 @@ then `default_action`. Other action modes always show the list first.
 
 ## Sorting
 
-A view can declare sorts, which `s` cycles through. Each orders by an item
-field, or by scores from a command:
+A view can declare sorts, which `s` cycles through and `S` chooses from a
+picker. Each orders by an item field, or by scores from a command:
 
 ```toml
 [views.repos]
-default_sort = "frecency"   # the first sort if unset
+default_sort = "frecency"   # without it, the view starts unsorted
 
 [views.repos.sorts.name]
 field = "name"
 
 [views.repos.sorts.frecency]
-label = "most used"         # what the title bar says; the name if unset
+label = "most used"         # what the title bar and picker say; the name if unset
 command = "command -v zoxide >/dev/null || exit 0; zoxide query --list --score"
 order = "desc"              # the default is "asc"
 ```
+
+A view without `default_sort` starts unsorted, in the order the source printed
+its items, and the right of the title bar is empty. `s` goes from unsorted to
+the first sort, then cycles and wraps among the sorts. `S` opens a **Sorts**
+picker listing them by label, marking the one in effect `(current)` (none is
+marked when unsorted), filtering by label or sort name, and applying the chosen
+sort by its name. Choosing the sort already in effect does nothing and doesn't
+run its score command again. A view with no sorts shows "This view has no sorts"
+in the status bar and does nothing for either key.
+
+The `unsort` action clears the active sort so items return to source order and
+cancels any running score command. It has no default key; bind one in
+`[keybindings]` if you want it, such as `"u" = "unsort"`. Unsorted is not a
+picker entry or a cycle step, and neither `Esc` nor `clear` changes the sort.
 
 A score command prints a number, whitespace, and an item ID on each line, which
 is the shape `zoxide query --list --score` and `du -sk` print. It runs only
@@ -713,8 +727,8 @@ column_spacing = 1
 
 The title bar, the top line, says what the view is and how many items it
 shows (`Repositories · 3 / 40` while filtering), with the sort in use on the
-right. A view sets its own words with `label`, and a sort with its own `label`.
-Without one, the name is shown:
+right, or nothing there when unsorted. A view sets its own words with `label`,
+and a sort with its own `label`. Without one, the name is shown:
 
 ```toml
 [views.repos]
@@ -869,6 +883,7 @@ Global keys:
 "r" = "refresh_selected"
 "R" = "refresh"
 "s" = "next_sort"
+"S" = "select_sort"
 "/" = "search"
 "n" = "search_next"
 "N" = "search_previous"

@@ -86,6 +86,10 @@ pub enum Action {
     Reload,
     ShowErrors,
     NextSort,
+    /// Choose a sort from the view's sorts.
+    SelectSort,
+    /// Clear the active sort.
+    Unsort,
     SelectView,
     /// Choose a theme, seen as you move through them.
     SelectTheme,
@@ -458,6 +462,8 @@ pub fn parse_action(
             "reload" => Some(Action::Reload),
             "show_errors" => Some(Action::ShowErrors),
             "next_sort" => Some(Action::NextSort),
+            "select_sort" => Some(Action::SelectSort),
+            "unsort" => Some(Action::Unsort),
             "select_view" => Some(Action::SelectView),
             "select_theme" => Some(Action::SelectTheme),
             "default_action" => Some(Action::DefaultAction),
@@ -522,6 +528,8 @@ impl Action {
             Action::Reload => "Reload everything".into(),
             Action::ShowErrors => "Show error log".into(),
             Action::NextSort => "Next sort".into(),
+            Action::SelectSort => "Choose sort".into(),
+            Action::Unsort => "Clear the sort".into(),
             Action::SelectView => "Choose view".into(),
             Action::SelectTheme => "Choose theme".into(),
             Action::DefaultAction => "Run the default action".into(),
@@ -588,6 +596,8 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         }
 
         Action::NextSort => (2, 0, 0, ""),
+        Action::SelectSort => (2, 0, 1, ""),
+        Action::Unsort => (2, 0, 2, ""),
         Action::Filter => (2, 1, 0, ""),
         Action::Clear => (2, 1, 1, ""),
         Action::ClearFilter => (2, 1, 2, ""),
@@ -842,6 +852,8 @@ mod tests {
             ("search_next", Action::SearchNext),
             ("search_previous", Action::SearchPrevious),
             ("next_sort", Action::NextSort),
+            ("select_sort", Action::SelectSort),
+            ("unsort", Action::Unsort),
             ("select_view", Action::SelectView),
             ("select_theme", Action::SelectTheme),
             ("refresh_selected", Action::RefreshSelected),
@@ -1059,6 +1071,22 @@ mod tests {
         assert!(last.entries[0].1.contains("Quit"));
     }
 
+    #[test]
+    fn help_describes_the_sort_actions() {
+        let global = HashMap::from([
+            (parse_key("s").unwrap(), Action::NextSort),
+            (parse_key("S").unwrap(), Action::SelectSort),
+            (parse_key("u").unwrap(), Action::Unsort),
+        ]);
+        let entries: Vec<(String, String)> = help_entries(&global, &HashMap::new(), None)
+            .into_iter()
+            .flat_map(|section| section.entries)
+            .collect();
+        assert!(entries.contains(&("s".into(), "Next sort".into())));
+        assert!(entries.contains(&("S".into(), "Choose sort".into())));
+        assert!(entries.contains(&("u".into(), "Clear the sort".into())));
+    }
+
     // ── build_keymap ─────────────────────────────────────────────────
 
     #[test]
@@ -1085,6 +1113,26 @@ mod tests {
                 .count(),
             0,
             "single-purpose clear actions stay unbound by default"
+        );
+    }
+
+    #[test]
+    fn defaults_bind_both_sort_keys_and_leave_unsort_unbound() {
+        let map = default_keymap();
+        assert_eq!(
+            map.get(&Key::from(KeyCode::Char('s'))),
+            Some(&Action::NextSort)
+        );
+        assert_eq!(
+            map.get(&Key::from(KeyCode::Char('S'))),
+            Some(&Action::SelectSort)
+        );
+        assert_eq!(
+            map.values()
+                .filter(|action| matches!(action, Action::Unsort))
+                .count(),
+            0,
+            "unsort is an action to bind, with no key by default"
         );
     }
 

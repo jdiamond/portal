@@ -1313,6 +1313,8 @@ impl App {
             Some(Action::SearchNext) => self.step_search(self.search_direction),
             Some(Action::SearchPrevious) => self.step_search(self.search_direction.opposite()),
             Some(Action::NextSort) => self.next_sort(),
+            Some(Action::SelectSort) => self.open_sort_picker(),
+            Some(Action::Unsort) => self.unsort(),
             Some(Action::SelectView) => self.open_view_picker(),
             Some(Action::SelectTheme) => self.open_theme_picker(),
             Some(Action::RefreshSelected) => self.refresh_selected(),
@@ -1598,6 +1600,17 @@ impl App {
             MenuOutcome::Stay => {}
             MenuOutcome::Close => self.menu = None,
             MenuOutcome::Run(MenuTarget::Theme(_)) => self.menu = None,
+            MenuOutcome::Run(MenuTarget::Sort(name)) => {
+                self.menu = None;
+                if let Some(sort) = self
+                    .view
+                    .sorts
+                    .iter()
+                    .position(|(sort_name, _)| *sort_name == name)
+                {
+                    self.apply_sort(Some(sort));
+                }
+            }
             MenuOutcome::Run(MenuTarget::Reload) => {
                 self.menu = None;
                 self.load_view();
@@ -1706,6 +1719,35 @@ impl App {
         menu.selected = selected.unwrap_or_default();
         self.menu = Some(menu);
         self.theme_before_picker = Some(self.theme_name.clone());
+    }
+
+    /// Offer the view's sorts, by label, with the one in effect marked.
+    fn open_sort_picker(&mut self) {
+        if self.view.sorts.is_empty() {
+            self.no_sorts();
+            return;
+        }
+        let entries: Vec<MenuEntry> = self
+            .view
+            .sorts
+            .iter()
+            .enumerate()
+            .map(|(index, (name, sort))| MenuEntry {
+                keys: if self.view.active_sort == Some(index) {
+                    "(current)".into()
+                } else {
+                    String::new()
+                },
+                label: sort.label.as_deref().unwrap_or(name).to_string(),
+                target: MenuTarget::Sort(name.clone()),
+                source: None,
+                hidden: false,
+            })
+            .collect();
+        let selected = self.view.active_sort;
+        let mut menu = ActionMenu::new(String::new(), "Sorts".into(), entries);
+        menu.selected = selected.unwrap_or_default();
+        self.menu = Some(menu);
     }
 
     /// Keep the screen in step with an open theme picker.
@@ -2033,10 +2075,36 @@ impl App {
     }
 
     fn next_sort(&mut self) {
-        let Some(active) = self.view.active_sort else {
+        if self.view.sorts.is_empty() {
+            self.no_sorts();
             return;
+        }
+        let next = match self.view.active_sort {
+            Some(active) => (active + 1) % self.view.sorts.len(),
+            None => 0,
         };
-        self.view.active_sort = Some((active + 1) % self.view.sorts.len());
+        self.apply_sort(Some(next));
+    }
+
+    fn no_sorts(&mut self) {
+        self.notice = Some(("This view has no sorts".into(), Instant::now()));
+    }
+
+    /// Clear the active sort, cancelling any score command it was running.
+    fn unsort(&mut self) {
+        if self.view.active_sort.is_none() {
+            return;
+        }
+        self.apply_sort(None);
+    }
+
+    /// Put a sort in effect, or none. Choosing the sort already in effect does
+    /// nothing, so its score command doesn't run again.
+    fn apply_sort(&mut self, sort: Option<usize>) {
+        if self.view.active_sort == sort {
+            return;
+        }
+        self.view.active_sort = sort;
         self.view.score_active_sort();
         self.recompute_cache();
         if self.selection_moved {
@@ -2523,14 +2591,18 @@ mod tests {
 command = """printf 'beta\\ncharlie\\nalpha\\n'"""
 
 [views.v.sorts.name]
+label = "A to Z"
 field = "name"
 
 [views.v.sorts.used]
+label = "Popular"
 command = "printf '1 beta\\n9 alpha\\n'"
 order = "desc"
 
 [keybindings]
 "s" = "next_sort"
+"S" = "select_sort"
+"u" = "unsort"
 "#
         ))
         .unwrap();
@@ -2567,11 +2639,33 @@ order = "desc"
     }
 
     #[tokio::test]
+    async fn s_from_unsorted_goes_to_the_first_sort_and_cycles() {
+        let mut app = sorted_app("");
+        finish_source(&mut app).await;
+        assert_eq!(app.view.sort_name(), None);
+        assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
+
+        press_s(&mut app);
+        assert_eq!(app.view.sort_name(), Some("name"));
+        assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
+
+        press_s(&mut app);
+        assert_eq!(app.view.sort_name(), Some("used"));
+
+        press_s(&mut app);
+        assert_eq!(app.view.sort_name(), Some("name"), "cycles around");
+    }
+
+    #[tokio::test]
     async fn a_score_command_waits_until_its_sort_is_chosen() {
         let mut app = sorted_app("");
         finish_source(&mut app).await;
         assert_eq!(app.view.scoring_name(), None);
         assert!(app.view.scores.is_empty());
+
+        press_s(&mut app);
+        assert_eq!(app.view.sort_name(), Some("name"));
+        assert_eq!(app.view.scoring_name(), None);
 
         press_s(&mut app);
         assert_eq!(app.view.scoring_name(), Some("used"));
@@ -2589,6 +2683,10 @@ order = "desc"
         finish_source(&mut app).await;
 
         press_s(&mut app);
+        assert_eq!(app.view.sort_name(), Some("name"));
+        assert_eq!(app.view.scoring_name(), None);
+        press_s(&mut app);
+        assert_eq!(app.view.scoring_name(), Some("used"));
         press_s(&mut app);
 
         assert_eq!(app.view.sort_name(), Some("name"));
@@ -2670,18 +2768,237 @@ open = { run = "true", mode = "handoff" }
     }
 
     #[tokio::test]
-    async fn a_view_starts_on_its_first_sort_unless_it_names_one() {
-        let app = sorted_app("");
+    async fn a_view_without_a_default_sort_starts_unsorted() {
+        let mut app = sorted_app("");
+        finish_source(&mut app).await;
 
+        assert_eq!(app.view.sort_name(), None);
+        assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
+        assert_eq!(ui::sort_title(&app), None);
+        assert_eq!(app.view.scoring_name(), None);
+        assert!(app.view.scores.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_view_with_a_default_sort_starts_on_it() {
+        let mut app = sorted_app(r#"default_sort = "used""#);
+        finish_source(&mut app).await;
+
+        assert_eq!(app.view.sort_name(), Some("used"));
+        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: Popular"));
+    }
+
+    #[tokio::test]
+    async fn the_sort_picker_lists_labels_marks_the_current_sort_and_filters_by_label_and_name() {
+        let mut app = sorted_app(r#"default_sort = "used""#);
+        finish_source(&mut app).await;
+        drain_until(&mut app, |app| app.view.scoring.is_none()).await;
+
+        press(&mut app, KeyCode::Char('S'));
+        let menu = app.menu.as_ref().expect("the sort picker opened");
+        assert_eq!(menu.heading, "Sorts");
+        assert_eq!(
+            offered(&app),
+            [
+                ("A to Z".to_string(), String::new()),
+                ("Popular".to_string(), "(current)".to_string()),
+            ]
+        );
+        assert_eq!(menu.selected, 1, "it starts on the sort in effect");
+
+        press(&mut app, KeyCode::Char('z'));
+        assert_eq!(menu_labels(&app), ["A to Z"], "filters by label");
+        press(&mut app, KeyCode::Backspace);
+        for c in "used".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert_eq!(menu_labels(&app), ["Popular"], "filters by sort name");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.sort_name(), Some("used"));
+
+        press(&mut app, KeyCode::Char('S'));
+        for c in "name".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert_eq!(menu_labels(&app), ["A to Z"], "filters by stable sort name");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
         assert_eq!(app.view.sort_name(), Some("name"));
+        assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
+    }
+
+    fn menu_labels(app: &App) -> Vec<String> {
+        app.menu
+            .as_ref()
+            .expect("the menu is open")
+            .visible()
+            .into_iter()
+            .map(|entry| entry.label.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_sort_picker_has_no_current_marker_when_unsorted_and_applies_the_choice() {
+        let mut app = sorted_app("");
+        finish_source(&mut app).await;
+
+        press(&mut app, KeyCode::Char('S'));
+        let menu = app.menu.as_ref().expect("the sort picker opened");
+        assert_eq!(menu.heading, "Sorts");
+        assert_eq!(
+            offered(&app),
+            [
+                ("A to Z".to_string(), String::new()),
+                ("Popular".to_string(), String::new()),
+            ]
+        );
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.sort_name(), Some("used"));
+    }
+
+    #[tokio::test]
+    async fn choosing_the_sort_in_effect_does_not_rerun_its_score_command() {
+        let temp = tempfile::tempdir().unwrap();
+        let runs = temp.path().join("runs");
+        let config = Config::from_str(&format!(
+            r#"
+[views.v]
+default_sort = "used"
+
+[views.v.source]
+command = "printf 'beta\\nalpha\\n'"
+
+[views.v.sorts.name]
+field = "name"
+
+[views.v.sorts.used]
+command = "echo run >> {}; printf '1 beta\\n9 alpha\\n'"
+order = "desc"
+
+[keybindings]
+"S" = "select_sort"
+"#,
+            shell_quote(&runs.display().to_string())
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+        drain_until(&mut app, |app| {
+            app.view.scoring.is_none() && !app.view.scores.is_empty()
+        })
+        .await;
+        assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 1);
+
+        press(&mut app, KeyCode::Char('S'));
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.selected, 1, "the current sort is selected");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.sort_name(), Some("used"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        app.drain_status();
+        assert_eq!(
+            std::fs::read_to_string(&runs).unwrap().lines().count(),
+            1,
+            "selecting the current sort didn't run its score command again"
+        );
+    }
+
+    #[tokio::test]
+    async fn unsort_clears_the_sort_cancels_scores_and_restores_source_order() {
+        let config = Config::from_str(
+            r#"
+[views.v]
+default_sort = "name"
+
+[views.v.source]
+command = """printf 'beta\\ncharlie\\nalpha\\n'"""
+
+[views.v.sorts.name]
+field = "name"
+
+[views.v.sorts.used]
+command = "sleep 30; printf '1 beta\\n9 alpha\\n'"
+order = "desc"
+
+[keybindings]
+"s" = "next_sort"
+"S" = "select_sort"
+"u" = "unsort"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+        assert_eq!(app.view.sort_name(), Some("name"));
+        assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
+
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(app.view.sort_name(), None);
+        assert_eq!(ui::sort_title(&app), None);
+        assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
+        assert_eq!(app.view.scoring_name(), None);
+        assert!(!app.footer_text().unwrap_or_default().contains("Sorting"));
+
+        press_s(&mut app);
+        assert_eq!(app.view.sort_name(), Some("name"));
+        press_s(&mut app);
+        assert_eq!(app.view.scoring_name(), Some("used"));
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(app.view.sort_name(), None);
+        assert_eq!(app.view.scoring_name(), None, "the score command stops");
+        assert_eq!(ui::sort_title(&app), None);
+        assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
+        app.drain_status();
+        assert!(app.errors.is_empty());
+
+        press_s(&mut app);
+        assert_eq!(app.view.sort_name(), Some("name"), "the view stays usable");
+    }
+
+    #[tokio::test]
+    async fn s_and_capital_s_with_no_sorts_say_so_and_do_nothing() {
+        let config = Config::from_str(
+            r#"
+[views.v.source]
+command = """printf 'beta\\ncharlie\\nalpha\\n'"""
+
+[keybindings]
+"s" = "next_sort"
+"S" = "select_sort"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+        let before: Vec<String> = shown(&app).into_iter().map(str::to_string).collect();
+        let selected = app.list_selected();
+
+        for key in ['s', 'S'] {
+            app.notice = None;
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(app.view.sort_name(), None);
+            assert!(app.menu.is_none());
+            let after: Vec<String> = shown(&app).into_iter().map(str::to_string).collect();
+            assert_eq!(after, before);
+            assert_eq!(app.list_selected(), selected);
+            assert!(app.errors.is_empty(), "it's a notice, not an error");
+            assert_eq!(app.footer_text().as_deref(), Some("This view has no sorts"));
+        }
     }
 
     #[tokio::test]
     async fn a_failing_score_command_is_reported_and_keeps_source_order() {
         let config = Config::from_str(
             r#"
+[views.v]
+default_sort = "used"
+
 [views.v.source]
-command = """printf 'beta\nalpha\n'"""
+command = """printf 'beta\\nalpha\\n'"""
 
 [views.v.sorts.used]
 command = "echo broken >&2; exit 3"

@@ -379,7 +379,7 @@ width = "auto"
             .map(|b| format!("border = \"{b}\"\n"))
             .unwrap_or_default();
         let config = Config::from_str(&format!(
-            "{setting}[views.things]\nlabel = \"Things\"\n\
+            "{setting}[views.things]\nlabel = \"Things\"\ndefault_sort = \"name\"\n\
              [views.things.source]\ncommand = \"true\"\n\
              [views.things.sorts.name]\nfield = \"name\"\nlabel = \"A to Z\"\n"
         ))
@@ -464,7 +464,8 @@ width = "auto"
     #[test]
     fn a_sort_is_called_by_its_name_unless_it_has_a_label() {
         let config = Config::from_str(
-            "[views.v.source]\ncommand = \"true\"\n\
+            "[views.v]\ndefault_sort = \"name\"\n\
+             [views.v.source]\ncommand = \"true\"\n\
              [views.v.sorts.name]\nfield = \"name\"\n\
              [views.v.sorts.used]\ncommand = \"x\"\nlabel = \"most used\"\n",
         )
@@ -473,5 +474,31 @@ width = "auto"
         assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: name"));
         app.view.active_sort = Some(1);
         assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: most used"));
+        app.view.active_sort = None;
+        assert_eq!(ui::sort_title(&app), None, "unsorted has no title text");
+    }
+
+    #[test]
+    fn an_unsorted_view_leaves_the_right_of_the_title_bar_empty() {
+        let config = Config::from_str(
+            "border = \"top\"\n[views.things]\nlabel = \"Things\"\n\
+             [views.things.source]\ncommand = \"true\"\n\
+             [views.things.sorts.name]\nfield = \"name\"\nlabel = \"A to Z\"\n",
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        assert_eq!(ui::sort_title(&app), None);
+        let mut item = crate::item::Item::new("a");
+        item.set_value("name", serde_json::Value::String("a".into()));
+        app.view.items.push(item);
+        app.recompute_cache();
+        let mut terminal = Terminal::new(TestBackend::new(30, 4)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, frame.area(), &app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let top: String = (0..30).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert!(top.starts_with("Things · 1"), "got: {top}");
+        assert!(!top.contains("sort"), "got: {top}");
     }
 }

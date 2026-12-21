@@ -168,29 +168,6 @@ scrolling (`Paragraph` has a horizontal scroll offset, which would need custom
 row rendering), so fail-fast may be simplest for a tabular UI. Low priority:
 the tabular layout isn't practical at such sizes.
 
-### sort-picker — Choose a sort from a list
-
-`s` (`next_sort`) cycles, which is slow with several sorts. Add `select_sort`
-beside `select_view` and `select_theme`, a picker listing the sorts by label
-with the one in use marked, bound to `S` by default. Decide whether to keep both
-keys.
-
-**Unsorted.** A sort is applied on top of the items, and without one they are in
-the order the source printed them. A view with sorts always has one in effect
-today, and cycling only goes around them, so nothing gets back. Add an action
-that takes the sort off, named `unsort`. It isn't `clear_sort`:
-`Esc` is `clear`, and neither it nor `clear` touches the sort. Unsorted isn't an
-entry in the picker or a step in the cycle. In that state the right of the title
-bar is empty, not "sort: none", and `s` goes to the view's first sort.
-
-**Starting state.** A view without `default_sort` starts unsorted, where
-today it starts on its first sort. A `default_sort` must name a sort in the file,
-as it does now. A view author who wants a sort sets one.
-
-Where a view has no sorts, `s` and `S` say so in the status bar ("This view has
-no sorts") and do nothing. A view with one sort has little to pick from. Choosing
-the sort already in effect shouldn't run its score command again.
-
 ### glyphs — Say what a blank means
 
 A plain directory and a repository without an upstream both show blank cells.
@@ -300,6 +277,18 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `sort-picker` — `s` (`next_sort`) cycles and `S` (`select_sort`) opens a
+  **Sorts** picker listing the view's sorts by label, with the active one marked
+  `(current)`, filtering by label or stable sort name, and applying the choice
+  by name. Choosing the sort already in effect does nothing and doesn't rerun
+  its score command. A view without `default_sort` starts unsorted in source
+  order, with the right of the title bar empty; a `default_sort` still must name
+  a sort. `unsort` (no default key; bind e.g. `"u" = "unsort"`) clears the sort,
+  cancels its score command, and returns to source order, while `Esc`/`clear`
+  leave sorts alone. Unsorted is not a picker entry or cycle step, and `s` goes
+  from unsorted to the first sort. Views with no sorts show "This view has no
+  sorts" for `s` and `S` and do nothing. Built-in views with `default_sort`
+  (`dirs`, `repos`, `worktrees`) keep their starting sort.
 - `hidden-views` — `hidden = true` on `[views.NAME]` hides a view, false by
   default and `false` in `config.toml` unhides it through overlays, including a
   built-in's view (`[views.npm-global] hidden = true`). Hidden views are left

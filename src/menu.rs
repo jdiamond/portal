@@ -62,6 +62,8 @@ pub enum MenuTarget {
     View(String),
     /// Use a theme.
     Theme(String),
+    /// Use a sort, by its stable name.
+    Sort(String),
 }
 
 /// What a key press in the menu asks for.
@@ -138,7 +140,9 @@ impl ActionMenu {
                 };
                 let mut score = score_text(&entry.label);
                 let name = match &entry.target {
-                    MenuTarget::View(name) | MenuTarget::Theme(name) => Some(name),
+                    MenuTarget::View(name) | MenuTarget::Theme(name) | MenuTarget::Sort(name) => {
+                        Some(name)
+                    }
                     _ => None,
                 };
                 if let Some(name) = name

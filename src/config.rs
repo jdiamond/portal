@@ -355,7 +355,7 @@ pub struct ViewConfig {
     /// keep the source's order.
     #[serde(default)]
     pub sorts: IndexMap<String, SortConfig>,
-    /// The sort to start on; the first one if unset.
+    /// The sort to start on; none if unset, so items keep the source's order.
     #[serde(default)]
     pub default_sort: Option<String>,
     /// Keys that apply only while this view is on screen.
