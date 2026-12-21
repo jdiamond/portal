@@ -139,17 +139,7 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
     let entries = menu.visible();
     let entry_lines: Vec<Line> = entries
         .iter()
-        .map(|entry| {
-            let mut spans = vec![Span::raw(entry.label.clone())];
-            let notes = entry.notes();
-            if !notes.is_empty() {
-                spans.push(Span::styled(
-                    format!("  {}", notes.join(" · ")),
-                    theme.style("muted"),
-                ));
-            }
-            Line::from(spans)
-        })
+        .map(|entry| entry_line(&entry.label, &entry.notes(), usize::MAX, theme))
         .collect();
     let mut tab_tokens: Vec<(String, ratatui::style::Style)> = menu
         .tabs
@@ -237,9 +227,9 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
     let list_area = areas[row + 1];
 
     let list_width = usize::from(inner.width.saturating_sub(2));
-    let items: Vec<ListItem> = entry_lines
-        .into_iter()
-        .map(|line| ListItem::new(truncate_line(line, list_width)))
+    let items: Vec<ListItem> = entries
+        .iter()
+        .map(|entry| ListItem::new(entry_line(&entry.label, &entry.notes(), list_width, theme)))
         .collect();
     let mut state = ListState::default();
     if !items.is_empty() {
@@ -249,6 +239,63 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
         .highlight_style(theme.style("selected"))
         .highlight_symbol("› ");
     frame.render_stateful_widget(list, list_area, &mut state);
+}
+
+/// Build an entry's label and muted notes, cutting the label first when the
+/// whole line won't fit so trailing notes and key hints stay visible.
+fn entry_line(label: &str, notes: &[String], max: usize, theme: &Theme) -> Line<'static> {
+    if max == 0 {
+        return Line::default();
+    }
+    let note = if notes.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", notes.join(" · "))
+    };
+    let label_width = Line::from(label).width();
+    let note_width = Line::from(note.as_str()).width();
+    let full = || {
+        let mut spans = vec![Span::raw(label.to_string())];
+        if !note.is_empty() {
+            spans.push(Span::styled(note.clone(), theme.style("muted")));
+        }
+        Line::from(spans)
+    };
+    if label_width + note_width <= max {
+        return full();
+    }
+    if note_width > 0 && note_width < max {
+        let cut = truncate_text(label, max - note_width);
+        let mut spans = Vec::new();
+        if !cut.is_empty() {
+            spans.push(Span::raw(cut));
+        }
+        spans.push(Span::styled(note, theme.style("muted")));
+        return Line::from(spans);
+    }
+    truncate_line(full(), max)
+}
+
+/// Cut text to fit `max` columns, ending in an ellipsis when it had to.
+fn truncate_text(text: &str, max: usize) -> String {
+    if Line::from(text).width() <= max {
+        return text.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut cut = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let width = Span::raw(ch.to_string()).width();
+        if used + width + 1 > max {
+            break;
+        }
+        cut.push(ch);
+        used += width;
+    }
+    cut.push('…');
+    cut
 }
 
 /// Lay the tab tokens out in rows, wrapping between tokens when they won't fit.

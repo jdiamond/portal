@@ -3928,6 +3928,72 @@ command = "echo alpha"
         assert_eq!(offered(&app), all, "All lists Item, then View, then Global");
     }
 
+    #[test]
+    fn the_action_picker_keeps_trailing_key_hints_at_40_columns() {
+        let config = Config::from_str(
+            r#"
+[views.v.source]
+command = "true"
+
+[views.v.details]
+command = "true"
+
+[keybindings]
+"a" = "action_menu"
+"R" = "refresh"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        press(&mut app, KeyCode::Char('a'));
+        cycle_to_tab(&mut app, "View");
+        assert!(
+            offered(&app)
+                .iter()
+                .any(|(label, keys)| label == "Reload, or refresh filtered rows" && keys == "R"),
+            "the live keymap binds Refresh to R"
+        );
+
+        let screen = |width: u16| {
+            use ratatui::Terminal;
+            use ratatui::backend::TestBackend;
+            let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..20)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let at_40 = screen(40);
+        let line = at_40
+            .lines()
+            .find(|line| line.contains("Reload, or refresh"))
+            .unwrap_or_else(|| panic!("the View tab entry is shown:\n{at_40}"));
+        assert!(line.contains('…'), "the label is shortened:\n{at_40}");
+        assert!(
+            line.contains("…  R"),
+            "the trailing R key hint stays visible:\n{at_40}"
+        );
+
+        let wide = screen(70);
+        assert!(
+            wide.contains("Reload, or refresh filtered rows  R"),
+            "wide terminals show the whole entry:\n{wide}"
+        );
+
+        let narrow = screen(24);
+        assert!(
+            narrow.contains('…'),
+            "narrow terminals still truncate:\n{narrow}"
+        );
+    }
+
     #[tokio::test]
     async fn a_then_enter_runs_the_default_item_action() {
         let (mut app, temp) = listed_menu_app(r#"default_action = "remove""#).await;
