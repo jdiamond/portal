@@ -14,6 +14,10 @@ just one of them.
   need it, stop and tell the owner what and why, with the safe crate that could
   do it. Don't change the lint.
 - `BACKLOG.md` lists what's open and what was rejected.
+- Reviewers may build, run tests, and exercise the built binary to verify
+  behavior. Launching Portal in a disposable tmux session and creating temporary
+  scripts under the temporary directory are fine; leave tracked files and git
+  history untouched.
 - Portal targets terminals at least 40 columns wide (half of an 80-column
   terminal, such as a tmux split). Below 40 columns, layout is best-effort and
   tracked by `narrow-terminals`; don't block changes on clipping that only
