@@ -398,6 +398,10 @@ type to narrow the list, and press `Enter` to run one. `Shift+Enter` opens the
 same menu in terminals that can tell it apart from `Enter`, such as Ghostty,
 kitty, and WezTerm; tmux needs `extended-keys` set up for it.
 
+Actions belong to their view. If several views need the same command, define it
+in each view's `[views.NAME.actions]`, or add it to each view through a
+`[views.NAME]` overlay in `config.toml`.
+
 `{{field}}` is replaced with the selected item's field, here and in `details`.
 Values arrive already shell-quoted, so don't put quotes around a placeholder,
 and a literal `}}` elsewhere in the command is rejected. The variables `ITEM`
@@ -505,7 +509,6 @@ prompt.
   still about the same repository. `with` replaces any of them.
 - An action without `with` needs no selected item, so it can go to a view that
   isn't about one.
-- A global `[commands]` entry can't go to a view, since the views differ.
 
 Nothing comes back from the view you go to. Put the verb there: a view of a
 package's versions gets the package as a var, and its action installs the one
@@ -531,8 +534,7 @@ expression like a `with` value, over `item`, the item the action ran on, and
 `vars`, the vars of the view it ran in, and gives one ID or a list of them. A
 background action on several items names the rows of all of them, and it
 invalidates once, after the last. Without `item`, the whole view is listed again
-the next time it's shown. A global command can't use it, since views differ, and
-neither can a handoff.
+the next time it's shown. A handoff can't use it either.
 
 `refresh` says what an action changes in its own view; `invalidates` says what it
 changes in another.
@@ -568,8 +570,8 @@ with the filter applied, the cursor on the best match, and the prompt not in
 editing mode. The shortcut happens only at startup; filtering later never runs
 an action.
 
-`startup_single_match_action` names an action of the view or a global command,
-and is validated like `default_action`. Unset falls back to `default_action`;
+`startup_single_match_action` names an action of the view, and is validated
+like `default_action`. Unset falls back to `default_action`;
 `false` turns the shortcut off for that view. Top-level
 `startup_single_match_action` is a boolean default for views whose own key is
 unset after all overlays: absent or `true` runs `default_action`, and `false`
@@ -865,8 +867,8 @@ under `This view`.
 
 There are two levels, with the same syntax. A view's `[views.NAME.keybindings]` apply
 only while it is on screen and take precedence over the global `[keybindings]`,
-which belong in `config.toml`. A view key can name one of the view's actions, a
-global command, or a built-in such as `quit`.
+which belong in `config.toml`. Global keys bind built-in actions such as `quit`,
+or an inline shell command; a view key can also name one of the view's actions.
 
 Global keys:
 

@@ -14,6 +14,7 @@ use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use futures_util::{Stream, StreamExt};
+use indexmap::IndexMap;
 use ratatui::backend::CrosstermBackend;
 use ratatui::{Frame, Terminal};
 
@@ -1323,9 +1324,7 @@ impl App {
             Some(Action::DefaultAction) => match self.default_action() {
                 Some(action) => self.run_action(&action),
                 // Only where there is something to act with.
-                None if !self.view.actions.is_empty() || !self.config.commands.is_empty() => {
-                    self.open_action_menu()
-                }
+                None if !self.view.actions.is_empty() => self.open_action_menu(),
                 None => {}
             },
             Some(Action::ActionMenu) => self.open_action_menu(),
@@ -1353,12 +1352,9 @@ impl App {
         }
     }
 
-    /// An action of the current view, or else a global command.
+    /// An action of the current view.
     fn command(&self, name: &str) -> Option<&ActionConfig> {
-        self.view
-            .actions
-            .get(name)
-            .or_else(|| self.config.commands.get(name))
+        self.view.actions.get(name)
     }
 
     fn default_action(&self) -> Option<ActionConfig> {
@@ -1494,7 +1490,7 @@ impl App {
         }
     }
 
-    /// Offer the view's actions, its default first, then the global commands.
+    /// Offer the view's actions, its default first, and Reload.
     fn open_action_menu(&mut self) {
         let Some(item) = self
             .current_index()
@@ -1504,14 +1500,6 @@ impl App {
             return;
         };
         let mut names: Vec<&String> = self.view.actions.keys().collect();
-        let mut global: Vec<&String> = self
-            .config
-            .commands
-            .keys()
-            .filter(|name| !self.view.actions.contains_key(*name))
-            .collect();
-        global.sort();
-        names.extend(global);
         let default = self.view.default_action.as_ref();
         names.sort_by_key(|name| Some(*name) != default);
 
@@ -2395,15 +2383,12 @@ fn item_path(item: &Item) -> Option<PathBuf> {
     item.text("path").map(PathBuf::from)
 }
 
-/// The global keys and the view's own keys, both able to name its actions.
+/// The global keys, which can name built-in actions, and the view's own keys,
+/// which can also name the view's actions.
 fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, HashMap<Key, Action>) {
-    let mut commands = config.commands.clone();
-    for (name, command) in &view.actions {
-        commands.insert(name.clone(), command.clone());
-    }
     let mut keymaps = (
-        keymap::build_keymap(&config.keybindings, &commands),
-        keymap::build_keymap(&view.keybindings, &commands),
+        keymap::build_keymap(&config.keybindings, &IndexMap::new()),
+        keymap::build_keymap(&view.keybindings, &view.actions),
     );
     // Without details there is nothing to refresh per item, so say and do what
     // the refresh keys really mean.
@@ -3435,7 +3420,7 @@ show_header = false
 elements = [{{ selector = "name" }}, {{ selector = "branch" }}]
 width = "fill"
 
-[commands]
+[views.listed.actions]
 enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
 
 [keybindings]
@@ -3539,7 +3524,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             ),
             None,
             &format!(
-                "\"m\" = \"mark\"\n\n[views.listed.actions]\nmark = {{ run = 'touch {dir}/{{{{id}}}}', mode = \"background\", all = true, refresh = \"details\" }}"
+                "[views.listed.keybindings]\n\"m\" = \"mark\"\n\n[views.listed.actions.mark]\nrun = 'touch {dir}/{{{{id}}}}'\nmode = \"background\"\nall = true\nrefresh = \"details\""
             ),
         );
         finish_source(&mut app).await;
@@ -3565,7 +3550,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             "echo alpha",
             "true",
             None,
-            "\"m\" = \"fail\"\n\n[views.listed.actions]\nfail = { run = 'echo nope >&2; exit 1', mode = \"background\" }",
+            "[views.listed.keybindings]\n\"m\" = \"fail\"\n\n[views.listed.actions.fail]\nrun = 'echo nope >&2; exit 1'\nmode = \"background\"",
         );
         finish_source(&mut app).await;
 
@@ -3581,7 +3566,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             "echo alpha",
             "true",
             None,
-            "\"e\" = \"show_errors\"\n\"m\" = \"fail\"\n\n[views.listed.actions]\nfail = { run = 'echo nope >&2; exit 1', mode = \"background\" }",
+            "\"e\" = \"show_errors\"\n\n[views.listed.keybindings]\n\"m\" = \"fail\"\n\n[views.listed.actions.fail]\nrun = 'echo nope >&2; exit 1'\nmode = \"background\"",
         );
         finish_source(&mut app).await;
 
@@ -3633,7 +3618,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             "echo alpha",
             "true",
             None,
-            "\"m\" = \"big\"\n\n[views.listed.actions]\nbig = { run = 'dd if=/dev/zero bs=1024 count=200 2>/dev/null', mode = \"background\" }",
+            "[views.listed.keybindings]\n\"m\" = \"big\"\n\n[views.listed.actions.big]\nrun = 'dd if=/dev/zero bs=1024 count=200 2>/dev/null'\nmode = \"background\"",
         );
         finish_source(&mut app).await;
 
@@ -3677,7 +3662,7 @@ say = { run = 'echo "$greeting" >&2; exit 1', mode = "background" }
         assert_eq!(app.errors[0].1, "hello");
     }
 
-    /// A view of two packages with two actions, plus a global one.
+    /// A view of one package with three actions.
     fn menu_app(default: &str) -> (App, tempfile::TempDir) {
         let temp = tempfile::tempdir().unwrap();
         let config = Config::from_str(&format!(
@@ -3696,9 +3681,6 @@ remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", all = true }}
 [views.pkgs.keybindings]
 "u" = "upgrade"
 "U" = "remove_all"
-
-[commands]
-open_shell = {{ run = 'echo sh', mode = "handoff" }}
 
 [keybindings]
 "<Enter>" = "default_action"
@@ -3755,7 +3737,6 @@ open_shell = {{ run = 'echo sh', mode = "handoff" }}
                 ("Upgrade".into(), "u".into()),
                 ("remove".into(), String::new()),
                 ("remove_all".into(), "U".into()),
-                ("open_shell".into(), String::new()),
                 ("Reload everything".into(), String::new()),
             ]
         );
@@ -3922,22 +3903,20 @@ stay = {{ run = 'echo stay {{{{id}}}}' }}
     }
 
     #[tokio::test]
-    async fn run_runs_a_per_view_startup_action_that_names_a_global_command() {
+    async fn run_runs_a_per_view_startup_action_that_names_a_view_action() {
         let temp = tempfile::tempdir().unwrap();
         let config = Config::from_str(
             r#"
 [views.v]
 default_action = "enter"
-startup_single_match_action = "global_open"
+startup_single_match_action = "open"
 
 [views.v.source]
 command = "printf 'alpha\\nbeta\\n'"
 
 [views.v.actions]
 enter = { run = 'echo enter {{id}}', mode = "handoff" }
-
-[commands]
-global_open = { run = 'echo global {{id}}', mode = "handoff" }
+open = { run = 'echo open {{id}}', mode = "handoff" }
 "#,
         )
         .unwrap();
@@ -3949,7 +3928,7 @@ global_open = { run = 'echo global {{id}}', mode = "handoff" }
         assert!(!app.running);
         let script = std::fs::read_to_string(handoff).unwrap();
         assert!(script.contains("ITEM='beta'"), "got: {script}");
-        assert!(script.contains("echo global 'beta'"), "got: {script}");
+        assert!(script.contains("echo open 'beta'"), "got: {script}");
         assert!(!script.contains("echo enter"), "got: {script}");
     }
 
@@ -4294,7 +4273,7 @@ command = "printf item"
 [views.packages.actions]
 install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refresh = true }
 
-[keybindings]
+[views.packages.keybindings]
 "i" = "install"
 "#,
         )
@@ -4348,6 +4327,38 @@ command = "true"
         assert_eq!(app.view.name, "beta");
 
         assert_eq!(app.keymap.get(&q), Some(&Action::Quit));
+    }
+
+    #[test]
+    fn global_keys_bind_only_built_ins_not_view_actions() {
+        let config = Config::from_str(
+            r#"
+[views.v.source]
+command = "true"
+[views.v.actions]
+act = { run = "x" }
+[views.v.keybindings]
+"x" = "act"
+[keybindings]
+"g" = "act"
+"h" = "help"
+"#,
+        )
+        .unwrap();
+        let app = App::new(config, None, None);
+        assert_eq!(
+            app.keymap.get(&Key::from(KeyCode::Char('g'))),
+            None,
+            "a global key cannot name a view's action"
+        );
+        assert_eq!(
+            app.keymap.get(&Key::from(KeyCode::Char('h'))),
+            Some(&Action::Help)
+        );
+        assert!(matches!(
+            app.keymap.get(&Key::from(KeyCode::Char('x'))),
+            Some(Action::Shell { .. })
+        ));
     }
 
     /// A config folder with these view files, loaded.
@@ -5362,10 +5373,8 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
 default_action = "enter"
 [views.directories.source]
 command = "printf item"
-
-[commands.enter]
-run = 'z "$ITEM"'
-mode = "handoff"
+[views.directories.actions]
+enter = { run = 'z "$ITEM"', mode = "handoff" }
 
 [keybindings]
 "<Enter>" = "default_action"

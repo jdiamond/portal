@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use indexmap::IndexMap;
 use serde::Deserialize;
 
 /// How portal handles a shell command.
@@ -136,7 +137,7 @@ pub struct Invalidates {
     pub item: Option<String>,
 }
 
-/// A named shell command defined in `[commands]`, referenced by keybindings.
+/// A shell action: a named command or an inline shell keybinding.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct CommandConfig {
@@ -433,10 +434,12 @@ pub fn parse_key(raw: &str) -> Option<Key> {
     })
 }
 
-/// Convert a config keybinding value into an `Action`.
+/// Convert a config keybinding value into an `Action`. A named action is a
+/// built-in one, or one of the view's actions in `actions`. Global keys pass
+/// an empty map, since they can bind only built-in actions.
 pub fn parse_action(
     raw: &KeyBindingConfig,
-    commands: &HashMap<String, ActionConfig>,
+    actions: &IndexMap<String, ActionConfig>,
 ) -> Option<Action> {
     match raw {
         KeyBindingConfig::Action(name) => match name.as_str() {
@@ -468,7 +471,7 @@ pub fn parse_action(
             "select_theme" => Some(Action::SelectTheme),
             "default_action" => Some(Action::DefaultAction),
             "action_menu" => Some(Action::ActionMenu),
-            _ => commands.get(name).map(Action::from),
+            _ => actions.get(name).map(Action::from),
         },
         KeyBindingConfig::Shell {
             shell,
@@ -735,16 +738,16 @@ pub fn key_for(keymap: &HashMap<Key, Action>, action: &Action) -> Option<String>
         .min_by_key(|key| (key.starts_with('<'), key.clone()))
 }
 
-/// Merge user config overrides into the default keymap.
+/// Build a keymap from keybindings and the actions they may name.
 pub fn build_keymap(
     config_bindings: &HashMap<String, KeyBindingConfig>,
-    commands: &HashMap<String, ActionConfig>,
+    actions: &IndexMap<String, ActionConfig>,
 ) -> HashMap<Key, Action> {
     let mut keymap = HashMap::new();
 
     for (key_str, binding) in config_bindings {
         if let Some(key) = parse_key(key_str)
-            && let Some(action) = parse_action(binding, commands)
+            && let Some(action) = parse_action(binding, actions)
         {
             keymap.insert(key, action);
         }
@@ -757,15 +760,15 @@ pub fn build_keymap(
 mod tests {
     use super::*;
 
-    fn no_commands() -> HashMap<String, ActionConfig> {
-        HashMap::new()
+    fn no_actions() -> IndexMap<String, ActionConfig> {
+        IndexMap::new()
     }
 
     /// Build a keymap from the embedded defaults.toml (what the app actually uses).
     fn default_keymap() -> HashMap<Key, Action> {
         let config =
             crate::config::Config::from_str(include_str!("../config/defaults.toml")).unwrap();
-        build_keymap(&config.keybindings, &config.commands)
+        build_keymap(&config.keybindings, &no_actions())
     }
 
     // ── parse_key ────────────────────────────────────────────────────
@@ -864,7 +867,7 @@ mod tests {
         for (name, expected) in pairs {
             let cfg = KeyBindingConfig::Action(name.into());
             assert_eq!(
-                parse_action(&cfg, &no_commands()),
+                parse_action(&cfg, &no_actions()),
                 Some(expected),
                 "mismatch for '{}'",
                 name
@@ -875,7 +878,7 @@ mod tests {
     #[test]
     fn parse_unknown_action() {
         let cfg = KeyBindingConfig::Action("nonexistent".into());
-        assert_eq!(parse_action(&cfg, &no_commands()), None);
+        assert_eq!(parse_action(&cfg, &no_actions()), None);
     }
 
     #[test]
@@ -887,7 +890,7 @@ mod tests {
             all: false,
         };
         assert_eq!(
-            parse_action(&cfg, &no_commands()),
+            parse_action(&cfg, &no_actions()),
             Some(Action::Shell {
                 command: "lazygit".into(),
                 mode: ShellMode::Foreground,
@@ -909,7 +912,7 @@ mod tests {
             all: false,
         };
         assert_eq!(
-            parse_action(&cfg, &no_commands()),
+            parse_action(&cfg, &no_actions()),
             Some(Action::Shell {
                 command: "code .".into(),
                 mode: ShellMode::Background,
@@ -931,7 +934,7 @@ mod tests {
             all: false,
         };
         assert_eq!(
-            parse_action(&cfg, &no_commands()),
+            parse_action(&cfg, &no_actions()),
             Some(Action::Shell {
                 command: "cd \"$ITEM\"".into(),
                 mode: ShellMode::Handoff,
@@ -945,9 +948,9 @@ mod tests {
     }
 
     #[test]
-    fn parse_command_reference() {
-        let mut commands = HashMap::new();
-        commands.insert(
+    fn parse_view_action_reference() {
+        let mut actions = IndexMap::new();
+        actions.insert(
             "lazygit".into(),
             ActionConfig::Shell(CommandConfig {
                 run: "lazygit".into(),
@@ -961,7 +964,7 @@ mod tests {
         );
         let cfg = KeyBindingConfig::Action("lazygit".into());
         assert_eq!(
-            parse_action(&cfg, &commands),
+            parse_action(&cfg, &actions),
             Some(Action::Shell {
                 command: "lazygit".into(),
                 mode: ShellMode::Foreground,
@@ -1158,7 +1161,7 @@ mod tests {
     fn build_keymap_user_override() {
         let mut bindings = default_config_keybindings();
         bindings.insert("x".into(), KeyBindingConfig::Action("quit".into()));
-        let map = build_keymap(&bindings, &default_config_commands());
+        let map = build_keymap(&bindings, &no_actions());
         assert_eq!(map.get(&KeyCode::Char('x').into()), Some(&Action::Quit));
         assert_eq!(map.get(&KeyCode::Char('q').into()), Some(&Action::Quit));
     }
@@ -1167,7 +1170,7 @@ mod tests {
     fn build_keymap_ignores_invalid_key() {
         let mut bindings = default_config_keybindings();
         bindings.insert("<F5>".into(), KeyBindingConfig::Action("quit".into()));
-        let map = build_keymap(&bindings, &default_config_commands());
+        let map = build_keymap(&bindings, &no_actions());
         assert_eq!(map.get(&KeyCode::Char('q').into()), Some(&Action::Quit));
     }
 
@@ -1175,7 +1178,7 @@ mod tests {
     fn build_keymap_ignores_invalid_action() {
         let mut bindings = default_config_keybindings();
         bindings.insert("x".into(), KeyBindingConfig::Action("bogus".into()));
-        let map = build_keymap(&bindings, &default_config_commands());
+        let map = build_keymap(&bindings, &no_actions());
         assert_eq!(map.get(&KeyCode::Char('x').into()), None);
     }
 
@@ -1183,12 +1186,6 @@ mod tests {
         let config =
             crate::config::Config::from_str(include_str!("../config/defaults.toml")).unwrap();
         config.keybindings
-    }
-
-    fn default_config_commands() -> HashMap<String, ActionConfig> {
-        let config =
-            crate::config::Config::from_str(include_str!("../config/defaults.toml")).unwrap();
-        config.commands
     }
 
     #[test]
@@ -1292,9 +1289,9 @@ mod tests {
         let goto =
             action("view = \"branches\"\nwith = { repo = \"path\" }\nhelp = \"Its branches\"\n")
                 .unwrap();
-        let commands = HashMap::from([("branches".to_string(), goto)]);
+        let actions = IndexMap::from([("branches".to_string(), goto)]);
         assert_eq!(
-            parse_action(&KeyBindingConfig::Action("branches".into()), &commands),
+            parse_action(&KeyBindingConfig::Action("branches".into()), &actions),
             Some(Action::Goto {
                 view: "branches".into(),
                 with: BTreeMap::from([("repo".to_string(), "path".to_string())]),

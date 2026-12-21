@@ -47,7 +47,6 @@ pub struct Config {
     /// Every theme there is: the built-in ones, then those in theme files and
     /// the config, merged by name.
     pub themes: BTreeMap<String, ThemeDef>,
-    pub commands: HashMap<String, ActionConfig>,
     library: Library,
 }
 
@@ -211,8 +210,6 @@ struct ConfigFile {
     /// Themes, and changes to the ones that ship with Portal.
     #[serde(default)]
     themes: HashMap<String, ThemeDef>,
-    #[serde(default)]
-    commands: HashMap<String, ActionConfig>,
 }
 
 /// A global key can be bound, or unbound with `false`.
@@ -931,7 +928,6 @@ impl Config {
                 BindingOrUnbound::Unbound(true) => {}
             }
         }
-        self.commands.extend(file.commands);
         if file.theme.is_some() {
             self.theme = file.theme;
         }
@@ -1008,14 +1004,12 @@ impl Config {
     }
 
     /// The default action must exist, and every view key must be a real key
-    /// that leads to an action. Checked once all layers are merged, since both
-    /// may name a global command.
+    /// that leads to an action of the view or a built-in. Checked once all
+    /// layers are merged.
     fn check_view_references(&self, views: &[ViewConfig]) -> Result<()> {
         for view in views {
-            let mut commands = self.commands.clone();
-            commands.extend(view.actions.clone());
             if let Some(name) = &view.default_action
-                && !commands.contains_key(name)
+                && !view.actions.contains_key(name)
             {
                 anyhow::bail!(
                     "views.{}.default_action: there is no action named `{name}`",
@@ -1023,7 +1017,7 @@ impl Config {
                 );
             }
             if let Some(ViewStartupAction::Action(name)) = &view.startup_single_match_action
-                && !commands.contains_key(name)
+                && !view.actions.contains_key(name)
             {
                 anyhow::bail!(
                     "views.{}.startup_single_match_action: there is no action named `{name}`",
@@ -1035,7 +1029,7 @@ impl Config {
                 if parse_key(key).is_none() {
                     anyhow::bail!("{path}: `{key}` is not a key");
                 }
-                if parse_action(binding, &commands).is_none() {
+                if parse_action(binding, &view.actions).is_none() {
                     anyhow::bail!("{path}: there is no action with that name");
                 }
                 if let KeyBindingConfig::Shell {
@@ -1115,26 +1109,6 @@ impl Config {
 
     /// Hard config errors: fail at startup rather than render lies.
     fn check_globals(&self) -> Result<()> {
-        for (name, command) in &self.commands {
-            let path = format!("commands.{name}");
-            let ActionConfig::Shell(command) = command else {
-                anyhow::bail!(
-                    "{path}: a command can't go to a view, since the views differ; \
-                     define it in a view's `actions`"
-                );
-            };
-            if command.invalidates.is_some() {
-                anyhow::bail!(
-                    "{path}: a command can't invalidate a view, since the views differ; \
-                     define it in a view's `actions`"
-                );
-            }
-            if command.run.trim().is_empty() {
-                anyhow::bail!("command `{name}` needs a non-empty `run`");
-            }
-            validate_action(&command.mode, command.refresh, command.all, &path)?;
-            validate_question(command, &path)?;
-        }
         for (key, binding) in &self.keybindings {
             if let KeyBindingConfig::Shell {
                 mode, refresh, all, ..
@@ -2864,12 +2838,17 @@ format = "jsonl"
     }
 
     #[test]
-    fn view_keys_must_lead_to_an_action() {
-        let error = |keys: &str| {
-            let toml =
-                format!("[views.v.source]\ncommand = \"true\"\n[views.v.keybindings]\n{keys}\n");
-            format!("{:#}", Config::from_str(&toml).unwrap_err())
+    fn view_keys_can_name_a_view_action_or_a_built_in() {
+        let config = |keys: &str| {
+            Config::from_str(&format!(
+                "[views.v.source]\ncommand = \"true\"\n\
+                 [views.v.actions]\nact = {{ run = \"x\" }}\n\
+                 [views.v.keybindings]\n{keys}\n"
+            ))
         };
+        assert!(config(r#""a" = "act""#).is_ok());
+        assert!(config(r#""q" = "quit""#).is_ok());
+        let error = |keys: &str| format!("{:#}", config(keys).unwrap_err());
         assert!(error(r#""x" = "nothing""#).contains("no action"));
         assert!(error(r#""<Nope>" = "quit""#).contains("not a key"));
     }
@@ -3032,13 +3011,6 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             "{unknown}"
         );
         assert!(error("{item.name +}").unwrap_err().contains("confirm"));
-
-        let global =
-            Config::from_str("[commands.drop]\nrun = \"rm\"\nconfirm = '{value}'\n").unwrap_err();
-        assert!(
-            format!("{global:#}").contains("commands.drop.confirm"),
-            "{global:#}"
-        );
     }
 
     #[test]
@@ -3083,20 +3055,6 @@ into = { view = "dirs", with = { root = '{item.id}' } }
 
         let handoff = load("{ view = \"b\" }", "handoff").unwrap_err();
         assert!(handoff.contains("a handoff quits Portal"), "{handoff}");
-
-        let global =
-            Config::from_str("[commands.rm]\nrun = \"rm\"\ninvalidates = { view = \"b\" }\n")
-                .unwrap_err();
-        assert!(format!("{global:#}").contains("commands.rm"), "{global:#}");
-    }
-
-    #[test]
-    fn a_global_command_cannot_go_to_a_view() {
-        let error = Config::from_str(&format!("{GOTO}\n[commands.there]\nview = \"branches\"\n"))
-            .unwrap_err();
-        let error = format!("{error:#}");
-        assert!(error.contains("commands.there"), "{error}");
-        assert!(error.contains("can't go to a view"), "{error}");
     }
 
     #[test]
@@ -3228,24 +3186,50 @@ open = {{ run = "true", mode = "handoff" }}
     }
 
     #[test]
-    fn a_startup_single_match_action_may_name_a_global_command() {
-        let config = Config::from_str(
-            r#"
-[views.v]
-startup_single_match_action = "enter"
-
+    fn the_removed_commands_table_is_ignored_and_supplies_no_actions() {
+        let base = r#"
 [views.v.source]
 command = "true"
 
-[commands]
-enter = { run = "true", mode = "handoff" }
-"#,
-        )
-        .unwrap();
+[commands.open]
+run = "true"
+mode = "handoff"
+"#;
+        let config = Config::from_str(base).unwrap();
+        assert!(config.views[0].actions.is_empty());
 
-        assert_eq!(
-            config.views[0].startup_single_match_action,
-            Some(ViewStartupAction::Action("enter".into()))
+        let error = |extra: &str| {
+            format!(
+                "{:#}",
+                Config::from_str(&format!("{base}{extra}")).unwrap_err()
+            )
+        };
+        let default = error("[views.v]\ndefault_action = \"open\"\n");
+        assert!(default.contains("no action named `open`"), "{default}");
+        let startup = error("[views.v]\nstartup_single_match_action = \"open\"\n");
+        assert!(startup.contains("no action named `open`"), "{startup}");
+        let key = error("[views.v.keybindings]\n\"x\" = \"open\"\n");
+        assert!(key.contains("no action"), "{key}");
+    }
+
+    #[test]
+    fn default_and_startup_actions_must_name_view_actions_not_built_ins() {
+        let config = |setting: &str| {
+            Config::from_str(&format!(
+                "[views.v]\n{setting}\n[views.v.source]\ncommand = \"true\"\n"
+            ))
+        };
+        let default = format!("{:#}", config("default_action = \"quit\"").unwrap_err());
+        assert!(default.contains("default_action"), "{default}");
+        assert!(default.contains("no action named `quit`"), "{default}");
+        let startup = format!(
+            "{:#}",
+            config("startup_single_match_action = \"action_menu\"").unwrap_err()
+        );
+        assert!(startup.contains("startup_single_match_action"), "{startup}");
+        assert!(
+            startup.contains("no action named `action_menu`"),
+            "{startup}"
         );
     }
 
