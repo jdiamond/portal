@@ -17,11 +17,13 @@ use futures_util::{Stream, StreamExt};
 use ratatui::backend::CrosstermBackend;
 use ratatui::{Frame, Terminal};
 
-use crate::config::{Config, DEFAULT_THEME, DetailsLoad, ViewConfig, ViewStartupAction};
+use crate::config::{
+    Config, DEFAULT_THEME, DetailsLoad, ViewConfig, ViewOrigin, ViewStartupAction,
+};
 use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, ShellMode};
-use crate::menu::{ActionMenu, MenuEntry, MenuOutcome, MenuTarget};
+use crate::menu::{ActionMenu, MenuEntry, MenuOutcome, MenuTab, MenuTarget};
 use crate::search::SearchDirection;
 use crate::ui;
 use crate::ui::sync::SyncWriter;
@@ -84,6 +86,8 @@ struct OpenFile {
     name: String,
     /// What the view picker shows for the file.
     label: String,
+    /// Whether the file is yours or built in.
+    origin: ViewOrigin,
     /// Its views, in the order written. The first is the one that opens.
     views: Vec<ViewConfig>,
 }
@@ -174,6 +178,7 @@ impl App {
             &config.file,
             config.view_configs(),
             config.file_label.clone(),
+            config.file_origin,
         );
         let mut view = View::with_wake(config.views[0].clone(), Wake::default());
         view.file = config.file.clone();
@@ -1557,6 +1562,7 @@ impl App {
                     label: command.help().map_or_else(|| name.clone(), str::to_string),
                     keys: keys.join(" / "),
                     target: MenuTarget::Action(command),
+                    source: None,
                 })
             })
             .collect();
@@ -1571,6 +1577,7 @@ impl App {
             label: Action::Reload.desc(),
             keys: reload_keys.join(" / "),
             target: MenuTarget::Reload,
+            source: None,
         });
         let heading = item.display_name().to_string();
         self.menu = Some(ActionMenu::new(item.id.clone(), heading, entries));
@@ -1607,22 +1614,27 @@ impl App {
         }
     }
 
-    /// Offer every view there is to open, by label, narrowed by typing.
+    /// Offer every view there is to open, by label, narrowed by typing. Tabs
+    /// split your files from the built-ins, with all of them showing by default.
     fn open_view_picker(&mut self) {
-        let mut labels: BTreeMap<String, String> = match self.config.available_labels() {
-            Ok(labels) => labels.into_iter().collect(),
-            Err(error) => return self.report("views".into(), error),
-        };
+        let mut views: BTreeMap<String, (String, ViewOrigin)> =
+            match self.config.available_entries() {
+                Ok(entries) => entries
+                    .into_iter()
+                    .map(|(name, label, origin)| (name, (label, origin)))
+                    .collect(),
+                Err(error) => return self.report("views".into(), error),
+            };
         // A file opened by its path is listed too, to get back to it.
         for file in &self.open_files {
-            labels.insert(file.name.clone(), file.label.clone());
+            views.insert(file.name.clone(), (file.label.clone(), file.origin));
         }
 
         let current = self.view.file.clone();
-        let selected = labels.keys().position(|name| name == &current);
-        let entries = labels
+        let selected = views.keys().position(|name| name == &current);
+        let entries = views
             .into_iter()
-            .map(|(name, label)| MenuEntry {
+            .map(|(name, (label, origin))| MenuEntry {
                 keys: if name == current {
                     "(current)".into()
                 } else {
@@ -1630,9 +1642,25 @@ impl App {
                 },
                 target: MenuTarget::View(name),
                 label,
+                source: Some(origin),
             })
             .collect();
         let mut menu = ActionMenu::new(String::new(), "Views".into(), entries);
+        menu.tabs = vec![
+            MenuTab {
+                label: "Yours",
+                source: Some(ViewOrigin::Yours),
+            },
+            MenuTab {
+                label: "Built-in",
+                source: Some(ViewOrigin::Builtin),
+            },
+            MenuTab {
+                label: "All",
+                source: None,
+            },
+        ];
+        menu.active_tab = 2;
         menu.selected = selected.unwrap_or_default();
         self.menu = Some(menu);
     }
@@ -1657,6 +1685,7 @@ impl App {
                 },
                 label: self.config.themes[name].display_label(name).to_string(),
                 target: MenuTarget::Theme(name.clone()),
+                source: None,
             })
             .collect();
         let selected = entries.iter().position(
@@ -1725,15 +1754,19 @@ impl App {
     fn open_view(&mut self, name: &str) {
         let file = match self.open_files.iter().find(|file| file.name == name) {
             Some(file) => file.name.clone(),
-            None => match self.config.open_with_label(name) {
-                Ok((name, configs, label)) => {
-                    if !self.open_files.iter().any(|file| file.name == name) {
-                        self.open_files.push(OpenFile::new(&name, configs, label));
+            None => {
+                let origin = self.config.origin_of(name).unwrap_or(ViewOrigin::Yours);
+                match self.config.open_with_label(name) {
+                    Ok((name, configs, label)) => {
+                        if !self.open_files.iter().any(|file| file.name == name) {
+                            self.open_files
+                                .push(OpenFile::new(&name, configs, label, origin));
+                        }
+                        name
                     }
-                    name
+                    Err(error) => return self.report(name.into(), error),
                 }
-                Err(error) => return self.report(name.into(), error),
-            },
+            }
         };
         let first = self.open_file(&file).views[0].name.clone();
         let target = Location {
@@ -2292,10 +2325,11 @@ fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, Hash
 }
 
 impl OpenFile {
-    fn new(name: &str, views: Vec<ViewConfig>, label: String) -> Self {
+    fn new(name: &str, views: Vec<ViewConfig>, label: String, origin: ViewOrigin) -> Self {
         Self {
             name: name.into(),
             label,
+            origin,
             views,
         }
     }
@@ -4054,6 +4088,282 @@ command = "true"
         let current = &menu.visible()[menu.selected];
         assert_eq!(current.label, "Path File");
         assert!(matches!(&current.target, MenuTarget::View(name) if name == "custom"));
+    }
+
+    /// An app started on `start` with these raw view files in its config folder.
+    fn picker_app(files: &[(&str, &str)], start: &str) -> (tempfile::TempDir, App) {
+        let temp = tempfile::tempdir().unwrap();
+        let views = temp.path().join("views");
+        std::fs::create_dir(&views).unwrap();
+        for (name, contents) in files {
+            std::fs::write(views.join(format!("{name}.toml")), contents).unwrap();
+        }
+        let config_path = temp.path().join("config.toml");
+        std::fs::write(&config_path, format!("default_view = \"{start}\"\n")).unwrap();
+        let app = App::new(Config::load(Some(config_path)).unwrap(), None, None);
+        (temp, app)
+    }
+
+    fn picker_entries(app: &App) -> Vec<(String, String, ViewOrigin)> {
+        app.menu
+            .as_ref()
+            .unwrap()
+            .visible()
+            .into_iter()
+            .map(|entry| {
+                let MenuTarget::View(name) = &entry.target else {
+                    panic!("the view picker lists view targets");
+                };
+                (
+                    name.clone(),
+                    entry.label.clone(),
+                    entry.source.expect("a view entry has a source"),
+                )
+            })
+            .collect()
+    }
+
+    fn picker_names(entries: &[(String, String, ViewOrigin)]) -> Vec<&str> {
+        entries.iter().map(|(name, _, _)| name.as_str()).collect()
+    }
+
+    #[test]
+    fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
+        let (_temp, mut app) = picker_app(
+            &[
+                (
+                    "git",
+                    "label = \"Branches\"\n[views.git.source]\ncommand = \"true\"\n",
+                ),
+                ("plain", "[views.plain.source]\ncommand = \"true\"\n"),
+                (
+                    "dirs",
+                    "label = \"My Directories\"\n[views.dirs.source]\ncommand = \"true\"\n",
+                ),
+            ],
+            "git",
+        );
+
+        press(&mut app, KeyCode::Char('v'));
+        let menu = app.menu.as_ref().unwrap();
+        let labels: Vec<&str> = menu.tabs.iter().map(|tab| tab.label).collect();
+        assert_eq!(labels, ["Yours", "Built-in", "All"]);
+        assert_eq!(menu.active_tab, 2, "All shows by default");
+
+        let all = picker_entries(&app);
+        assert_eq!(
+            picker_names(&all),
+            ["brew", "dirs", "git", "npm-global", "plain", "repos"]
+        );
+        let entry = |name: &str| {
+            all.iter()
+                .find(|(entry, _, _)| entry == name)
+                .expect("the view is listed")
+        };
+        assert_eq!(entry("git").1, "Branches");
+        assert_eq!(entry("git").2, ViewOrigin::Yours);
+        assert_eq!(entry("dirs").1, "My Directories");
+        assert_eq!(
+            entry("dirs").2,
+            ViewOrigin::Yours,
+            "your file replaces the built-in"
+        );
+        assert_eq!(entry("repos").2, ViewOrigin::Builtin);
+
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(
+            app.menu.as_ref().unwrap().active_tab,
+            0,
+            "Tab wraps from All to Yours"
+        );
+        let yours = picker_entries(&app);
+        assert_eq!(picker_names(&yours), ["dirs", "git", "plain"]);
+        assert!(
+            yours
+                .iter()
+                .all(|(_, _, origin)| *origin == ViewOrigin::Yours)
+        );
+
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.menu.as_ref().unwrap().active_tab, 1);
+        let builtin = picker_entries(&app);
+        assert_eq!(
+            picker_names(&builtin),
+            ["brew", "npm-global", "repos"],
+            "the shadowed built-in is not listed"
+        );
+        assert!(
+            builtin
+                .iter()
+                .all(|(_, _, origin)| *origin == ViewOrigin::Builtin)
+        );
+
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.menu.as_ref().unwrap().active_tab, 2);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.menu.as_ref().unwrap().active_tab, 0);
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(
+            app.menu.as_ref().unwrap().active_tab,
+            2,
+            "BackTab wraps backwards from Yours to All"
+        );
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(app.menu.as_ref().unwrap().active_tab, 1);
+    }
+
+    #[test]
+    fn switching_view_picker_tabs_keeps_the_query_and_resets_selection() {
+        let (_temp, mut app) = picker_app(
+            &[(
+                "reports",
+                "label = \"Reports\"\n[views.reports.source]\ncommand = \"true\"\n",
+            )],
+            "reports",
+        );
+
+        press(&mut app, KeyCode::Char('v'));
+        type_keys(&mut app, "repo");
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.query, "repo");
+        assert_eq!(menu.selected, 0);
+        let entries = picker_entries(&app);
+        let names = picker_names(&entries);
+        assert_eq!(names.len(), 2, "both Reports and Repositories match");
+        assert!(names.contains(&"reports"));
+        assert!(names.contains(&"repos"));
+
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.menu.as_ref().unwrap().selected, 1);
+
+        press(&mut app, KeyCode::Tab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 0);
+        assert_eq!(menu.query, "repo", "the typed query stays");
+        assert_eq!(menu.selected, 0, "the selection goes back to the top");
+        assert_eq!(picker_names(&picker_entries(&app)), ["reports"]);
+
+        press(&mut app, KeyCode::BackTab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 2);
+        assert_eq!(menu.query, "repo");
+        assert_eq!(menu.selected, 0);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.menu.as_ref().unwrap().selected, 1);
+
+        press(&mut app, KeyCode::BackTab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 1);
+        assert_eq!(menu.query, "repo");
+        assert_eq!(menu.selected, 0);
+        assert_eq!(picker_names(&picker_entries(&app)), ["repos"]);
+    }
+
+    #[test]
+    fn the_view_picker_shows_its_source_and_stable_name_when_they_differ() {
+        let (_temp, mut app) = picker_app(
+            &[
+                (
+                    "git",
+                    "label = \"Branches\"\n[views.git.source]\ncommand = \"true\"\n",
+                ),
+                ("plain", "[views.plain.source]\ncommand = \"true\"\n"),
+            ],
+            "dirs",
+        );
+        press(&mut app, KeyCode::Char('v'));
+        let menu = app.menu.as_ref().unwrap();
+        let notes = |name: &str| {
+            menu.visible()
+                .into_iter()
+                .find(|entry| matches!(&entry.target, MenuTarget::View(view) if view == name))
+                .unwrap()
+                .notes()
+        };
+        assert_eq!(notes("git"), ["yours", "git"]);
+        assert_eq!(
+            notes("plain"),
+            ["yours"],
+            "the stable name isn't repeated when it is the label"
+        );
+        assert_eq!(notes("repos"), ["built-in", "repos"]);
+        assert_eq!(notes("dirs"), ["built-in", "dirs", "(current)"]);
+
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let mut terminal = Terminal::new(TestBackend::new(70, 20)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = (0..20)
+            .map(|y| {
+                (0..70)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("Yours"), "{screen}");
+        assert!(screen.contains("Built-in"), "{screen}");
+        assert!(
+            screen.contains("[All]"),
+            "the active tab is marked: {screen}"
+        );
+        assert!(screen.contains("yours · git"), "{screen}");
+        assert!(screen.contains("built-in · repos"), "{screen}");
+    }
+
+    #[tokio::test]
+    async fn the_view_picker_opens_by_stable_name_from_a_tab() {
+        let (_temp, mut app) = picker_app(
+            &[
+                (
+                    "git",
+                    "label = \"Branches\"\n[views.git.source]\ncommand = \"true\"\n",
+                ),
+                (
+                    "notes",
+                    "label = \"Notes\"\n[views.notes.source]\ncommand = \"true\"\n",
+                ),
+            ],
+            "notes",
+        );
+
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Tab);
+        type_keys(&mut app, "git");
+        let menu = app.menu.as_ref().unwrap();
+        let visible = menu.visible();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].label, "Branches");
+        assert!(matches!(&visible[0].target, MenuTarget::View(name) if name == "git"));
+
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.file, "git");
+    }
+
+    #[tokio::test]
+    async fn only_the_view_picker_has_tabs() {
+        let (mut app, _temp) = listed_menu_app("").await;
+        press(&mut app, KeyCode::Char('a'));
+        let menu = app.menu.as_ref().unwrap();
+        assert!(menu.tabs.is_empty(), "the action menu stays single-list");
+        let offered = menu.visible().len();
+        press(&mut app, KeyCode::Tab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 0);
+        assert_eq!(menu.query, "");
+        assert_eq!(menu.visible().len(), offered);
+
+        press(&mut app, KeyCode::Esc);
+        let mut app = themed_app();
+        press(&mut app, KeyCode::Char('t'));
+        let menu = app.menu.as_ref().unwrap();
+        assert!(menu.tabs.is_empty(), "the theme picker stays single-list");
+        press(&mut app, KeyCode::Tab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.active_tab, 0);
+        assert_eq!(menu.query, "");
     }
 
     fn ctrl(app: &mut App, c: char) {

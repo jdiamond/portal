@@ -134,10 +134,11 @@ pub fn confirm(frame: &mut Frame, area: Rect, question: &str, theme: &Theme) {
     frame.render_widget(paragraph, popup_area);
 }
 
-/// Show a menu, with a line for what's been typed.
+/// Show a menu, with its tabs if it has any and a line for what's been typed.
 pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &Theme) {
     let entries = menu.visible();
-    let height = u16::try_from(entries.len().max(1) + 3).unwrap_or(u16::MAX);
+    let tab_rows = usize::from(!menu.tabs.is_empty());
+    let height = u16::try_from(entries.len().max(1) + 3 + tab_rows).unwrap_or(u16::MAX);
     let popup_area = centered_rect_with_height(58, height, area);
     clear(frame, popup_area, theme);
     let block = Block::default()
@@ -147,17 +148,47 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
         .border_style(theme.style("border"));
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);
-    let [query_area, list_area] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
-    frame.render_widget(Paragraph::new(format!("> {}", menu.query)), query_area);
+    let mut rows = Vec::with_capacity(3);
+    if tab_rows > 0 {
+        rows.push(Constraint::Length(1));
+    }
+    rows.push(Constraint::Length(1));
+    rows.push(Constraint::Min(0));
+    let areas = Layout::vertical(rows).split(inner);
+    let mut row = 0;
+    if !menu.tabs.is_empty() {
+        let mut spans = Vec::new();
+        for (index, tab) in menu.tabs.iter().enumerate() {
+            if index > 0 {
+                spans.push(Span::raw("  "));
+            }
+            let active = index == menu.active_tab;
+            let text = if active {
+                format!("[{}]", tab.label)
+            } else {
+                tab.label.to_string()
+            };
+            let style = if active {
+                theme.style("accent")
+            } else {
+                theme.style("muted")
+            };
+            spans.push(Span::styled(text, style));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), areas[row]);
+        row += 1;
+    }
+    frame.render_widget(Paragraph::new(format!("> {}", menu.query)), areas[row]);
+    let list_area = areas[row + 1];
 
     let items: Vec<ListItem> = entries
         .iter()
         .map(|entry| {
             let mut spans = vec![Span::raw(entry.label.clone())];
-            if !entry.keys.is_empty() {
+            let notes = entry.notes();
+            if !notes.is_empty() {
                 spans.push(Span::styled(
-                    format!("  {}", entry.keys),
+                    format!("  {}", notes.join(" · ")),
                     theme.style("muted"),
                 ));
             }

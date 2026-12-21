@@ -27,6 +27,8 @@ pub struct Config {
     /// What the opened view file is called in lists; its name when it has no
     /// label.
     pub file_label: String,
+    /// Whether the opened view file is yours or built in.
+    pub file_origin: ViewOrigin,
     pub keybindings: HashMap<String, KeyBindingConfig>,
     /// The theme to use; `default` when none is chosen.
     pub theme: Option<String>,
@@ -66,6 +68,24 @@ pub enum Border {
 
 /// What a theme without a name is called.
 pub const DEFAULT_THEME: &str = "default";
+
+/// Whether a view file is one of yours or ships with Portal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ViewOrigin {
+    #[default]
+    Yours,
+    Builtin,
+}
+
+impl ViewOrigin {
+    /// What the picker calls this source.
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewOrigin::Yours => "yours",
+            ViewOrigin::Builtin => "built-in",
+        }
+    }
+}
 
 /// A theme as written: a label for the picker, a style for each class under
 /// `classes`, and maybe a palette of color names for those styles to use.
@@ -721,9 +741,11 @@ impl Config {
 
         let view = view.or(default_view.as_deref()).unwrap_or(DEFAULT_VIEW);
         let (file, views, label) = config.open_with_label(view)?;
+        let origin = config.origin_of(view)?;
         config.file = file;
         config.views = views;
         config.file_label = label;
+        config.file_origin = origin;
         Ok(config)
     }
 
@@ -740,19 +762,59 @@ impl Config {
         Ok(names.into_iter().collect())
     }
 
-    /// The label each view file goes by, sorted by its name. A file that fails
-    /// to parse keeps its name as its label.
-    pub fn available_labels(&self) -> Result<Vec<(String, String)>> {
-        Ok(self
-            .available()?
+    /// Whether a view file, named or by path, is yours or built in.
+    pub fn origin_of(&self, view: &str) -> Result<ViewOrigin> {
+        if is_path(view) {
+            return Ok(ViewOrigin::Yours);
+        }
+        let yours = self
+            .library
+            .files()?
+            .iter()
+            .any(|path| file_name(path) == Some(view));
+        Ok(if yours {
+            ViewOrigin::Yours
+        } else {
+            ViewOrigin::Builtin
+        })
+    }
+
+    /// Each view there is, sorted by name: its name, its label, and whether it
+    /// is yours or built in. A file of yours with a built-in's name replaces
+    /// the built-in, so the name appears once and counts as yours.
+    pub fn available_entries(&self) -> Result<Vec<(String, String, ViewOrigin)>> {
+        let files = self.library.files()?;
+        let yours: HashSet<String> = files
+            .iter()
+            .filter_map(|path| file_name(path))
+            .map(str::to_string)
+            .collect();
+        let mut names: BTreeSet<String> = yours.iter().cloned().collect();
+        names.extend(BUILTIN_VIEWS.map(|view| view.name.to_string()));
+        Ok(names
             .into_iter()
             .map(|name| {
+                let origin = if yours.contains(&name) {
+                    ViewOrigin::Yours
+                } else {
+                    ViewOrigin::Builtin
+                };
                 let label = self
                     .open_with_label(&name)
                     .map(|(_, _, label)| label)
                     .unwrap_or_else(|_| name.clone());
-                (name, label)
+                (name, label, origin)
             })
+            .collect())
+    }
+
+    /// The label each view file goes by, sorted by its name. A file that fails
+    /// to parse keeps its name as its label.
+    pub fn available_labels(&self) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .available_entries()?
+            .into_iter()
+            .map(|(name, label, _)| (name, label))
             .collect())
     }
 
@@ -2408,6 +2470,33 @@ drop = false
 
         assert_eq!(config.views[0].source.command, "mine");
         assert!(config.views[0].sorts.is_empty(), "nothing is merged in");
+    }
+
+    #[test]
+    fn available_entries_say_which_views_are_yours_and_which_are_built_in() {
+        let (_temp, path) = config_with(
+            "",
+            &[
+                ("views/mine.toml", running("mine", "here")),
+                ("views/dirs.toml", running("dirs", "mine")),
+            ],
+        );
+        let config = Config::load(Some(path)).unwrap();
+
+        let entries: BTreeMap<String, ViewOrigin> = config
+            .available_entries()
+            .unwrap()
+            .into_iter()
+            .map(|(name, _, origin)| (name, origin))
+            .collect();
+        assert_eq!(entries["mine"], ViewOrigin::Yours);
+        assert_eq!(
+            entries["dirs"],
+            ViewOrigin::Yours,
+            "your file replaces the built-in"
+        );
+        assert_eq!(entries["repos"], ViewOrigin::Builtin);
+        assert_eq!(entries.len(), 5, "a shadowed built-in appears once");
     }
 
     #[test]

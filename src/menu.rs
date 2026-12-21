@@ -4,6 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::Matcher;
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 
+use crate::config::ViewOrigin;
 use crate::keymap::ActionConfig;
 
 /// One action on offer.
@@ -13,6 +14,36 @@ pub struct MenuEntry {
     /// The keys that run it without the menu, if any.
     pub keys: String,
     pub target: MenuTarget,
+    /// Which list a view entry belongs to, when the menu has source tabs.
+    pub source: Option<ViewOrigin>,
+}
+
+impl MenuEntry {
+    /// The muted notes shown after an entry's label: which source a view is,
+    /// its stable name when that differs from the label, and its keys or marker.
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if let Some(source) = self.source {
+            notes.push(source.label().to_string());
+        }
+        if let MenuTarget::View(name) = &self.target
+            && name != &self.label
+        {
+            notes.push(name.clone());
+        }
+        if !self.keys.is_empty() {
+            notes.push(self.keys.clone());
+        }
+        notes
+    }
+}
+
+/// One tab of a picker: the entries it shows are those whose source matches,
+/// or all of them when the tab names no source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuTab {
+    pub label: &'static str,
+    pub source: Option<ViewOrigin>,
 }
 
 /// What an entry does.
@@ -41,6 +72,10 @@ pub struct ActionMenu {
     /// The item's ID, so a reload can't move the actions onto another one.
     pub item: String,
     entries: Vec<MenuEntry>,
+    /// Tabs splitting the entries by source; empty for a single-list menu.
+    pub tabs: Vec<MenuTab>,
+    /// Which of `tabs` is showing.
+    pub active_tab: usize,
     pub query: String,
     /// Position among the visible entries.
     pub selected: usize,
@@ -52,16 +87,26 @@ impl ActionMenu {
             item,
             heading,
             entries,
+            tabs: Vec::new(),
+            active_tab: 0,
             query: String::new(),
             selected: 0,
         }
+    }
+
+    /// The entries the active tab includes, before narrowing by the query.
+    fn tab_entries(&self) -> impl Iterator<Item = &MenuEntry> {
+        let source = self.tabs.get(self.active_tab).and_then(|tab| tab.source);
+        self.entries
+            .iter()
+            .filter(move |entry| source.is_none() || entry.source == source)
     }
 
     /// The entries matching what has been typed, best first. A view or theme
     /// entry matches its displayed label or its stable name.
     pub fn visible(&self) -> Vec<&MenuEntry> {
         if self.query.is_empty() {
-            return self.entries.iter().collect();
+            return self.tab_entries().collect();
         }
         let pattern = Pattern::new(
             &self.query,
@@ -72,8 +117,7 @@ impl ActionMenu {
         let mut matcher = Matcher::new(nucleo_matcher::Config::DEFAULT);
         let mut buffer = Vec::new();
         let mut scored: Vec<_> = self
-            .entries
-            .iter()
+            .tab_entries()
             .filter_map(|entry| {
                 let mut score_text = |text: &str| {
                     let text = nucleo_matcher::Utf32Str::new(text, &mut buffer);
@@ -116,6 +160,10 @@ impl ActionMenu {
             KeyCode::Down => self.move_by(1),
             KeyCode::Char('p' | 'k') if control => self.move_by(-1),
             KeyCode::Char('n' | 'j') if control => self.move_by(1),
+            KeyCode::Tab => {
+                self.cycle_tab(!key.modifiers.contains(KeyModifiers::SHIFT));
+            }
+            KeyCode::BackTab => self.cycle_tab(false),
             KeyCode::Backspace => {
                 self.query.pop();
                 self.selected = 0;
@@ -127,6 +175,21 @@ impl ActionMenu {
             _ => {}
         }
         MenuOutcome::Stay
+    }
+
+    /// Switch to the next or previous tab, wrapping around. The typed query
+    /// stays, and the selection goes back to the top of the new list.
+    fn cycle_tab(&mut self, next: bool) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let count = self.tabs.len();
+        self.active_tab = if next {
+            (self.active_tab + 1) % count
+        } else {
+            (self.active_tab + count - 1) % count
+        };
+        self.selected = 0;
     }
 
     fn move_by(&mut self, delta: isize) {

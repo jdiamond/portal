@@ -793,8 +793,16 @@ are in [`config/themes/`](config/themes/).
 
 Press `v` to open another view: type to narrow the list by label or file name,
 move with the arrow keys, and press `Enter`. It lists every view file found and
-the built-in ones by label, and opens the file by its name. Another view of the
-file you're in is reached by an action that [goes to it](#going-to-another-view).
+the built-in ones by label, and opens the file by its name. The picker's tabs
+split them into **Yours**, **Built-in**, and **All** (the default). `Tab` goes
+to the next tab and `Shift+Tab` to the previous one, wrapping around. Switching
+tabs keeps the typed query, narrows the new tab's entries by it, and resets the
+selection to the top match. Each entry says whether it is yours or built in,
+and shows the file name when that differs from the label. A file of yours with
+a built-in's name replaces the built-in: it appears under **Yours** and
+**All**, and the built-in no longer appears under **Built-in**. Another view of
+the file you're in is reached by an action that [goes to
+it](#going-to-another-view).
 
 A view runs its commands the first time you show it, and keeps its results while
 you're elsewhere.

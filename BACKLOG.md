@@ -29,8 +29,9 @@ a file is hidden, the file is hidden too. A view made only to be gone to, such
 as a viewer for one kind of file, is what this is for: it doesn't show in `v`,
 and `goto` still reaches it.
 Hiding a built-in is `[views.npm-global] hidden = true` in `config.toml`. The `v`
-picker gets a "show hidden" toggle (design it with `view-sources`; build on the
-picker's label display).
+picker gets a "show hidden" toggle, beside its **Yours**, **Built-in**, and
+**All** tabs (see `view-sources`); hidden views stay out of all three until it
+is on.
 
 ### view-output — Show a command's output
 
@@ -166,14 +167,6 @@ An action, perhaps with a default key, that steps through `full`, `rounded`,
 All four toggles last for the session at first, like the theme picker. Keeping
 them is the same question as `theme-persistence`.
 
-### view-sources — Your views and the built-in ones in the picker
-
-The picker lists your view files and the built-in views together in one list,
-so a built-in one sits among yours and a file of yours with a built-in's name
-hides it without saying so. Sort them out: tabs for yours, the built-in ones,
-and all, so that a view seen once can still be found after you write your first.
-Also say which a label is, and its name when they differ.
-
 ### sort-picker — Choose a sort from a list
 
 `s` (`next_sort`) cycles, which is slow with several sorts. Add `select_sort`
@@ -306,6 +299,15 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `view-sources` — the `v` picker splits your view files from the built-ins
+  with **Yours**, **Built-in**, and **All** tabs, starting on **All**. `Tab`
+  and `Shift+Tab` cycle the tabs and wrap, keeping the typed query, applying it
+  to the new tab, and resetting the selection to the top match. Entries say
+  whether they are yours or built-in and show the file name when it differs
+  from the label; label-or-name filtering and opening by name still work. A
+  file of yours with a built-in's name replaces it, appearing under **Yours**
+  and **All** but no longer under **Built-in**. Action and theme pickers stay
+  single-list
 - `picker-labels` — the `v` picker shows each view file's label: its top-level
   `label`, else its first view's `label`, else its name, read when the picker
   opens (a file that fails to parse falls back to its name). Choosing still
