@@ -297,9 +297,9 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 - `remove-global-commands` — the top-level `[commands]` table is gone, along
   with global-command resolution in `[keybindings]`, view keybindings,
   `default_action`, `startup_single_match_action`, and the action menu. Global
-  keys bind built-in actions or inline shell commands; view keys bind that
-  view's actions or built-ins. `default_action` and
-  `startup_single_match_action` name view actions, and an old `[commands]`
+  keys bind built-in actions, inline shell commands, or the active view's
+  actions; view keys bind that view's actions or built-ins. `default_action`
+  and `startup_single_match_action` name view actions, and an old `[commands]`
   table is ignored like any other unknown top-level key.
 - `sort-picker` — `s` (`next_sort`) cycles and `S` (`select_sort`) opens a
   **Sorts** picker listing the view's sorts by label, with the active one marked

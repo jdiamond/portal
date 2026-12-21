@@ -14,7 +14,6 @@ use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use futures_util::{Stream, StreamExt};
-use indexmap::IndexMap;
 use ratatui::backend::CrosstermBackend;
 use ratatui::{Frame, Terminal};
 
@@ -2383,11 +2382,11 @@ fn item_path(item: &Item) -> Option<PathBuf> {
     item.text("path").map(PathBuf::from)
 }
 
-/// The global keys, which can name built-in actions, and the view's own keys,
-/// which can also name the view's actions.
+/// The global keys and the view's own keys, both able to name the view's
+/// actions.
 fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, HashMap<Key, Action>) {
     let mut keymaps = (
-        keymap::build_keymap(&config.keybindings, &IndexMap::new()),
+        keymap::build_keymap(&config.keybindings, &view.actions),
         keymap::build_keymap(&view.keybindings, &view.actions),
     );
     // Without details there is nothing to refresh per item, so say and do what
@@ -3746,6 +3745,28 @@ remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", all = true }}
     }
 
     #[tokio::test]
+    async fn enter_does_nothing_on_a_view_without_actions_and_a_still_offers_reload() {
+        let config = Config::from_str(
+            r#"
+[views.v.source]
+command = "echo alpha"
+[keybindings]
+"<Enter>" = "default_action"
+"a" = "action_menu"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_source(&mut app).await;
+
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none());
+
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(offered(&app), [("Reload everything".into(), String::new())]);
+    }
+
+    #[tokio::test]
     async fn the_menu_lists_the_default_first_and_narrows_as_you_type() {
         let (mut app, temp) = listed_menu_app(r#"default_action = "remove""#).await;
 
@@ -4330,7 +4351,7 @@ command = "true"
     }
 
     #[test]
-    fn global_keys_bind_only_built_ins_not_view_actions() {
+    fn global_keys_bind_built_ins_and_the_active_views_actions() {
         let config = Config::from_str(
             r#"
 [views.v.source]
@@ -4346,11 +4367,10 @@ act = { run = "x" }
         )
         .unwrap();
         let app = App::new(config, None, None);
-        assert_eq!(
+        assert!(matches!(
             app.keymap.get(&Key::from(KeyCode::Char('g'))),
-            None,
-            "a global key cannot name a view's action"
-        );
+            Some(Action::Shell { command, .. }) if command == "x"
+        ));
         assert_eq!(
             app.keymap.get(&Key::from(KeyCode::Char('h'))),
             Some(&Action::Help)
@@ -4359,6 +4379,27 @@ act = { run = "x" }
             app.keymap.get(&Key::from(KeyCode::Char('x'))),
             Some(Action::Shell { .. })
         ));
+    }
+
+    #[test]
+    fn global_inline_shell_bindings_resolve_through_keymaps_for_view() {
+        let config = Config::from_str(
+            r#"
+[views.v.source]
+command = "true"
+[keybindings]
+"s" = { shell = "echo hi", mode = "background" }
+"#,
+        )
+        .unwrap();
+        let app = App::new(config, None, None);
+        let (global, own) = keymaps_for_view(&app.config, &app.view);
+        assert!(matches!(
+            global.get(&Key::from(KeyCode::Char('s'))),
+            Some(Action::Shell { command, mode: ShellMode::Background, .. })
+                if command == "echo hi"
+        ));
+        assert!(own.is_empty());
     }
 
     /// A config folder with these view files, loaded.

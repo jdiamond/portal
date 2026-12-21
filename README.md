@@ -534,14 +534,15 @@ expression like a `with` value, over `item`, the item the action ran on, and
 `vars`, the vars of the view it ran in, and gives one ID or a list of them. A
 background action on several items names the rows of all of them, and it
 invalidates once, after the last. Without `item`, the whole view is listed again
-the next time it's shown. A handoff can't use it either.
+the next time it's shown. A handoff can't use it.
 
 `refresh` says what an action changes in its own view; `invalidates` says what it
 changes in another.
 
 ### Default action
 
-A view can name the action that `Enter` runs:
+A view can set `default_action`, the semantic default that the built-in
+`default_action` key binding runs (`<Enter>` by default):
 
 ```toml
 [views.repos]
@@ -552,7 +553,8 @@ run = "cd -- {{path}}"      # always cd, even if zoxide is installed
 mode = "handoff"
 ```
 
-In a view without one, `Enter` opens the action menu.
+In a view with actions but no `default_action`, `Enter` opens the action menu;
+a view with no actions does nothing.
 
 A view can also name the action a single startup filter match runs:
 
@@ -867,8 +869,9 @@ under `This view`.
 
 There are two levels, with the same syntax. A view's `[views.NAME.keybindings]` apply
 only while it is on screen and take precedence over the global `[keybindings]`,
-which belong in `config.toml`. Global keys bind built-in actions such as `quit`,
-or an inline shell command; a view key can also name one of the view's actions.
+which belong in `config.toml`. A global key can name a built-in action such as
+`quit`, an inline shell command, or an action of the view on screen; a view key
+can name its view's actions or built-ins.
 
 Global keys:
 

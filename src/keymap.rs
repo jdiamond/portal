@@ -435,8 +435,7 @@ pub fn parse_key(raw: &str) -> Option<Key> {
 }
 
 /// Convert a config keybinding value into an `Action`. A named action is a
-/// built-in one, or one of the view's actions in `actions`. Global keys pass
-/// an empty map, since they can bind only built-in actions.
+/// built-in one, or one of the view's actions in `actions`.
 pub fn parse_action(
     raw: &KeyBindingConfig,
     actions: &IndexMap<String, ActionConfig>,
