@@ -4088,6 +4088,14 @@ command = "true"
         let current = &menu.visible()[menu.selected];
         assert_eq!(current.label, "Path File");
         assert!(matches!(&current.target, MenuTarget::View(name) if name == "custom"));
+        assert_eq!(current.source, Some(ViewOrigin::Yours));
+
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.menu.as_ref().unwrap().active_tab, 0);
+        let yours = picker_entries(&app);
+        assert_eq!(picker_names(&yours), ["custom"]);
+        assert_eq!(yours[0].1, "Path File");
+        assert_eq!(yours[0].2, ViewOrigin::Yours);
     }
 
     /// An app started on `start` with these raw view files in its config folder.
@@ -4210,6 +4218,12 @@ command = "true"
         );
         press(&mut app, KeyCode::BackTab);
         assert_eq!(app.menu.as_ref().unwrap().active_tab, 1);
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT));
+        assert_eq!(
+            app.menu.as_ref().unwrap().active_tab,
+            0,
+            "Tab with Shift goes backwards too"
+        );
     }
 
     #[test]
@@ -4291,25 +4305,39 @@ command = "true"
 
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
-        let mut terminal = Terminal::new(TestBackend::new(70, 20)).unwrap();
-        terminal.draw(|frame| app.draw(frame)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let screen: String = (0..20)
-            .map(|y| {
-                (0..70)
-                    .map(|x| buffer[(x, y)].symbol().to_string())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(screen.contains("Yours"), "{screen}");
-        assert!(screen.contains("Built-in"), "{screen}");
+        let screen = |width: u16| {
+            let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..20)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let wide = screen(70);
+        assert!(wide.contains("Yours"), "{wide}");
+        assert!(wide.contains("Built-in"), "{wide}");
+        assert!(wide.contains("[All]"), "the active tab is marked: {wide}");
+        assert!(wide.contains("yours · git"), "{wide}");
+        assert!(wide.contains("built-in · repos"), "{wide}");
         assert!(
-            screen.contains("[All]"),
-            "the active tab is marked: {screen}"
+            wide.contains("Outdated Homebrew packages  built-in · brew"),
+            "a long label and its notes fit: {wide}"
         );
-        assert!(screen.contains("yours · git"), "{screen}");
-        assert!(screen.contains("built-in · repos"), "{screen}");
+
+        let narrow = screen(24);
+        assert!(
+            narrow.contains("[All]"),
+            "the active tab marker stays visible on a narrow terminal: {narrow}"
+        );
+        assert!(
+            narrow.contains('…'),
+            "a long entry is visibly truncated when it cannot fit: {narrow}"
+        );
     }
 
     #[tokio::test]

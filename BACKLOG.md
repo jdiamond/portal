@@ -307,7 +307,7 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   from the label; label-or-name filtering and opening by name still work. A
   file of yours with a built-in's name replaces it, appearing under **Yours**
   and **All** but no longer under **Built-in**. Action and theme pickers stay
-  single-list
+  single-list.
 - `picker-labels` — the `v` picker shows each view file's label: its top-level
   `label`, else its first view's `label`, else its name, read when the picker
   opens (a file that fails to parse falls back to its name). Choosing still

@@ -137,31 +137,25 @@ pub fn confirm(frame: &mut Frame, area: Rect, question: &str, theme: &Theme) {
 /// Show a menu, with its tabs if it has any and a line for what's been typed.
 pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &Theme) {
     let entries = menu.visible();
-    let tab_rows = usize::from(!menu.tabs.is_empty());
-    let height = u16::try_from(entries.len().max(1) + 3 + tab_rows).unwrap_or(u16::MAX);
-    let popup_area = centered_rect_with_height(58, height, area);
-    clear(frame, popup_area, theme);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .padding(Padding::new(1, 1, 0, 0))
-        .title(format!(" {} ", menu.heading))
-        .border_style(theme.style("border"));
-    let inner = block.inner(popup_area);
-    frame.render_widget(block, popup_area);
-    let mut rows = Vec::with_capacity(3);
-    if tab_rows > 0 {
-        rows.push(Constraint::Length(1));
-    }
-    rows.push(Constraint::Length(1));
-    rows.push(Constraint::Min(0));
-    let areas = Layout::vertical(rows).split(inner);
-    let mut row = 0;
-    if !menu.tabs.is_empty() {
-        let mut spans = Vec::new();
-        for (index, tab) in menu.tabs.iter().enumerate() {
-            if index > 0 {
-                spans.push(Span::raw("  "));
+    let entry_lines: Vec<Line> = entries
+        .iter()
+        .map(|entry| {
+            let mut spans = vec![Span::raw(entry.label.clone())];
+            let notes = entry.notes();
+            if !notes.is_empty() {
+                spans.push(Span::styled(
+                    format!("  {}", notes.join(" · ")),
+                    theme.style("muted"),
+                ));
             }
+            Line::from(spans)
+        })
+        .collect();
+    let tab_tokens: Vec<(String, ratatui::style::Style)> = menu
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| {
             let active = index == menu.active_tab;
             let text = if active {
                 format!("[{}]", tab.label)
@@ -173,27 +167,66 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
             } else {
                 theme.style("muted")
             };
-            spans.push(Span::styled(text, style));
-        }
-        frame.render_widget(Paragraph::new(Line::from(spans)), areas[row]);
+            (text, style)
+        })
+        .collect();
+    let tab_width = if tab_tokens.is_empty() {
+        0
+    } else {
+        tab_tokens
+            .iter()
+            .map(|(text, _)| Line::from(text.as_str()).width())
+            .sum::<usize>()
+            + (tab_tokens.len() - 1) * 2
+    };
+    let query_line = Line::from(format!("> {}", menu.query));
+
+    // As wide as the longest tab or entry, with room for the border, padding,
+    // and list highlight; never narrower than the old 58% or 30 columns.
+    let content_width = entry_lines
+        .iter()
+        .map(Line::width)
+        .chain(std::iter::once(tab_width))
+        .chain(std::iter::once(query_line.width()))
+        .max()
+        .unwrap_or(0);
+    let desired_width = u16::try_from(content_width.saturating_add(6)).unwrap_or(u16::MAX);
+    let minimum_width = ((u32::from(area.width) * 58 / 100) as u16)
+        .max(30)
+        .min(area.width);
+    let popup_width = desired_width.max(minimum_width).min(area.width);
+    let inner_width = usize::from(popup_width.saturating_sub(4).max(1));
+    let tab_lines = wrap_tab_lines(&tab_tokens, inner_width);
+    let tab_rows = tab_lines.len();
+    let height = u16::try_from(entries.len().max(1) + 3 + tab_rows).unwrap_or(u16::MAX);
+    let popup_area = centered_rect_with_height(popup_width, height, area);
+    clear(frame, popup_area, theme);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .padding(Padding::new(1, 1, 0, 0))
+        .title(format!(" {} ", menu.heading))
+        .border_style(theme.style("border"));
+    let inner = block.inner(popup_area);
+    frame.render_widget(block, popup_area);
+    let mut rows = Vec::with_capacity(3);
+    if tab_rows > 0 {
+        rows.push(Constraint::Length(tab_rows as u16));
+    }
+    rows.push(Constraint::Length(1));
+    rows.push(Constraint::Min(0));
+    let areas = Layout::vertical(rows).split(inner);
+    let mut row = 0;
+    if !tab_lines.is_empty() {
+        frame.render_widget(Paragraph::new(tab_lines), areas[row]);
         row += 1;
     }
-    frame.render_widget(Paragraph::new(format!("> {}", menu.query)), areas[row]);
+    frame.render_widget(Paragraph::new(query_line), areas[row]);
     let list_area = areas[row + 1];
 
-    let items: Vec<ListItem> = entries
-        .iter()
-        .map(|entry| {
-            let mut spans = vec![Span::raw(entry.label.clone())];
-            let notes = entry.notes();
-            if !notes.is_empty() {
-                spans.push(Span::styled(
-                    format!("  {}", notes.join(" · ")),
-                    theme.style("muted"),
-                ));
-            }
-            ListItem::new(Line::from(spans))
-        })
+    let list_width = usize::from(inner.width.saturating_sub(2));
+    let items: Vec<ListItem> = entry_lines
+        .into_iter()
+        .map(|line| ListItem::new(truncate_line(line, list_width)))
         .collect();
     let mut state = ListState::default();
     if !items.is_empty() {
@@ -203,6 +236,68 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
         .highlight_style(theme.style("selected"))
         .highlight_symbol("› ");
     frame.render_stateful_widget(list, list_area, &mut state);
+}
+
+/// Lay the tab tokens out in rows, wrapping between tokens when they won't fit.
+fn wrap_tab_lines(tokens: &[(String, ratatui::style::Style)], max: usize) -> Vec<Line<'static>> {
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut rows: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut used = 0;
+    for (text, style) in tokens {
+        let width = Line::from(text.as_str()).width();
+        if used > 0 && used + 2 + width > max {
+            rows.push(Vec::new());
+            used = 0;
+        }
+        if used > 0 {
+            rows.last_mut()
+                .expect("a row is open")
+                .push(Span::raw("  "));
+            used += 2;
+        }
+        rows.last_mut()
+            .expect("a row is open")
+            .push(Span::styled(text.clone(), *style));
+        used += width;
+    }
+    rows.into_iter().map(Line::from).collect()
+}
+
+/// Cut a line to fit `max` columns, ending in an ellipsis when it had to.
+fn truncate_line(line: Line<'static>, max: usize) -> Line<'static> {
+    if line.width() <= max {
+        return line;
+    }
+    if max == 0 {
+        return Line::default();
+    }
+    let mut spans = Vec::new();
+    let mut used = 0;
+    let mut style = ratatui::style::Style::default();
+    for span in line.spans {
+        style = span.style;
+        let mut text = String::new();
+        let mut fit = true;
+        for ch in span.content.chars() {
+            let width = Span::raw(ch.to_string()).width();
+            if used + width + 1 > max {
+                fit = false;
+                break;
+            }
+            text.push(ch);
+            used += width;
+        }
+        if !text.is_empty() {
+            spans.push(Span::styled(text, style));
+        }
+        if !fit {
+            break;
+        }
+    }
+    spans.push(Span::styled("…", style));
+    Line::from(spans)
 }
 
 /// Blank a popup's area so what's under it doesn't show through, in the
@@ -221,8 +316,8 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
     Rect::new(x, y, popup_width, popup_height)
 }
 
-fn centered_rect_with_height(percent_x: u16, height: u16, area: Rect) -> Rect {
-    let popup_width = (area.width * percent_x / 100).min(area.width);
+fn centered_rect_with_height(width: u16, height: u16, area: Rect) -> Rect {
+    let popup_width = width.min(area.width);
     let max_height = (area.height * 70 / 100).max(3).min(area.height);
     let popup_height = height.min(max_height);
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
