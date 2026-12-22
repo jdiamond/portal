@@ -133,10 +133,16 @@ fn wrap_error(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>> {
             (indent.clone(), indent, indent_width, indent_width, false)
         };
     let indent_width = text_width(&indent);
+    let mut prefix_emitted = !out.is_empty();
 
     for (segment_index, segment) in message.split('\n').enumerate() {
         if segment_index > 0 {
-            out.push(std::mem::take(&mut current));
+            // In the fallback branch the prefix already ended its line; an
+            // empty first segment must not add a blank indented line.
+            if !prefix_emitted || has_content {
+                out.push(std::mem::take(&mut current));
+            }
+            prefix_emitted = false;
             current = indent.clone();
             current_width = indent_width;
             base_width = indent_width;
@@ -697,6 +703,21 @@ mod tests {
         }
         let text: String = lines[1..].iter().map(|line| line.trim_start()).collect();
         assert_eq!(text, message, "the wide text was clipped: {:?}", lines);
+    }
+
+    #[test]
+    fn leading_newline_in_a_message_adds_no_blank_indented_line() {
+        let lines: Vec<String> = wrap_error("  1. 123456789012: ", "\nsecond", 20)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect();
+        assert_eq!(lines, ["  1. 123456789012:", "  second"]);
+
+        let lines: Vec<String> = wrap_error("  1. v: ", "\nsecond", 20)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect();
+        assert_eq!(lines, ["  1. v: ", "        second"]);
     }
 
     #[test]

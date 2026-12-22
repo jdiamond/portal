@@ -262,8 +262,10 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   the whole log and closes the popup, and any other key dismisses it without
   clearing; the title says so. Clearing stops the status bar's error report.
   Wrapped continuation lines and explicit newlines indent under the message
-  after the number/name prefix, including multi-digit numbers and near-40-column
-  popups; newest-first order and the 30-error limit are unchanged.
+  after the number/name prefix when there is room; long prefixes near 40 columns
+  (or otherwise leaving too little room) finish the prefix line and start the
+  message on the next line with a small indent. The title fits the popup width,
+  and newest-first order and the 30-error limit are unchanged.
 - `copy-field` — an action can have `copy = "..."` instead of `run` or `view`,
   copying a literal or one whole-field CEL expression over `item` and `vars`
   to the system clipboard with `arboard`, with optional `help` and no default
