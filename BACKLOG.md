@@ -16,39 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### multi-select — Select rows and run an action on them
-
-`Space` toggles the current row, and `X` selects from the last one toggled to
-the cursor. `<S-Space>` can do the same as `X`, but many terminals send it as a
-plain `Space`, so it can't be the only key.
-
-An action opts in with `run_on = "selected"` (see `config-names`): it runs once
-for each selected row, or for the current row when none are selected. The
-default stays `"current"`, for actions such as Lazygit or `cd`. The bundled
-fetch and pull would use `"selected"`.
-
-"Selected" still means the row under the cursor in the built-in
-`refresh_selected` action and in README prose ("selected item"). Rename those to
-"current" as part of this item.
-
-- Selection goes by ID, so it survives sorting and reloading. A row that is no
-  longer listed is dropped.
-- An action runs only on selected rows the filter still shows. The title counts
-  the others, as `5 selected, 2 hidden`, and clearing the filter brings them
-  back.
-- `clear` clears the selection once there is no filter or search to clear.
-
-Foreground actions can run on several rows too, such as upgrading three of the
-packages in `brew`: Portal leaves the screen once, runs the command for each row
-in turn, and comes back after the last, refreshing once. A failure is reported
-and the rest still run; `Ctrl+C` stops them all. The view decides whether that
-makes sense for an action, through `run_on`. The same goes for `"matching"`,
-which is background only today. A handoff takes one row, so it allows only
-`"current"`.
-
-Reading what several commands printed makes `foreground-pause` more useful, and
-`view-output` would be nicer still.
-
 ### filter-timing — Choose when a filter applies
 
 Today the filter applies on every keystroke. Let that be chosen, for local
@@ -147,7 +114,7 @@ and scroll the list with the wheel. Then, each on its own:
 
 - Right-click a row to open its action picker.
 - Click the view's name for the view picker, and the sort for the sort picker.
-- Click to toggle a row, once there is `multi-select`.
+- Click to toggle a row's selection.
 
 Portal uses the alternate screen, so the wheel has no terminal scrollback to
 conflict with there. Many terminals turn it into arrow keys in that case, which
@@ -174,6 +141,8 @@ for `Enter` before returning, for commands whose output the user wants to read.
 It has to be per action: waiting after an editor or Lazygit is jarring, which is
 why Lazygit's own version of this is often turned off. Until then, a view can end
 its own command with `read`. `view-output` is the other way to see the output.
+It matters more for an action on several rows, where it should wait once, after
+the last.
 
 ### view-cookbook — More views to ship
 
@@ -386,6 +355,18 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `multi-select` — `Space` (`toggle_select`) toggles the current row and `X` or
+  `<S-Space>` (`select_range`) selects from the last one toggled to the cursor,
+  in the order shown. An action with `run_on = "selected"` runs once per
+  selected row, or on the current row when none are selected; hidden selected
+  rows are left out and counted in the title. The selection goes by ID, drops
+  rows no longer listed, belongs to a view instance, and is cleared by `clear`
+  once there is no filter or search. Foreground actions take `"selected"` and
+  `"matching"`: Portal leaves the screen once, runs each row, and refreshes
+  once; failures are reported and `Ctrl+C` stops them all without quitting
+  Portal. A handoff allows only `"current"`. The rows of a `confirm` are fixed
+  when it asks. `refresh_selected` became `refresh_current`, since "selected"
+  now means these rows
 - `config-names` — clearer names in view files, with no other change in
   behavior: `[views.X.source]` became `[views.X.list]`, a sort's `command`
   became `score`, `all = true` became `run_on = "matching"` (the default is

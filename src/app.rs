@@ -25,6 +25,7 @@ use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, RunOn, ShellMode};
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
+use crate::process::{self, Foreground};
 use crate::search::SearchDirection;
 use crate::ui;
 use crate::ui::sync::SyncWriter;
@@ -60,6 +61,8 @@ const VIEW_SCOPE_ACTIONS: &[Action] = &[
     Action::NextSort,
     Action::SelectSort,
     Action::Unsort,
+    Action::ToggleSelect,
+    Action::SelectRange,
 ];
 
 /// App-wide built-in actions the action picker offers, leaving out basic
@@ -85,21 +88,30 @@ struct Confirm {
     question: String,
     /// What to run on a yes, with no question left to ask.
     action: CommandConfig,
-    /// The ID of the item it was asked about, which a reload could move the
-    /// cursor off.
-    item: Option<String>,
+    /// The IDs of the rows it was asked about, in the order to run them,
+    /// which stand whatever the list does before the answer.
+    targets: Vec<String>,
 }
 
-/// A command to spawn in an item's directory, suspending the TUI.
+/// An action's command for one row, with what it makes stale in another view.
+type RowCommand = (workers::ActionTarget, Option<Invalidation>);
+
+/// A foreground action waiting for the terminal: its command for each row, to
+/// run in turn with the TUI suspended.
 struct PendingSpawn {
-    cwd: Option<PathBuf>,
-    command: String,
+    rows: Vec<RowCommand>,
     refresh: Refresh,
-    /// What it made stale in another view, to be applied when it's done.
+}
+
+/// What running a foreground action left to do once back in the TUI.
+struct Ran {
+    refresh: Refresh,
+    /// The rows whose command was started.
+    ids: Vec<String>,
+    /// What those made stale in another view.
     invalidation: Option<Invalidation>,
-    id: String,
-    item_id: String,
-    item_name: String,
+    /// How many rows were left when `Ctrl+C` stopped them.
+    interrupted: Option<usize>,
 }
 
 /// A view file that has been opened, which any of its views can be shown from.
@@ -367,41 +379,18 @@ impl App {
             self.drain_status();
             self.schedule_details();
 
-            // Suspend TUI to spawn an external command, then resume.
+            // Suspend TUI to spawn external commands, then resume.
             if let Some(spawn) = self.pending_spawn.take() {
-                // So that the command gets the keys, not Portal.
+                // So that the commands get the keys, not Portal.
                 drop(events.take());
+                // Before raw mode ends, after which `Ctrl+C` is a signal.
+                let foreground = Foreground::begin()?;
                 close_terminal(enhanced);
-                let mut command = shell_command(
-                    &spawn.command,
-                    &spawn.item_id,
-                    &spawn.item_name,
-                    spawn.cwd.as_deref(),
-                );
-                command.envs(self.view.env.iter().map(|(name, value)| (name, value)));
-                match command.status() {
-                    Ok(status) if !status.success() => {
-                        self.push_error(spawn.command.clone(), format!("exited with {}", status));
-                    }
-                    Err(e) => {
-                        self.push_error(spawn.command.clone(), e.to_string());
-                    }
-                    _ => {}
-                }
+                let ran = self.run_rows(spawn, &foreground);
                 *terminal = open_terminal(enhanced);
+                drop(foreground);
                 self.redraw = true;
-                match spawn.refresh {
-                    Refresh::List => self.load_view(),
-                    Refresh::Details => {
-                        let index = self.view.index_of(&spawn.id);
-                        self.view.mark_stale(index);
-                    }
-                    Refresh::None => {}
-                }
-                if let Some(invalidation) = spawn.invalidation {
-                    let file = self.view.file.clone();
-                    self.invalidate(&file, invalidation);
-                }
+                self.after_foreground(ran);
                 while event::poll(Duration::from_millis(0)).unwrap_or(false) {
                     let _ = event::read();
                 }
@@ -608,41 +597,61 @@ impl App {
         self.view.items.get(self.selected)
     }
 
-    /// Run a background action on the current item, or on every visible one.
-    fn run_in_background(&mut self, action: &CommandConfig) {
-        let (template, run_on, refresh) = (&action.run, action.run_on, action.refresh);
-        let indices = if run_on == RunOn::Matching {
-            self.current_indices()
-        } else {
-            self.current_index().into_iter().collect()
-        };
-        let mut targets = Vec::new();
+    /// An action's command for each of these rows. What can't be worked out
+    /// is reported, and a row with no command is left out; the flag says
+    /// whether any was.
+    fn row_commands(
+        &mut self,
+        action: &CommandConfig,
+        indices: &[usize],
+    ) -> (Vec<RowCommand>, bool) {
+        let mut rows = Vec::new();
         let mut errors = Vec::new();
-        let mut invalidation = None;
-        for index in indices {
+        let mut left_out = false;
+        for &index in indices {
             let Some(item) = self.view.items.get(index) else {
                 continue;
             };
-            let more = self.invalidation(action, item);
-            match more {
-                Ok(more) => invalidation = merge(invalidation, more),
-                Err(error) => errors.push((item.display_name().to_string(), error)),
-            }
-            match interpolate_command(template, item) {
-                Ok(command) => targets.push(workers::ActionTarget {
-                    id: item.id.clone(),
-                    env: self.view.env.clone(),
-                    item_id: item_target(item).to_string(),
-                    item_name: item.display_name().to_string(),
-                    command,
-                    cwd: item_path(item),
-                }),
-                Err(error) => errors.push((item.display_name().to_string(), error.to_string())),
+            let name = item.display_name().to_string();
+            let invalidation = self.invalidation(action, item).unwrap_or_else(|error| {
+                errors.push((name.clone(), error));
+                None
+            });
+            match interpolate_command(&action.run, item) {
+                Ok(command) => {
+                    let target = workers::ActionTarget {
+                        id: item.id.clone(),
+                        env: self.view.env.clone(),
+                        item_id: item_target(item).to_string(),
+                        item_name: name,
+                        command,
+                        cwd: item_path(item),
+                    };
+                    rows.push((target, invalidation));
+                }
+                Err(error) => {
+                    errors.push((name, error.to_string()));
+                    left_out = true;
+                }
             }
         }
         for (name, message) in errors {
             self.push_error(name, message);
         }
+        (rows, left_out)
+    }
+
+    /// Run a background action on these rows.
+    fn run_in_background(&mut self, action: &CommandConfig, indices: &[usize]) {
+        let (rows, _) = self.row_commands(action, indices);
+        let mut invalidation = None;
+        let targets: Vec<workers::ActionTarget> = rows
+            .into_iter()
+            .map(|(target, more)| {
+                invalidation = merge(invalidation.take(), more);
+                target
+            })
+            .collect();
         for target in &targets {
             *self
                 .view
@@ -654,12 +663,86 @@ impl App {
         workers::spawn_action_workers(
             targets,
             self.view.action_tx.clone(),
-            refresh == Refresh::Details,
-            refresh == Refresh::List,
+            action.refresh == Refresh::Details,
+            action.refresh == Refresh::List,
             invalidation,
             workers::ACTION_CONCURRENCY,
             &self.queued_actions,
         );
+    }
+
+    /// Run a foreground action's commands one row after another, on the
+    /// terminal Portal has left. A failure is reported and the rest still run;
+    /// `Ctrl+C` stops them all.
+    fn run_rows(&mut self, spawn: PendingSpawn, foreground: &Foreground) -> Ran {
+        let mut ran = Ran {
+            refresh: spawn.refresh,
+            ids: Vec::new(),
+            invalidation: None,
+            interrupted: None,
+        };
+        let total = spawn.rows.len();
+        for (row, (target, invalidation)) in spawn.rows.into_iter().enumerate() {
+            // Pressed between one command and the next.
+            if foreground.interrupted() {
+                ran.interrupted = Some(total - row);
+                break;
+            }
+            let mut command = shell_command(
+                &target.command,
+                &target.item_id,
+                &target.item_name,
+                target.cwd.as_deref(),
+            );
+            command.envs(target.env.iter().map(|(name, value)| (name, value)));
+            let status = command.status();
+            ran.ids.push(target.id);
+            ran.invalidation = merge(ran.invalidation.take(), invalidation);
+            let stopped = status
+                .as_ref()
+                .is_ok_and(|status| process::ended_by_interrupt(*status));
+            if stopped || foreground.interrupted() {
+                ran.interrupted = Some(total - row - 1);
+                break;
+            }
+            match status {
+                Ok(status) if !status.success() => {
+                    self.push_error(target.item_name, format!("exited with {status}"));
+                }
+                Err(error) => self.push_error(target.item_name, error.to_string()),
+                Ok(_) => {}
+            }
+        }
+        ran
+    }
+
+    /// Catch up with what a foreground action did, once for all of its rows.
+    fn after_foreground(&mut self, ran: Ran) {
+        if !ran.ids.is_empty() {
+            match ran.refresh {
+                Refresh::List => self.load_view(),
+                Refresh::Details => {
+                    let indices: Vec<usize> = ran
+                        .ids
+                        .iter()
+                        .filter_map(|id| self.view.index_of(id))
+                        .collect();
+                    self.view.mark_stale(indices);
+                }
+                Refresh::None => {}
+            }
+        }
+        if let Some(invalidation) = ran.invalidation {
+            let file = self.view.file.clone();
+            self.invalidate(&file, invalidation);
+        }
+        if let Some(left) = ran.interrupted {
+            let message = match left {
+                0 => "Interrupted".to_string(),
+                left => format!("Interrupted, {left} not run"),
+            };
+            self.notice = Some((message, Instant::now()));
+        }
     }
 
     /// Run the list command of the view on screen. Anything already listed stays,
@@ -1120,6 +1203,57 @@ impl App {
         }
     }
 
+    fn clear_selection(&mut self) {
+        self.view.marked.clear();
+        self.view.anchor = None;
+    }
+
+    /// Select the current row, or unselect it, without moving.
+    fn toggle_select(&mut self) {
+        let Some(id) = self.current_item().map(|item| item.id.clone()) else {
+            return;
+        };
+        if !self.view.marked.remove(&id) {
+            self.view.marked.insert(id.clone());
+        }
+        self.view.anchor = Some(id);
+        // The cursor was used where it is, so it stays with that row.
+        self.selection_moved = true;
+    }
+
+    /// Select the rows shown from the last one toggled to the cursor, or only
+    /// the current one when that row isn't shown.
+    fn select_range(&mut self) {
+        let shown = &self.filtered_cache;
+        let Some(to) = shown.iter().position(|&index| index == self.selected) else {
+            return;
+        };
+        let from = self
+            .view
+            .anchor
+            .as_deref()
+            .and_then(|id| self.view.index_of(id))
+            .and_then(|anchor| shown.iter().position(|&index| index == anchor))
+            .unwrap_or(to);
+        for &index in &shown[from.min(to)..=from.max(to)] {
+            self.view.marked.insert(self.view.items[index].id.clone());
+        }
+        self.selection_moved = true;
+    }
+
+    /// How many selected rows the filter hides.
+    pub(crate) fn hidden_selected(&self) -> usize {
+        if self.view.marked.is_empty() || self.filtered_cache.len() == self.view.items.len() {
+            return 0;
+        }
+        let shown = self
+            .filtered_cache
+            .iter()
+            .filter(|&&index| self.view.marked.contains(&self.view.items[index].id))
+            .count();
+        self.view.marked.len().saturating_sub(shown)
+    }
+
     fn clear_search(&mut self) {
         self.search_query.clear();
         self.search_direction = SearchDirection::Forward;
@@ -1325,10 +1459,15 @@ impl App {
                     self.running = false;
                 }
             }
+            // The selection goes only once there is nothing else to clear.
             Action::Clear => {
-                self.clear_search();
-                if !self.filter_text().is_empty() {
-                    self.clear_filter();
+                if self.filter_text().is_empty() && self.search_query.is_empty() {
+                    self.clear_selection();
+                } else {
+                    self.clear_search();
+                    if !self.filter_text().is_empty() {
+                        self.clear_filter();
+                    }
                 }
             }
             Action::ClearFilter => {
@@ -1360,6 +1499,8 @@ impl App {
             Action::Unsort => self.unsort(),
             Action::SelectView => self.open_view_picker(),
             Action::SelectTheme => self.open_theme_picker(),
+            Action::ToggleSelect => self.toggle_select(),
+            Action::SelectRange => self.select_range(),
             Action::RefreshCurrent => self.refresh_current(),
             Action::Refresh => self.refresh(),
             Action::Reload => self.load_view(),
@@ -1443,34 +1584,60 @@ impl App {
         }
     }
 
-    /// Run a command against the current item, or every visible one, after
-    /// asking if it says to.
-    fn run_command(&mut self, action: &CommandConfig) {
-        if action.confirm.is_some() {
-            return self.ask(action);
+    /// The rows an action would run on now, in the order shown. There are none
+    /// when rows are selected and the filter hides them all.
+    fn targets(&self, run_on: RunOn) -> Vec<usize> {
+        match run_on {
+            RunOn::Matching => self.current_indices(),
+            RunOn::Selected if !self.view.marked.is_empty() => self
+                .filtered_cache
+                .iter()
+                .copied()
+                .filter(|&index| self.view.marked.contains(&self.view.items[index].id))
+                .collect(),
+            RunOn::Current | RunOn::Selected => self
+                .current_item()
+                .map(|_| self.selected)
+                .into_iter()
+                .collect(),
         }
-        self.run_confirmed(action);
     }
 
-    /// Put the question an action asks on screen, if there is anything for it
-    /// to run on. The answer decides whether it runs.
-    fn ask(&mut self, action: &CommandConfig) {
+    /// Run a command against the rows its `run_on` names, after asking if it
+    /// says to.
+    fn run_command(&mut self, action: &CommandConfig) {
+        let targets = self.targets(action.run_on);
+        if targets.is_empty() {
+            // Never the current row instead of a selection that doesn't show.
+            if action.run_on == RunOn::Selected && !self.view.marked.is_empty() {
+                self.notice = Some(("Selected rows are hidden".into(), Instant::now()));
+            }
+            return;
+        }
+        if action.confirm.is_some() {
+            return self.ask(action, &targets);
+        }
+        self.run_confirmed(action, &targets);
+    }
+
+    /// Put the question an action asks about these rows on screen. The answer
+    /// decides whether it runs.
+    fn ask(&mut self, action: &CommandConfig, targets: &[usize]) {
         let Some(question) = &action.confirm else {
             return;
         };
-        let count = if action.mode == ShellMode::Background && action.run_on == RunOn::Matching {
-            self.current_indices().len()
+        // About the current item if the action runs on it, or else the first
+        // row it will run on.
+        let about = if targets.contains(&self.selected) {
+            Some(self.selected)
         } else {
-            usize::from(self.current_index().is_some())
+            targets.first().copied()
         };
-        if count == 0 {
-            return;
-        }
-        let item = self.current_item().cloned();
+        let item = about.and_then(|index| self.view.items.get(index)).cloned();
         let text = match Argument::question(question, "confirm") {
             Ok(question) => {
                 let (vars, args) = (self.own_vars(), self.view.args.clone());
-                question.ask(item.as_ref(), &vars, &args, count)
+                question.ask(item.as_ref(), &vars, &args, targets.len())
             }
             Err(error) => Err(error.to_string()),
         };
@@ -1481,10 +1648,14 @@ impl App {
                     confirm: None,
                     ..action.clone()
                 };
+                let targets = targets
+                    .iter()
+                    .filter_map(|&index| Some(self.view.items.get(index)?.id.clone()))
+                    .collect();
                 self.confirming = Some(Confirm {
                     question,
                     action,
-                    item: item.map(|item| item.id),
+                    targets,
                 });
             }
             Err(message) => {
@@ -1505,61 +1676,39 @@ impl App {
         if !yes {
             return;
         }
-        // A reload may have moved the cursor off the item that was asked about.
-        let still = confirm.item.is_none()
-            || self.current_item().map(|item| &item.id) == confirm.item.as_ref();
-        if !still {
+        // A reload may have dropped a row that was asked about.
+        let targets: Option<Vec<usize>> = confirm
+            .targets
+            .iter()
+            .map(|id| self.view.index_of(id))
+            .collect();
+        let Some(targets) = targets else {
             let error = anyhow::anyhow!("the list changed while asking, so nothing ran");
             return self.report(self.view.name.clone(), error);
-        }
-        self.run_confirmed(&confirm.action);
+        };
+        self.run_confirmed(&confirm.action, &targets);
     }
 
-    /// Run a command against the current item, or every visible one.
-    fn run_confirmed(&mut self, action: &CommandConfig) {
+    /// Run a command against these rows.
+    fn run_confirmed(&mut self, action: &CommandConfig, targets: &[usize]) {
         if action.mode == ShellMode::Background {
-            self.run_in_background(action);
+            self.run_in_background(action, targets);
             return;
         }
-        let Some(index) = self.current_index() else {
-            return;
-        };
-        let Some(item) = self.view.items.get(index) else {
-            return;
-        };
-        let cwd = item_path(item);
-        let id = item.id.clone();
-        let item_id = item_target(item).to_string();
-        let item_name = item.display_name().to_string();
-        let invalidation = match self.invalidation(action, item) {
-            Ok(invalidation) => invalidation,
-            Err(error) => {
-                self.push_error(item_name.clone(), error);
-                None
+        let (rows, left_out) = self.row_commands(action, targets);
+        if left_out {
+            self.show_errors = true;
+        }
+        if action.mode == ShellMode::Handoff {
+            // A handoff runs on the current row alone.
+            if let Some((target, _)) = rows.into_iter().next() {
+                self.handoff(&target.item_id, &target.item_name, &target.command);
             }
-        };
-        let Some(item) = self.view.items.get(index) else {
-            return;
-        };
-        match interpolate_command(&action.run, item) {
-            Ok(command) if action.mode == ShellMode::Handoff => {
-                self.handoff(&item_id, &item_name, &command);
-            }
-            Ok(command) => {
-                self.pending_spawn = Some(PendingSpawn {
-                    cwd,
-                    command,
-                    refresh: action.refresh,
-                    invalidation,
-                    id,
-                    item_id,
-                    item_name,
-                });
-            }
-            Err(error) => {
-                self.push_error(item_name, error.to_string());
-                self.show_errors = true;
-            }
+        } else if !rows.is_empty() {
+            self.pending_spawn = Some(PendingSpawn {
+                rows,
+                refresh: action.refresh,
+            });
         }
     }
 
@@ -2374,12 +2523,6 @@ impl App {
         }
     }
 
-    // ── Current item lookup ──────────────────────────────────────
-
-    fn current_index(&self) -> Option<usize> {
-        self.view.items.get(self.selected).map(|_| self.selected)
-    }
-
     /// Move the mistakes found in element expressions to the error list.
     pub(crate) fn collect_reports(&mut self) {
         for message in self.reports.take() {
@@ -2576,7 +2719,7 @@ fn interpolate_command(command: &str, item: &Item) -> Result<String> {
 
 fn template_value(field: &str, value: Option<&FieldValue>) -> Result<String> {
     match value {
-        None => anyhow::bail!("current item has no field `{field}`"),
+        None => anyhow::bail!("item has no field `{field}`"),
         Some(FieldValue::Empty) => Ok(String::new()),
         Some(FieldValue::Value(serde_json::Value::String(value))) => Ok(value.clone()),
         Some(FieldValue::Value(serde_json::Value::Number(value))) => Ok(value.to_string()),
@@ -4326,6 +4469,8 @@ command = "echo alpha"
                 ("Next sort".into(), String::new()),
                 ("Choose sort".into(), String::new()),
                 ("Clear the sort".into(), String::new()),
+                ("Toggle selection".into(), String::new()),
+                ("Select a range".into(), String::new()),
             ]
         );
         assert!(
@@ -4369,6 +4514,8 @@ command = "echo alpha"
             ("Next sort", ""),
             ("Choose sort", ""),
             ("Clear the sort", ""),
+            ("Toggle selection", ""),
+            ("Select a range", ""),
         ]);
         assert_eq!(offered(&app), view);
 
@@ -4669,6 +4816,8 @@ command = "true"
                 ("Next sort".into(), "s".into()),
                 ("Choose sort".into(), "S".into()),
                 ("Clear the sort".into(), String::new()),
+                ("Toggle selection".into(), String::new()),
+                ("Select a range".into(), String::new()),
             ]
         );
 
@@ -5339,6 +5488,7 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
         item.set_value("name", serde_json::Value::String("my-package".into()));
         item.set_value("latest", serde_json::Value::String("1.2.3".into()));
         app.view.items.push(item);
+        app.recompute_cache();
 
         app.handle_key(KeyEvent::new(
             KeyCode::Char('i'),
@@ -5346,9 +5496,12 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
         ));
 
         let spawn = app.pending_spawn.expect("view action should be bound");
-        assert_eq!(spawn.command, "npm install 'my-package'@'1.2.3'");
-        assert_eq!(spawn.item_id, "my-package");
-        assert_eq!(spawn.item_name, "my-package");
+        let [(target, _)] = &spawn.rows[..] else {
+            panic!("one row");
+        };
+        assert_eq!(target.command, "npm install 'my-package'@'1.2.3'");
+        assert_eq!(target.item_id, "my-package");
+        assert_eq!(target.item_name, "my-package");
         assert_eq!(spawn.refresh, Refresh::List);
     }
 
@@ -6464,6 +6617,7 @@ enter = { run = 'z "$ITEM"', mode = "handoff" }
         let mut item = Item::new("/tmp/repo's directory");
         item.set_value("name", serde_json::Value::String("repo's directory".into()));
         app.view.items.push(item);
+        app.recompute_cache();
 
         app.handle_key(KeyEvent::new(
             KeyCode::Enter,
@@ -7597,7 +7751,7 @@ ask = { run = "true", mode = "foreground", invalidates = { view = "repos", item 
 
         let spawn = app.pending_spawn.as_ref().expect("it is to run");
         assert_eq!(
-            spawn.invalidation,
+            spawn.rows[0].1,
             Some(Invalidation {
                 view: "repos".into(),
                 items: Some(vec!["two".into()]),
@@ -7743,7 +7897,7 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
             press_all(&mut app, &[KeyCode::Char('d'), key]);
             assert!(app.confirming.is_none(), "{key:?}");
             let spawn = app.pending_spawn.as_ref().expect("it ran");
-            assert_eq!(spawn.command, "echo gone 'alpha'", "{key:?}");
+            assert_eq!(spawn.rows[0].0.command, "echo gone 'alpha'", "{key:?}");
         }
     }
 
@@ -7784,17 +7938,42 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
     }
 
     #[test]
-    fn a_yes_after_the_cursor_moved_off_the_item_runs_nothing() {
+    fn a_yes_runs_on_the_row_asked_about_wherever_the_cursor_went() {
         let mut app = asking_app(&["alpha", "beta"]);
         press(&mut app, KeyCode::Char('d'));
 
-        // A reload put something else under the cursor while the question was up.
         app.selected = 1;
+        press(&mut app, KeyCode::Char('y'));
+
+        let spawn = app.pending_spawn.as_ref().expect("it ran");
+        assert_eq!(spawn.rows[0].0.command, "echo gone 'alpha'");
+    }
+
+    #[test]
+    fn a_yes_after_the_row_asked_about_was_dropped_runs_nothing() {
+        let mut app = asking_app(&["alpha", "beta"]);
+        press(&mut app, KeyCode::Char('d'));
+
+        // A reload that no longer lists it, while the question was up.
+        list_again(&mut app, &["beta"]);
         press(&mut app, KeyCode::Char('y'));
 
         assert!(app.pending_spawn.is_none());
         let (_, message) = app.errors.back().unwrap();
         assert!(message.contains("the list changed"), "{message}");
+    }
+
+    /// What a reload that lists these does to the view's rows.
+    fn list_again(app: &mut App, ids: &[&str]) {
+        app.view.begin_listing();
+        for id in ids {
+            let mut item = Item::new(*id);
+            item.set_value("name", serde_json::Value::String((*id).into()));
+            app.view.list_item(item);
+        }
+        app.view.finish_listing(true);
+        app.recompute_cache();
+        app.clamp_selection();
     }
 
     #[test]
@@ -8290,5 +8469,480 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
         let (_, message) = app.errors.back().unwrap();
         assert!(message.contains("every view"), "{message}");
         assert!(message.contains("hidden"), "{message}");
+    }
+
+    // ── multi-select ─────────────────────────────────────────────────
+
+    /// A view whose commands add the row they ran on to `$log`, sorted by name,
+    /// with `rank` to sort the other way.
+    fn selecting_app(names: &[&str]) -> (App, tempfile::TempDir) {
+        let temp = tempfile::tempdir().unwrap();
+        let log = temp.path().join("log").display().to_string();
+        let listed = temp.path().join("listed").display().to_string();
+        let config = Config::from_str(&format!(
+            r#"{defaults}
+[views.v]
+default_sort = "name"
+
+[views.v.list]
+command = "echo listed >> '{listed}'; printf 'alpha\\nbravo\\ncharlie\\ndelta\\n'"
+
+[views.v.sorts.name]
+field = "name"
+[views.v.sorts.back]
+field = "name"
+order = "desc"
+
+[views.v.actions]
+up = {{ run = "echo {{{{name}}}} >> '{log}'", mode = "foreground", run_on = "selected", refresh = "list" }}
+bg = {{ run = "echo {{{{name}}}} >> '{log}'", mode = "background", run_on = "selected" }}
+one = {{ run = "echo {{{{name}}}} >> '{log}'", mode = "foreground" }}
+every = {{ run = "echo {{{{name}}}} >> '{log}'", mode = "foreground", run_on = "matching" }}
+ask = {{ run = "echo {{{{name}}}} >> '{log}'", mode = "foreground", run_on = "selected", confirm = '{{"Do " + string(count) + " from " + item.name + "?"}}' }}
+fails = {{ run = "echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} != bravo ]", mode = "foreground", run_on = "selected", refresh = "list" }}
+dies = {{ run = "echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} != bravo ] || kill -INT $$", mode = "foreground", run_on = "selected", refresh = "list" }}
+signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} != bravo ] || kill -INT $PPID", mode = "foreground", run_on = "selected" }}
+
+[views.v.keybindings]
+"u" = "up"
+"b" = "bg"
+"o" = "one"
+"m" = "every"
+"d" = "ask"
+"f" = "fails"
+"i" = "dies"
+"p" = "signals"
+"#,
+            defaults = include_str!("../config/defaults.toml"),
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        for name in names {
+            let mut item = Item::new(*name);
+            item.set_value("name", serde_json::Value::String((*name).into()));
+            app.view.upsert_item(item);
+        }
+        app.view.list_complete = true;
+        app.recompute_cache();
+        app.jump_top();
+        (app, temp)
+    }
+
+    const FOUR: [&str; 4] = ["alpha", "bravo", "charlie", "delta"];
+
+    /// The selected rows, by name.
+    fn marked(app: &App) -> Vec<String> {
+        let mut ids: Vec<String> = app.view.marked.iter().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    /// Put the cursor on a row by its ID.
+    fn cursor_on(app: &mut App, id: &str) {
+        app.selected = app.view.index_of(id).unwrap();
+        app.selection_moved = true;
+    }
+
+    fn toggle(app: &mut App, ids: &[&str]) {
+        for id in ids {
+            cursor_on(app, id);
+            press(app, KeyCode::Char(' '));
+        }
+    }
+
+    /// The rows a waiting foreground action would run on.
+    fn waiting(app: &App) -> Vec<&str> {
+        app.pending_spawn
+            .as_ref()
+            .map(|spawn| {
+                spawn
+                    .rows
+                    .iter()
+                    .map(|(target, _)| target.id.as_str())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Run the waiting foreground action as the event loop does, without a
+    /// terminal to leave. One at a time, since `SIGINT` is for all of them.
+    fn run_waiting(app: &mut App) {
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let spawn = app.pending_spawn.take().expect("an action is waiting");
+        let foreground = Foreground::begin().unwrap();
+        let ran = app.run_rows(spawn, &foreground);
+        drop(foreground);
+        app.after_foreground(ran);
+    }
+
+    fn lines(temp: &tempfile::TempDir, file: &str) -> Vec<String> {
+        std::fs::read_to_string(temp.path().join(file))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn space_toggles_the_current_row_and_leaves_the_cursor_there() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        cursor_on(&mut app, "bravo");
+
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(marked(&app), ["bravo"]);
+        assert_eq!(current(&app), "bravo");
+
+        press(&mut app, KeyCode::Char(' '));
+        assert!(marked(&app).is_empty());
+        assert_eq!(current(&app), "bravo");
+    }
+
+    #[test]
+    fn a_range_runs_from_the_last_row_toggled_in_the_order_shown() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["charlie"]);
+        cursor_on(&mut app, "alpha");
+        press(&mut app, KeyCode::Char('X'));
+        assert_eq!(marked(&app), ["alpha", "bravo", "charlie"]);
+
+        // It adds to the selection, from the same row.
+        cursor_on(&mut app, "delta");
+        press(&mut app, KeyCode::Char('X'));
+        assert_eq!(marked(&app), FOUR);
+
+        // Sorted the other way, what lies between is what is shown between.
+        press(&mut app, KeyCode::Esc);
+        toggle(&mut app, &["delta"]);
+        press(&mut app, KeyCode::Char('s'));
+        cursor_on(&mut app, "charlie");
+        press(&mut app, KeyCode::Char('X'));
+        assert_eq!(marked(&app), ["charlie", "delta"]);
+    }
+
+    #[test]
+    fn a_range_under_a_filter_takes_only_the_rows_it_shows() {
+        let (mut app, _temp) = selecting_app(&["ant-1", "bee", "ant-2", "cat", "ant-3"]);
+        toggle(&mut app, &["ant-1"]);
+        app.filter_textarea = filter_input(&app.theme, "ant".into());
+        app.after_filter_change();
+        cursor_on(&mut app, "ant-3");
+
+        press(&mut app, KeyCode::Char('X'));
+
+        assert_eq!(marked(&app), ["ant-1", "ant-2", "ant-3"]);
+    }
+
+    #[test]
+    fn a_range_with_nowhere_to_start_is_the_current_row() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        cursor_on(&mut app, "bravo");
+        press(&mut app, KeyCode::Char('X'));
+        assert_eq!(marked(&app), ["bravo"], "nothing was toggled");
+
+        // The row toggled is one the filter now hides.
+        press(&mut app, KeyCode::Esc);
+        toggle(&mut app, &["alpha"]);
+        app.filter_textarea = filter_input(&app.theme, "delta".into());
+        app.after_filter_change();
+        press(&mut app, KeyCode::Char('X'));
+        assert_eq!(marked(&app), ["alpha", "delta"]);
+    }
+
+    #[test]
+    fn shift_space_selects_a_range_where_the_terminal_can_send_it() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["alpha"]);
+        cursor_on(&mut app, "charlie");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::SHIFT));
+
+        assert_eq!(marked(&app), ["alpha", "bravo", "charlie"]);
+    }
+
+    #[test]
+    fn selected_rows_run_in_the_order_shown_and_the_current_row_without_any() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        cursor_on(&mut app, "bravo");
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(waiting(&app), ["bravo"]);
+
+        app.pending_spawn = None;
+        toggle(&mut app, &["delta", "alpha"]);
+        cursor_on(&mut app, "bravo");
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(waiting(&app), ["alpha", "delta"]);
+
+        // Another sort, another order.
+        app.pending_spawn = None;
+        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(waiting(&app), ["delta", "alpha"]);
+
+        // Actions that don't opt in keep to the current row.
+        app.pending_spawn = None;
+        cursor_on(&mut app, "bravo");
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(waiting(&app), ["bravo"]);
+    }
+
+    #[test]
+    fn matching_runs_every_row_shown_in_the_foreground_too() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["alpha"]);
+
+        press(&mut app, KeyCode::Char('m'));
+
+        assert_eq!(waiting(&app), FOUR);
+    }
+
+    #[test]
+    fn hidden_selected_rows_are_left_out_and_counted() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["alpha", "bravo"]);
+        assert_eq!(
+            ui::view_title(&app, app.filtered_indices().len()),
+            "v · 4 · 2 selected"
+        );
+
+        app.filter_textarea = filter_input(&app.theme, "alpha".into());
+        app.after_filter_change();
+        assert_eq!(
+            ui::view_title(&app, app.filtered_indices().len()),
+            "v · 1 / 4 · 2 selected, 1 hidden"
+        );
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(waiting(&app), ["alpha"]);
+
+        // With all of them hidden, nothing runs: not even on the current row.
+        app.pending_spawn = None;
+        app.filter_textarea = filter_input(&app.theme, "delta".into());
+        app.after_filter_change();
+        for key in ['u', 'b', 'd'] {
+            app.notice = None;
+            press(&mut app, KeyCode::Char(key));
+            assert!(app.pending_spawn.is_none(), "{key}");
+            assert!(app.confirming.is_none(), "{key}");
+            assert!(app.view.actions_running.is_empty(), "{key}");
+            assert_eq!(app.notice.as_ref().unwrap().0, "Selected rows are hidden");
+        }
+
+        // Clearing the filter brings them back, still selected.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(marked(&app), ["alpha", "bravo"]);
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(waiting(&app), ["alpha", "bravo"]);
+    }
+
+    #[test]
+    fn clear_drops_the_selection_only_once_there_is_no_filter_or_search() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["alpha"]);
+        app.filter_textarea = filter_input(&app.theme, "a".into());
+        app.after_filter_change();
+        app.search_query = "br".into();
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.filter_text(), "");
+        assert_eq!(app.search_text(), "");
+        assert_eq!(marked(&app), ["alpha"]);
+
+        app.search_query = "br".into();
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(marked(&app), ["alpha"], "the search went first");
+
+        press(&mut app, KeyCode::Esc);
+        assert!(marked(&app).is_empty());
+        assert_eq!(app.view.anchor, None);
+    }
+
+    #[test]
+    fn a_reload_keeps_the_selection_of_the_rows_still_listed() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["alpha", "charlie", "delta"]);
+
+        list_again(&mut app, &["delta", "charlie", "bravo"]);
+
+        assert_eq!(marked(&app), ["charlie", "delta"]);
+        assert_eq!(app.view.anchor.as_deref(), Some("delta"));
+
+        list_again(&mut app, &["charlie"]);
+        assert_eq!(app.view.anchor, None);
+        // Listed again, it is not selected again.
+        list_again(&mut app, &["charlie", "delta"]);
+        assert_eq!(marked(&app), ["charlie"]);
+    }
+
+    #[tokio::test]
+    async fn each_view_has_its_own_selection_and_keeps_it() {
+        let config = Config::from_str(&format!(
+            r#"{defaults}
+[views.one]
+[views.one.list]
+command = "printf 'a\\nb\\n'"
+[views.one.actions]
+on = {{ view = "two" }}
+[views.one.keybindings]
+"l" = "on"
+[views.two]
+[views.two.list]
+command = "printf 'a\\nb\\n'"
+"#,
+            defaults = include_str!("../config/defaults.toml"),
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        app.load_view();
+        wait_for_lists(&mut app).await;
+        press(&mut app, KeyCode::Char(' '));
+
+        press(&mut app, KeyCode::Char('l'));
+        wait_for_lists(&mut app).await;
+        assert_eq!(app.view.name, "two");
+        assert!(marked(&app).is_empty());
+
+        press(&mut app, KeyCode::Char('['));
+        assert_eq!(app.view.name, "one");
+        assert_eq!(marked(&app), ["a"]);
+    }
+
+    #[test]
+    fn the_question_counts_the_rows_and_they_stand_until_answered() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["charlie", "delta"]);
+
+        // About a row it runs on, whichever the cursor is on.
+        cursor_on(&mut app, "alpha");
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(question(&app), Some("Do 2 from charlie?"));
+
+        // Neither the selection, the filter, nor the order changes the rows.
+        app.view.marked.clear();
+        app.filter_textarea = filter_input(&app.theme, "alpha".into());
+        app.after_filter_change();
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(waiting(&app), ["charlie", "delta"]);
+    }
+
+    #[test]
+    fn a_question_about_a_row_a_reload_dropped_runs_nothing() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["charlie", "delta"]);
+        press(&mut app, KeyCode::Char('d'));
+
+        list_again(&mut app, &["alpha", "bravo", "charlie"]);
+        press(&mut app, KeyCode::Char('y'));
+
+        assert!(app.pending_spawn.is_none());
+        let (_, message) = app.errors.back().unwrap();
+        assert!(message.contains("the list changed"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_failure_is_reported_the_rest_still_run_and_it_refreshes_once() {
+        let (mut app, temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["alpha", "bravo", "charlie"]);
+
+        press(&mut app, KeyCode::Char('f'));
+        run_waiting(&mut app);
+        wait_for_lists(&mut app).await;
+
+        assert_eq!(lines(&temp, "log"), ["alpha", "bravo", "charlie"]);
+        assert_eq!(lines(&temp, "listed").len(), 1);
+        assert_eq!(app.errors.len(), 1);
+        assert_eq!(app.errors[0].0, "bravo");
+        assert!(app.errors[0].1.contains("exit"), "{}", app.errors[0].1);
+        assert_eq!(app.notice, None);
+        assert_eq!(marked(&app), ["alpha", "bravo", "charlie"], "it stays");
+    }
+
+    #[tokio::test]
+    async fn a_command_ended_by_ctrl_c_stops_the_rest() {
+        let (mut app, temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["alpha", "bravo", "charlie", "delta"]);
+
+        press(&mut app, KeyCode::Char('i'));
+        run_waiting(&mut app);
+        wait_for_lists(&mut app).await;
+
+        assert_eq!(lines(&temp, "log"), ["alpha", "bravo"]);
+        assert!(app.errors.is_empty(), "stopping it is not its failure");
+        assert_eq!(app.notice.as_ref().unwrap().0, "Interrupted, 2 not run");
+        assert_eq!(lines(&temp, "listed").len(), 1);
+    }
+
+    #[test]
+    fn ctrl_c_stops_the_rest_even_when_the_command_carries_on() {
+        let (mut app, temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["alpha", "bravo", "charlie"]);
+
+        // As the terminal does, the signal reaches Portal as well.
+        press(&mut app, KeyCode::Char('p'));
+        run_waiting(&mut app);
+
+        assert_eq!(lines(&temp, "log"), ["alpha", "bravo"]);
+        assert!(app.running);
+        assert_eq!(app.notice.as_ref().unwrap().0, "Interrupted, 1 not run");
+    }
+
+    #[test]
+    fn details_are_refreshed_for_the_rows_that_ran() {
+        let config = Config::from_str(&format!(
+            r#"{defaults}
+[views.v]
+[views.v.list]
+command = "true"
+[views.v.details]
+command = "true"
+[views.v.actions]
+up = {{ run = "[ {{{{name}}}} != b ] || kill -INT $$", run_on = "selected", refresh = "details" }}
+[views.v.keybindings]
+"u" = "up"
+"#,
+            defaults = include_str!("../config/defaults.toml"),
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        for id in ["a", "b", "c"] {
+            let mut item = Item::new(id);
+            item.set_value("name", serde_json::Value::String(id.into()));
+            app.view.upsert_item(item);
+        }
+        app.recompute_cache();
+        toggle(&mut app, &["a", "b", "c"]);
+
+        press(&mut app, KeyCode::Char('u'));
+        run_waiting(&mut app);
+
+        let mut stale: Vec<&String> = app.view.stale.iter().collect();
+        stale.sort();
+        assert_eq!(stale, ["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn a_background_action_runs_on_the_selected_rows_shown() {
+        let (mut app, temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["bravo", "delta"]);
+
+        press(&mut app, KeyCode::Char('b'));
+        finished(&mut app).await;
+
+        let mut ran = lines(&temp, "log");
+        ran.sort();
+        assert_eq!(ran, ["bravo", "delta"]);
+    }
+
+    #[test]
+    fn the_action_picker_selects_rows_from_its_view_tab() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+
+        press(&mut app, KeyCode::Char('a'));
+        cycle_to_tab(&mut app, "View");
+        type_keys(&mut app, "toggle sel");
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(marked(&app), ["alpha"]);
     }
 }

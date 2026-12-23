@@ -39,6 +39,9 @@ pub enum RunOn {
     /// The row under the cursor.
     #[default]
     Current,
+    /// The selected rows the filter leaves, or the row under the cursor when
+    /// none are selected.
+    Selected,
     /// Every row the filter leaves.
     Matching,
 }
@@ -78,7 +81,7 @@ pub enum Action {
     JumpTop,
     JumpBottom,
     Quit,
-    /// Clear the filter and any active search.
+    /// Clear the filter and any active search, or else the selection.
     Clear,
     ClearFilter,
     ClearSearch,
@@ -96,6 +99,10 @@ pub enum Action {
     SearchNext,
     /// Move to the previous match of the active search.
     SearchPrevious,
+    /// Select the current row, or unselect it.
+    ToggleSelect,
+    /// Select every row from the last one toggled to the cursor.
+    SelectRange,
     /// Refresh the current item's details.
     RefreshCurrent,
     /// Refresh details for the filtered rows, or all items without a filter.
@@ -170,7 +177,7 @@ pub struct CommandConfig {
     /// What to reload after the command completes.
     #[serde(default)]
     pub refresh: Refresh,
-    /// Which rows to run on; `matching` is for background commands.
+    /// Which rows to run on; a handoff takes only the current one.
     #[serde(default)]
     pub run_on: RunOn,
     /// A question to answer before it runs, as text or an expression. `{count}`
@@ -430,8 +437,9 @@ impl From<KeyCode> for Key {
 impl From<KeyEvent> for Key {
     fn from(event: KeyEvent) -> Self {
         let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
+        // A shifted character is a different character, except for a space.
         let shift = event.modifiers.contains(KeyModifiers::SHIFT)
-            && !matches!(event.code, KeyCode::Char(_));
+            && !matches!(event.code, KeyCode::Char(c) if c != ' ');
         // Most terminals can't tell Ctrl+P from Ctrl+Shift+P.
         let code = match event.code {
             KeyCode::Char(c) if ctrl => KeyCode::Char(c.to_ascii_lowercase()),
@@ -534,6 +542,8 @@ pub fn parse_action(
             "search_backward" => Some(Action::SearchBackward),
             "search_next" | "next_match" => Some(Action::SearchNext),
             "search_previous" | "previous_match" => Some(Action::SearchPrevious),
+            "toggle_select" => Some(Action::ToggleSelect),
+            "select_range" => Some(Action::SelectRange),
             "refresh_current" => Some(Action::RefreshCurrent),
             "refresh" => Some(Action::Refresh),
             "reload" => Some(Action::Reload),
@@ -589,7 +599,7 @@ impl Action {
             Action::JumpBottom => "Jump to bottom".into(),
 
             Action::Quit => "Quit".into(),
-            Action::Clear => "Clear the filter and search".into(),
+            Action::Clear => "Clear filter, search, selection".into(),
             Action::ClearFilter => "Clear the filter".into(),
             Action::ClearSearch => "Clear the search".into(),
             Action::Back => "Back to the last view".into(),
@@ -600,6 +610,8 @@ impl Action {
             Action::SearchBackward => "Search backward".into(),
             Action::SearchNext => "Next match".into(),
             Action::SearchPrevious => "Previous match".into(),
+            Action::ToggleSelect => "Toggle selection".into(),
+            Action::SelectRange => "Select a range".into(),
             Action::RefreshCurrent => "Refresh this item".into(),
             Action::Refresh => "Refresh details".into(),
             Action::Reload => "Reload everything".into(),
@@ -655,6 +667,8 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
 
         Action::DefaultAction => (1, 0, 0, ""),
         Action::ActionMenu => (1, 1, 0, ""),
+        Action::ToggleSelect => (1, 1, 1, ""),
+        Action::SelectRange => (1, 1, 2, ""),
         Action::Goto { view, .. } => (1, 2, 0, view.as_str()),
         Action::Copy { value, .. } => (1, 3, 0, value.as_str()),
         Action::RefreshCurrent => (1, 4, 0, ""),
@@ -943,6 +957,8 @@ mod tests {
             ("unsort", Action::Unsort),
             ("select_view", Action::SelectView),
             ("select_theme", Action::SelectTheme),
+            ("toggle_select", Action::ToggleSelect),
+            ("select_range", Action::SelectRange),
             ("refresh_current", Action::RefreshCurrent),
             ("refresh", Action::Refresh),
             ("reload", Action::Reload),
@@ -1547,5 +1563,19 @@ mod tests {
         assert!(mode.to_string().contains("`mode`"), "{mode}");
         let unknown = action("view = \"x\"\nvew = \"y\"\n").unwrap_err();
         assert!(unknown.to_string().contains("unknown field"), "{unknown}");
+    }
+
+    #[test]
+    fn shift_space_is_told_from_space_and_shifted_characters_are_not() {
+        let shifted = |c| Key::from(KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT));
+        assert_eq!(Some(shifted(' ')), parse_key("<S-Space>"));
+        assert_ne!(parse_key("<S-Space>"), parse_key("<Space>"));
+        assert_eq!(Some(shifted('X')), parse_key("X"));
+
+        let keys = default_keymap();
+        assert_eq!(keys[&parse_key("<Space>").unwrap()], Action::ToggleSelect);
+        assert_eq!(keys[&parse_key("X").unwrap()], Action::SelectRange);
+        assert_eq!(keys[&parse_key("<S-Space>").unwrap()], Action::SelectRange);
+        assert_eq!(key_for(&keys, &Action::SelectRange).as_deref(), Some("X"));
     }
 }

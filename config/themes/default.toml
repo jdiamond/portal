@@ -19,7 +19,8 @@ label = "Default"
 # body = "white on black"
 
 # What Portal draws itself.
-# A background only, so each cell keeps its own color. Try "black on cyan bold"
+# `selected` is the row under the cursor; rows picked with `Space` have a mark
+# in `accent`. A background only, so each cell keeps its own color. Try "black on cyan bold"
 # for something louder.
 selected = "on 237"
 header = "dim bold"

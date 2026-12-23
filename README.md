@@ -90,7 +90,7 @@ Read a view before you use it: it's a shell script with a few columns around it.
 | [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one | |
 | [`repos`](config/views/repos.toml) | Directories and their Git status, and `w` goes to a repository's worktrees | `git`, `jq` |
 | [`npm-global`](config/views/npm-global.toml) | Outdated global npm packages, upgraded with `u` | `npm`, `jq` |
-| [`brew`](config/views/brew.toml) | Outdated Homebrew formulae and casks: `u` upgrades one, `U` all, `o` opens release notes | `brew`, `jq` |
+| [`brew`](config/views/brew.toml) | Outdated Homebrew formulae and casks: `u` upgrades the selected ones, `U` all, `o` opens release notes | `brew`, `jq` |
 
 ### `repos`
 
@@ -102,8 +102,9 @@ folders) for Git repositories. To start on it every time, set
 |---|---|
 | `Enter` | Go to the directory (with zoxide's `z` if your shell has it) |
 | `a` | Choose an action from the picker |
-| `f` / `F` | Fetch the current repo / all visible repos |
-| `p` / `P` | Pull (fast-forward only) the current repo / all visible repos |
+| `Space` / `X` | [Select](#selecting-rows) a repo / a range of repos |
+| `f` / `F` | Fetch the selected repos / all visible repos |
+| `p` / `P` | Pull (fast-forward only) the selected repos / all visible repos |
 | `r` | Refresh the current repo's status |
 | `R` | Refresh the status of all repos, or only matching repos while filtering |
 | `l` | Open Lazygit |
@@ -406,7 +407,7 @@ the list, and press `Enter` to run one. The picker has tabs by scope:
 | Tab | Shows |
 |---|---|
 | **Item** | The view's actions for the current item, with the view's default action first |
-| **View** | Actions for the current view or session: reload, refresh details, refresh the current item's details, next sort, choose sort, and clear the sort. Refresh entries are hidden when the view has no details |
+| **View** | Actions for the current view or session: reload, refresh details, refresh the current item's details, next sort, choose sort, clear the sort, toggle the current row's selection, and select a range. Refresh entries are hidden when the view has no details |
 | **Global** | App-wide actions: choose view, choose theme, toggle help, show error log, and quit |
 | **All** | Item, then View, then Global |
 
@@ -431,8 +432,8 @@ run in the `path` directory when an item has one.
 | Option | Meaning |
 |---|---|
 | `mode` | See [shell modes](#shell-modes) |
-| `run_on` | `"current"` (default) runs on the row under the cursor; `"matching"` runs once for every row the filter leaves (background only) |
-| `refresh = "list"` | Run the view's list command again afterwards (not for a handoff). A background action does it once, after the last item it ran on |
+| `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](#selecting-rows); or `"matching"`, every row the filter leaves. A handoff takes only `"current"` |
+| `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on |
 | `refresh = "details"` | Rerun details for the items it ran on |
 | `refresh = false` | Refresh nothing (default) |
 | `invalidates` | Make rows of another view stale; see [below](#invalidating-another-view) |
@@ -442,6 +443,42 @@ run in the `path` directory when an item has one.
 | `help` | Label in the action picker and `?` popup |
 
 See [`config/views/npm-global.toml`](config/views/npm-global.toml) for a complete view.
+
+### Selecting rows
+
+`Space` selects the current row, or unselects it, without moving. `X` selects
+everything from the row you last toggled to the cursor, in the order on screen;
+`Shift+Space` does the same in terminals that can tell it apart from `Space`,
+which many can't. A selected row has a `✓` beside it, and the title bar counts
+them.
+
+An action with `run_on = "selected"` runs once for each selected row, in the
+order shown, or on the current row when none are selected:
+
+```toml
+[views.brew.actions]
+upgrade = { run = "brew upgrade {{name}}", run_on = "selected", refresh = "list" }
+```
+
+Of the built-in views' actions, fetch and pull in `repos` and upgrading in
+`brew` and `npm-global` work this way. The rest, and `copy` and `view` actions,
+use the current row.
+
+- The selection stays through sorting, filtering, reloading, and running an
+  action. A row that is no longer listed is dropped from it.
+- An action runs only on the selected rows the filter shows. The title counts
+  the others, as `5 selected, 2 hidden`, and clearing the filter brings them
+  back. With all of them hidden, the action does nothing.
+- `clear` (`Esc` or `Ctrl+C`) clears the selection once there is no filter or
+  search left to clear.
+- Each view has its own selection, which `[` and `]` bring back with it.
+
+In the foreground, Portal leaves the screen once, runs the command for one row
+after another, and returns after the last, refreshing once. A failure is
+reported in the status bar and `e`, and the rest still run. `Ctrl+C` stops the
+command running and the rows after it; Portal stays open. This is so for any
+foreground action, on one row or many. A command that ends with status 130, as
+programs that read `Ctrl+C` themselves do, stops the rest too.
 
 ### Copying a field
 
@@ -483,12 +520,14 @@ remove = { run = 'git worktree remove {{path}}', confirm = '{"Remove worktree " 
 ```
 
 The question is literal text or one expression in curlies, like an element's
-fields. It sees `item`, the current item, `vars`, the view's vars as it was
-opened, and `count`, how many items the action runs on: one, or every visible
-item for a background action with `run_on = "matching"`, which asks once and
-not for each. Say what the action will do, such as `'{"Delete " + string(count) + " files?"}'`.
-Nothing is asked when there is nothing to run on. A question that fails, such as
-one that comes to `null`, is reported and the action doesn't run.
+fields. It sees `item`, `vars`, the view's vars as it was opened, and `count`,
+how many rows the action will run on. It asks once, however many that is, so say
+what the action will do, such as `'{"Delete " + string(count) + " files?"}'`.
+`item` is the current item if the action will run on it, and otherwise the first
+row it will run on. Those rows are fixed when the question is asked; if a reload
+drops one before you answer, nothing runs. Nothing is asked when there is
+nothing to run on. A question that fails, such as one that comes to `null`, is
+reported and the action doesn't run.
 
 A tweak in `config.toml` turns a question off for an action that has one:
 
@@ -817,7 +856,7 @@ theme styles the same classes, so every theme works with every view.
 | `selected`, `header`, `title`, `border`, `search`, `stale` | The row under the cursor, the table header, the title, borders, search matches, and rows showing values from before a refresh |
 | `popup`, `status` | The help popup's border, and the status bar and its prompts |
 | `body` | The whole screen. Unset, it is your terminal's own colors |
-| `muted`, `accent` | Quiet and standout text; `muted` also styles the key hints |
+| `muted`, `accent` | Quiet and standout text; `muted` also styles the key hints, and `accent` the mark beside a selected row |
 | `success`, `info`, `warning`, `error`, `critical` | What a value means, from good to bad |
 
 Press `t` to choose a theme. The picker shows each theme's label, with
@@ -914,8 +953,9 @@ cancels the prompt without changing the active search. The status bar shows the
 active search with `↓` for forward or `↑` for backward.
 
 Press `=` to filter the active view's search fields, and `Enter` to keep the
-filter. `Esc` or `Ctrl+C` clears the filter and any active search. `clear_filter`
-and `clear_search` are also bindable if you want them cleared separately. `q`
+filter. `Esc` or `Ctrl+C` clears the filter and any active search, and with
+neither left, the [selection](#selecting-rows). `clear_filter` and
+`clear_search` are also bindable if you want them cleared separately. `q`
 quits.
 
 ## Keybindings
@@ -941,6 +981,9 @@ Global keys:
 "]" = "forward"
 "<Esc>" = "clear"
 "<C-c>" = "clear"
+"<Space>" = "toggle_select"
+"X" = "select_range"
+"<S-Space>" = "select_range"
 "r" = "refresh_current"
 "R" = "refresh"
 # "L" = "reload"             # reload has no default key
@@ -964,7 +1007,7 @@ Key notation: a character (`j`, `q`, `[`) or a name in angle brackets (`<Enter>`
 `<Space>`). `C-` adds Ctrl and `A-` adds Alt, as in `<C-u>` and `<A-x>`, and
 `S-` adds Shift to a name. Terminals don't deliver every combination: many send
 `Ctrl+I` as `Tab` and `Ctrl+M` as `Enter`, some need a setting to send Alt, and
-only some can tell `<S-Enter>` from `<Enter>`.
+only some can tell `<S-Enter>` from `<Enter>`, or `<S-Space>` from `<Space>`.
 
 While you're typing a filter or search query, characters are text. In the
 filter prompt, a key bound to `clear` or `clear_filter` still works if it isn't a
@@ -974,7 +1017,7 @@ cycles tabs when there are tabs.
 
 ### Shell modes
 
-- `"foreground"` — suspend the TUI, run the command, then return. Good for `lazygit`, `nvim`, `git log`.
+- `"foreground"` — suspend the TUI, run the command (for [each selected row](#selecting-rows), if it says to), then return. `Ctrl+C` stops the command without quitting Portal. Good for `lazygit`, `nvim`, `git log`.
 - `"background"` — the TUI stays active; a failure is reported against its item, with what the command printed to stderr, in the status bar, with a hint for the errors log (`e`). Good for `git fetch`, `open .`.
 - `"handoff"` — portal writes a shell script with `ITEM` and `ITEM_NAME` variables plus your command, then quits. The shell wrapper `source`s the script, so the command can change your shell's directory.
 

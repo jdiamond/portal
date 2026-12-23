@@ -118,40 +118,63 @@ pub(crate) fn view_title(app: &crate::app::App, count: usize) -> String {
 }
 
 /// The same, within `width` cells. What the view was opened with gives way from
-/// its start, since the end of a path says the most, and the count stays.
+/// its start, since the end of a path says the most, and the counts stay. With
+/// rows selected the label gives way too, from its end.
 pub(crate) fn view_title_within(app: &crate::app::App, count: usize, width: usize) -> String {
-    use ratatui::text::Line;
     let full = view_title(app, count);
     let (label, args, count) = title_parts(app, count);
     let cells = |text: &str| Line::from(text).width();
-    if args.is_empty() || cells(&full) <= width {
+    if cells(&full) <= width {
         return full;
     }
-    let (head, tail) = (format!("{label}: "), format!(" · {count}"));
-    let Some(room) = width.checked_sub(cells(&head) + cells(&tail) + 1) else {
+    let tail = format!(" · {count}");
+    if !args.is_empty() {
+        let head = format!("{label}: ");
+        if let Some(room) = width.checked_sub(cells(&head) + cells(&tail) + 1) {
+            let mut kept: Vec<char> = Vec::new();
+            for c in args.chars().rev() {
+                let mut next = vec![c];
+                next.extend(&kept);
+                if cells(&next.iter().collect::<String>()) > room {
+                    break;
+                }
+                kept = next;
+            }
+            return format!("{head}…{}{tail}", kept.into_iter().collect::<String>());
+        }
+    }
+    if app.view.marked.is_empty() {
         return full;
-    };
-    let mut kept: Vec<char> = Vec::new();
-    for c in args.chars().rev() {
-        let mut next = vec![c];
-        next.extend(&kept);
-        if cells(&next.iter().collect::<String>()) > room {
+    }
+    let room = width.saturating_sub(cells(&tail) + 1);
+    let mut kept = String::new();
+    for c in label.chars() {
+        kept.push(c);
+        if cells(&kept) > room {
+            kept.pop();
             break;
         }
-        kept = next;
     }
-    format!("{head}…{}{tail}", kept.into_iter().collect::<String>())
+    format!("{}…{tail}", kept.trim_end())
 }
 
 /// What the title bar's left says, in pieces: the view's label, the values it
-/// was opened with, and how many items it shows.
+/// was opened with, and how many items it shows and has selected.
 fn title_parts(app: &crate::app::App, count: usize) -> (String, String, String) {
     let total = app.view.items.len();
-    let count = if !app.filtering && app.filter_text().is_empty() {
+    let mut count = if !app.filtering && app.filter_text().is_empty() {
         total.to_string()
     } else {
         format!("{count} / {total}")
     };
+    let selected = app.view.marked.len();
+    if selected > 0 {
+        count.push_str(&format!(" · {selected} selected"));
+        let hidden = app.hidden_selected();
+        if hidden > 0 {
+            count.push_str(&format!(", {hidden} hidden"));
+        }
+    }
     // What it was opened with says which one this is.
     let args: Vec<&str> = app.view.args.iter().map(|(_, arg)| arg.as_str()).collect();
     (app.view.label.clone(), args.join(", "), count)

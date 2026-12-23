@@ -3,10 +3,13 @@
 /// started. With no terminal there, a command that tries to prompt fails.
 use std::collections::BTreeSet;
 use std::io;
+use std::os::unix::process::ExitStatusExt;
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, ProcessSession};
+use signal_hook::consts::SIGINT;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
@@ -215,8 +218,98 @@ pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     })
 }
 
+/// Whose `SIGINT` the next one is. A command in the foreground shares Portal's
+/// process group, so `Ctrl+C` there reaches both, and it is meant for the
+/// command. Portal hears of a signal some time after it arrives, which may be
+/// after the command has gone, so this remembers what it still has to hear.
+#[derive(Debug, Default)]
+struct Interrupts {
+    /// A command has the terminal.
+    foreground: bool,
+    /// Portal has heard of a signal while this command had it.
+    heard: bool,
+    /// A signal arrived for a command that ended before Portal heard of it.
+    owed: bool,
+}
+
+impl Interrupts {
+    fn begin(&mut self) {
+        self.foreground = true;
+        self.heard = false;
+    }
+
+    /// The command gave the terminal back, having been sent a signal or not.
+    fn end(&mut self, signaled: bool) {
+        self.foreground = false;
+        self.owed |= signaled && !self.heard;
+    }
+
+    /// Portal heard of a `SIGINT`. Returns whether it was a command's, and so
+    /// not one to quit on.
+    fn hear(&mut self) -> bool {
+        if std::mem::take(&mut self.owed) {
+            return true;
+        }
+        self.heard |= self.foreground;
+        self.foreground
+    }
+}
+
+static INTERRUPTS: Mutex<Interrupts> = Mutex::new(Interrupts {
+    foreground: false,
+    heard: false,
+    owed: false,
+});
+
+fn interrupts() -> MutexGuard<'static, Interrupts> {
+    INTERRUPTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Held while commands have the terminal: `Ctrl+C` then stops them and leaves
+/// Portal running. Take it before leaving raw mode, where `Ctrl+C` is only a
+/// key, and drop it after returning to it.
+pub struct Foreground {
+    /// Set by the signal handler itself, so it is up to date as soon as the
+    /// signal has arrived.
+    signaled: Arc<AtomicBool>,
+    handler: signal_hook::SigId,
+}
+
+impl Foreground {
+    pub fn begin() -> io::Result<Self> {
+        let signaled = Arc::new(AtomicBool::new(false));
+        interrupts().begin();
+        match signal_hook::flag::register(SIGINT, signaled.clone()) {
+            Ok(handler) => Ok(Self { signaled, handler }),
+            Err(error) => {
+                interrupts().end(false);
+                Err(error)
+            }
+        }
+    }
+
+    /// Whether `Ctrl+C` has been pressed since this began.
+    pub fn interrupted(&self) -> bool {
+        self.signaled.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Foreground {
+    fn drop(&mut self) {
+        interrupts().end(self.interrupted());
+        signal_hook::low_level::unregister(self.handler);
+    }
+}
+
+/// Whether a command ended because of `Ctrl+C`: killed by `SIGINT`, or saying
+/// so with status 130, as a program does that reads the key itself.
+pub(crate) fn ended_by_interrupt(status: ExitStatus) -> bool {
+    status.signal() == Some(SIGINT) || status.code() == Some(128 + SIGINT)
+}
+
 /// A signal that ends Portal doesn't reach other sessions, so kill them first
-/// and then let the signal take its usual effect. Call from within a runtime.
+/// and then let the signal take its usual effect. A `SIGINT` meant for a
+/// command in the [`Foreground`] is left to it. Call from within a runtime.
 pub fn kill_on_signals() -> io::Result<()> {
     for kind in [
         SignalKind::interrupt(),
@@ -225,7 +318,11 @@ pub fn kill_on_signals() -> io::Result<()> {
     ] {
         let mut signals = signal(kind)?;
         tokio::spawn(async move {
-            signals.recv().await;
+            while signals.recv().await.is_some() {
+                if kind != SignalKind::interrupt() || !interrupts().hear() {
+                    break;
+                }
+            }
             for &group in running().iter() {
                 kill(group);
             }
@@ -276,6 +373,44 @@ mod tests {
 
         eventually(|| !alive(sleep)).await;
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_signal_is_the_commands_whenever_portal_hears_of_it() {
+        let mut interrupts = Interrupts::default();
+        assert!(!interrupts.hear(), "nothing has the terminal");
+
+        // Heard while the command still runs.
+        interrupts.begin();
+        assert!(interrupts.hear());
+        interrupts.end(true);
+        assert!(!interrupts.hear(), "the next one is Portal's");
+
+        // Heard only after the command has gone.
+        interrupts.begin();
+        interrupts.end(true);
+        assert!(interrupts.hear());
+        assert!(!interrupts.hear());
+
+        // A command that no signal reached owes nothing.
+        interrupts.begin();
+        interrupts.end(false);
+        assert!(!interrupts.hear());
+    }
+
+    #[test]
+    fn an_interrupted_command_is_told_from_a_failed_one() {
+        let status = |script: &str| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .status()
+                .unwrap()
+        };
+        assert!(ended_by_interrupt(status("kill -INT $$")));
+        assert!(ended_by_interrupt(status("exit 130")));
+        assert!(!ended_by_interrupt(status("exit 1")));
+        assert!(!ended_by_interrupt(status("kill -TERM $$")));
+        assert!(!ended_by_interrupt(status("true")));
     }
 
     #[tokio::test]

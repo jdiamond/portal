@@ -1568,8 +1568,8 @@ fn validate_action(mode: &ShellMode, refresh: Refresh, run_on: RunOn, name: &str
     if refresh != Refresh::None && *mode == ShellMode::Handoff {
         anyhow::bail!("{name}: a handoff quits Portal, so it cannot refresh");
     }
-    if run_on == RunOn::Matching && *mode != ShellMode::Background {
-        anyhow::bail!("{name}: `run_on = \"matching\"` requires background mode");
+    if run_on != RunOn::Current && *mode == ShellMode::Handoff {
+        anyhow::bail!("{name}: a handoff takes one row, so `run_on` must be \"current\"");
     }
     Ok(())
 }
@@ -2905,8 +2905,18 @@ act = {action}
         };
         let error = |action| format!("{:#}", config(action).unwrap_err());
 
-        assert!(config(r#"{ run = "x", mode = "background", run_on = "matching" }"#).is_ok());
-        assert!(error(r#"{ run = "x", run_on = "matching" }"#).contains("requires background"));
+        for run_on in ["current", "selected", "matching"] {
+            for mode in ["foreground", "background"] {
+                let action = format!(r#"{{ run = "x", mode = "{mode}", run_on = "{run_on}" }}"#);
+                assert!(config(&action).is_ok(), "{action}");
+            }
+        }
+        assert!(config(r#"{ run = "x", mode = "handoff", run_on = "current" }"#).is_ok());
+        for run_on in ["selected", "matching"] {
+            let action = format!(r#"{{ run = "x", mode = "handoff", run_on = "{run_on}" }}"#);
+            let error = format!("{:#}", config(&action).unwrap_err());
+            assert!(error.contains("takes one row"), "{error}");
+        }
         assert!(error(r#"{ run = "x", refresh = "details" }"#).contains("requires `details`"));
         assert!(error(r#"{ run = "x", refresh = "rows" }"#).contains("refresh"));
     }
@@ -2943,10 +2953,6 @@ act = {action}
         );
         refused(action("all = true"), "unknown field `all`");
         refused(action("refresh = true"), "not true");
-        refused(
-            action(r#"run_on = "selected""#),
-            "unknown variant `selected`",
-        );
     }
 
     #[test]

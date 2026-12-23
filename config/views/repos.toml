@@ -206,9 +206,9 @@ width = "pct:7"
 [views.repos.actions]
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to directory" }
-fetch = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", refresh = "details", help = "Fetch current repo" }
+fetch = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", run_on = "selected", refresh = "details", help = "Fetch selected repos" }
 fetch_all = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", run_on = "matching", refresh = "details", help = "Fetch shown repos" }
-pull = { run = 'git -C {{path}} pull --ff-only --quiet', mode = "background", refresh = "details", help = "Pull current repo" }
+pull = { run = 'git -C {{path}} pull --ff-only --quiet', mode = "background", run_on = "selected", refresh = "details", help = "Pull selected repos" }
 # Pulling everything skips branches that have no upstream to pull from.
 pull_all = { run = 'git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", run_on = "matching", refresh = "details", help = "Pull shown repos" }
 lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "Open Lazygit" }

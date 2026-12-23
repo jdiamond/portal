@@ -1,12 +1,17 @@
 /// Flat list view: all items in a single filterable/sortable list.
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Modifier;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Padding, Row, Table, TableState};
 
 use crate::app::App;
 use crate::config::Border;
 use crate::ui;
+
+/// What marks a selected row, beside it. A mark rather than a color, so it
+/// reads without one and apart from the row under the cursor.
+const MARK: &str = "✓";
 
 /// Draw the item list.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
@@ -18,17 +23,25 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     let theme = app.theme();
     let border = app.border();
-    let sort = ui::sort_title(app).map(|sort| framed_sort(border, &sort));
+    let mut sort = ui::sort_title(app).map(|sort| framed_sort(border, &sort));
     // The title gives way to the sort, which sits on the same line, with a
     // little room left for the corners and the rule between them.
-    let room = usize::from(area.width).saturating_sub(
+    let width = usize::from(area.width);
+    let mut room = width.saturating_sub(
         sort.as_ref()
             .map_or(0, |sort| Line::from(sort.as_str()).width())
             + 4,
     );
+    // Except that what is selected matters more than how it's sorted.
+    let selecting = !app.view.marked.is_empty();
+    if selecting && Line::from(ui::view_title(app, indices.len())).width() > room {
+        sort = None;
+        room = width.saturating_sub(4);
+    }
+    let padding = padding(border, selecting);
     let mut block = frame_block(border)
         .border_style(theme.style("border"))
-        .padding(padding(border))
+        .padding(padding)
         .title(Line::styled(
             framed_title(border, &ui::view_title_within(app, indices.len(), room)),
             theme.style("title"),
@@ -38,10 +51,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     // The frame, and the header if there is one, take from the rows that fit.
-    let inside = block.inner(area).height;
-    app.rows_on_screen.set(usize::from(
-        inside.saturating_sub(u16::from(app.view.table.show_header)),
-    ));
+    let inner = block.inner(area);
+    let header = u16::from(app.view.table.show_header);
+    app.rows_on_screen
+        .set(usize::from(inner.height.saturating_sub(header)));
 
     let columns = &app.view.table.columns;
 
@@ -115,6 +128,28 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     frame.render_stateful_widget(table, area, &mut table_state);
+
+    // The marks go in the space left of the cells, which the table leaves be.
+    if !selecting || padding.left == 0 {
+        return;
+    }
+    let left = inner.x.saturating_sub(padding.left);
+    let buffer = frame.buffer_mut();
+    for (y, &index) in (inner.y + header..inner.bottom()).zip(window) {
+        // Without a frame at the side, the cursor's row runs to the edge.
+        if index == app.list_selected() && matches!(border, Border::Top | Border::None) {
+            buffer.set_style(Rect::new(left, y, padding.left, 1), theme.style("selected"));
+        }
+        let marked = app
+            .view
+            .items
+            .get(index)
+            .is_some_and(|item| app.view.marked.contains(&item.id));
+        if marked && let Some(cell) = buffer.cell_mut((left, y)) {
+            cell.set_symbol(MARK)
+                .set_style(theme.style("accent").add_modifier(Modifier::BOLD));
+        }
+    }
 }
 
 /// The block that frames a table.
@@ -128,10 +163,12 @@ fn frame_block(border: Border) -> Block<'static> {
 }
 
 /// Space between the frame and the cells. Without sides to the frame there is
-/// nothing to keep the cells from, so they run to the edges.
-fn padding(border: Border) -> Padding {
+/// nothing to keep the cells from, so they run to the edges, until there are
+/// selected rows to mark beside them.
+fn padding(border: Border, selecting: bool) -> Padding {
     match border {
         Border::Full | Border::Rounded => Padding::new(1, 1, 0, 0),
+        Border::Top | Border::None if selecting => Padding::new(2, 0, 0, 0),
         Border::Top | Border::None => Padding::ZERO,
     }
 }
@@ -515,5 +552,109 @@ width = "auto"
         let top: String = (0..30).map(|x| buffer[(x, 0)].symbol()).collect();
         assert!(top.starts_with("Things · 1"), "got: {top}");
         assert!(!top.contains("sort"), "got: {top}");
+    }
+
+    /// Select these rows of an app's view.
+    fn mark(app: &mut App, ids: &[&str]) {
+        app.view.marked.extend(ids.iter().map(|id| id.to_string()));
+    }
+
+    #[test]
+    fn selected_rows_are_marked_beside_the_cells_without_a_side_frame() {
+        let mut app = named_app(&numbered(3));
+        let before = lines(&app, 5);
+        assert!(before[2].starts_with("item-00"), "got: {before:?}");
+
+        mark(&mut app, &["item-01"]);
+        let after = lines(&app, 5);
+
+        assert!(after[0].starts_with("v · 3 · 1 selected"), "{after:?}");
+        assert!(after[1].starts_with("  One"), "{after:?}");
+        assert!(after[2].starts_with("  item-00"), "{after:?}");
+        assert!(after[3].starts_with("✓ item-01"), "{after:?}");
+
+        // The cursor's row still runs to the edge, and is not marked by it.
+        let mut terminal = Terminal::new(TestBackend::new(60, 5)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, frame.area(), &app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let current = app.theme().style("selected").bg.unwrap();
+        for x in [0, 1, 2, 59] {
+            assert_eq!(buffer[(x, 2)].bg, current, "{x}");
+            assert_ne!(buffer[(x, 3)].bg, current, "{x}");
+        }
+    }
+
+    #[test]
+    fn a_box_marks_selected_rows_in_its_padding_so_nothing_moves() {
+        let config =
+            Config::from_str("border = \"full\"\n[views.v.list]\ncommand = \"true\"\n").unwrap();
+        let mut app = App::new(config, None, None);
+        for id in ["a", "b"] {
+            let mut item = crate::item::Item::new(id);
+            item.set_value("name", serde_json::Value::String(id.into()));
+            app.view.items.push(item);
+        }
+        app.recompute_cache();
+        let before = lines(&app, 5);
+        mark(&mut app, &["a"]);
+        let after = lines(&app, 5);
+
+        assert!(before[1].starts_with("│ a "), "{before:?}");
+        assert!(after[1].starts_with("│✓a "), "{after:?}");
+        assert_eq!(after[2], before[2]);
+    }
+
+    #[test]
+    fn at_40_columns_what_is_selected_stays_in_the_title() {
+        let config = Config::from_str(
+            "[views.v]\nlabel = \"Outdated Homebrew packages\"\ndefault_sort = \"name\"\n\
+             [views.v.list]\ncommand = \"true\"\n\
+             [views.v.sorts.name]\nfield = \"name\"\nlabel = \"most used\"\n",
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        for i in 0..12 {
+            let id = format!("item-{i:02}");
+            let mut item = crate::item::Item::new(&id);
+            item.set_value("name", serde_json::Value::String(id.clone()));
+            app.view.items.push(item);
+        }
+        app.recompute_cache();
+        let title = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
+            terminal
+                .draw(|frame| draw(frame, frame.area(), app))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..40).map(|x| buffer[(x, 0)].symbol()).collect::<String>()
+        };
+
+        mark(
+            &mut app,
+            &["item-00", "item-01", "item-02", "item-03", "item-04"],
+        );
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["item".into()]);
+        app.recompute_cache();
+        let filtered = title(&app);
+        assert!(filtered.contains("12 / 12 · 5 selected"), "{filtered}");
+
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["11".into()]);
+        app.recompute_cache();
+        let hidden = title(&app);
+        assert!(
+            hidden.contains("· 1 / 12 · 5 selected, 5 hidden"),
+            "{hidden}"
+        );
+        assert!(hidden.contains('…'), "the label gives way: {hidden}");
+
+        // With room for both, the sort stays beside it.
+        app.view.label = "Brew".into();
+        app.view.marked.retain(|id| id == "item-00");
+        app.filter_textarea = ratatui_textarea::TextArea::default();
+        app.recompute_cache();
+        app.view.marked.clear();
+        assert!(title(&app).contains("sort: most used"));
     }
 }

@@ -114,6 +114,10 @@ pub struct View {
     pub(crate) reload_on_return: bool,
     /// Where the user was when they last left.
     pub(crate) place: Place,
+    /// The IDs of the rows the user has selected, all of them listed.
+    pub(crate) marked: HashSet<String>,
+    /// The ID of the row toggled last, where a range selection starts.
+    pub(crate) anchor: Option<String>,
     pub name: String,
     /// What a person sees the view called.
     pub label: String,
@@ -318,6 +322,8 @@ impl View {
             select: None,
             reload_on_return: false,
             place: Place::default(),
+            marked: HashSet::new(),
+            anchor: None,
             label: config.label.unwrap_or_else(|| config.name.clone()),
             name: config.name,
             table: config.table,
@@ -600,6 +606,8 @@ impl View {
         self.cell_cache
             .get_mut()
             .retain(|id, _| listed.contains_key(id));
+        self.marked.retain(|id| listed.contains_key(id));
+        self.anchor.take_if(|id| !listed.contains_key(id));
         true
     }
 

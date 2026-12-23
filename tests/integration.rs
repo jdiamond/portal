@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use portal::config::{Config, ViewConfig};
 use portal::expr::Argument;
 use portal::item::Item;
-use portal::keymap::{ActionConfig, KeyBindingConfig};
+use portal::keymap::{ActionConfig, KeyBindingConfig, RunOn};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -879,4 +879,30 @@ fn list_views_omits_hidden_files_and_builtins() {
     assert!(names.contains(&"visible"), "{names:?}");
     assert!(!names.contains(&"hidden"), "{names:?}");
     assert!(!names.contains(&"npm-global"), "{names:?}");
+}
+
+#[test]
+fn only_fetch_pull_and_upgrade_run_on_the_selected_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.toml");
+    std::fs::write(&config_path, "").unwrap();
+    let config = Config::load(Some(config_path)).unwrap();
+    let selected = |file: &str| {
+        let (_, views) = config.open(file).unwrap();
+        let mut names: Vec<String> = Vec::new();
+        for view in &views {
+            for (name, action) in &view.actions {
+                if matches!(action, ActionConfig::Shell(command) if command.run_on == RunOn::Selected)
+                {
+                    names.push(format!("{}.{name}", view.name));
+                }
+            }
+        }
+        names.sort();
+        names
+    };
+    assert_eq!(selected("repos"), ["repos.fetch", "repos.pull"]);
+    assert_eq!(selected("brew"), ["brew.upgrade"]);
+    assert_eq!(selected("npm-global"), ["npm-global.upgrade"]);
+    assert!(selected("dirs").is_empty());
 }
