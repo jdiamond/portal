@@ -7133,10 +7133,12 @@ command = "printf package"
             press(&mut app, KeyCode::Down);
         }
         assert_eq!(app.theme_name, "catppuccin-mocha");
-        assert_eq!(
-            app.theme.style("selected").bg,
-            Some(ratatui::style::Color::Rgb(0x45, 0x47, 0x5a))
-        );
+        let expected = if crate::ui::theme::true_color() {
+            ratatui::style::Color::Rgb(0x45, 0x47, 0x5a)
+        } else {
+            ratatui::style::Color::Indexed(239)
+        };
+        assert_eq!(app.theme.style("selected").bg, Some(expected));
 
         press(&mut app, KeyCode::Enter);
         assert!(app.menu.is_none());
@@ -7398,7 +7400,11 @@ command = "printf package"
 
         app.use_theme("catppuccin-mocha");
         let buffer = screen(&app);
-        let base = Color::Rgb(0x1e, 0x1e, 0x2e);
+        let base = if crate::ui::theme::true_color() {
+            Color::Rgb(0x1e, 0x1e, 0x2e)
+        } else {
+            Color::Indexed(235)
+        };
         for (x, y) in [(0, 0), (29, 5), (15, 3)] {
             assert_eq!(buffer[(x, y)].bg, base, "at {x},{y}");
         }

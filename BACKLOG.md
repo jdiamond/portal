@@ -16,11 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### theme-colors — Hex colors on terminals without 24-bit color
-
-A hex color shows wrongly in macOS's Terminal.app. When `COLORTERM` isn't
-`truecolor` or `24bit`, round hex colors to the nearest of the 256 indexed ones.
-
 ### view-output — Show a command's output
 
 An action mode that captures stdout and shows it in a scrollable popup, for
@@ -258,6 +253,12 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `theme-colors` — unless `COLORTERM` is `truecolor` or `24bit`
+  (case-insensitive), a hex color in a theme is rounded to the nearest fixed
+  256-color palette entry, the color cube and grayscale ramp (16–255), rather
+  than the terminal profile's own first 16 colors. Named and indexed colors are
+  unchanged, and theme resolution takes the color capability explicitly for
+  deterministic tests.
 - `error-log` — while the error log popup is visible, a fixed local `c` clears
   the whole log and closes the popup, and any other key dismisses it without
   clearing; the title says so. Clearing stops the status bar's error report.
