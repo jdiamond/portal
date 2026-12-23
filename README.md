@@ -37,7 +37,7 @@ portal -v repos   # another view, by name
 
 With no config, Portal shows the [`dirs`](config/views/dirs.toml) view: every
 directory below the one you're in, leaving out hidden ones, `node_modules`,
-`target`, and `~/Library`. `Enter` goes to the selected one (which needs
+`target`, and `~/Library`. `Enter` goes to the current one (which needs
 [shell integration](#shell-integration)), `s` sorts by frecency (with zoxide) or
 by name, `S` opens a picker of the sorts, and `v` opens another view.
 
@@ -102,9 +102,9 @@ folders) for Git repositories. To start on it every time, set
 |---|---|
 | `Enter` | Go to the directory (with zoxide's `z` if your shell has it) |
 | `a` | Choose an action from the picker |
-| `f` / `F` | Fetch the selected repo / all visible repos |
-| `p` / `P` | Pull (fast-forward only) the selected repo / all visible repos |
-| `r` | Refresh the selected repo's status |
+| `f` / `F` | Fetch the current repo / all visible repos |
+| `p` / `P` | Pull (fast-forward only) the current repo / all visible repos |
+| `r` | Refresh the current repo's status |
 | `R` | Refresh the status of all repos, or only matching repos while filtering |
 | `l` | Open Lazygit |
 | `w` | Go to the repository's [worktrees](#worktrees) |
@@ -127,7 +127,7 @@ under.
 
 ### `dirs`
 
-`l` goes into the selected directory, and `h` goes to the one above the current
+`l` goes into the current directory, and `h` goes to the one above the current
 root, as in Yazi, with the cursor on the one you left. Each is the same view again, with `root` set by the
 [`view` action](#going-to-another-view), and the title bar says where you are.
 `[` comes back, and `]` goes forward again.
@@ -368,7 +368,7 @@ Refresh updates details; reload runs the list command again.
 
 | Key | No filter | Filter on |
 |---|---|---|
-| `r` | The selected item's details | The same |
+| `r` | The current item's details | The same |
 | `R` | Details of all items | Details of matching items |
 
 Refreshing never fetches more than `load` would. In a `"current"` view, other
@@ -405,14 +405,14 @@ the list, and press `Enter` to run one. The picker has tabs by scope:
 
 | Tab | Shows |
 |---|---|
-| **Item** | The view's actions for the selected item, with the view's default action first |
-| **View** | Actions for the current view or session: reload, refresh details, refresh the selected item's details, next sort, choose sort, and clear the sort. Refresh entries are hidden when the view has no details |
+| **Item** | The view's actions for the current item, with the view's default action first |
+| **View** | Actions for the current view or session: reload, refresh details, refresh the current item's details, next sort, choose sort, and clear the sort. Refresh entries are hidden when the view has no details |
 | **Global** | App-wide actions: choose view, choose theme, toggle help, show error log, and quit |
 | **All** | Item, then View, then Global |
 
 `Tab` goes to the next tab and `Shift+Tab` to the previous one, wrapping around.
 Switching tabs keeps the typed query and resets the selection to the top match.
-The picker opens on **Item** when there is an action for the selected item;
+The picker opens on **Item** when there is an action for the current item;
 otherwise it opens on **All**. Keys shown beside actions come from your keymap,
 and unbound actions such as `unsort` appear with no key hint. `Shift+Enter`
 opens the same picker in terminals that can tell it apart from `Enter`, such as
@@ -422,7 +422,7 @@ Actions belong to their view. If several views need the same command, define it
 in each view's `[views.NAME.actions]`, or add it to each view through a
 `[views.NAME]` overlay in `config.toml`.
 
-`{{field}}` is replaced with the selected item's field, here and in `details`.
+`{{field}}` is replaced with the current item's field, here and in `details`.
 Values arrive already shell-quoted, so don't put quotes around a placeholder,
 and a literal `}}` elsewhere in the command is rejected. The variables `ITEM`
 (the `path` field, or else the item's ID) and `ITEM_NAME` are also set. Commands
@@ -445,7 +445,7 @@ See [`config/views/npm-global.toml`](config/views/npm-global.toml) for a complet
 
 ### Copying a field
 
-An action with `copy` copies a value for the selected item to the system
+An action with `copy` copies a value for the current item to the system
 clipboard instead of running a shell command. The value is literal text or one
 CEL expression in curlies, like a `with` value, seeing `item` and the view's
 `vars` (with what the view was opened with):
@@ -462,8 +462,8 @@ copy_sha = { copy = '{item.sha}' }
 `copy` is exclusive with `run` and `view`, and doesn't take their options
 (`mode`, `refresh`, `run_on`, `confirm`, `invalidates`, `with`, or `select`). A
 `copy` expression is compiled when the config loads, with mistakes reported at
-the action's path. Copying applies only to the selected item: it does nothing
-when nothing is selected, never runs for every item, and doesn't ask for
+the action's path. Copying applies only to the current item: it does nothing
+when there is none, never runs for every item, and doesn't ask for
 confirmation. On success a short `Copied` notice appears in the status bar; a
 value that fails to evaluate, such as one that comes to `null` or a list, or a
 clipboard that can't be opened (for example without a display) is reported in
@@ -483,7 +483,7 @@ remove = { run = 'git worktree remove {{path}}', confirm = '{"Remove worktree " 
 ```
 
 The question is literal text or one expression in curlies, like an element's
-fields. It sees `item`, the selected item, `vars`, the view's vars as it was
+fields. It sees `item`, the current item, `vars`, the view's vars as it was
 opened, and `count`, how many items the action runs on: one, or every visible
 item for a background action with `run_on = "matching"`, which asks once and
 not for each. Say what the action will do, such as `'{"Delete " + string(count) + " files?"}'`.
@@ -500,7 +500,7 @@ confirm = false
 ### Going to another view
 
 An action with a `view` and no `run` opens another view of the same file, and
-`with` hands it values from the selected item:
+`with` hands it values from the current item:
 
 ```toml
 [views.repos.actions]
@@ -518,9 +518,9 @@ command = 'git -C "$repo" branch --format "%(refname:short)"'
 
 Each name in `with` is a [var](#variables) of the view, and each value is what
 to set it to, written like an [element's](#columns) fields: literal text, or one
-expression in curlies. Here `$repo` is the selected item's `path`. An expression
-sees `item`, the selected item's fields, and `vars`, the vars of the view you're
-leaving, as it was opened. A `with` that reads `item` needs one selected, and
+expression in curlies. Here `$repo` is the current item's `path`. An expression
+sees `item`, the current item's fields, and `vars`, the vars of the view you're
+leaving, as it was opened. A `with` that reads `item` needs a current one, and
 that needs nothing else does not:
 
 ```toml
@@ -557,7 +557,7 @@ prompt.
 - A view opened this way passes the values it has on to the views it goes to
   that declare the same vars, so a `commits` view reached from `branches` is
   still about the same repository. `with` replaces any of them.
-- An action without `with` needs no selected item, so it can go to a view that
+- An action without `with` needs no current item, so it can go to a view that
   isn't about one.
 
 Nothing comes back from the view you go to. Put the verb there: a view of a
@@ -644,7 +644,7 @@ portal --no-startup-actions stickr
 
 An action with `confirm` never runs from the startup shortcut, since there is no
 TUI to ask in: Portal opens the list with the filter applied and the single
-matching item selected instead. Precedence is CLI flag, global veto, per-view
+matching item as the current one instead. Precedence is CLI flag, global veto, per-view
 `startup_single_match_action` (view file then config overlay), global default,
 then `default_action`. Other action modes always show the list first.
 
@@ -941,7 +941,7 @@ Global keys:
 "]" = "forward"
 "<Esc>" = "clear"
 "<C-c>" = "clear"
-"r" = "refresh_selected"
+"r" = "refresh_current"
 "R" = "refresh"
 # "L" = "reload"             # reload has no default key
 "s" = "next_sort"

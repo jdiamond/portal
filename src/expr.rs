@@ -278,7 +278,7 @@ fn item_map(item: &Item, named: &[&str]) -> Cel {
 }
 
 /// What an action hands to the view it goes to for one of that view's vars:
-/// literal text, or one expression that sees `item`, the selected item, and
+/// literal text, or one expression that sees `item`, the current item, and
 /// `vars`, the vars of the view it goes from, with what it was opened with.
 #[derive(Debug, Clone)]
 pub struct Argument {
@@ -297,7 +297,7 @@ impl Argument {
         Text::compile(source, path, &["item", "vars", "count"]).map(|text| Self { text })
     }
 
-    /// Whether it reads the selected item, so that it can't be worked out with
+    /// Whether it reads the current item, so that it can't be worked out with
     /// none.
     pub fn needs_item(&self) -> bool {
         match &self.text {

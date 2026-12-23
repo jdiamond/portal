@@ -217,7 +217,7 @@ that is its own item.
 
 Also decide then: whether `vars` in an expression gives a var as written (a list
 stays a list) or as the text a command sees, and what an expression sees when
-there is no selected item (`item` is `null` now, and an expression that reads it
+there is no current item (`item` is `null` now, and an expression that reads it
 isn't run).
 
 ### goto-other-file — Go to another view file

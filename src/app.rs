@@ -43,7 +43,7 @@ const MAX_HISTORY: usize = 100;
 const LEAVE_CONFIRM: Duration = Duration::from_secs(5);
 
 /// How long the cursor rests on a row before a view that loads only the
-/// selected item fetches it, so scrolling past starts nothing.
+/// current item fetches it, so scrolling past starts nothing.
 const CURSOR_REST: Duration = Duration::from_millis(150);
 /// How long a footer notice stays.
 const NOTICE: Duration = Duration::from_secs(3);
@@ -56,7 +56,7 @@ const SPINNER_STEP_MS: u64 = 120;
 const VIEW_SCOPE_ACTIONS: &[Action] = &[
     Action::Reload,
     Action::Refresh,
-    Action::RefreshSelected,
+    Action::RefreshCurrent,
     Action::NextSort,
     Action::SelectSort,
     Action::Unsort,
@@ -273,7 +273,7 @@ impl App {
         &self.search_query
     }
 
-    /// The selected list index.
+    /// The list index of the current item.
     pub fn list_selected(&self) -> usize {
         self.selected
     }
@@ -608,7 +608,7 @@ impl App {
         self.view.items.get(self.selected)
     }
 
-    /// Run a background action on the selected item, or on every visible one.
+    /// Run a background action on the current item, or on every visible one.
     fn run_in_background(&mut self, action: &CommandConfig) {
         let (template, run_on, refresh) = (&action.run, action.run_on, action.refresh);
         let indices = if run_on == RunOn::Matching {
@@ -701,7 +701,7 @@ impl App {
 
     /// Refresh the details of the item under the cursor. Without details there
     /// is nothing to refresh, so this does nothing.
-    fn refresh_selected(&mut self) {
+    fn refresh_current(&mut self) {
         if self.view.details.is_none() {
             return;
         }
@@ -1360,7 +1360,7 @@ impl App {
             Action::Unsort => self.unsort(),
             Action::SelectView => self.open_view_picker(),
             Action::SelectTheme => self.open_theme_picker(),
-            Action::RefreshSelected => self.refresh_selected(),
+            Action::RefreshCurrent => self.refresh_current(),
             Action::Refresh => self.refresh(),
             Action::Reload => self.load_view(),
             Action::DefaultAction => match self.default_action() {
@@ -1404,7 +1404,7 @@ impl App {
         self.command(name).cloned()
     }
 
-    /// Do what an action says, for the selected item.
+    /// Do what an action says, for the current item.
     fn run_action(&mut self, action: &ActionConfig) {
         match action {
             ActionConfig::Shell(command) => self.run_command(command),
@@ -1413,8 +1413,8 @@ impl App {
         }
     }
 
-    /// Copy a literal or expression for the selected item to the clipboard.
-    /// Copying is about one item, so it does nothing when none is selected and
+    /// Copy a literal or expression for the current item to the clipboard.
+    /// Copying is about one item, so it does nothing when there is none and
     /// failures go to the error log.
     fn copy_value(&mut self, source: &str) {
         let Some(item) = self.current_item().cloned() else {
@@ -1443,7 +1443,7 @@ impl App {
         }
     }
 
-    /// Run a command against the selected item, or every visible one, after
+    /// Run a command against the current item, or every visible one, after
     /// asking if it says to.
     fn run_command(&mut self, action: &CommandConfig) {
         if action.confirm.is_some() {
@@ -1515,7 +1515,7 @@ impl App {
         self.run_confirmed(&confirm.action);
     }
 
-    /// Run a command against the selected item, or every visible one.
+    /// Run a command against the current item, or every visible one.
     fn run_confirmed(&mut self, action: &CommandConfig) {
         if action.mode == ShellMode::Background {
             self.run_in_background(action);
@@ -1563,7 +1563,7 @@ impl App {
         }
     }
 
-    /// Offer actions in tabs: on the selected item, for the view or session,
+    /// Offer actions in tabs: on the current item, for the view or session,
     /// and app-wide. Item opens first when there is an item to act on;
     /// otherwise All opens so the picker isn't blank.
     fn open_action_menu(&mut self) {
@@ -1634,7 +1634,7 @@ impl App {
         let has_item_entries = !entries.is_empty();
         let has_details = self.view.details.is_some();
         for action in VIEW_SCOPE_ACTIONS {
-            if !has_details && matches!(action, Action::Refresh | Action::RefreshSelected) {
+            if !has_details && matches!(action, Action::Refresh | Action::RefreshCurrent) {
                 continue;
             }
             entries.push(self.builtin_entry(action.clone(), MenuGroup::View));
@@ -1968,7 +1968,7 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// Open another view of this file, with values worked out from the selected
+    /// Open another view of this file, with values worked out from the current
     /// item and this view's vars, and the cursor on the item `select` names.
     fn goto(&mut self, view: &str, with: &BTreeMap<String, String>, select: Option<&str>) {
         let file = self.view.file.clone();
@@ -2576,7 +2576,7 @@ fn interpolate_command(command: &str, item: &Item) -> Result<String> {
 
 fn template_value(field: &str, value: Option<&FieldValue>) -> Result<String> {
     match value {
-        None => anyhow::bail!("selected item has no field `{field}`"),
+        None => anyhow::bail!("current item has no field `{field}`"),
         Some(FieldValue::Empty) => Ok(String::new()),
         Some(FieldValue::Value(serde_json::Value::String(value))) => Ok(value.clone()),
         Some(FieldValue::Value(serde_json::Value::Number(value))) => Ok(value.to_string()),
@@ -3039,7 +3039,7 @@ order = "desc"
         assert_eq!(app.view.sort_name(), None);
         assert_eq!(ui::sort_title(&app), None);
         assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
-        assert_eq!(current(&app), "charlie", "the selected item stays selected");
+        assert_eq!(current(&app), "charlie", "the current item stays current");
         assert_eq!(app.list_selected(), 1);
         assert_eq!(app.view.scoring_name(), None);
         assert!(!app.footer_text().unwrap_or_default().contains("Sorting"));
@@ -3314,7 +3314,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
 {load}
 
 [keybindings]
-"r" = "refresh_selected"
+"r" = "refresh_current"
 "R" = "refresh"
 "G" = "jump_bottom"
 "#
@@ -3467,7 +3467,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
         app.handle_key(KeyEvent::from(KeyCode::Char('R')));
         finish_operations(&mut app).await;
 
-        assert_eq!(fetched(&temp), ["a"], "only the selected row loads");
+        assert_eq!(fetched(&temp), ["a"], "only the current row loads");
         assert!(
             app.view.stale.contains("b"),
             "the other row waits for the cursor"
@@ -3511,11 +3511,11 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
 command = "true"
 
 [views.v.keybindings]
-"x" = "refresh_selected"
+"x" = "refresh_current"
 "y" = "refresh"
 
 [keybindings]
-"r" = "refresh_selected"
+"r" = "refresh_current"
 "R" = "refresh"
 "#,
         )
@@ -3523,9 +3523,9 @@ command = "true"
         let app = App::new(config, None, None);
         let key = |c| app.keymap.get(&Key::from(KeyCode::Char(c)));
 
-        assert_eq!(key('r'), Some(&Action::RefreshSelected));
+        assert_eq!(key('r'), Some(&Action::RefreshCurrent));
         assert_eq!(key('R'), Some(&Action::Refresh));
-        assert_eq!(key('x'), Some(&Action::RefreshSelected));
+        assert_eq!(key('x'), Some(&Action::RefreshCurrent));
         assert_eq!(key('y'), Some(&Action::Refresh));
         assert!(
             !app.keymap
@@ -3546,7 +3546,7 @@ command = "true"
 command = "cat '{}'"
 
 [keybindings]
-"r" = "refresh_selected"
+"r" = "refresh_current"
 "R" = "refresh"
 "G" = "jump_bottom"
 "#,
@@ -4155,7 +4155,7 @@ copy_list = { copy = '{item.tags}' }
     }
 
     #[tokio::test]
-    async fn copy_without_a_selected_item_does_nothing() {
+    async fn copy_without_a_current_item_does_nothing() {
         let (mut app, copied) = copy_app();
 
         press(&mut app, KeyCode::Char('y'));
@@ -4465,7 +4465,7 @@ command = "echo alpha"
 {details}
 [keybindings]
 "a" = "action_menu"
-"r" = "refresh_selected"
+"r" = "refresh_current"
 "R" = "refresh"
 "#
             ))
@@ -4649,7 +4649,7 @@ command = "true"
 "q" = "quit"
 "s" = "next_sort"
 "S" = "select_sort"
-"r" = "refresh_selected"
+"r" = "refresh_current"
 "R" = "refresh"
 "#,
         )
@@ -5319,7 +5319,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
     }
 
     #[test]
-    fn view_actions_interpolate_selected_item_fields() {
+    fn view_actions_interpolate_current_item_fields() {
         let config = Config::from_str(
             r#"
 [views.packages]
@@ -6068,7 +6068,7 @@ command = "true"
     }
 
     #[tokio::test]
-    async fn going_to_a_view_hands_it_values_from_the_selected_item() {
+    async fn going_to_a_view_hands_it_values_from_the_current_item() {
         let mut app = app_on_repos(&["/code/one", "/code/two"]);
         press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('b')]);
 
@@ -6154,7 +6154,7 @@ command = "true"
         assert_eq!(app.view.name, "repos");
         assert!(
             app.errors.is_empty(),
-            "nothing is selected, so nothing is said"
+            "there is no current item, so nothing is said"
         );
     }
 
@@ -6963,7 +6963,7 @@ command = "printf package"
     }
 
     #[test]
-    fn clearing_the_filter_keeps_the_selected_item() {
+    fn clearing_the_filter_keeps_the_current_item() {
         let mut app = searchable_app(&["one", "two", "three"]);
         press(&mut app, KeyCode::Char('='));
         type_keys(&mut app, "three");
@@ -7042,7 +7042,7 @@ command = "printf package"
     }
 
     #[test]
-    fn typing_a_filter_keeps_the_cursor_while_the_selected_item_matches() {
+    fn typing_a_filter_keeps_the_cursor_while_the_current_item_matches() {
         let mut app = searchable_app(&["alpha", "beta", "omega"]);
         press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('j')]);
         assert_eq!(app.view.items[app.list_selected()].id, "omega");
@@ -7054,7 +7054,7 @@ command = "printf package"
         assert_eq!(
             app.view.items[app.list_selected()].id,
             "omega",
-            "the cursor stays on the matching selected item"
+            "the cursor stays on the matching current item"
         );
 
         press(&mut app, KeyCode::Backspace);

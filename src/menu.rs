@@ -1,4 +1,4 @@
-/// A list to choose from, narrowed by typing: the actions for the selected item,
+/// A list to choose from, narrowed by typing: the actions for the current item,
 /// the views to open, or the themes to use.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::Matcher;
@@ -10,7 +10,7 @@ use crate::keymap::{Action, ActionConfig};
 /// Which tab a menu entry belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuGroup {
-    /// An action on the selected item.
+    /// An action on the current item.
     Item,
     /// A built-in action for the current view or session.
     View,

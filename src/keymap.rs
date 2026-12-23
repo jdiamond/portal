@@ -96,8 +96,8 @@ pub enum Action {
     SearchNext,
     /// Move to the previous match of the active search.
     SearchPrevious,
-    /// Refresh the selected item's details.
-    RefreshSelected,
+    /// Refresh the current item's details.
+    RefreshCurrent,
     /// Refresh details for the filtered rows, or all items without a filter.
     Refresh,
     /// Run the list command again, then refresh details and sort scores.
@@ -113,9 +113,9 @@ pub enum Action {
     SelectTheme,
     /// Run whatever the view names as its default.
     DefaultAction,
-    /// List the actions for the selected item.
+    /// List the actions for the current item.
     ActionMenu,
-    /// Open another view of the file, with values from the selected item.
+    /// Open another view of the file, with values from the current item.
     Goto {
         view: String,
         /// For each var of the view, what to set it to.
@@ -125,7 +125,7 @@ pub enum Action {
         /// Help text for the popup; falls back to the view's name if absent.
         help: Option<String>,
     },
-    /// Copy a literal or expression for the selected item to the clipboard.
+    /// Copy a literal or expression for the current item to the clipboard.
     Copy {
         /// The literal text or one expression in curlies.
         value: String,
@@ -191,7 +191,7 @@ pub struct CommandConfig {
 pub struct GotoConfig {
     pub view: String,
     /// The vars to set in the view, each with what to set it to: literal text,
-    /// or an expression over the selected item and this view's vars.
+    /// or an expression over the current item and this view's vars.
     pub with: BTreeMap<String, String>,
     /// The ID of the item of the view to put the cursor on, as text or an
     /// expression like a `with` value. Nothing happens if the view has no such
@@ -202,7 +202,7 @@ pub struct GotoConfig {
 }
 
 /// Where an action copies a value from: a literal string or one expression over
-/// the selected item and this view's vars.
+/// the current item and this view's vars.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyConfig {
     pub copy: String,
@@ -534,7 +534,7 @@ pub fn parse_action(
             "search_backward" => Some(Action::SearchBackward),
             "search_next" | "next_match" => Some(Action::SearchNext),
             "search_previous" | "previous_match" => Some(Action::SearchPrevious),
-            "refresh_selected" => Some(Action::RefreshSelected),
+            "refresh_current" => Some(Action::RefreshCurrent),
             "refresh" => Some(Action::Refresh),
             "reload" => Some(Action::Reload),
             "show_errors" => Some(Action::ShowErrors),
@@ -600,7 +600,7 @@ impl Action {
             Action::SearchBackward => "Search backward".into(),
             Action::SearchNext => "Next match".into(),
             Action::SearchPrevious => "Previous match".into(),
-            Action::RefreshSelected => "Refresh this item".into(),
+            Action::RefreshCurrent => "Refresh this item".into(),
             Action::Refresh => "Refresh details".into(),
             Action::Reload => "Reload everything".into(),
             Action::ShowErrors => "Show error log".into(),
@@ -657,7 +657,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::ActionMenu => (1, 1, 0, ""),
         Action::Goto { view, .. } => (1, 2, 0, view.as_str()),
         Action::Copy { value, .. } => (1, 3, 0, value.as_str()),
-        Action::RefreshSelected => (1, 4, 0, ""),
+        Action::RefreshCurrent => (1, 4, 0, ""),
         Action::Refresh => (1, 5, 0, ""),
         Action::Reload => (1, 5, 1, ""),
         Action::Shell {
@@ -943,7 +943,7 @@ mod tests {
             ("unsort", Action::Unsort),
             ("select_view", Action::SelectView),
             ("select_theme", Action::SelectTheme),
-            ("refresh_selected", Action::RefreshSelected),
+            ("refresh_current", Action::RefreshCurrent),
             ("refresh", Action::Refresh),
             ("reload", Action::Reload),
             ("show_errors", Action::ShowErrors),
@@ -1265,7 +1265,7 @@ mod tests {
         let map = default_keymap();
         assert_eq!(
             map.get(&Key::from(KeyCode::Char('r'))),
-            Some(&Action::RefreshSelected)
+            Some(&Action::RefreshCurrent)
         );
         assert_eq!(
             map.get(&Key::from(KeyCode::Char('R'))),
@@ -1282,12 +1282,12 @@ mod tests {
 
     #[test]
     fn refresh_actions_describe_refreshing_details() {
-        assert_eq!(Action::RefreshSelected.desc(), "Refresh this item");
+        assert_eq!(Action::RefreshCurrent.desc(), "Refresh this item");
         assert_eq!(Action::Refresh.desc(), "Refresh details");
         assert_eq!(Action::Reload.desc(), "Reload everything");
 
         let mut map = HashMap::new();
-        map.insert(parse_key("r").unwrap(), Action::RefreshSelected);
+        map.insert(parse_key("r").unwrap(), Action::RefreshCurrent);
         map.insert(parse_key("R").unwrap(), Action::Refresh);
         map.insert(parse_key("L").unwrap(), Action::Reload);
         let entries: Vec<(String, String)> = help_entries(&map, &HashMap::new(), None)
