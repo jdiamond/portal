@@ -356,8 +356,10 @@ load = "selected"
 A field details haven't reported yet reads as `null`, so a row shows nothing
 for it until its details arrive, unless an expression says otherwise (see
 [Columns](#columns)). A row keeps its old details until new ones replace them.
-Sorting by a field that details provide only orders the items fetched so far, so use
-`"all"` for such a view.
+Sorting by a field that only details provide isn't reliable unless every row's
+details load with `"all"`, and even then only once they have arrived. Prefer a
+field the source returns, or a `command` sort to compute the order lazily when
+that sort is chosen.
 
 ## Refreshing
 
@@ -647,7 +649,8 @@ then `default_action`. Other action modes always show the list first.
 ## Sorting
 
 A view can declare sorts, which `s` cycles through and `S` chooses from a
-picker. Each orders by an item field, or by scores from a command:
+picker. Each orders by an item field the source returns, or by scores from a
+command:
 
 ```toml
 [views.repos]

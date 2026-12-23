@@ -158,13 +158,6 @@ details still on the way both read as `null`, so a blank can't tell them apart.
 maybe mark a repository whose branch is checked out in a worktree elsewhere, and
 leave linked worktrees out of `repos`, where they show as rows of their own.
 
-### sort-detail-fields — Sorting by a field that details provide
-
-A `field` sort only orders the rows whose details have been fetched. With the
-default `load = "visible"` the list looks sorted but isn't, and nothing says so.
-Choosing such a sort could count as asking for every item's details. A `command`
-sort doesn't have this problem.
-
 ### source-prompts — A source that asks for input
 
 Source, details, and sort commands have no terminal, so they can't prompt. If a
@@ -510,6 +503,12 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   sideways switching. `goto` with history is the preferred navigation between
   views; repo-scoped tabs for worktrees, branches, and commits can be considered
   separately if needed.
+- **`sort-detail-fields`** — field sorts should order by fields the source
+  returns. A field only details provide isn't reliable unless the view loads
+  every row's details with `load = "all"`, and having sorting trigger details
+  loading would couple two independent features and hide work. View authors can
+  return the field from the source, compute deferred ordering with a `command`
+  sort, or explicitly accept loading all details.
 - **`toggle-headers`, `toggle-title`, `cycle-border`** — rarely used cosmetic
   toggles that don't justify default keybindings. Header/title visibility is a
   config setting; runtime toggles would add keymap clutter. If needed later,
