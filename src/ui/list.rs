@@ -649,7 +649,26 @@ width = "auto"
         );
         assert!(hidden.contains('…'), "the label gives way: {hidden}");
 
+        // Counts too long to share the line with the label stand alone, and
+        // say so when even they are cut short.
+        for i in 12..1200 {
+            app.view
+                .items
+                .push(crate::item::Item::new(format!("item-{i:04}")));
+        }
+        app.view.marked = app.view.items.iter().map(|item| item.id.clone()).collect();
+        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["item-01".into()]);
+        app.recompute_cache();
+        let long = title(&app);
+        assert!(long.contains(" / 1200 · 1200 selected, "), "{long}");
+        assert!(long.contains('…'), "{long}");
+        assert!(
+            !long.contains("Out") && !long.contains("… ·"),
+            "the label and its separator go first: {long}"
+        );
+
         // With room for both, the sort stays beside it.
+        app.view.items.truncate(12);
         app.view.label = "Brew".into();
         app.view.marked.retain(|id| id == "item-00");
         app.filter_textarea = ratatui_textarea::TextArea::default();

@@ -146,16 +146,26 @@ pub(crate) fn view_title_within(app: &crate::app::App, count: usize, width: usiz
     if app.view.marked.is_empty() {
         return full;
     }
-    let room = width.saturating_sub(cells(&tail) + 1);
-    let mut kept = String::new();
-    for c in label.chars() {
-        kept.push(c);
-        if cells(&kept) > room {
-            kept.pop();
-            break;
+    let start = |text: &str, room: usize| {
+        let mut kept = String::new();
+        for c in text.chars() {
+            kept.push(c);
+            if cells(&kept) > room {
+                kept.pop();
+                break;
+            }
         }
+        kept
+    };
+    let kept = start(&label, width.saturating_sub(cells(&tail) + 1));
+    if !kept.trim_end().is_empty() {
+        return format!("{}…{tail}", kept.trim_end());
     }
-    format!("{}…{tail}", kept.trim_end())
+    // With no room for any of the label, the counts stand alone.
+    if cells(&count) <= width {
+        return count;
+    }
+    format!("{}…", start(&count, width.saturating_sub(1)).trim_end())
 }
 
 /// What the title bar's left says, in pieces: the view's label, the values it

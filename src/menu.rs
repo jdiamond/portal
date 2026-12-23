@@ -1,5 +1,7 @@
 /// A list to choose from, narrowed by typing: the actions for the current item,
 /// the views to open, or the themes to use.
+use std::collections::HashSet;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::Matcher;
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
@@ -100,6 +102,9 @@ pub struct ActionMenu {
     pub heading: String,
     /// The item's ID, so a reload can't move the actions onto another one.
     pub item: String,
+    /// The IDs of the rows selected when it opened, so nor can a reload change
+    /// which rows an action on the selection runs on.
+    pub marked: HashSet<String>,
     entries: Vec<MenuEntry>,
     /// Tabs splitting the entries by group; empty for a single-list menu.
     pub tabs: Vec<MenuTab>,
@@ -118,6 +123,7 @@ impl ActionMenu {
     pub fn new(item: String, heading: String, entries: Vec<MenuEntry>) -> Self {
         Self {
             item,
+            marked: HashSet::new(),
             heading,
             entries,
             tabs: Vec::new(),

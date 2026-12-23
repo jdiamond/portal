@@ -413,8 +413,9 @@ pub enum KeyBindingConfig {
     },
 }
 
-/// A key as bound in the config. Shift is tracked only for keys that aren't
-/// characters, since a shifted character is a different character.
+/// A key as bound in the config. Shift is tracked only for Space and for keys
+/// that aren't characters, since any other shifted character is a different
+/// character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Key {
     pub code: KeyCode,

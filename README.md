@@ -37,9 +37,9 @@ portal -v repos   # another view, by name
 
 With no config, Portal shows the [`dirs`](config/views/dirs.toml) view: every
 directory below the one you're in, leaving out hidden ones, `node_modules`,
-`target`, and `~/Library`. `Enter` goes to the current one (which needs
-[shell integration](#shell-integration)), `s` sorts by frecency (with zoxide) or
-by name, `S` opens a picker of the sorts, and `v` opens another view.
+`target`, and `~/Library`. `Enter` goes to the directory under the cursor (which
+needs [shell integration](#shell-integration)), `s` sorts by frecency (with
+zoxide) or by name, `S` opens a picker of the sorts, and `v` opens another view.
 
 To leave out other directories, set them in `~/.config/portal/config.toml`:
 
@@ -128,9 +128,10 @@ under.
 
 ### `dirs`
 
-`l` goes into the current directory, and `h` goes to the one above the current
-root, as in Yazi, with the cursor on the one you left. Each is the same view again, with `root` set by the
-[`view` action](#going-to-another-view), and the title bar says where you are.
+`l` goes into the directory under the cursor, and `h` goes to the one above the
+current root, as in Yazi, with the cursor on the one you left. Each is the same
+view again, with `root` set by the [`view` action](#going-to-another-view), and
+the title bar says where you are.
 `[` comes back, and `]` goes forward again.
 
 ### `worktrees`
@@ -469,6 +470,8 @@ use the current row.
 - An action runs only on the selected rows the filter shows. The title counts
   the others, as `5 selected, 2 hidden`, and clearing the filter brings them
   back. With all of them hidden, the action does nothing.
+- If a reload drops a selected row while the action picker is open, choosing an
+  action on the selection runs nothing and says the list changed.
 - `clear` (`Esc` or `Ctrl+C`) clears the selection once there is no filter or
   search left to clear.
 - Each view has its own selection, which `[` and `]` bring back with it.

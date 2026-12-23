@@ -696,8 +696,11 @@ impl App {
             );
             command.envs(target.env.iter().map(|(name, value)| (name, value)));
             let status = command.status();
-            ran.ids.push(target.id);
-            ran.invalidation = merge(ran.invalidation.take(), invalidation);
+            // One that couldn't be started has changed nothing.
+            if status.is_ok() {
+                ran.ids.push(target.id);
+                ran.invalidation = merge(ran.invalidation.take(), invalidation);
+            }
             let stopped = status
                 .as_ref()
                 .is_ok_and(|status| process::ended_by_interrupt(*status));
@@ -1799,6 +1802,7 @@ impl App {
             None => (String::new(), self.view.label.clone()),
         };
         let mut menu = ActionMenu::new(item_id, heading, entries);
+        menu.marked = self.view.marked.clone();
         menu.tabs = vec![
             MenuTab {
                 label: "Item",
@@ -1871,11 +1875,8 @@ impl App {
                 self.open_view(&name);
             }
             MenuOutcome::Run(MenuTarget::Action(action)) => {
-                let item = self.menu.take().map(|menu| menu.item);
-                // A reload may have dropped the item the menu was opened for.
-                if let Some(index) = item.and_then(|id| self.view.index_of(&id)) {
-                    self.selected = index;
-                    self.run_action(&action);
+                if let Some(menu) = self.menu.take() {
+                    self.run_picked(&action, &menu.item, &menu.marked);
                 }
             }
             MenuOutcome::Run(MenuTarget::Builtin(action)) => {
@@ -1883,6 +1884,23 @@ impl App {
                 self.dispatch_action(action);
             }
         }
+    }
+
+    /// Run an action chosen from the picker on what it was opened for: a reload
+    /// since then may have dropped rows, and it must not move onto others.
+    fn run_picked(&mut self, action: &ActionConfig, item: &str, marked: &HashSet<String>) {
+        let for_selection = !marked.is_empty()
+            && matches!(action, ActionConfig::Shell(command) if command.run_on == RunOn::Selected);
+        if for_selection && !marked.is_subset(&self.view.marked) {
+            self.notice = Some(("The list changed, so nothing ran".into(), Instant::now()));
+            return;
+        }
+        if let Some(index) = self.view.index_of(item) {
+            self.selected = index;
+        } else if !for_selection {
+            return;
+        }
+        self.run_action(action);
     }
 
     /// Offer every view there is to open, by label, narrowed by typing. Tabs
@@ -8932,6 +8950,85 @@ up = {{ run = "[ {{{{name}}}} != b ] || kill -INT $$", run_on = "selected", refr
         let mut ran = lines(&temp, "log");
         ran.sort();
         assert_eq!(ran, ["bravo", "delta"]);
+    }
+
+    /// Choose an action in the open picker, by its name.
+    fn pick(app: &mut App, name: &str) {
+        type_keys(app, name);
+        press(app, KeyCode::Enter);
+        assert!(app.menu.is_none(), "{name} was chosen");
+    }
+
+    #[test]
+    fn a_picker_runs_nothing_once_a_reload_drops_a_selected_row() {
+        // Some of them, all of them, and one that is listed again by then.
+        let reloads: [&[&[&str]]; 3] = [
+            &[&["bravo", "charlie", "delta"]],
+            &[&["charlie", "delta"]],
+            &[&["bravo", "charlie", "delta"], &FOUR],
+        ];
+        for reload in reloads {
+            let (mut app, _temp) = selecting_app(&FOUR);
+            toggle(&mut app, &["alpha", "bravo"]);
+            cursor_on(&mut app, "charlie");
+            press(&mut app, KeyCode::Char('a'));
+
+            for listed in reload {
+                list_again(&mut app, listed);
+            }
+            pick(&mut app, "up");
+
+            assert!(app.pending_spawn.is_none(), "{reload:?}");
+            assert_eq!(
+                app.notice.as_ref().unwrap().0,
+                "The list changed, so nothing ran"
+            );
+        }
+    }
+
+    #[test]
+    fn a_picker_runs_on_the_selected_rows_when_only_its_row_is_dropped() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["alpha", "bravo"]);
+        cursor_on(&mut app, "charlie");
+        press(&mut app, KeyCode::Char('a'));
+
+        list_again(&mut app, &["alpha", "bravo", "delta"]);
+        pick(&mut app, "up");
+
+        assert_eq!(waiting(&app), ["alpha", "bravo"]);
+    }
+
+    #[test]
+    fn a_picker_opened_with_nothing_selected_runs_only_on_its_row() {
+        let (mut app, _temp) = selecting_app(&FOUR);
+        cursor_on(&mut app, "bravo");
+        press(&mut app, KeyCode::Char('a'));
+        list_again(&mut app, &["alpha", "bravo"]);
+        pick(&mut app, "up");
+        assert_eq!(waiting(&app), ["bravo"]);
+
+        app.pending_spawn = None;
+        press(&mut app, KeyCode::Char('a'));
+        list_again(&mut app, &["alpha"]);
+        pick(&mut app, "up");
+        assert!(app.pending_spawn.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_command_that_cannot_start_has_not_run() {
+        let (mut app, temp) = selecting_app(&FOUR);
+        toggle(&mut app, &["alpha"]);
+        press(&mut app, KeyCode::Char('u'));
+        let spawn = app.pending_spawn.as_mut().unwrap();
+        spawn.rows[0].0.cwd = Some(temp.path().join("gone"));
+
+        // Nothing changed, so there is nothing to list again.
+        run_waiting(&mut app);
+        wait_for_lists(&mut app).await;
+
+        assert_eq!(app.errors.len(), 1);
+        assert!(lines(&temp, "listed").is_empty());
     }
 
     #[test]
