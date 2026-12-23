@@ -313,14 +313,8 @@ impl App {
         Duration::from_millis(milliseconds.unwrap_or(0))
     }
 
-    /// Whether a typed filter can wait to apply, so the prompt needs room to
-    /// say so.
-    pub(crate) fn filter_can_wait(&self) -> bool {
-        self.filter_on() == FilterOn::Enter || !self.filter_debounce().is_zero()
-    }
-
     /// Whether the prompt holds text that isn't in effect.
-    pub(crate) fn filter_unapplied(&self) -> bool {
+    fn filter_unapplied(&self) -> bool {
         self.typed_filter() != self.applied_filter
     }
 
@@ -1531,9 +1525,14 @@ impl App {
             } else if key.code == KeyCode::Enter {
                 self.filtering = false;
                 self.apply_filter();
-            } else if self.filter_textarea.input(key) {
-                // Moving the cursor isn't typing, so it restarts no debounce.
-                self.filter_edited();
+            } else {
+                // The text is compared because `input` doesn't report every
+                // change, and so that moving the cursor restarts no debounce.
+                let before = self.typed_filter().to_string();
+                self.filter_textarea.input(key);
+                if self.typed_filter() != before {
+                    self.filter_edited();
+                }
             }
             return;
         }
@@ -7093,7 +7092,7 @@ command = "printf package"
         let mut app = timed_app("", "");
         type_keys(&mut app, "=be");
         assert_eq!(shown(&app), ["bee"]);
-        assert!(!app.filter_can_wait() && !app.filter_unapplied());
+        assert!(!app.filter_unapplied());
         assert_eq!(app.next_wake(), None, "nothing waits");
 
         // The shipped defaults say the same.
@@ -7223,6 +7222,38 @@ command = "printf package"
         assert_eq!(app.next_wake(), None);
     }
 
+    #[test]
+    fn text_changed_by_a_paste_of_nothing_is_still_a_change() {
+        let mut app = timed_app("", "");
+        type_keys(&mut app, "=beet");
+        assert!(shown(&app).is_empty());
+        // Pasting with nothing yanked only deletes what is selected.
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+        assert_eq!((app.typed_filter(), app.filter_text()), ("bee", "bee"));
+        assert_eq!(shown(&app), ["bee"]);
+    }
+
+    #[tokio::test]
+    async fn a_reload_follows_the_applied_filter_and_keeps_the_typed_text() {
+        let (mut app, temp) = file_app("ant\nbee\ncat\n");
+        finish_list(&mut app).await;
+        app.view.filter_on = Some(FilterOn::Enter);
+        app.dispatch_action(Action::Filter);
+        type_keys(&mut app, "a");
+        press(&mut app, KeyCode::Enter);
+        app.dispatch_action(Action::Filter);
+        type_keys(&mut app, "n");
+
+        std::fs::write(temp.path().join("list"), "ant\nbee\ncow\nyak\n").unwrap();
+        app.load_view();
+        finish_list(&mut app).await;
+
+        assert_eq!(shown(&app), ["ant", "yak"]);
+        assert_eq!((app.typed_filter(), app.filter_text()), ("an", "a"));
+        assert!(app.filtering);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn typing_back_to_the_applied_filter_waits_for_nothing() {
         let mut app = timed_app("filter_debounce = 500", "");
@@ -7285,30 +7316,6 @@ command = "printf package"
             app.handoff_file = Some(handoff.path().into());
             assert!(app.jump_to_only_match());
         }
-    }
-
-    /// The status bar while filtering on a terminal 40 columns wide.
-    fn prompt(app: &App) -> String {
-        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 5)).unwrap();
-        terminal.draw(|frame| app.draw(frame)).unwrap();
-        let buffer = terminal.backend().buffer();
-        (0..40).map(|x| buffer[(x, 4)].symbol()).collect()
-    }
-
-    #[test]
-    fn the_prompt_says_when_its_text_is_not_applied() {
-        let mut app = timed_app("filter_on = \"enter\"", "");
-        press(&mut app, KeyCode::Char('='));
-        assert!(!prompt(&app).contains("not applied"));
-        type_keys(&mut app, "bee");
-        assert_eq!(prompt(&app), "Filter: bee                  not applied");
-        // Long text scrolls beside the note rather than under it.
-        type_keys(&mut app, &"x".repeat(60));
-        assert!(prompt(&app).ends_with("x  not applied"), "{}", prompt(&app));
-
-        let mut instant = timed_app("", "");
-        type_keys(&mut instant, "=bee");
-        assert!(!prompt(&instant).contains("not applied"));
     }
 
     #[test]

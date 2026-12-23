@@ -38,6 +38,8 @@ the var keeps the text as typed, so the prompt can show it on the way back.
 
 When to list again follows `filter_on` and `filter_debounce`, except that a
 debounce nothing sets is 250 ms for a filter that runs the list command.
+`Enter` or `Esc` with the text unchanged shouldn't run the command again. Both
+go through `set_applied_filter`, which will need a guard for no change.
 
 A startup filter, such as `portal stickr`, sets the var before the first
 listing, so the command runs once, and shows in the prompt as if typed. Every
@@ -352,8 +354,8 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   you type, and `"enter"` waits for `Enter`; `filter_debounce` is the
   milliseconds typing must pause with `"change"`, 0 when unset. Both are set
   globally, by a view, or by its overlay, and `toggle_filter_on` overrides
-  `filter_on` for the session. The prompt says `not applied` while its text
-  isn't, and nothing follows that text
+  `filter_on` for the session. Nothing follows typed text that hasn't been
+  applied
 - `multi-select` — `Space` (`toggle_select`) toggles the current row and `X` or
   `<S-Space>` (`select_range`) selects from the last one toggled to the cursor,
   in the order shown. An action with `run_on = "selected"` runs once per

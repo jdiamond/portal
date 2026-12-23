@@ -972,10 +972,9 @@ filter_debounce = 250    # with "change": milliseconds typing must pause
 ```
 
 `Enter` always applies the filter at once, and unset, `filter_debounce` is 0.
-While the prompt holds text that isn't applied, it says `not applied`. Until
-then the rows, counts, and actions, including `run_on = "matching"`, follow the
-filter already in effect. `Esc` clears at once either way, and a
-[startup filter](#default-action) applies from the start.
+Until typed text is applied, the rows, counts, and actions, including
+`run_on = "matching"`, follow the filter already in effect. `Esc` clears at once
+either way, and a [startup filter](#default-action) applies from the start.
 
 Each setting comes from the strongest of these that has it: the global setting,
 the view file, the view's table in `config.toml`. The `toggle_filter_on` action
