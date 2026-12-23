@@ -853,7 +853,7 @@ theme styles the same classes, so every theme works with every view.
 
 | Class | What it styles |
 |---|---|
-| `selected`, `header`, `title`, `border`, `search`, `stale` | The row under the cursor, the table header, the title, borders, search matches, and rows showing values from before a refresh |
+| `current`, `header`, `title`, `border`, `search`, `stale` | The row under the cursor (in the list and in pickers), the table header, the title, borders, search matches, and rows showing values from before a refresh |
 | `popup`, `status` | The help popup's border, and the status bar and its prompts |
 | `body` | The whole screen. Unset, it is your terminal's own colors |
 | `muted`, `accent` | Quiet and standout text; `muted` also styles the key hints, and `accent` the mark beside a selected row |
@@ -897,7 +897,7 @@ A theme can also have a `palette` of its own color names, which its styles use:
 label = "Mine"
 
 [themes.mine.classes]
-selected = "base on mauve bold"
+current = "base on mauve bold"
 error = "red"
 body = "text on base"
 

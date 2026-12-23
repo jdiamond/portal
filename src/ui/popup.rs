@@ -372,7 +372,7 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
         state.select(Some(menu.selected.min(items.len() - 1)));
     }
     let list = List::new(items)
-        .highlight_style(theme.style("selected"))
+        .highlight_style(theme.style("current"))
         .highlight_symbol("› ");
     frame.render_stateful_widget(list, list_area, &mut state);
 }

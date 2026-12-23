@@ -59,11 +59,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let columns = &app.view.table.columns;
 
     // Only the rows that show are prepared. Ratatui, given no offset, scrolls
-    // as far as it takes to show the selected row at the bottom, so do the same
+    // as far as it takes to show the current row at the bottom, so do the same
     // here and hand it just the window.
     let height = app.rows_on_screen.get();
-    let selected_row = indices.iter().position(|&i| i == app.list_selected());
-    let start = selected_row.map_or(0, |row| (row + 1).saturating_sub(height.max(1)));
+    let current_row = indices.iter().position(|&i| i == app.list_selected());
+    let start = current_row.map_or(0, |row| (row + 1).saturating_sub(height.max(1)));
     let window = &indices[start.min(indices.len())..(start + height).min(indices.len())];
 
     // Phase 1: pre-compute cell lines for the rows in the window, highlighting
@@ -113,12 +113,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .collect();
 
     let mut table_state = TableState::default();
-    table_state.select(selected_row.and_then(|row| row.checked_sub(start)));
+    table_state.select(current_row.and_then(|row| row.checked_sub(start)));
 
     let mut table = Table::new(rows, widths)
         .column_spacing(app.view.table.column_spacing)
         .block(block)
-        .row_highlight_style(theme.style("selected"));
+        .row_highlight_style(theme.style("current"));
 
     if app.view.table.show_header {
         table = table.header(
@@ -138,7 +138,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     for (y, &index) in (inner.y + header..inner.bottom()).zip(window) {
         // Without a frame at the side, the cursor's row runs to the edge.
         if index == app.list_selected() && matches!(border, Border::Top | Border::None) {
-            buffer.set_style(Rect::new(left, y, padding.left, 1), theme.style("selected"));
+            buffer.set_style(Rect::new(left, y, padding.left, 1), theme.style("current"));
         }
         let marked = app
             .view
@@ -461,7 +461,7 @@ width = "auto"
     }
 
     #[test]
-    fn without_sides_the_selected_row_runs_to_the_edge() {
+    fn without_sides_the_current_row_runs_to_the_edge() {
         let config =
             Config::from_str("border = \"top\"\n[views.v.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, None, None);
@@ -474,8 +474,8 @@ width = "auto"
             .draw(|frame| draw(frame, frame.area(), &app))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let selected = app.theme().style("selected").bg;
-        assert_eq!(buffer[(13, 1)].bg, selected.unwrap());
+        let current = app.theme().style("current").bg;
+        assert_eq!(buffer[(13, 1)].bg, current.unwrap());
     }
 
     #[test]
@@ -579,7 +579,7 @@ width = "auto"
             .draw(|frame| draw(frame, frame.area(), &app))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let current = app.theme().style("selected").bg.unwrap();
+        let current = app.theme().style("current").bg.unwrap();
         for x in [0, 1, 2, 59] {
             assert_eq!(buffer[(x, 2)].bg, current, "{x}");
             assert_ne!(buffer[(x, 3)].bg, current, "{x}");

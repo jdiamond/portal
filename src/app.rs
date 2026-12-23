@@ -7295,7 +7295,7 @@ command = "printf package"
         } else {
             ratatui::style::Color::Indexed(239)
         };
-        assert_eq!(app.theme.style("selected").bg, Some(expected));
+        assert_eq!(app.theme.style("current").bg, Some(expected));
 
         press(&mut app, KeyCode::Enter);
         assert!(app.menu.is_none());
@@ -7534,7 +7534,7 @@ command = "printf package"
         assert!(app.menu.is_none());
         assert_eq!(app.theme_name, "default");
         assert_eq!(
-            app.theme.style("selected").bg,
+            app.theme.style("current").bg,
             Some(ratatui::style::Color::Indexed(237))
         );
     }

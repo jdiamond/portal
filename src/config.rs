@@ -2332,9 +2332,9 @@ drop = false
 
         // A class left directly on the theme, or any other key, is refused.
         for bad in [
-            "[themes.bad]\nselected = \"red\"\n",
+            "[themes.bad]\ncurrent = \"red\"\n",
             "[themes.bad]\nunknown = \"red\"\n",
-            "[themes.bad.classes]\nselected = \"red\"\n[themes.bad.extra]\nx = \"y\"\n",
+            "[themes.bad.classes]\ncurrent = \"red\"\n[themes.bad.extra]\nx = \"y\"\n",
         ] {
             let (_temp, path) = config_with(bad, &[]);
             assert!(Config::load(Some(path)).is_err(), "accepted: {bad}");
@@ -2495,7 +2495,7 @@ drop = false
         let default = &config.themes["default"].classes;
         assert_eq!(default["header"], "red");
         // The rest of the built-in theme is still there.
-        assert_eq!(default["selected"], "on 237");
+        assert_eq!(default["current"], "on 237");
         assert_eq!(
             config.available().unwrap(),
             ["aaa", "brew", "dirs", "npm-global", "repos"]

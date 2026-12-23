@@ -8,7 +8,7 @@ use crate::config::{DEFAULT_THEME, ThemeDef, builtin_themes};
 
 // ── Theme ────────────────────────────────────────────────────────────
 
-/// A theme with its styles resolved. Keyed by class (`"selected"`, `"error"`).
+/// A theme with its styles resolved. Keyed by class (`"current"`, `"error"`).
 /// Unknown classes return a default [`Style`] rather than panicking.
 #[derive(Debug)]
 pub struct Theme {
@@ -318,8 +318,8 @@ mod tests {
     fn theme_defaults() {
         let theme = Theme::default();
         // A background alone, so each cell keeps its own color.
-        assert_eq!(theme.style("selected").fg, None);
-        assert_eq!(theme.style("selected").bg, Some(Color::Indexed(237)));
+        assert_eq!(theme.style("current").fg, None);
+        assert_eq!(theme.style("current").bg, Some(Color::Indexed(237)));
         assert!(
             theme
                 .style("header")
@@ -359,23 +359,23 @@ mod tests {
     #[test]
     fn a_palette_names_colors_for_the_styles_of_its_theme() {
         let themes = themes(
-            "[themes.mine.classes]\nselected = \"base on mauve bold\"\nwarning = \"yellow\"\n\
+            "[themes.mine.classes]\ncurrent = \"base on mauve bold\"\nwarning = \"yellow\"\n\
              [themes.mine.palette]\nbase = \"#1e1e2e\"\nmauve = \"#cba6f7\"\n",
         );
         let theme = Theme::resolve_with(&themes, "mine", true);
         assert_eq!(
-            theme.style("selected").fg,
+            theme.style("current").fg,
             Some(Color::Rgb(0x1e, 0x1e, 0x2e))
         );
         assert_eq!(
-            theme.style("selected").bg,
+            theme.style("current").bg,
             Some(Color::Rgb(0xcb, 0xa6, 0xf7))
         );
         // Not in the palette, so ratatui's yellow.
         assert_eq!(theme.style("warning").fg, Some(Color::Yellow));
         // The default theme's own styles don't see another theme's palette.
         let default = Theme::resolve_with(&themes, DEFAULT_THEME, true);
-        assert_eq!(default.style("selected").bg, Some(Color::Indexed(237)));
+        assert_eq!(default.style("current").bg, Some(Color::Indexed(237)));
     }
 
     #[test]
@@ -390,18 +390,13 @@ mod tests {
     #[test]
     fn without_true_color_a_resolved_theme_uses_indexed_colors() {
         let themes = themes(
-            "[themes.mine.classes]\nselected = \"base on mauve bold\"\nerror = \"red\"\n\
+            "[themes.mine.classes]\ncurrent = \"base on mauve bold\"\nerror = \"red\"\n\
              [themes.mine.palette]\nbase = \"#1e1e2e\"\nmauve = \"#cba6f7\"\n",
         );
         let theme = Theme::resolve_with(&themes, "mine", false);
-        assert_eq!(theme.style("selected").fg, Some(Color::Indexed(235)));
-        assert_eq!(theme.style("selected").bg, Some(Color::Indexed(183)));
-        assert!(
-            theme
-                .style("selected")
-                .add_modifier
-                .contains(Modifier::BOLD)
-        );
+        assert_eq!(theme.style("current").fg, Some(Color::Indexed(235)));
+        assert_eq!(theme.style("current").bg, Some(Color::Indexed(183)));
+        assert!(theme.style("current").add_modifier.contains(Modifier::BOLD));
         assert_eq!(theme.style("error").fg, Some(Color::Red));
     }
 

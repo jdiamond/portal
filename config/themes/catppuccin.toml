@@ -12,7 +12,7 @@ label = "Catppuccin Latte"
 
 [themes.catppuccin-latte.classes]
 body = "text on base"
-selected = "on surface1"
+current = "on surface1"
 header = "subtext0 bold"
 title = "text bold"
 border = "overlay0"
@@ -61,7 +61,7 @@ label = "Catppuccin Frappe"
 
 [themes.catppuccin-frappe.classes]
 body = "text on base"
-selected = "on surface1"
+current = "on surface1"
 header = "subtext0 bold"
 title = "text bold"
 border = "overlay0"
@@ -110,7 +110,7 @@ label = "Catppuccin Macchiato"
 
 [themes.catppuccin-macchiato.classes]
 body = "text on base"
-selected = "on surface1"
+current = "on surface1"
 header = "subtext0 bold"
 title = "text bold"
 border = "overlay0"
@@ -159,7 +159,7 @@ label = "Catppuccin Mocha"
 
 [themes.catppuccin-mocha.classes]
 body = "text on base"
-selected = "on surface1"
+current = "on surface1"
 header = "subtext0 bold"
 title = "text bold"
 border = "overlay0"

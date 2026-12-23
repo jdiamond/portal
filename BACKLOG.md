@@ -123,6 +123,15 @@ mouse takes over dragging to copy, so it needs a setting to turn it off. Many
 terminals keep Shift+click for their own selection, and macOS often treats
 Ctrl+click as a right click, so nothing should depend on either.
 
+### select-option — Say whether a view's rows can be selected
+
+`Space` selects rows in every view, even one where no action uses the
+selection. A view could say whether its rows can be selected. Not needed yet.
+
+The alternative is to work it out from whether any of the view's actions has
+`run_on = "selected"`, with nothing to set. Global and inline keybindings can use
+`run_on = "selected"` too, so they would have to count.
+
 ### view-output — Show a command's output
 
 An action mode that captures stdout and shows it in a scrollable popup, for
