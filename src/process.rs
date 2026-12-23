@@ -6,7 +6,7 @@ use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, ProcessSession};
 use signal_hook::consts::SIGINT;
@@ -218,48 +218,52 @@ pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     })
 }
 
-/// Whose `SIGINT` the next one is. A command in the foreground shares Portal's
-/// process group, so `Ctrl+C` there reaches both, and it is meant for the
-/// command. Portal hears of a signal some time after it arrives, which may be
-/// after the command has gone, so this remembers what it still has to hear.
+/// Whose a `SIGINT` is. A command in the foreground shares Portal's process
+/// group, so `Ctrl+C` there reaches both, and it is meant for the command.
+/// Portal hears of a signal some time after it arrives, perhaps after the
+/// command has gone, and may hear of several as one. So instead of matching each
+/// with what it hears, this keeps one mark for any that have arrived, and giving
+/// the terminal back clears it: all of those were the command's.
 #[derive(Debug, Default)]
 struct Interrupts {
     /// A command has the terminal.
     foreground: bool,
-    /// Portal has heard of a signal while this command had it.
-    heard: bool,
-    /// A signal arrived for a command that ended before Portal heard of it.
-    owed: bool,
+    /// The signal handler has been told to set `arrived`.
+    watching: bool,
+    /// A `SIGINT` has arrived that nothing has answered for. The signal handler
+    /// itself sets it, so it is up to date as soon as the signal has arrived.
+    arrived: Arc<AtomicBool>,
 }
 
 impl Interrupts {
+    /// Have the signal handler mark each `SIGINT`. Actions on a signal run in
+    /// the order they were registered, so call this before anything listens for
+    /// one, and the mark is there before a listener hears of the signal.
+    fn watch(&mut self) -> io::Result<()> {
+        if !self.watching {
+            signal_hook::flag::register(SIGINT, self.arrived.clone())?;
+            self.watching = true;
+        }
+        Ok(())
+    }
+
     fn begin(&mut self) {
         self.foreground = true;
-        self.heard = false;
     }
 
-    /// The command gave the terminal back, having been sent a signal or not.
-    fn end(&mut self, signaled: bool) {
+    /// The command gave the terminal back.
+    fn end(&mut self) {
+        self.arrived.store(false, Ordering::SeqCst);
         self.foreground = false;
-        self.owed |= signaled && !self.heard;
     }
 
-    /// Portal heard of a `SIGINT`. Returns whether it was a command's, and so
-    /// not one to quit on.
+    /// Portal heard of a `SIGINT`. Returns whether to quit on it.
     fn hear(&mut self) -> bool {
-        if std::mem::take(&mut self.owed) {
-            return true;
-        }
-        self.heard |= self.foreground;
-        self.foreground
+        self.arrived.swap(false, Ordering::SeqCst) && !self.foreground
     }
 }
 
-static INTERRUPTS: Mutex<Interrupts> = Mutex::new(Interrupts {
-    foreground: false,
-    heard: false,
-    owed: false,
-});
+static INTERRUPTS: LazyLock<Mutex<Interrupts>> = LazyLock::new(Mutex::default);
 
 fn interrupts() -> MutexGuard<'static, Interrupts> {
     INTERRUPTS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -278,14 +282,9 @@ pub struct Foreground {
 impl Foreground {
     pub fn begin() -> io::Result<Self> {
         let signaled = Arc::new(AtomicBool::new(false));
+        let handler = signal_hook::flag::register(SIGINT, signaled.clone())?;
         interrupts().begin();
-        match signal_hook::flag::register(SIGINT, signaled.clone()) {
-            Ok(handler) => Ok(Self { signaled, handler }),
-            Err(error) => {
-                interrupts().end(false);
-                Err(error)
-            }
-        }
+        Ok(Self { signaled, handler })
     }
 
     /// Whether `Ctrl+C` has been pressed since this began.
@@ -296,7 +295,7 @@ impl Foreground {
 
 impl Drop for Foreground {
     fn drop(&mut self) {
-        interrupts().end(self.interrupted());
+        interrupts().end();
         signal_hook::low_level::unregister(self.handler);
     }
 }
@@ -311,6 +310,8 @@ pub(crate) fn ended_by_interrupt(status: ExitStatus) -> bool {
 /// and then let the signal take its usual effect. A `SIGINT` meant for a
 /// command in the [`Foreground`] is left to it. Call from within a runtime.
 pub fn kill_on_signals() -> io::Result<()> {
+    // Before tokio registers its own action, below.
+    interrupts().watch()?;
     for kind in [
         SignalKind::interrupt(),
         SignalKind::terminate(),
@@ -319,7 +320,7 @@ pub fn kill_on_signals() -> io::Result<()> {
         let mut signals = signal(kind)?;
         tokio::spawn(async move {
             while signals.recv().await.is_some() {
-                if kind != SignalKind::interrupt() || !interrupts().hear() {
+                if kind != SignalKind::interrupt() || interrupts().hear() {
                     break;
                 }
             }
@@ -376,26 +377,30 @@ mod tests {
     }
 
     #[test]
-    fn a_signal_is_the_commands_whenever_portal_hears_of_it() {
+    fn a_signal_is_portals_only_if_no_command_had_the_terminal() {
         let mut interrupts = Interrupts::default();
-        assert!(!interrupts.hear(), "nothing has the terminal");
+        // As the signal handler does.
+        let arrive = |interrupts: &Interrupts| interrupts.arrived.store(true, Ordering::SeqCst);
 
-        // Heard while the command still runs.
-        interrupts.begin();
-        assert!(interrupts.hear());
-        interrupts.end(true);
-        assert!(!interrupts.hear(), "the next one is Portal's");
+        arrive(&interrupts);
+        assert!(interrupts.hear(), "nothing has the terminal");
 
-        // Heard only after the command has gone.
+        // Heard while the command still runs, then another that is heard only
+        // after it has gone.
         interrupts.begin();
-        interrupts.end(true);
-        assert!(interrupts.hear());
+        arrive(&interrupts);
+        assert!(!interrupts.hear());
+        arrive(&interrupts);
+        interrupts.end();
         assert!(!interrupts.hear());
 
-        // A command that no signal reached owes nothing.
+        // Nothing is left over, and one heard along with the command's is
+        // still Portal's.
         interrupts.begin();
-        interrupts.end(false);
-        assert!(!interrupts.hear());
+        arrive(&interrupts);
+        interrupts.end();
+        arrive(&interrupts);
+        assert!(interrupts.hear());
     }
 
     #[test]
