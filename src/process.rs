@@ -13,7 +13,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 /// How much of a command's stderr is kept for error messages.
 pub(crate) const STDERR_LIMIT: usize = 8 * 1024;
-/// Largest source or score line read into memory.
+/// Largest list or score line read into memory.
 pub(crate) const LINE_LIMIT: usize = 64 * 1024;
 /// Largest details output read into memory before parsing JSON.
 pub(crate) const DETAILS_LIMIT: usize = 1024 * 1024;

@@ -11,7 +11,7 @@ to copy from.
 Portal tries to do no work you haven't asked for, on the network or on disk:
 
 - A view runs nothing until you first show it.
-- Details are fetched for the rows on screen. A view can fetch only the selected
+- Details are fetched for the rows on screen. A view can fetch only the current
   one instead, or all of them.
 - A sort's command runs only while you're using that sort.
 - Cancelling a command also stops everything it started.
@@ -58,7 +58,7 @@ something useful. Save this as `~/.config/portal/views/hosts.toml`, then run
 [views.hosts]
 default_action = "connect"
 
-[views.hosts.source]
+[views.hosts.list]
 command = '''awk '$1 == "Host" && $2 !~ /[*?]/ { print $2 }' "$HOME/.ssh/config"'''
 
 [views.hosts.actions]
@@ -174,7 +174,7 @@ normal opening, while an action that goes to a view can still reach one. When
 every view in a file is hidden, the file is hidden too; a partly hidden file
 opens on its first visible view, and opening an all-hidden file reports that
 every view in it is hidden. Quote a name that has spaces:
-`[views."git dirs".source]`.
+`[views."git dirs".list]`.
 
 ```toml
 # ~/.config/portal/config.toml
@@ -239,14 +239,15 @@ The view file applies first, then `config.toml`.
 
 ### Variables
 
-A view's `vars` become environment variables for its source, details, and
-foreground and background actions. A list arrives as one entry per line:
+A view's `vars` become environment variables for its list, details, and score
+commands, and for its foreground and background actions. A var that is a list
+arrives as one entry per line:
 
 ```toml
 [views.hello.vars]
 names = ["ada", "grace"]
 
-[views.hello.source]
+[views.hello.list]
 command = 'printf "%s\n" "$names"'
 ```
 
@@ -257,10 +258,10 @@ used as names.
 Portal sets the last two for every view: the path of the running `portal`, and
 the folder of its config file.
 
-## Sources
+## List commands
 
-A view's source is a shell command that lists its items. In the default `lines`
-format, each non-empty stdout line becomes an item's ID and name:
+A view's list command is a shell command that prints its items. In the default
+`lines` format, each non-empty stdout line becomes an item's ID and name:
 
 ```toml
 [views.git-dirs]
@@ -269,7 +270,7 @@ default_action = "open"
 [views.git-dirs.actions]
 open = { run = "cd -- {{name}}", mode = "handoff" }
 
-[views.git-dirs.source]
+[views.git-dirs.list]
 command = '''
 find "$HOME" -maxdepth 4 \
   \( -path "$HOME/Library" \
@@ -293,7 +294,7 @@ Commands run through `/bin/sh -c`, so roots, exclusions, and other choices stay
 in the command rather than becoming Portal options. Output is read and rendered
 line by line, and a non-zero exit is reported with its stderr.
 
-Source, details, and sort commands have no terminal, so they can't prompt for
+List, details, and score commands have no terminal, so they can't prompt for
 input. Cancelling one, by reloading, leaving its sort, or quitting, also stops
 everything it started. Actions that have started are never cancelled. Those
 still waiting for a turn are dropped if you quit, so Portal warns you first and
@@ -304,7 +305,7 @@ identity field, while JSONL carries field names in each object and needs only
 the identity field.
 
 ```toml
-[views.packages.source]
+[views.packages.list]
 command = "my-package-query"
 format = "tsv"
 fields = ["id", "name", "current", "latest"]
@@ -322,11 +323,11 @@ the text shown in the row as a substring with smart case.
 ## Item details
 
 When listing items is quick but describing them is slow, split the two. The
-source lists the items, and an optional `details` command then runs once per
-item to add fields:
+list command prints the items, and an optional `details` command then runs once
+per item to add fields:
 
 ```toml
-[views.branches.source]
+[views.branches.list]
 command = 'ls -d "$HOME"/code/*'
 
 [views.branches.details]
@@ -344,13 +345,13 @@ says which items get them:
 
 ```toml
 [views.repos.details]
-load = "selected"
+load = "current"
 ```
 
 | `load` | Details run for |
 |---|---|
 | `"visible"` (default) | Rows on screen, with more as you scroll |
-| `"selected"` | The row under the cursor, once it rests there |
+| `"current"` | The row under the cursor, once it rests there |
 | `"all"` | Every row, those on screen first |
 
 A field details haven't reported yet reads as `null`, so a row shows nothing
@@ -358,29 +359,29 @@ for it until its details arrive, unless an expression says otherwise (see
 [Columns](#columns)). A row keeps its old details until new ones replace them.
 Sorting by a field that only details provide isn't reliable unless every row's
 details load with `"all"`, and even then only once they have arrived. Prefer a
-field the source returns, or a `command` sort to compute the order lazily when
-that sort is chosen.
+field the list command returns, or a `score` sort to compute the order lazily
+when that sort is chosen.
 
 ## Refreshing
 
-Refresh updates details; reload lists the source again.
+Refresh updates details; reload runs the list command again.
 
 | Key | No filter | Filter on |
 |---|---|---|
 | `r` | The selected item's details | The same |
 | `R` | Details of all items | Details of matching items |
 
-Refreshing never fetches more than `load` would. In a `"selected"` view, other
+Refreshing never fetches more than `load` would. In a `"current"` view, other
 rows keep their old values, dimmed, until the cursor reaches them.
 
-Refresh never lists the source again. A view without details has nothing to
+Refresh never runs the list command again. A view without details has nothing to
 refresh, so `r` and `R` do nothing there. `Reload` is the explicit list
-operation: it lists the source again, then refreshes details and sort scores.
-Choose "Reload everything" in the `a` picker's **View** tab (and **All**), or
+operation: it runs the list command again, then refreshes details and sort
+scores. Choose "Reload everything" in the `a` picker's **View** tab (and **All**), or
 bind a key to `reload` (it has no default key).
 
 A reload keeps the rows and cursor in place until the new list is complete, and
-keeps the old list if the source fails. Running actions carry on.
+keeps the old list if the list command fails. Running actions carry on.
 
 A startup filter such as `portal stickr` can skip the list: see
 [default action](#default-action).
@@ -391,8 +392,8 @@ Actions are a view's own commands, or values to copy to the clipboard:
 
 ```toml
 [views.packages.actions]
-upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", refresh = true }
-fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", all = true, refresh = "details" }
+upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", refresh = "list" }
+fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", run_on = "matching", refresh = "details" }
 
 [views.packages.keybindings]
 "u" = "upgrade"
@@ -430,9 +431,10 @@ run in the `path` directory when an item has one.
 | Option | Meaning |
 |---|---|
 | `mode` | See [shell modes](#shell-modes) |
-| `all = true` | Run once for each visible item (background only) |
-| `refresh = true` | Rerun the view's source afterwards (not for a handoff). A background action does it once, after the last item it ran on |
+| `run_on` | `"current"` (default) runs on the row under the cursor; `"matching"` runs once for every row the filter leaves (background only) |
+| `refresh = "list"` | Run the view's list command again afterwards (not for a handoff). A background action does it once, after the last item it ran on |
 | `refresh = "details"` | Rerun details for the items it ran on |
+| `refresh = false` | Refresh nothing (default) |
 | `invalidates` | Make rows of another view stale; see [below](#invalidating-another-view) |
 | `confirm` | Ask first; see [below](#asking-first) |
 | `view`, `with`, `select` | Go to another view instead of running a command; see [below](#going-to-another-view) |
@@ -458,7 +460,7 @@ copy_sha = { copy = '{item.sha}' }
 ```
 
 `copy` is exclusive with `run` and `view`, and doesn't take their options
-(`mode`, `refresh`, `all`, `confirm`, `invalidates`, `with`, or `select`). A
+(`mode`, `refresh`, `run_on`, `confirm`, `invalidates`, `with`, or `select`). A
 `copy` expression is compiled when the config loads, with mistakes reported at
 the action's path. Copying applies only to the selected item: it does nothing
 when nothing is selected, never runs for every item, and doesn't ask for
@@ -483,8 +485,8 @@ remove = { run = 'git worktree remove {{path}}', confirm = '{"Remove worktree " 
 The question is literal text or one expression in curlies, like an element's
 fields. It sees `item`, the selected item, `vars`, the view's vars as it was
 opened, and `count`, how many items the action runs on: one, or every visible
-item for a background action with `all`, which asks once and not for each. Say
-what the action will do, such as `'{"Delete " + string(count) + " files?"}'`.
+item for a background action with `run_on = "matching"`, which asks once and
+not for each. Say what the action will do, such as `'{"Delete " + string(count) + " files?"}'`.
 Nothing is asked when there is nothing to run on. A question that fails, such as
 one that comes to `null`, is reported and the action doesn't run.
 
@@ -510,7 +512,7 @@ branches = { view = "branches", with = { repo = '{item.path}' }, help = "List it
 [views.branches.vars]
 repo = "."      # what it lists when opened on its own
 
-[views.branches.source]
+[views.branches.list]
 command = 'git -C "$repo" branch --format "%(refname:short)"'
 ```
 
@@ -569,7 +571,7 @@ An action that changes something shown in another view of the file says which
 rows with `invalidates`:
 
 ```toml
-remove = { run = 'git worktree remove {{path}}', mode = "background", refresh = true,
+remove = { run = 'git worktree remove {{path}}', mode = "background", refresh = "list",
            invalidates = { view = "repos", item = '{absolute(vars.repo)}' } }
 ```
 
@@ -613,8 +615,8 @@ startup_single_match_action = "open"   # optional; false disables
 
 The positional argument, such as `portal stickr`, is a startup filter: it
 always narrows the list, best fuzzy match first. When it leaves exactly one
-item, the source finished without errors, and the effective startup action is a
-`handoff` action without `confirm`, Portal runs it straight away, without
+item, the list command finished without errors, and the effective startup action
+is a `handoff` action without `confirm`, Portal runs it straight away, without
 opening the list or running any details. Zero or several matches open the TUI
 with the filter applied, the cursor on the best match, and the prompt not in
 editing mode. The shortcut happens only at startup; filtering later never runs
@@ -649,8 +651,8 @@ then `default_action`. Other action modes always show the list first.
 ## Sorting
 
 A view can declare sorts, which `s` cycles through and `S` chooses from a
-picker. Each orders by an item field the source returns, or by scores from a
-command:
+picker. Each orders by an item field the list command returns, or by the scores a
+score command prints:
 
 ```toml
 [views.repos]
@@ -661,13 +663,13 @@ field = "name"
 
 [views.repos.sorts.frecency]
 label = "most used"         # what the title bar and picker say; the name if unset
-command = "command -v zoxide >/dev/null || exit 0; zoxide query --list --score"
+score = "command -v zoxide >/dev/null || exit 0; zoxide query --list --score"
 order = "desc"              # the default is "asc"
 ```
 
-A view without `default_sort` starts unsorted, in the order the source printed
-its items, and the right of the title bar is empty. `s` goes from unsorted to
-the first sort, then cycles and wraps among the sorts. `S` opens a **Sorts**
+A view without `default_sort` starts unsorted, in the order the list command
+printed its items, and the right of the title bar is empty. `s` goes from
+unsorted to the first sort, then cycles and wraps among the sorts. `S` opens a **Sorts**
 picker listing them by label, marking the one in effect `(current)` (none is
 marked when unsorted), filtering by label or sort name, and applying the chosen
 sort by its name. Choosing the sort already in effect does nothing and doesn't
@@ -684,7 +686,7 @@ A score command prints a number, whitespace, and an item ID on each line, which
 is the shape `zoxide query --list --score` and `du -sk` print. It runs only
 while its sort is in effect: when you first switch to it, and again when the
 view reloads. Switching away cancels it. Items with no score or field value go last, in the order
-the source listed them. A view without sorts keeps the source's order.
+they were listed. A view without sorts keeps the order they were listed in.
 
 While filtering, the best matches come first and the sort settles ties.
 
@@ -985,7 +987,7 @@ eval "$(portal --init zsh)"
 ```
 
 This defines a `p()` wrapper function and sets up fuzzy tab completions for
-both `p` and `portal`. Completions run the starting view's source (`portal
+both `p` and `portal`. Completions run the starting view's list command (`portal
 --list`) and match the same `search_fields` as filtering, so `p po<TAB>` can
 complete to `p code/portal`. After `-v` they complete view names, or files once
 what you've typed looks like a path.

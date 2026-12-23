@@ -137,7 +137,7 @@ cat >"$DEMO_DIR/todos.toml" <<'EOF'
 [views.todos]
 search_fields = ["id", "text"]
 
-[views.todos.source]
+[views.todos.list]
 format = "tsv"
 fields = ["id", "text"]
 key_field = "id"

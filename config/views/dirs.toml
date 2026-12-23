@@ -14,7 +14,7 @@ search_fields = ["name"]
 root = "."
 skip = ["node_modules", "target", "~/Library"]
 
-[views.dirs.source]
+[views.dirs.list]
 format = "tsv"
 fields = ["id", "name"]
 key_field = "id"
@@ -52,7 +52,7 @@ field = "name"
 # Without zoxide nothing is scored, and the list keeps its order.
 [views.dirs.sorts.frecency]
 label = "most used"
-command = 'command -v zoxide >/dev/null || exit 0; zoxide query --list --score'
+score = 'command -v zoxide >/dev/null || exit 0; zoxide query --list --score'
 order = "desc"
 
 [views.dirs.actions]

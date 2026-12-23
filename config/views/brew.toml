@@ -7,7 +7,7 @@ label = "Outdated Homebrew packages"
 search_fields = ["name"]
 default_action = "release_notes"
 
-[views.brew.source]
+[views.brew.list]
 format = "jsonl"
 key_field = "id"
 command = '''
@@ -102,8 +102,8 @@ fi
 if command -v open >/dev/null; then open "$url"; else xdg-open "$url"; fi
 ''', mode = "background", help = "Open the release notes in the browser" }
 # Homebrew asks before it downloads anything, and shows what it will upgrade.
-upgrade = { run = "brew upgrade --{{type}} {{name}}", mode = "foreground", refresh = true, help = "Upgrade this package" }
-upgrade_all = { run = "brew upgrade", mode = "foreground", refresh = true, help = "Upgrade every outdated package" }
+upgrade = { run = "brew upgrade --{{type}} {{name}}", mode = "foreground", refresh = "list", help = "Upgrade this package" }
+upgrade_all = { run = "brew upgrade", mode = "foreground", refresh = "list", help = "Upgrade every outdated package" }
 
 [views.brew.keybindings]
 "o" = "release_notes"

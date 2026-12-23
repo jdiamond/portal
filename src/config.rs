@@ -14,8 +14,8 @@ use ratatui::layout::Constraint;
 
 use crate::expr::{Argument, Element};
 use crate::keymap::{
-    ActionConfig, CommandConfig, CopyConfig, GotoConfig, KeyBindingConfig, Refresh, ShellMode,
-    parse_action, parse_key,
+    ActionConfig, CommandConfig, CopyConfig, GotoConfig, KeyBindingConfig, Refresh, RunOn,
+    ShellMode, parse_action, parse_key,
 };
 
 #[derive(Debug, Default)]
@@ -315,7 +315,7 @@ impl<'de> Deserialize<'de> for ViewStartupAction {
     }
 }
 
-/// One named presentation backed by a single source.
+/// One named presentation backed by a single list command.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ViewConfig {
@@ -333,7 +333,7 @@ pub struct ViewConfig {
     #[serde(default)]
     pub vars: toml::Table,
     #[serde(default)]
-    pub source: ViewSourceConfig,
+    pub list: ViewListConfig,
     #[serde(default = "default_table")]
     pub table: TableConfig,
     #[serde(default)]
@@ -349,16 +349,16 @@ pub struct ViewConfig {
     #[serde(default)]
     pub startup_single_match_action: Option<ViewStartupAction>,
     /// Orderings to cycle through, in the order written. Without any, items
-    /// keep the source's order.
+    /// keep the order listed.
     #[serde(default)]
     pub sorts: IndexMap<String, SortConfig>,
-    /// The sort to start on; none if unset, so items keep the source's order.
+    /// The sort to start on; none if unset, so items keep the order listed.
     #[serde(default)]
     pub default_sort: Option<String>,
     /// Keys that apply only while this view is on screen.
     #[serde(default)]
     pub keybindings: HashMap<String, KeyBindingConfig>,
-    /// Optional per-item command run after a command source has listed its items.
+    /// Optional per-item command run after the list command has listed its items.
     #[serde(default)]
     pub details: Option<ViewDetailsConfig>,
     /// What Portal tells the view's commands about itself.
@@ -366,7 +366,7 @@ pub struct ViewConfig {
     pub portal_env: Vec<(String, String)>,
 }
 
-/// One ordering of a view's items: by a field, or by a command's scores.
+/// One ordering of a view's items: by a field, or by a score command.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SortConfig {
@@ -375,9 +375,9 @@ pub struct SortConfig {
     pub label: Option<String>,
     #[serde(default)]
     pub field: Option<String>,
-    /// Prints a score and an item ID per line.
+    /// A command that prints a score and an item ID per line.
     #[serde(default)]
-    pub command: Option<String>,
+    pub score: Option<String>,
     #[serde(default)]
     pub order: SortOrder,
 }
@@ -418,7 +418,7 @@ pub enum DetailsLoad {
     #[default]
     Visible,
     /// The row under the cursor, once it rests there.
-    Selected,
+    Current,
     /// Every row.
     All,
 }
@@ -426,11 +426,11 @@ pub enum DetailsLoad {
 /// The inline shell command that lists a view's items, and how to read it.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct ViewSourceConfig {
+pub struct ViewListConfig {
     #[serde(default)]
     pub command: String,
     #[serde(default)]
-    pub format: SourceFormat,
+    pub format: ListFormat,
     #[serde(default)]
     pub fields: Vec<String>,
     #[serde(default)]
@@ -439,11 +439,11 @@ pub struct ViewSourceConfig {
     pub delimiter: String,
 }
 
-impl Default for ViewSourceConfig {
+impl Default for ViewListConfig {
     fn default() -> Self {
         Self {
             command: String::new(),
-            format: SourceFormat::Lines,
+            format: ListFormat::Lines,
             fields: Vec::new(),
             key_field: None,
             delimiter: default_delimiter(),
@@ -453,7 +453,7 @@ impl Default for ViewSourceConfig {
 
 #[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum SourceFormat {
+pub enum ListFormat {
     #[default]
     Lines,
     Tsv,
@@ -1033,10 +1033,13 @@ impl Config {
                     anyhow::bail!("{path}: there is no action with that name");
                 }
                 if let KeyBindingConfig::Shell {
-                    mode, refresh, all, ..
+                    mode,
+                    refresh,
+                    run_on,
+                    ..
                 } = binding
                 {
-                    validate_action(mode, *refresh, *all, &path)?;
+                    validate_action(mode, *refresh, *run_on, &path)?;
                 }
             }
         }
@@ -1051,10 +1054,10 @@ impl Config {
             }
             view.env()?;
             for (name, sort) in &view.sorts {
-                let command = sort.command.as_deref().map(str::trim);
-                if sort.field.is_some() == command.is_some() || command == Some("") {
+                let score = sort.score.as_deref().map(str::trim);
+                if sort.field.is_some() == score.is_some() || score == Some("") {
                     anyhow::bail!(
-                        "views.{}.sorts.{name}: needs either a `field` or a `command`",
+                        "views.{}.sorts.{name}: needs either a `field` or a `score`",
                         view.name
                     );
                 }
@@ -1067,7 +1070,7 @@ impl Config {
                     view.name
                 );
             }
-            validate_source(&view.source, &view.name)?;
+            validate_list(&view.list, &view.name)?;
             if let Some(details) = &view.details
                 && details.command.trim().is_empty()
             {
@@ -1092,7 +1095,7 @@ impl Config {
                         if command.run.trim().is_empty() {
                             anyhow::bail!("{path}: `run` cannot be empty");
                         }
-                        validate_action(&command.mode, command.refresh, command.all, &path)?;
+                        validate_action(&command.mode, command.refresh, command.run_on, &path)?;
                         validate_question(command, &path)?;
                         validate_invalidates(command, views, &path)?;
                         if command.refresh == Refresh::Details && view.details.is_none() {
@@ -1112,10 +1115,13 @@ impl Config {
     fn check_globals(&self) -> Result<()> {
         for (key, binding) in &self.keybindings {
             if let KeyBindingConfig::Shell {
-                mode, refresh, all, ..
+                mode,
+                refresh,
+                run_on,
+                ..
             } = binding
             {
-                validate_action(mode, *refresh, *all, &format!("keybindings.{key}"))?;
+                validate_action(mode, *refresh, *run_on, &format!("keybindings.{key}"))?;
             }
         }
         Ok(())
@@ -1264,8 +1270,8 @@ fn build_views(layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
             };
             remove_disabled(&mut view);
             let from = origins[&name].join(", ");
-            if !view.contains_key("source") {
-                anyhow::bail!("view `{name}` (from {from}) needs a `source.command`");
+            if !view.contains_key("list") {
+                anyhow::bail!("view `{name}` (from {from}) needs a `list.command`");
             }
             view.insert("name".into(), toml::Value::String(name.clone()));
             let mut view: ViewConfig = toml::Value::Table(view)
@@ -1558,50 +1564,50 @@ fn validate_question(command: &CommandConfig, path: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_action(mode: &ShellMode, refresh: Refresh, all: bool, name: &str) -> Result<()> {
+fn validate_action(mode: &ShellMode, refresh: Refresh, run_on: RunOn, name: &str) -> Result<()> {
     if refresh != Refresh::None && *mode == ShellMode::Handoff {
         anyhow::bail!("{name}: a handoff quits Portal, so it cannot refresh");
     }
-    if all && *mode != ShellMode::Background {
-        anyhow::bail!("{name}: `all = true` requires background mode");
+    if run_on == RunOn::Matching && *mode != ShellMode::Background {
+        anyhow::bail!("{name}: `run_on = \"matching\"` requires background mode");
     }
     Ok(())
 }
 
-fn validate_source(source: &ViewSourceConfig, view_name: &str) -> Result<()> {
-    if source.command.trim().is_empty() {
-        anyhow::bail!("view `{view_name}` needs a non-empty `source.command`");
+fn validate_list(list: &ViewListConfig, view_name: &str) -> Result<()> {
+    if list.command.trim().is_empty() {
+        anyhow::bail!("view `{view_name}` needs a non-empty `list.command`");
     }
-    match source.format {
-        SourceFormat::Lines => {
-            if !source.fields.is_empty() || source.key_field.is_some() {
+    match list.format {
+        ListFormat::Lines => {
+            if !list.fields.is_empty() || list.key_field.is_some() {
                 anyhow::bail!(
-                    "view `{view_name}`: `fields` and `key_field` are only used by structured sources"
+                    "view `{view_name}`: `fields` and `key_field` are only used by structured lists"
                 );
             }
         }
-        SourceFormat::Tsv => {
-            if source.delimiter.is_empty() {
+        ListFormat::Tsv => {
+            if list.delimiter.is_empty() {
                 anyhow::bail!("view `{view_name}`: TSV delimiter cannot be empty");
             }
-            validate_fields(&source.fields, view_name)?;
-            let Some(key_field) = source.key_field.as_deref() else {
-                anyhow::bail!("view `{view_name}`: TSV sources need a `key_field`");
+            validate_fields(&list.fields, view_name)?;
+            let Some(key_field) = list.key_field.as_deref() else {
+                anyhow::bail!("view `{view_name}`: TSV lists need a `key_field`");
             };
-            if !source.fields.iter().any(|field| field == key_field) {
+            if !list.fields.iter().any(|field| field == key_field) {
                 anyhow::bail!("view `{view_name}`: `key_field` must be listed in `fields`");
             }
         }
-        SourceFormat::Jsonl => {
-            if !source.fields.is_empty() {
-                anyhow::bail!("view `{view_name}`: `fields` is only used by TSV sources");
+        ListFormat::Jsonl => {
+            if !list.fields.is_empty() {
+                anyhow::bail!("view `{view_name}`: `fields` is only used by TSV lists");
             }
-            if source
+            if list
                 .key_field
                 .as_deref()
                 .is_none_or(|field| field.trim().is_empty())
             {
-                anyhow::bail!("view `{view_name}`: JSONL sources need a `key_field`");
+                anyhow::bail!("view `{view_name}`: JSONL lists need a `key_field`");
             }
         }
     }
@@ -1610,7 +1616,7 @@ fn validate_source(source: &ViewSourceConfig, view_name: &str) -> Result<()> {
 
 fn validate_fields(fields: &[String], view_name: &str) -> Result<()> {
     if fields.is_empty() {
-        anyhow::bail!("view `{view_name}`: TSV sources need a non-empty `fields` list");
+        anyhow::bail!("view `{view_name}`: TSV lists need a non-empty `fields` list");
     }
     let mut names = HashSet::new();
     for field in fields {
@@ -1731,7 +1737,7 @@ mode = "background"
     fn column_config(column: &str) -> Result<Config> {
         Config::from_str(&format!(
             r#"
-[views.repos.source]
+[views.repos.list]
 command = "true"
 
 [views.repos.table]
@@ -1876,7 +1882,7 @@ value = "x""#,
         let toml = r#"
 [views.repos]
 
-[views.repos.source]
+[views.repos.list]
 command = "true"
 
 [[views.repos.table.columns]]
@@ -1893,7 +1899,7 @@ width = "fill"
         let toml = r#"
 [views.repos]
 
-[views.repos.source]
+[views.repos.list]
 command = "true"
 
 [views.repos.table]
@@ -1915,7 +1921,7 @@ width = "fill"
     }
 
     fn view_toml(name: &str) -> String {
-        format!("[views.{name}.source]\ncommand = \"true\"\n")
+        format!("[views.{name}.list]\ncommand = \"true\"\n")
     }
 
     fn names(config: &Config) -> Vec<&str> {
@@ -1991,7 +1997,7 @@ width = "fill"
     }
 
     const BASE: &str = r#"
-[views.base.source]
+[views.base.list]
 command = "true"
 
 [views.base.details]
@@ -2110,7 +2116,7 @@ drop = false
     fn a_sort_needs_one_source_of_order_and_can_be_removed() {
         let base = format!(
             "{BASE}[views.base]\ndefault_sort = \"used\"\n\
-             [views.base.sorts.used]\ncommand = \"scores\"\norder = \"desc\"\n\
+             [views.base.sorts.used]\nscore = \"scores\"\norder = \"desc\"\n\
              [views.base.sorts.name]\nfield = \"name\"\n"
         );
         let load = |patch: &str| {
@@ -2126,7 +2132,7 @@ drop = false
         assert_eq!(config.views[0].sorts.keys().collect::<Vec<_>>(), ["name"]);
         assert_eq!(config.views[0].default_sort, None);
 
-        let both = error("[views.base.sorts.name]\ncommand = \"x\"\n");
+        let both = error("[views.base.sorts.name]\nscore = \"x\"\n");
         assert!(both.contains("sorts.name"), "{both}");
         let neither = error("[views.base.sorts.size]\norder = \"desc\"\n");
         assert!(neither.contains("sorts.size"), "{neither}");
@@ -2146,15 +2152,15 @@ drop = false
 
         assert_eq!(load("").unwrap(), DetailsLoad::Visible);
         assert_eq!(
-            load("[views.base.details]\nload = \"selected\"\n").unwrap(),
-            DetailsLoad::Selected
+            load("[views.base.details]\nload = \"current\"\n").unwrap(),
+            DetailsLoad::Current
         );
         assert!(load("[views.base.details]\nload = \"some\"\n").is_err());
     }
 
     /// A view file whose one view runs `command`.
     fn running(name: &str, command: &str) -> String {
-        format!("[views.{name}.source]\ncommand = \"{command}\"\n")
+        format!("[views.{name}.list]\ncommand = \"{command}\"\n")
     }
 
     fn open(path: &Path, view: &str) -> Result<Config> {
@@ -2202,12 +2208,12 @@ drop = false
     #[test]
     fn changes_in_the_config_apply_to_the_file_that_has_the_view() {
         let (_temp, path) = config_with(
-            "[views.mine.source]\ncommand = \"changed\"\n",
+            "[views.mine.list]\ncommand = \"changed\"\n",
             &[("views/mine.toml", running("mine", "written"))],
         );
 
         assert_eq!(
-            open(&path, "mine").unwrap().views[0].source.command,
+            open(&path, "mine").unwrap().views[0].list.command,
             "changed"
         );
         // It isn't added to other files, or an error there.
@@ -2300,7 +2306,7 @@ drop = false
     #[test]
     fn a_blank_sort_label_behaves_as_unset() {
         let config = Config::from_str(
-            "[views.v.source]\ncommand = \"true\"\n\
+            "[views.v.list]\ncommand = \"true\"\n\
              [views.v.sorts.empty]\nfield = \"name\"\nlabel = \"\"\n\
              [views.v.sorts.spaces]\nfield = \"name\"\nlabel = \"   \"\n\
              [views.v.sorts.named]\nfield = \"name\"\nlabel = \"A to Z\"\n",
@@ -2502,7 +2508,7 @@ drop = false
 
         let config = Config::load(Some(path)).unwrap();
 
-        assert_eq!(config.views[0].source.command, "mine");
+        assert_eq!(config.views[0].list.command, "mine");
         assert!(config.views[0].sorts.is_empty(), "nothing is merged in");
     }
 
@@ -2552,15 +2558,15 @@ drop = false
                     "views/top.toml",
                     "label = \"Top File\"\n\
                      [views.one]\nlabel = \"First View\"\n\
-                     [views.one.source]\ncommand = \"true\"\n"
+                     [views.one.list]\ncommand = \"true\"\n"
                         .into(),
                 ),
                 (
                     "views/first.toml",
                     "[views.one]\nlabel = \"First View\"\n\
-                     [views.one.source]\ncommand = \"true\"\n\
+                     [views.one.list]\ncommand = \"true\"\n\
                      [views.two]\nlabel = \"Second View\"\n\
-                     [views.two.source]\ncommand = \"true\"\n"
+                     [views.two.list]\ncommand = \"true\"\n"
                         .into(),
                 ),
                 ("views/plain.toml", view_toml("plain")),
@@ -2588,19 +2594,19 @@ drop = false
                     "views/top_blank.toml",
                     "label = \"\"\n\
                      [views.one]\nlabel = \"First\"\n\
-                     [views.one.source]\ncommand = \"true\"\n"
+                     [views.one.list]\ncommand = \"true\"\n"
                         .into(),
                 ),
                 (
                     "views/top_space.toml",
                     "label = \"   \"\n\
-                     [views.one.source]\ncommand = \"true\"\n"
+                     [views.one.list]\ncommand = \"true\"\n"
                         .into(),
                 ),
                 (
                     "views/view_blank.toml",
                     "[views.one]\nlabel = \"  \"\n\
-                     [views.one.source]\ncommand = \"true\"\n"
+                     [views.one.list]\ncommand = \"true\"\n"
                         .into(),
                 ),
             ],
@@ -2634,7 +2640,7 @@ drop = false
             "default_view = \"mine\"\n",
             &[(
                 "views/mine.toml",
-                "label = 3\n[views.mine.source]\ncommand = \"true\"\n".into(),
+                "label = 3\n[views.mine.list]\ncommand = \"true\"\n".into(),
             )],
         );
         let error = format!("{:#}", Config::load(Some(path)).unwrap_err());
@@ -2644,7 +2650,7 @@ drop = false
             "default_view = \"mine\"\n",
             &[(
                 "views/mine.toml",
-                "other = \"x\"\n[views.mine.source]\ncommand = \"true\"\n".into(),
+                "other = \"x\"\n[views.mine.list]\ncommand = \"true\"\n".into(),
             )],
         );
         let error = format!("{:#}", Config::load(Some(path)).unwrap_err());
@@ -2699,7 +2705,7 @@ drop = false
 
         let config = open(&path, "shared").unwrap();
 
-        assert_eq!(config.views[0].source.command, "mine");
+        assert_eq!(config.views[0].list.command, "mine");
         assert_eq!(
             config.available().unwrap(),
             [
@@ -2754,16 +2760,16 @@ drop = false
     }
 
     #[test]
-    fn views_need_a_source_command() {
+    fn views_need_a_list_command() {
         let error = Config::from_str("[views.empty]\n").unwrap_err();
-        assert!(error.to_string().contains("source.command"));
+        assert!(error.to_string().contains("list.command"));
     }
 
     #[test]
-    fn delimited_sources_require_a_schema_and_key() {
+    fn delimited_lists_require_a_schema_and_key() {
         let missing_fields = r#"
 [views.packages]
-[views.packages.source]
+[views.packages.list]
 command = "printf item"
 format = "tsv"
 key_field = "id"
@@ -2777,7 +2783,7 @@ key_field = "id"
 
         let missing_key = r#"
 [views.packages]
-[views.packages.source]
+[views.packages.list]
 command = "printf item"
 format = "tsv"
 fields = ["id", "name"]
@@ -2791,10 +2797,10 @@ fields = ["id", "name"]
     }
 
     #[test]
-    fn jsonl_sources_require_a_key_field() {
+    fn jsonl_lists_require_a_key_field() {
         let toml = r#"
 [views.packages]
-[views.packages.source]
+[views.packages.list]
 command = "printf item"
 format = "jsonl"
 "#;
@@ -2815,19 +2821,19 @@ format = "jsonl"
     fn npm_global_outdated_example_passes_validation() {
         let view = shipped("npm-global");
         assert_eq!(view.name, "npm-global");
-        assert_eq!(view.source.format, SourceFormat::Jsonl);
-        assert_eq!(view.source.key_field.as_deref(), Some("id"));
-        assert_eq!(shell(&view.actions["upgrade"]).refresh, Refresh::View);
+        assert_eq!(view.list.format, ListFormat::Jsonl);
+        assert_eq!(view.list.key_field.as_deref(), Some("id"));
+        assert_eq!(shell(&view.actions["upgrade"]).refresh, Refresh::List);
     }
 
     #[test]
     fn brew_view_upgrades_and_opens_release_notes() {
         let view = shipped("brew");
         assert_eq!(view.name, "brew");
-        assert_eq!(view.source.format, SourceFormat::Jsonl);
-        assert_eq!(view.source.key_field.as_deref(), Some("id"));
+        assert_eq!(view.list.format, ListFormat::Jsonl);
+        assert_eq!(view.list.key_field.as_deref(), Some("id"));
         for name in ["upgrade", "upgrade_all"] {
-            assert_eq!(shell(&view.actions[name]).refresh, Refresh::View, "{name}");
+            assert_eq!(shell(&view.actions[name]).refresh, Refresh::List, "{name}");
         }
         assert_eq!(view.default_action.as_deref(), Some("release_notes"));
     }
@@ -2836,7 +2842,7 @@ format = "jsonl"
     fn embedded_repo_view_defines_its_details_and_actions() {
         let view = shipped("repos");
         assert_eq!(view.name, "repos");
-        assert_eq!(view.source.format, SourceFormat::Jsonl);
+        assert_eq!(view.list.format, ListFormat::Jsonl);
         assert_eq!(view.table.columns.len(), 6);
         assert!(view.details.is_some());
         for name in ["fetch", "fetch_all", "pull", "pull_all", "lazygit", "yazi"] {
@@ -2852,7 +2858,7 @@ format = "jsonl"
     fn view_keys_can_name_a_view_action_or_a_built_in() {
         let config = |keys: &str| {
             Config::from_str(&format!(
-                "[views.v.source]\ncommand = \"true\"\n\
+                "[views.v.list]\ncommand = \"true\"\n\
                  [views.v.actions]\nact = {{ run = \"x\" }}\n\
                  [views.v.keybindings]\n{keys}\n"
             ))
@@ -2870,7 +2876,7 @@ format = "jsonl"
         let file = temp.path().join("view.toml");
         std::fs::write(
             &file,
-            "[views.v.source]\ncommand = \"true\"\n[keybindings]\n\"q\" = \"help\"\n",
+            "[views.v.list]\ncommand = \"true\"\n[keybindings]\n\"q\" = \"help\"\n",
         )
         .unwrap();
 
@@ -2886,7 +2892,7 @@ format = "jsonl"
                 r#"
 [views.listed]
 
-[views.listed.source]
+[views.listed.list]
 command = "true"
 
 [views.listed.table]
@@ -2899,16 +2905,52 @@ act = {action}
         };
         let error = |action| format!("{:#}", config(action).unwrap_err());
 
-        assert!(config(r#"{ run = "x", mode = "background", all = true }"#).is_ok());
-        assert!(error(r#"{ run = "x", all = true }"#).contains("requires background"));
+        assert!(config(r#"{ run = "x", mode = "background", run_on = "matching" }"#).is_ok());
+        assert!(error(r#"{ run = "x", run_on = "matching" }"#).contains("requires background"));
         assert!(error(r#"{ run = "x", refresh = "details" }"#).contains("requires `details`"));
         assert!(error(r#"{ run = "x", refresh = "rows" }"#).contains("refresh"));
+    }
+
+    #[test]
+    fn the_names_view_files_used_to_use_are_refused() {
+        let load = |settings: &str| {
+            Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"))
+        };
+        let action = |setting: &str| {
+            load(&format!(
+                "[views.v.actions]\nact = {{ run = \"x\", mode = \"background\", {setting} }}"
+            ))
+        };
+
+        assert!(load("[views.v.source]\ncommand = \"true\"").is_err());
+        assert!(load("[views.v.sorts.used]\ncommand = \"scores\"").is_err());
+        assert!(load("[views.v.details]\ncommand = \"x\"\nload = \"selected\"").is_err());
+        assert!(action("all = true").is_err());
+        assert!(action("refresh = true").is_err());
+        assert!(action(r#"run_on = "selected""#).is_err());
+    }
+
+    #[test]
+    fn the_config_can_turn_off_what_an_action_inherits() {
+        let file = "[views.base.list]\ncommand = \"true\"\n\
+                    [views.base.actions]\n\
+                    act = { run = \"x\", mode = \"background\", run_on = \"matching\", refresh = \"list\" }\n";
+        let (_temp, path) = config_with(
+            "view_files = [\"base.toml\"]\ndefault_view = \"base\"\n\
+             [views.base.actions.act]\nrun_on = \"current\"\nrefresh = false\n",
+            &[("base.toml", file.to_string())],
+        );
+        let config = Config::load(Some(path)).unwrap();
+        let act = shell(&config.views[0].actions["act"]);
+        assert_eq!((act.run_on, act.refresh), (RunOn::Current, Refresh::None));
     }
 
     // ── copy actions ────────────────────────────────────────────────
 
     const COPY: &str = r#"
-[views.listed.source]
+[views.listed.list]
 command = "true"
 
 [views.listed.vars]
@@ -2948,7 +2990,7 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
     fn a_copy_expression_must_compile_and_names_the_action() {
         let error = |action: &str| {
             Config::from_str(&format!(
-                "[views.v.source]\ncommand = \"true\"\n[views.v.actions]\ncopy_branch = {action}\n"
+                "[views.v.list]\ncommand = \"true\"\n[views.v.actions]\ncopy_branch = {action}\n"
             ))
             .map(|_| ())
             .map_err(|error| format!("{error:#}"))
@@ -2982,7 +3024,7 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
     fn copy_is_exclusive_with_run_and_view_and_rejects_their_options() {
         let error = |action: &str| {
             Config::from_str(&format!(
-                "[views.v.source]\ncommand = \"true\"\n[views.v.actions]\nact = {action}\n"
+                "[views.v.list]\ncommand = \"true\"\n[views.v.actions]\nact = {action}\n"
             ))
             .map(|_| ())
             .map_err(|error| format!("{error:#}"))
@@ -2997,8 +3039,8 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
 
         for option in [
             r#"mode = "foreground""#,
-            "refresh = true",
-            "all = true",
+            r#"refresh = "list""#,
+            r#"run_on = "current""#,
             r#"confirm = "Sure?""#,
             r#"invalidates = { view = "v" }"#,
             r#"with = { x = "y" }"#,
@@ -3027,11 +3069,11 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
     // ── actions that go to a view ────────────────────────────────────
 
     const GOTO: &str = r#"
-[views.repos.source]
+[views.repos.list]
 command = "true"
 [views.repos.actions]
 branches = { view = "branches", with = { repo = '{item.path}' } }
-[views.branches.source]
+[views.branches.list]
 command = "true"
 [views.branches.vars]
 repo = "."
@@ -3056,7 +3098,7 @@ repo = "."
     fn a_view_can_go_to_itself() {
         let config = Config::from_str(
             r#"
-[views.dirs.source]
+[views.dirs.list]
 command = "true"
 [views.dirs.vars]
 root = "."
@@ -3120,7 +3162,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     fn a_question_must_compile_and_sees_item_vars_and_count() {
         let error = |question: &str| {
             let toml = format!(
-                "[views.v.source]\ncommand = \"true\"\n[views.v.actions]\ndrop = {{ run = \"rm\", confirm = '{question}' }}\n"
+                "[views.v.list]\ncommand = \"true\"\n[views.v.actions]\ndrop = {{ run = \"rm\", confirm = '{question}' }}\n"
             );
             Config::from_str(&toml)
                 .map(|_| ())
@@ -3147,7 +3189,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     fn an_action_can_reload_the_view_in_the_foreground_or_the_background_but_not_by_handoff() {
         let config = |mode: &str| {
             Config::from_str(&format!(
-                "[views.v.source]\ncommand = \"true\"\n[views.v.actions]\nrm = {{ run = \"rm\", mode = \"{mode}\", refresh = true }}\n"
+                "[views.v.list]\ncommand = \"true\"\n[views.v.actions]\nrm = {{ run = \"rm\", mode = \"{mode}\", refresh = \"list\" }}\n"
             ))
         };
 
@@ -3161,7 +3203,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     fn what_an_action_invalidates_must_be_a_view_of_the_file_with_rows_that_compile() {
         let load = |invalidates: &str, mode: &str| {
             Config::from_str(&format!(
-                "[views.a.source]\ncommand = \"true\"\n[views.a.actions]\nrm = {{ run = \"rm\", mode = \"{mode}\", invalidates = {invalidates} }}\n[views.b.source]\ncommand = \"true\"\n"
+                "[views.a.list]\ncommand = \"true\"\n[views.a.actions]\nrm = {{ run = \"rm\", mode = \"{mode}\", invalidates = {invalidates} }}\n[views.b.list]\ncommand = \"true\"\n"
             ))
             .map(|_| ())
             .map_err(|error| format!("{error:#}"))
@@ -3248,7 +3290,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         let (_, views) = config.open("repos").unwrap();
         let view = views.iter().find(|view| view.name == "worktrees").unwrap();
 
-        assert_eq!(view.source.format, SourceFormat::Jsonl);
+        assert_eq!(view.list.format, ListFormat::Jsonl);
         assert!(view.details.is_some());
         assert_eq!(view.default_sort.as_deref(), Some("oldest"));
         let ActionConfig::Goto(up) = &view.actions["up"] else {
@@ -3273,7 +3315,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         for name in ["remove", "remove_branch", "fetch"] {
             let command = shell(&view.actions[name]);
             assert_eq!(command.mode, ShellMode::Background, "{name}");
-            assert_eq!(command.refresh, Refresh::View, "{name}");
+            assert_eq!(command.refresh, Refresh::List, "{name}");
         }
     }
 
@@ -3285,7 +3327,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
 [views.v]
 startup_single_match_action = {setting}
 
-[views.v.source]
+[views.v.list]
 command = "true"
 
 [views.v.actions]
@@ -3318,7 +3360,7 @@ open = {{ run = "true", mode = "handoff" }}
     #[test]
     fn the_removed_commands_table_is_ignored_and_supplies_no_actions() {
         let base = r#"
-[views.v.source]
+[views.v.list]
 command = "true"
 
 [commands.open]
@@ -3346,7 +3388,7 @@ mode = "handoff"
     fn default_and_startup_actions_must_name_view_actions_not_built_ins() {
         let config = |setting: &str| {
             Config::from_str(&format!(
-                "[views.v]\n{setting}\n[views.v.source]\ncommand = \"true\"\n"
+                "[views.v]\n{setting}\n[views.v.list]\ncommand = \"true\"\n"
             ))
         };
         let default = format!("{:#}", config("default_action = \"quit\"").unwrap_err());
@@ -3400,14 +3442,14 @@ mode = "handoff"
     fn the_startup_veto_is_global_only() {
         let error = Config::from_str(
             "[views.v]\ndisable_startup_single_match_action = true\n\
-             [views.v.source]\ncommand = \"true\"\n",
+             [views.v.list]\ncommand = \"true\"\n",
         )
         .unwrap_err();
         assert!(
             format!("{error:#}").contains("disable_startup_single_match_action"),
             "{error:#}"
         );
-        let error = Config::from_str("startup_single_match_action = false\n[views.v]\nstartup_single_match_action = true\n[views.v.source]\ncommand = \"true\"\n")
+        let error = Config::from_str("startup_single_match_action = false\n[views.v]\nstartup_single_match_action = true\n[views.v.list]\ncommand = \"true\"\n")
             .unwrap_err();
         assert!(
             format!("{error:#}").contains("startup_single_match_action"),
@@ -3472,7 +3514,7 @@ mode = "handoff"
         assert!(!config.views[0].hidden);
 
         let config = Config::from_str(
-            "[views.plain]\nhidden = true\n[views.plain.source]\ncommand = \"true\"\n",
+            "[views.plain]\nhidden = true\n[views.plain.list]\ncommand = \"true\"\n",
         )
         .unwrap();
         assert!(config.views[0].hidden);
@@ -3481,7 +3523,7 @@ mode = "handoff"
             let error = format!(
                 "{:#}",
                 Config::from_str(&format!(
-                    "[views.plain]\nhidden = {value}\n[views.plain.source]\ncommand = \"true\"\n"
+                    "[views.plain]\nhidden = {value}\n[views.plain.list]\ncommand = \"true\"\n"
                 ))
                 .unwrap_err()
             );
@@ -3506,7 +3548,7 @@ mode = "handoff"
 
         // `hidden = false` in a view file itself also survives removal.
         let config = Config::from_str(
-            "[views.plain]\nhidden = false\n[views.plain.source]\ncommand = \"true\"\n",
+            "[views.plain]\nhidden = false\n[views.plain.list]\ncommand = \"true\"\n",
         )
         .unwrap();
         assert!(!config.views[0].hidden);
@@ -3521,16 +3563,16 @@ mode = "handoff"
                     "views/all_hidden.toml",
                     "label = \"All Hidden\"\n\
                      [views.only]\nhidden = true\n\
-                     [views.only.source]\ncommand = \"true\"\n"
+                     [views.only.list]\ncommand = \"true\"\n"
                         .into(),
                 ),
                 (
                     "views/mixed.toml",
                     "label = \"Mixed File\"\n\
                      [views.secret]\nhidden = true\n\
-                     [views.secret.source]\ncommand = \"true\"\n\
+                     [views.secret.list]\ncommand = \"true\"\n\
                      [views.shown]\nlabel = \"Shown\"\n\
-                     [views.shown.source]\ncommand = \"true\"\n"
+                     [views.shown.list]\ncommand = \"true\"\n"
                         .into(),
                 ),
             ],
@@ -3607,14 +3649,14 @@ mode = "handoff"
     fn goto_and_invalidates_may_target_a_hidden_view() {
         let config = Config::from_str(
             r#"
-[views.repos.source]
+[views.repos.list]
 command = "true"
 [views.repos.actions]
 open = { view = "viewer" }
 rm = { run = "true", mode = "background", invalidates = { view = "viewer" } }
 [views.viewer]
 hidden = true
-[views.viewer.source]
+[views.viewer.list]
 command = "true"
 "#,
         )

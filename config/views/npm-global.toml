@@ -3,7 +3,7 @@
 label = "Global npm packages"
 search_fields = ["name"]
 
-[views.npm-global.source]
+[views.npm-global.list]
 format = "jsonl"
 key_field = "id"
 command = '''
@@ -56,7 +56,7 @@ selector = "latest"
 width = "auto"
 
 [views.npm-global.actions]
-upgrade = { run = "npm install --global {{name}}@latest", mode = "foreground", refresh = true, help = "Upgrade to latest" }
+upgrade = { run = "npm install --global {{name}}@latest", mode = "foreground", refresh = "list", help = "Upgrade to latest" }
 
 [views.npm-global.keybindings]
 "u" = "upgrade"

@@ -26,12 +26,25 @@ pub enum ShellMode {
 pub enum Refresh {
     #[default]
     None,
-    /// `refresh = true`: rerun the view's whole source.
-    View,
+    /// `refresh = "list"`: list the view again.
+    List,
     /// `refresh = "details"`: rerun details for the items the command ran on.
     Details,
 }
 
+/// Which rows an action runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOn {
+    /// The row under the cursor.
+    #[default]
+    Current,
+    /// Every row the filter leaves.
+    Matching,
+}
+
+/// What `refresh` is written as: the name of what to refresh, or `false` to
+/// refresh nothing, which is how a tweak in `config.toml` turns it off.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum RefreshConfig {
@@ -45,11 +58,14 @@ impl TryFrom<RefreshConfig> for Refresh {
     fn try_from(config: RefreshConfig) -> Result<Self, Self::Error> {
         match config {
             RefreshConfig::Flag(false) => Ok(Refresh::None),
-            RefreshConfig::Flag(true) => Ok(Refresh::View),
+            RefreshConfig::Name(name) if name == "list" => Ok(Refresh::List),
             RefreshConfig::Name(name) if name == "details" => Ok(Refresh::Details),
             RefreshConfig::Name(name) => Err(format!(
-                "`refresh` must be true, false, or \"details\", not \"{name}\""
+                "`refresh` must be false, \"list\", or \"details\", not \"{name}\""
             )),
+            RefreshConfig::Flag(true) => {
+                Err("`refresh` must be false, \"list\", or \"details\", not true".into())
+            }
         }
     }
 }
@@ -84,7 +100,7 @@ pub enum Action {
     RefreshSelected,
     /// Refresh details for the filtered rows, or all items without a filter.
     Refresh,
-    /// List the source again, then refresh details and sort scores.
+    /// Run the list command again, then refresh details and sort scores.
     Reload,
     ShowErrors,
     NextSort,
@@ -120,8 +136,7 @@ pub enum Action {
         command: String,
         mode: ShellMode,
         refresh: Refresh,
-        /// Run once for each visible item instead of the selected one.
-        all: bool,
+        run_on: RunOn,
         /// The question to ask first, as text or an expression.
         confirm: Option<String>,
         /// What it makes stale in another view.
@@ -155,9 +170,9 @@ pub struct CommandConfig {
     /// What to reload after the command completes.
     #[serde(default)]
     pub refresh: Refresh,
-    /// Run a background command once for each visible item.
+    /// Which rows to run on; `matching` is for background commands.
     #[serde(default)]
-    pub all: bool,
+    pub run_on: RunOn,
     /// A question to answer before it runs, as text or an expression. `{count}`
     /// is how many items it will run on.
     #[serde(default)]
@@ -253,7 +268,7 @@ struct RawAction {
     run: Option<String>,
     mode: Option<ShellMode>,
     refresh: Option<Refresh>,
-    all: Option<bool>,
+    run_on: Option<RunOn>,
     confirm: Option<Question>,
     invalidates: Option<Invalidates>,
     help: Option<String>,
@@ -271,7 +286,7 @@ impl TryFrom<RawAction> for ActionConfig {
             run,
             mode,
             refresh,
-            all,
+            run_on,
             confirm,
             invalidates,
             help,
@@ -303,7 +318,7 @@ impl TryFrom<RawAction> for ActionConfig {
                     run,
                     mode: mode.unwrap_or_default(),
                     refresh: refresh.unwrap_or_default(),
-                    all: all.unwrap_or_default(),
+                    run_on: run_on.unwrap_or_default(),
                     confirm: confirm.map(Question::text).transpose()?.flatten(),
                     invalidates,
                     help,
@@ -312,12 +327,12 @@ impl TryFrom<RawAction> for ActionConfig {
             (None, Some(view), None) => {
                 if mode.is_some()
                     || refresh.is_some()
-                    || all.is_some()
+                    || run_on.is_some()
                     || confirm.is_some()
                     || invalidates.is_some()
                 {
                     return Err(
-                        "`mode`, `refresh`, `all`, `confirm`, and `invalidates` are for an action that runs a command"
+                        "`mode`, `refresh`, `run_on`, `confirm`, and `invalidates` are for an action that runs a command"
                             .into(),
                     );
                 }
@@ -331,14 +346,14 @@ impl TryFrom<RawAction> for ActionConfig {
             (None, None, Some(copy)) => {
                 if mode.is_some()
                     || refresh.is_some()
-                    || all.is_some()
+                    || run_on.is_some()
                     || confirm.is_some()
                     || invalidates.is_some()
                     || with.is_some()
                     || select.is_some()
                 {
                     return Err(
-                        "`mode`, `refresh`, `all`, `confirm`, `invalidates`, `with`, and `select` are not for an action that copies a value"
+                        "`mode`, `refresh`, `run_on`, `confirm`, `invalidates`, `with`, and `select` are not for an action that copies a value"
                             .into(),
                     );
                 }
@@ -356,7 +371,7 @@ impl From<&ActionConfig> for Action {
                 command: command.run.clone(),
                 mode: command.mode,
                 refresh: command.refresh,
-                all: command.all,
+                run_on: command.run_on,
                 confirm: command.confirm.clone(),
                 invalidates: command.invalidates.clone(),
                 help: command.help.clone(),
@@ -387,7 +402,7 @@ pub enum KeyBindingConfig {
         #[serde(default)]
         refresh: Refresh,
         #[serde(default)]
-        all: bool,
+        run_on: RunOn,
     },
 }
 
@@ -536,12 +551,12 @@ pub fn parse_action(
             shell,
             mode,
             refresh,
-            all,
+            run_on,
         } => Some(Action::Shell {
             command: shell.clone(),
             mode: *mode,
             refresh: *refresh,
-            all: *all,
+            run_on: *run_on,
             confirm: None,
             invalidates: None,
             help: None,
@@ -608,7 +623,7 @@ impl Action {
                 command,
                 mode,
                 refresh: _,
-                all: _,
+                run_on: _,
                 confirm: _,
                 invalidates: _,
                 help,
@@ -649,7 +664,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
             command,
             mode,
             refresh: _,
-            all,
+            run_on,
             confirm: _,
             invalidates: _,
             help: _,
@@ -659,7 +674,12 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
                 ShellMode::Foreground => 1,
                 ShellMode::Background => 2,
             };
-            (1, 6, mode_ord * 2 + u8::from(*all), command.as_str())
+            (
+                1,
+                6,
+                mode_ord * 2 + u8::from(*run_on == RunOn::Matching),
+                command.as_str(),
+            )
         }
 
         Action::NextSort => (2, 0, 0, ""),
@@ -951,7 +971,7 @@ mod tests {
             shell: "lazygit".into(),
             mode: ShellMode::Foreground,
             refresh: Refresh::None,
-            all: false,
+            run_on: RunOn::Current,
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -959,7 +979,7 @@ mod tests {
                 command: "lazygit".into(),
                 mode: ShellMode::Foreground,
                 refresh: Refresh::None,
-                all: false,
+                run_on: RunOn::Current,
                 confirm: None,
                 invalidates: None,
                 help: None,
@@ -973,7 +993,7 @@ mod tests {
             shell: "code .".into(),
             mode: ShellMode::Background,
             refresh: Refresh::None,
-            all: false,
+            run_on: RunOn::Current,
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -981,7 +1001,7 @@ mod tests {
                 command: "code .".into(),
                 mode: ShellMode::Background,
                 refresh: Refresh::None,
-                all: false,
+                run_on: RunOn::Current,
                 confirm: None,
                 invalidates: None,
                 help: None,
@@ -995,7 +1015,7 @@ mod tests {
             shell: "cd \"$ITEM\"".into(),
             mode: ShellMode::Handoff,
             refresh: Refresh::None,
-            all: false,
+            run_on: RunOn::Current,
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -1003,7 +1023,7 @@ mod tests {
                 command: "cd \"$ITEM\"".into(),
                 mode: ShellMode::Handoff,
                 refresh: Refresh::None,
-                all: false,
+                run_on: RunOn::Current,
                 confirm: None,
                 invalidates: None,
                 help: None,
@@ -1020,7 +1040,7 @@ mod tests {
                 run: "lazygit".into(),
                 mode: ShellMode::Foreground,
                 refresh: Refresh::None,
-                all: false,
+                run_on: RunOn::Current,
                 confirm: None,
                 invalidates: None,
                 help: None,
@@ -1033,7 +1053,7 @@ mod tests {
                 command: "lazygit".into(),
                 mode: ShellMode::Foreground,
                 refresh: Refresh::None,
-                all: false,
+                run_on: RunOn::Current,
                 confirm: None,
                 invalidates: None,
                 help: None,

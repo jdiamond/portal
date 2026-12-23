@@ -18,7 +18,7 @@ const REPEATS: usize = 25;
 
 /// The columns of the shipped `repos` view: nine elements across five columns.
 const COLUMNS: &str = r#"
-[views.perf.source]
+[views.perf.list]
 command = "true"
 
 [views.perf.table]

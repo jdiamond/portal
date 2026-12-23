@@ -233,13 +233,13 @@ mod tests {
 
     use super::*;
 
-    fn listing(source: &str) -> config::Config {
+    fn listing(command: &str) -> config::Config {
         let tmp = TempDir::new().unwrap();
         let config_path = tmp.path().join("config.toml");
         fs::write(&config_path, "default_view = \"mine.toml\"\n").unwrap();
         fs::write(
             tmp.path().join("mine.toml"),
-            format!("[views.mine.source]\ncommand = \"{source}\"\n"),
+            format!("[views.mine.list]\ncommand = \"{command}\"\n"),
         )
         .unwrap();
         config::Config::load(Some(config_path)).unwrap()

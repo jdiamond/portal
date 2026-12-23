@@ -37,7 +37,7 @@ skip = [
 ]
 
 # Lists Git repositories. Keep this quick: a direct jump waits for it.
-[views.repos.source]
+[views.repos.list]
 format = "jsonl"
 key_field = "id"
 command = '''
@@ -93,7 +93,7 @@ field = "name"
 # Without zoxide nothing is scored, and the list keeps its order.
 [views.repos.sorts.frecency]
 label = "most used"
-command = 'command -v zoxide >/dev/null || exit 0; zoxide query --list --score'
+score = 'command -v zoxide >/dev/null || exit 0; zoxide query --list --score'
 order = "desc"
 
 # Runs once per listed directory, several at a time, while the list is on screen.
@@ -207,10 +207,10 @@ width = "pct:7"
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to directory" }
 fetch = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", refresh = "details", help = "Fetch selected repo" }
-fetch_all = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", all = true, refresh = "details", help = "Fetch shown repos" }
+fetch_all = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", run_on = "matching", refresh = "details", help = "Fetch shown repos" }
 pull = { run = 'git -C {{path}} pull --ff-only --quiet', mode = "background", refresh = "details", help = "Pull selected repo" }
 # Pulling everything skips branches that have no upstream to pull from.
-pull_all = { run = 'git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", all = true, refresh = "details", help = "Pull shown repos" }
+pull_all = { run = 'git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", run_on = "matching", refresh = "details", help = "Pull shown repos" }
 lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "Open Lazygit" }
 yazi = { run = "yazi", mode = "foreground", refresh = "details", help = "Open Yazi" }
 # Goes to the `worktrees` view below, for this repository. `[` comes back.
@@ -248,7 +248,7 @@ repo = "."
 #   unpushed  commits that are on no remote branch at all. After a squash merge
 #             those are still counted, so `gone` is the surer sign.
 #   merged    its commit is already part of the default branch.
-[views.worktrees.source]
+[views.worktrees.list]
 format = "jsonl"
 key_field = "id"
 command = '''
@@ -475,7 +475,7 @@ if [ {{main}} = true ]; then
   exit 1
 fi
 git -C "$repo" worktree remove {{path}}
-''', mode = "background", refresh = true, invalidates = { view = "repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree" }
+''', mode = "background", refresh = "list", invalidates = { view = "repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree" }
 # Also deletes its branch. `git branch -d` refuses one that isn't merged, which
 # a squash merge never looks like, so a branch whose remote is gone is deleted
 # with `-D` instead.
@@ -490,8 +490,8 @@ fi
 flag=-d
 [ {{remote}} = gone ] && flag=-D
 git -C "$repo" worktree remove {{path}} && git -C "$repo" branch "$flag" -- {{branch}}
-''', mode = "background", refresh = true, invalidates = { view = "repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree and branch" }
-fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = true, help = "Fetch, dropping branches deleted on the remote" }
+''', mode = "background", refresh = "list", invalidates = { view = "repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree and branch" }
+fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }
 
 [views.worktrees.keybindings]
 "h" = "up"

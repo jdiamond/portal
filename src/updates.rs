@@ -72,8 +72,7 @@ mod tests {
     async fn sending_wakes_a_loop_that_isnt_waiting_yet() {
         let wake = Wake::default();
         let (tx, mut rx) = channel(&wake);
-        tx.send(StatusUpdate::SourceFinished { error: None })
-            .unwrap();
+        tx.send(StatusUpdate::ListFinished { error: None }).unwrap();
 
         // The notification was kept, so this doesn't wait.
         tokio::time::timeout(Duration::from_secs(1), wake.woken())
@@ -86,8 +85,7 @@ mod tests {
     async fn an_apps_wake_is_its_own() {
         let (mine, other) = (Wake::default(), Wake::default());
         let (tx, _rx) = channel(&other);
-        tx.send(StatusUpdate::SourceFinished { error: None })
-            .unwrap();
+        tx.send(StatusUpdate::ListFinished { error: None }).unwrap();
 
         let woke = tokio::time::timeout(Duration::from_millis(100), mine.woken()).await;
         assert!(woke.is_err(), "another app's update woke this one");

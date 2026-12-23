@@ -170,7 +170,7 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     fn make_app(filtering: bool, filter: &str) -> App {
-        let config = Config::from_str("[views.repos.source]\ncommand = \"true\"\n").unwrap();
+        let config = Config::from_str("[views.repos.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, None, None);
         app.filtering = filtering;
         app.filter_textarea = ratatui_textarea::TextArea::new(vec![filter.to_string()]);
@@ -203,7 +203,7 @@ mod tests {
     fn header_line(table: &str) -> String {
         let config = Config::from_str(&format!(
             r#"
-[views.v.source]
+[views.v.list]
 command = "true"
 
 [views.v.table]
@@ -243,7 +243,7 @@ width = "auto"
     fn a_failing_expression_shows_a_marker_and_one_error_however_often_it_draws() {
         let config = Config::from_str(
             r#"
-[views.v.source]
+[views.v.list]
 command = "true"
 
 [views.v.table]
@@ -282,7 +282,7 @@ width = "fill"
     fn named_app(names: &[String]) -> App {
         let config = Config::from_str(
             r#"
-[views.v.source]
+[views.v.list]
 command = "true"
 
 [views.v.table]
@@ -380,7 +380,7 @@ width = "auto"
             .unwrap_or_default();
         let config = Config::from_str(&format!(
             "{setting}[views.things]\nlabel = \"Things\"\ndefault_sort = \"name\"\n\
-             [views.things.source]\ncommand = \"true\"\n\
+             [views.things.list]\ncommand = \"true\"\n\
              [views.things.sorts.name]\nfield = \"name\"\nlabel = \"A to Z\"\n"
         ))
         .unwrap();
@@ -426,7 +426,7 @@ width = "auto"
     #[test]
     fn without_sides_the_selected_row_runs_to_the_edge() {
         let config =
-            Config::from_str("border = \"top\"\n[views.v.source]\ncommand = \"true\"\n").unwrap();
+            Config::from_str("border = \"top\"\n[views.v.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, None, None);
         let mut item = crate::item::Item::new("a");
         item.set_value("name", serde_json::Value::String("a".into()));
@@ -444,7 +444,7 @@ width = "auto"
     #[test]
     fn a_views_table_can_set_its_own_border() {
         let config = Config::from_str(
-            "border = \"top\"\n[views.v.source]\ncommand = \"true\"\n[views.v.table]\nborder = \"none\"\n",
+            "border = \"top\"\n[views.v.list]\ncommand = \"true\"\n[views.v.table]\nborder = \"none\"\n",
         )
         .unwrap();
         assert_eq!(App::new(config, None, None).border(), Border::None);
@@ -455,7 +455,7 @@ width = "auto"
         let app = make_app(false, "");
         assert_eq!(title(&app, 0), "repos · 0");
         let config = Config::from_str(
-            "[views.repos]\nlabel = \"Repositories\"\n[views.repos.source]\ncommand = \"true\"\n",
+            "[views.repos]\nlabel = \"Repositories\"\n[views.repos.list]\ncommand = \"true\"\n",
         )
         .unwrap();
         assert_eq!(title(&App::new(config, None, None), 0), "Repositories · 0");
@@ -465,9 +465,9 @@ width = "auto"
     fn a_sort_is_called_by_its_name_unless_it_has_a_label() {
         let config = Config::from_str(
             "[views.v]\ndefault_sort = \"name\"\n\
-             [views.v.source]\ncommand = \"true\"\n\
+             [views.v.list]\ncommand = \"true\"\n\
              [views.v.sorts.name]\nfield = \"name\"\n\
-             [views.v.sorts.used]\ncommand = \"x\"\nlabel = \"most used\"\n",
+             [views.v.sorts.used]\nscore = \"x\"\nlabel = \"most used\"\n",
         )
         .unwrap();
         let mut app = App::new(config, None, None);
@@ -482,7 +482,7 @@ width = "auto"
     fn a_blank_sort_label_falls_back_to_the_name_in_the_title_bar() {
         let config = Config::from_str(
             "[views.v]\ndefault_sort = \"empty\"\n\
-             [views.v.source]\ncommand = \"true\"\n\
+             [views.v.list]\ncommand = \"true\"\n\
              [views.v.sorts.empty]\nfield = \"name\"\nlabel = \"\"\n\
              [views.v.sorts.spaces]\nfield = \"name\"\nlabel = \"   \"\n",
         )
@@ -497,7 +497,7 @@ width = "auto"
     fn an_unsorted_view_leaves_the_right_of_the_title_bar_empty() {
         let config = Config::from_str(
             "border = \"top\"\n[views.things]\nlabel = \"Things\"\n\
-             [views.things.source]\ncommand = \"true\"\n\
+             [views.things.list]\ncommand = \"true\"\n\
              [views.things.sorts.name]\nfield = \"name\"\nlabel = \"A to Z\"\n",
         )
         .unwrap();

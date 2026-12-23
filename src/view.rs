@@ -1,4 +1,4 @@
-/// A named presentation backed by a view-local source and item store.
+/// A named presentation backed by a view-local list command and item store.
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
@@ -17,8 +17,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::AbortHandle;
 
 use crate::config::{
-    DetailsLoad, SortConfig, SourceFormat, TableConfig, ViewConfig, ViewSourceConfig,
-    ViewStartupAction,
+    DetailsLoad, ListFormat, SortConfig, TableConfig, ViewConfig, ViewListConfig, ViewStartupAction,
 };
 use crate::expr::{Element, Rendered, Reports, Row};
 use crate::item::Item;
@@ -30,10 +29,10 @@ use crate::updates::{self, UpdateSender, Wake};
 /// Something a view's background work reports.
 #[derive(Debug, Clone)]
 pub enum StatusUpdate {
-    /// An item (or field patch) from the source.
-    SourceItem { item: Item },
-    /// The source exited; an error is present on failure.
-    SourceFinished { error: Option<String> },
+    /// An item (or field patch) from the list command.
+    ListItem { item: Item },
+    /// The list command exited; an error is present on failure.
+    ListFinished { error: Option<String> },
     /// A details command finished, with any fields it reported.
     DetailsFinished {
         id: String,
@@ -48,7 +47,7 @@ pub enum StatusUpdate {
         /// The action changed the item, so its details are out of date.
         refresh_details: bool,
         /// The last of the action's items to finish, and the action changed the
-        /// list, so the source is to be run again.
+        /// list, so the list command is to be run again.
         reload: bool,
         /// The last of the action's items to finish, and the action changed
         /// something in another view.
@@ -110,7 +109,7 @@ pub struct View {
     /// The ID of the item to put the cursor on once the list has it, asked for
     /// by whatever opened the view. Dropped when the list is complete.
     pub(crate) select: Option<String>,
-    /// Something done in another view changed what it lists, so the source is to
+    /// Something done in another view changed what it lists, so the list command is to
     /// run again when it's next on screen.
     pub(crate) reload_on_return: bool,
     /// Where the user was when they last left.
@@ -137,7 +136,7 @@ pub struct View {
     pub(crate) scoring: Option<(usize, AbortHandle)>,
     /// Keys that apply only while this view is on screen.
     pub keybindings: HashMap<String, KeyBindingConfig>,
-    /// Per-item command template that fills in fields the source didn't list.
+    /// Per-item command template that fills in fields the list command didn't print.
     pub details: Option<String>,
     pub(crate) details_load: DetailsLoad,
     /// Items whose details are out of date, or were never fetched.
@@ -165,9 +164,9 @@ pub struct View {
     incoming: Option<Listing>,
     pub loading: bool,
     pub loaded_count: usize,
-    pub source_complete: bool,
+    pub list_complete: bool,
     pub(crate) operations_done_at: Option<SystemTime>,
-    source: ViewSourceConfig,
+    list: ViewListConfig,
 }
 
 async fn run_scores(command: &str, env: Vec<(String, String)>) -> Result<HashMap<String, f64>> {
@@ -211,16 +210,16 @@ async fn run_scores(command: &str, env: Vec<(String, String)>) -> Result<HashMap
     Ok(scores)
 }
 
-/// Send each item a source command prints, returning what went wrong, if
+/// Send each item the list command prints, returning what went wrong, if
 /// anything. Returning early kills the command.
-async fn read_source(
+async fn read_list(
     mut child: Box<dyn ChildWrapper>,
     group: process::Group,
-    source: &ViewSourceConfig,
+    list: &ViewListConfig,
     tx: &UpdateSender,
 ) -> Option<String> {
-    let stdout = child.stdout().take().expect("piped source stdout");
-    let stderr = child.stderr().take().expect("piped source stderr");
+    let stdout = child.stdout().take().expect("piped list stdout");
+    let stderr = child.stderr().take().expect("piped list stderr");
     let stderr_reader =
         tokio::spawn(async move { process::read_tail(stderr, process::STDERR_LIMIT).await });
     let mut reader = BufReader::new(stdout);
@@ -229,17 +228,17 @@ async fn read_source(
         let line = match process::read_bounded_line(&mut reader, process::LINE_LIMIT).await {
             Ok(Some(line)) => line,
             Ok(None) => break,
-            Err(error) => return Some(format!("reading source output: {error}")),
+            Err(error) => return Some(format!("reading list output: {error}")),
         };
         line_number += 1;
-        let items = match parse_command_output(&line, source)
-            .with_context(|| format!("parsing source line {line_number}"))
+        let items = match parse_command_output(&line, list)
+            .with_context(|| format!("parsing list line {line_number}"))
         {
             Ok(items) => items,
             Err(error) => return Some(error.to_string()),
         };
         for item in items {
-            tx.send(StatusUpdate::SourceItem { item }).ok()?;
+            tx.send(StatusUpdate::ListItem { item }).ok()?;
         }
     }
 
@@ -253,11 +252,11 @@ async fn read_source(
     group.finished();
     match status {
         Ok(status) if !status.success() => Some(if stderr.is_empty() {
-            format!("source command exited with {status}")
+            format!("list command exited with {status}")
         } else {
-            format!("source command exited with {status}: {stderr}")
+            format!("list command exited with {status}: {stderr}")
         }),
-        Err(error) => Some(format!("waiting for source command: {error}")),
+        Err(error) => Some(format!("waiting for list command: {error}")),
         _ => None,
     }
 }
@@ -342,9 +341,9 @@ impl View {
             status_rx: None,
             loading: false,
             loaded_count: 0,
-            source_complete: false,
+            list_complete: false,
             operations_done_at: None,
-            source: config.source,
+            list: config.list,
         }
     }
 
@@ -420,7 +419,7 @@ impl View {
         if self.scored.contains(&active) {
             return;
         }
-        let (Some(command), Some(tx)) = (&self.sorts[active].1.command, &self.status_tx) else {
+        let (Some(command), Some(tx)) = (&self.sorts[active].1.score, &self.status_tx) else {
             return;
         };
         let (command, env, tx) = (command.clone(), self.env.clone(), tx.clone());
@@ -447,54 +446,54 @@ impl View {
         self.scored.clear();
     }
 
-    /// The name of the sort whose command is running.
+    /// The name of the sort whose score command is running.
     pub(crate) fn scoring_name(&self) -> Option<&str> {
         let (sort, _) = self.scoring.as_ref()?;
         Some(&self.sorts[*sort].0)
     }
 
-    pub fn start_source(&self, tx: UpdateSender) -> Result<()> {
+    pub fn start_list(&self, tx: UpdateSender) -> Result<()> {
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
-            .arg(&self.source.command)
+            .arg(&self.list.command)
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let (child, group) = process::spawn(command).context("starting the view source command")?;
-        let source = self.source.clone();
+        let (child, group) = process::spawn(command).context("starting the view list command")?;
+        let list = self.list.clone();
 
         tokio::spawn(async move {
             // Once the view stops listening, dropping the reader kills the command.
             tokio::select! {
                 _ = tx.closed() => {}
-                error = read_source(child, group, &source, &tx) => {
-                    let _ = tx.send(StatusUpdate::SourceFinished { error });
+                error = read_list(child, group, &list, &tx) => {
+                    let _ = tx.send(StatusUpdate::ListFinished { error });
                 }
             }
         });
         Ok(())
     }
 
-    /// Run the source to completion, for callers that need the whole list.
+    /// Run the list command to completion, for callers that need the whole list.
     pub async fn load_items(&mut self) -> Result<()> {
         let (tx, mut rx) = updates::channel(&self.wake);
-        self.start_source(tx)?;
+        self.start_list(tx)?;
         while let Some(update) = rx.recv().await {
             match update {
-                StatusUpdate::SourceItem { item } => {
+                StatusUpdate::ListItem { item } => {
                     self.upsert_item(item);
                 }
-                StatusUpdate::SourceFinished { error: None } => return Ok(()),
-                StatusUpdate::SourceFinished { error: Some(error) } => bail!(error),
+                StatusUpdate::ListFinished { error: None } => return Ok(()),
+                StatusUpdate::ListFinished { error: Some(error) } => bail!(error),
                 _ => {}
             }
         }
-        bail!("source stopped before finishing")
+        bail!("list command stopped before finishing")
     }
 
-    /// Merge a source update into its item, returning whether this introduced
+    /// Merge a list update into its item, returning whether this introduced
     /// a new item.
     pub fn upsert_item(&mut self, patch: Item) -> bool {
         upsert(&mut self.items, &mut self.item_indices, patch)
@@ -554,14 +553,14 @@ impl View {
         self.item_indices.get(id).copied()
     }
 
-    /// Prepare for the source to list again. An empty view fills as items
+    /// Prepare for the list command to run again. An empty view fills as items
     /// arrive; otherwise the rows stay until the new list is complete.
     pub(crate) fn begin_listing(&mut self) {
         self.incoming = (!self.items.is_empty()).then(Listing::default);
         self.loaded_count = 0;
     }
 
-    /// Take an item from the source. Returns whether the rows changed.
+    /// Take an item from the list command. Returns whether the rows changed.
     pub(crate) fn list_item(&mut self, item: Item) -> bool {
         match &mut self.incoming {
             Some(incoming) => {
@@ -618,7 +617,7 @@ impl View {
 
     /// Whether a row shows values that won't be refreshed until asked for.
     pub(crate) fn shows_old_details(&self, id: &str) -> bool {
-        self.details_load == DetailsLoad::Selected
+        self.details_load == DetailsLoad::Current
             && self.stale.contains(id)
             && self.fetched.contains(id)
     }
@@ -636,11 +635,11 @@ impl View {
     }
 }
 
-fn parse_command_output(output: &str, source: &ViewSourceConfig) -> Result<Vec<Item>> {
-    match source.format {
-        SourceFormat::Lines => parse_lines(output),
-        SourceFormat::Tsv => parse_tsv(output, source),
-        SourceFormat::Jsonl => parse_jsonl(output, source),
+fn parse_command_output(output: &str, list: &ViewListConfig) -> Result<Vec<Item>> {
+    match list.format {
+        ListFormat::Lines => parse_lines(output),
+        ListFormat::Tsv => parse_tsv(output, list),
+        ListFormat::Jsonl => parse_jsonl(output, list),
     }
 }
 
@@ -659,12 +658,12 @@ fn parse_lines(output: &str) -> Result<Vec<Item>> {
     Ok(items)
 }
 
-fn parse_tsv(output: &str, source: &ViewSourceConfig) -> Result<Vec<Item>> {
-    let key_field = source
+fn parse_tsv(output: &str, list: &ViewListConfig) -> Result<Vec<Item>> {
+    let key_field = list
         .key_field
         .as_deref()
-        .expect("validated TSV source has a key field");
-    let key_index = source
+        .expect("validated TSV list has a key field");
+    let key_index = list
         .fields
         .iter()
         .position(|field| field == key_field)
@@ -676,20 +675,20 @@ fn parse_tsv(output: &str, source: &ViewSourceConfig) -> Result<Vec<Item>> {
         if line.is_empty() {
             continue;
         }
-        let columns: Vec<&str> = line.split(source.delimiter.as_str()).collect();
-        if columns.len() > source.fields.len() {
+        let columns: Vec<&str> = line.split(list.delimiter.as_str()).collect();
+        if columns.len() > list.fields.len() {
             bail!(
-                "TSV source line {} has {} values but only {} fields are declared",
+                "TSV list line {} has {} values but only {} fields are declared",
                 line_index + 1,
                 columns.len(),
-                source.fields.len()
+                list.fields.len()
             );
         }
         let id = columns
             .get(key_index)
             .copied()
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("TSV source line {} has no item key", line_index + 1))?;
+            .ok_or_else(|| anyhow::anyhow!("TSV list line {} has no item key", line_index + 1))?;
         let item_index = *indices.entry(id.to_string()).or_insert_with(|| {
             let mut item = Item::new(id);
             item.set_value("name", Value::String(id.to_string()));
@@ -698,7 +697,7 @@ fn parse_tsv(output: &str, source: &ViewSourceConfig) -> Result<Vec<Item>> {
             index
         });
         let item = &mut items[item_index];
-        for (index, field) in source.fields.iter().enumerate() {
+        for (index, field) in list.fields.iter().enumerate() {
             match columns
                 .get(index)
                 .copied()
@@ -712,11 +711,11 @@ fn parse_tsv(output: &str, source: &ViewSourceConfig) -> Result<Vec<Item>> {
     Ok(items)
 }
 
-fn parse_jsonl(output: &str, source: &ViewSourceConfig) -> Result<Vec<Item>> {
-    let key_field = source
+fn parse_jsonl(output: &str, list: &ViewListConfig) -> Result<Vec<Item>> {
+    let key_field = list
         .key_field
         .as_deref()
-        .expect("validated JSONL source has a key field");
+        .expect("validated JSONL list has a key field");
     let mut items = Vec::new();
     let mut indices = HashMap::new();
 
@@ -725,16 +724,16 @@ fn parse_jsonl(output: &str, source: &ViewSourceConfig) -> Result<Vec<Item>> {
             continue;
         }
         let value: Value = serde_json::from_str(line)
-            .with_context(|| format!("parsing JSONL source line {}", line_index + 1))?;
+            .with_context(|| format!("parsing JSONL list line {}", line_index + 1))?;
         let object = value.as_object().ok_or_else(|| {
-            anyhow::anyhow!("JSONL source line {} is not an object", line_index + 1)
+            anyhow::anyhow!("JSONL list line {} is not an object", line_index + 1)
         })?;
         let id = object
             .get(key_field)
             .and_then(json_identity)
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "JSONL source line {} has no usable `{key_field}`",
+                    "JSONL list line {} has no usable `{key_field}`",
                     line_index + 1
                 )
             })?;
@@ -793,7 +792,7 @@ mod tests {
         let config = Config::from_str(
             r#"
 [views.plain]
-[views.plain.source]
+[views.plain.list]
 command = "printf 'alpha\\nbeta\\n'"
 [views.plain.table]
 show_header = false
@@ -817,8 +816,8 @@ show_header = false
         let config = Config::from_str(
             r#"
 [views.broken]
-[views.broken.source]
-command = "echo source-failed >&2; exit 1"
+[views.broken.list]
+command = "echo list-failed >&2; exit 1"
 "#,
         )
         .unwrap();
@@ -826,15 +825,15 @@ command = "echo source-failed >&2; exit 1"
 
         let error = view.load_items().await.unwrap_err();
 
-        assert!(error.to_string().contains("source-failed"));
+        assert!(error.to_string().contains("list-failed"));
     }
 
     #[tokio::test]
-    async fn command_view_rejects_a_source_line_over_the_limit() {
+    async fn command_view_rejects_a_list_line_over_the_limit() {
         let config = Config::from_str(&format!(
             r#"
 [views.big]
-[views.big.source]
+[views.big.list]
 command = '''awk 'BEGIN {{ for (i = 0; i < {limit}; i++) printf("%c", 97) }}' '''
 "#,
             limit = process::LINE_LIMIT + 1
@@ -848,11 +847,11 @@ command = '''awk 'BEGIN {{ for (i = 0; i < {limit}; i++) printf("%c", 97) }}' ''
     }
 
     #[tokio::test]
-    async fn source_error_keeps_only_the_tail_of_stderr() {
+    async fn list_error_keeps_only_the_tail_of_stderr() {
         let config = Config::from_str(&format!(
             r#"
 [views.noisy]
-[views.noisy.source]
+[views.noisy.list]
 command = '''awk 'BEGIN {{ printf("START") > "/dev/stderr"; for (i = 0; i < {}; i++) printf("x") > "/dev/stderr"; printf("TAIL") > "/dev/stderr"; exit 1 }}' '''
 "#,
             process::STDERR_LIMIT * 2
@@ -883,11 +882,11 @@ command = '''awk 'BEGIN {{ printf("START") > "/dev/stderr"; for (i = 0; i < {}; 
     }
 
     #[tokio::test]
-    async fn tsv_view_uses_source_fields_and_upserts_complete_rows() {
+    async fn tsv_view_uses_list_fields_and_upserts_complete_rows() {
         let config = Config::from_str(
             r#"
 [views.packages]
-[views.packages.source]
+[views.packages.list]
 command = "printf 'p1\\tPortal\\t7\\np1\\tPortal\\t\\np2\\tOther\\t3\\n'"
 format = "tsv"
 fields = ["id", "name", "downloads"]
@@ -916,7 +915,7 @@ key_field = "id"
         let config = Config::from_str(
             r#"
 [views.packages]
-[views.packages.source]
+[views.packages.list]
 command = '''printf '%s\n' '{"id":"a","name":"Alpha","downloads":12,"ready":false}' '{"id":"a","downloads":null}' '{"id":"b","name":"Beta"}' '{"id":"c","downloads":4}' '''
 format = "jsonl"
 key_field = "id"
@@ -944,7 +943,7 @@ key_field = "id"
         let config = Config::from_str(&format!(
             r#"
 [views.cells]
-[views.cells.source]
+[views.cells.list]
 command = "true"
 [views.cells.table]
 show_header = false

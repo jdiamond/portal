@@ -110,9 +110,9 @@ impl Home {
         String::from_utf8(output.stdout).unwrap()
     }
 
-    /// The rows the source lists when `roots` is set to these paths.
+    /// The rows the list command prints when `roots` is set to these paths.
     fn list(&self, roots: &str) -> Vec<Value> {
-        let script = format!("roots='{roots}'\n{}", view().source.command);
+        let script = format!("roots='{roots}'\n{}", view().list.command);
         self.run(&script)
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
@@ -206,7 +206,7 @@ fn the_dirs_view_lists_everything_below_the_current_directory() {
         std::fs::create_dir_all(home.path(path)).unwrap();
     }
 
-    let output = home.sh_in(&home.path(""), &loaded("").source.command, &loaded(""));
+    let output = home.sh_in(&home.path(""), &loaded("").list.command, &loaded(""));
     let mut names: Vec<&str> = output
         .lines()
         .map(|line| line.split_once('\t').unwrap().1)
@@ -253,7 +253,7 @@ fn the_dirs_view_lists_below_its_root_when_given_one() {
     }
     let view = loaded("");
     let list = |root: &str| {
-        let script = format!("root='{root}'\n{}", view.source.command);
+        let script = format!("root='{root}'\n{}", view.list.command);
         let output = home.sh_in(&home.path(""), &script, &view);
         let mut names: Vec<String> = output
             .lines()
@@ -271,7 +271,7 @@ fn the_dirs_view_lists_below_its_root_when_given_one() {
     assert_eq!(list("a/deep/.."), list("a"));
     let output = home.sh_in(
         &home.path(""),
-        &format!("root='a/deep'\n{}", view.source.command),
+        &format!("root='a/deep'\n{}", view.list.command),
         &view,
     );
     let (id, _) = output.lines().next().unwrap().split_once('\t').unwrap();
@@ -280,7 +280,7 @@ fn the_dirs_view_lists_below_its_root_when_given_one() {
     // A root that isn't there is an error, not an empty list.
     let output = Command::new("/bin/sh")
         .arg("-c")
-        .arg(format!("root=nowhere\n{}", view.source.command))
+        .arg(format!("root=nowhere\n{}", view.list.command))
         .current_dir(home.path(""))
         .envs(view.env().unwrap())
         .output()
@@ -299,7 +299,7 @@ fn the_repo_view_lists_git_repos_under_home_by_default() {
     std::fs::create_dir(home.path("work/plain")).unwrap();
     let view = loaded("default_view = \"repos\"");
 
-    let output = home.sh_in(&home.path("work"), &view.source.command, &view);
+    let output = home.sh_in(&home.path("work"), &view.list.command, &view);
     let rows: Vec<Value> = output
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -312,7 +312,7 @@ fn the_repo_view_lists_git_repos_under_home_by_default() {
 }
 
 #[test]
-fn source_lists_git_repos_with_names_relative_to_root() {
+fn lists_git_repos_with_names_relative_to_root() {
     let home = Home::new();
     home.repo("code/zeta");
     home.repo("code/GitHub/org/project");
@@ -322,7 +322,7 @@ fn source_lists_git_repos_with_names_relative_to_root() {
     std::fs::write(home.path("code/notes.txt"), "not a directory").unwrap();
 
     let rows: Vec<Value> = home
-        .run(&view().source.command)
+        .run(&view().list.command)
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
@@ -346,7 +346,7 @@ fn source_lists_git_repos_with_names_relative_to_root() {
 }
 
 #[test]
-fn source_expands_roots_with_spaces_and_skips_missing() {
+fn list_expands_roots_with_spaces_and_skips_missing() {
     let home = Home::new();
     for directory in [
         "work space/client one/app",
@@ -409,7 +409,7 @@ fn open_uses_z_when_the_shell_has_it_and_cd_otherwise() {
 #[test]
 fn frecency_scores_are_zoxide_output_or_nothing() {
     let home = Home::new();
-    let command = view().sorts["frecency"].command.clone().unwrap();
+    let command = view().sorts["frecency"].score.clone().unwrap();
 
     let without = home.run(&format!("PATH=/nowhere\n{command}"));
     let with = home.run(&format!(
@@ -561,10 +561,10 @@ fn repo_with_worktrees(home: &Home) -> PathBuf {
     repo
 }
 
-/// What the `worktrees` source reports for a repository, by worktree name.
+/// What the `worktrees` list reports for a repository, by worktree name.
 fn listed_worktrees(home: &Home, repo: &Path) -> std::collections::HashMap<String, Value> {
     let view = worktrees_view();
-    let script = format!("repo='{}'\n{}", repo.display(), view.source.command);
+    let script = format!("repo='{}'\n{}", repo.display(), view.list.command);
     home.run(&script)
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
@@ -649,13 +649,13 @@ fn the_worktrees_view_marks_locked_and_missing_worktrees() {
 }
 
 #[test]
-fn the_worktrees_source_in_something_that_is_not_a_repository_says_so() {
+fn the_worktrees_list_in_something_that_is_not_a_repository_says_so() {
     let home = Home::new();
     std::fs::create_dir(home.path("plain")).unwrap();
     let script = format!(
         "repo='{}'\n{}",
         home.path("plain").display(),
-        worktrees_view().source.command
+        worktrees_view().list.command
     );
 
     let output = home.sh(&script);
@@ -850,12 +850,12 @@ fn list_views_omits_hidden_files_and_builtins() {
     std::fs::create_dir(&views).unwrap();
     std::fs::write(
         views.join("visible.toml"),
-        "[views.visible.source]\ncommand = \"true\"\n",
+        "[views.visible.list]\ncommand = \"true\"\n",
     )
     .unwrap();
     std::fs::write(
         views.join("hidden.toml"),
-        "[views.hidden]\nhidden = true\n[views.hidden.source]\ncommand = \"true\"\n",
+        "[views.hidden]\nhidden = true\n[views.hidden.list]\ncommand = \"true\"\n",
     )
     .unwrap();
     let config = temp.path().join("config.toml");

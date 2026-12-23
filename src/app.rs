@@ -1,6 +1,6 @@
 /// Top-level App struct and event loop.
 ///
-/// Orchestrates: source → details → render → input.
+/// Orchestrates: list → details → render → input.
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ use crate::config::{
 };
 use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
-use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, ShellMode};
+use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, RunOn, ShellMode};
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
 use crate::search::SearchDirection;
 use crate::ui;
@@ -153,7 +153,7 @@ pub struct App {
     pending_spawn: Option<PendingSpawn>,
     keymap: HashMap<Key, Action>,
     /// Set once the user moves the cursor; until then it stays on the top row
-    /// while source items stream in.
+    /// while listed items stream in.
     selection_moved: bool,
     /// How many rows fit, as of the last draw.
     pub(crate) rows_on_screen: Cell<usize>,
@@ -344,7 +344,7 @@ impl App {
     /// Whether the initial filter settled on one item and jumped to it.
     fn jump_to_only_match(&mut self) -> bool {
         if self.filter_text().is_empty()
-            || !self.view.source_complete
+            || !self.view.list_complete
             || self.show_errors
             || self.filtered_indices().len() != 1
         {
@@ -391,7 +391,7 @@ impl App {
                 *terminal = open_terminal(enhanced);
                 self.redraw = true;
                 match spawn.refresh {
-                    Refresh::View => self.load_view(),
+                    Refresh::List => self.load_view(),
                     Refresh::Details => {
                         let index = self.view.index_of(&spawn.id);
                         self.view.mark_stale(index);
@@ -495,7 +495,7 @@ impl App {
         {
             by(left);
         }
-        if matches!(self.view.details_load, DetailsLoad::Selected)
+        if matches!(self.view.details_load, DetailsLoad::Current)
             && let Some((_, since)) = &self.cursor
             && let Some(left) = CURSOR_REST.checked_sub(since.elapsed())
         {
@@ -518,15 +518,15 @@ impl App {
         changed
     }
 
-    /// With an initial query, hold the TUI until the source has listed
+    /// With an initial query, hold the TUI until the list command has printed
     /// everything, or until a second match rules out jumping directly.
     async fn await_direct_jump(&mut self) {
         if self.filter_text().is_empty() || self.jump_action().is_none() {
             return;
         }
         let wake = self.view.wake.clone();
-        while !self.view.source_complete && self.filtered_indices().len() < 2 {
-            // Each item the source lists wakes this.
+        while !self.view.list_complete && self.filtered_indices().len() < 2 {
+            // Each item listed wakes this.
             wake.woken().await;
             self.drain_status();
         }
@@ -539,7 +539,7 @@ impl App {
         if self.cursor.as_ref().map(|(id, _)| id) != current.as_ref() {
             self.cursor = current.clone().map(|id| (id, Instant::now()));
         }
-        if self.view.details.is_none() || !self.view.source_complete || self.view.stale.is_empty() {
+        if self.view.details.is_none() || !self.view.list_complete || self.view.stale.is_empty() {
             return;
         }
         let free = workers::DETAILS_CONCURRENCY.saturating_sub(self.view.details_running.len());
@@ -574,7 +574,7 @@ impl App {
                 indices.extend(0..self.view.items.len());
                 indices
             }
-            DetailsLoad::Selected => {
+            DetailsLoad::Current => {
                 let rested = self.cursor.as_ref().is_some_and(|(id, since)| {
                     since.elapsed() >= CURSOR_REST || self.requested.as_ref() == Some(id)
                 });
@@ -610,8 +610,8 @@ impl App {
 
     /// Run a background action on the selected item, or on every visible one.
     fn run_in_background(&mut self, action: &CommandConfig) {
-        let (template, all, refresh) = (&action.run, action.all, action.refresh);
-        let indices = if all {
+        let (template, run_on, refresh) = (&action.run, action.run_on, action.refresh);
+        let indices = if run_on == RunOn::Matching {
             self.current_indices()
         } else {
             self.current_index().into_iter().collect()
@@ -655,20 +655,20 @@ impl App {
             targets,
             self.view.action_tx.clone(),
             refresh == Refresh::Details,
-            refresh == Refresh::View,
+            refresh == Refresh::List,
             invalidation,
             workers::ACTION_CONCURRENCY,
             &self.queued_actions,
         );
     }
 
-    /// Run the source of the view on screen. Anything already listed stays,
+    /// Run the list command of the view on screen. Anything already listed stays,
     /// with the cursor, until the new list is complete.
     fn load_view(&mut self) {
         let name = self.view.name.clone();
-        if let Err(error) = start_view_source(&mut self.view) {
+        if let Err(error) = start_view_list(&mut self.view) {
             self.view.loading = false;
-            self.view.source_complete = true;
+            self.view.list_complete = true;
             self.show_errors = true;
             self.push_error(name, error.to_string());
         }
@@ -713,7 +713,7 @@ impl App {
     }
 
     /// Refresh details of the filtered items, or of all items when no filter is
-    /// on, without listing the source again. Without details there is nothing
+    /// on, without listing again. Without details there is nothing
     /// to refresh, so this does nothing.
     fn refresh(&mut self) {
         if self.view.details.is_none() {
@@ -746,7 +746,7 @@ impl App {
         let mut errors = Vec::new();
         let mut active_items_changed = false;
         let mut active_rows_replaced = false;
-        let mut source_failed = false;
+        let mut list_failed = false;
         let mut received = false;
         let mut reload_active = false;
         let mut invalidations = Vec::new();
@@ -813,10 +813,10 @@ impl App {
                         name,
                         error,
                         refresh_details,
-                        reload: reload_source,
+                        reload: reload_list,
                         invalidates,
                     } => {
-                        reload |= reload_source;
+                        reload |= reload_list;
                         if let Some(invalidation) = invalidates {
                             invalidations.push((view.file.clone(), *invalidation));
                         }
@@ -831,19 +831,19 @@ impl App {
                             view.operations_done_at = Some(SystemTime::now());
                         }
                     }
-                    StatusUpdate::SourceItem { item } => {
+                    StatusUpdate::ListItem { item } => {
                         active_items_changed |= view.list_item(item) && active;
                     }
-                    StatusUpdate::SourceFinished { error } => {
+                    StatusUpdate::ListFinished { error } => {
                         view.loading = false;
-                        view.source_complete = true;
+                        view.list_complete = true;
                         let replaced = view.finish_listing(error.is_none()) && active;
                         view.mark_stale(0..view.items.len());
                         active_rows_replaced |= replaced;
                         active_items_changed |= replaced;
                         if let Some(error) = error {
                             errors.push((view.name.clone(), error));
-                            source_failed = true;
+                            list_failed = true;
                         }
                     }
                 }
@@ -852,7 +852,7 @@ impl App {
             view.mark_stale(stale);
             if reload && active {
                 reload_active = true;
-            } else if reload && let Err(error) = start_view_source(view) {
+            } else if reload && let Err(error) = start_view_list(view) {
                 errors.push((view.name.clone(), error.to_string()));
             }
         }
@@ -875,10 +875,10 @@ impl App {
                 self.clamp_selection();
             }
         }
-        if self.view.source_complete {
+        if self.view.list_complete {
             self.view.select = None;
         }
-        if source_failed {
+        if list_failed {
             self.show_errors = true;
         }
         for (name, message) in errors {
@@ -967,7 +967,7 @@ impl App {
                         command: name,
                         mode: command.mode,
                         refresh: command.refresh,
-                        all: command.all,
+                        run_on: command.run_on,
                         confirm: command.confirm.clone(),
                         invalidates: command.invalidates.clone(),
                         help: command.help.clone(),
@@ -1378,7 +1378,7 @@ impl App {
                 command,
                 mode,
                 refresh,
-                all,
+                run_on,
                 confirm,
                 invalidates,
                 help,
@@ -1386,7 +1386,7 @@ impl App {
                 run: command,
                 mode,
                 refresh,
-                all,
+                run_on,
                 confirm,
                 invalidates,
                 help,
@@ -1458,7 +1458,7 @@ impl App {
         let Some(question) = &action.confirm else {
             return;
         };
-        let count = if action.mode == ShellMode::Background && action.all {
+        let count = if action.mode == ShellMode::Background && action.run_on == RunOn::Matching {
             self.current_indices().len()
         } else {
             usize::from(self.current_index().is_some())
@@ -1588,19 +1588,19 @@ impl App {
                                 command: run,
                                 mode,
                                 refresh,
-                                all,
+                                run_on,
                                 confirm,
                                 invalidates,
                                 help: _,
                             },
                             ActionConfig::Shell(command),
                         ) => {
-                            (run, *mode, *refresh, *all, confirm, invalidates)
+                            (run, *mode, *refresh, *run_on, confirm, invalidates)
                                 == (
                                     &command.run,
                                     command.mode,
                                     command.refresh,
-                                    command.all,
+                                    command.run_on,
                                     &command.confirm,
                                     &command.invalidates,
                                 )
@@ -2474,13 +2474,13 @@ fn finish(running: &mut HashMap<String, usize>, id: &str) -> bool {
     true
 }
 
-fn start_view_source(view: &mut View) -> Result<()> {
+fn start_view_list(view: &mut View) -> Result<()> {
     // Details from the last load are cancelled; actions carry on.
     view.details_running.clear();
     view.begin_listing();
     view.operations_done_at = None;
     view.loading = true;
-    view.source_complete = false;
+    view.list_complete = false;
     view.stale.clear();
     view.expire_scores();
 
@@ -2488,9 +2488,9 @@ fn start_view_source(view: &mut View) -> Result<()> {
     view.status_tx = Some(tx.clone());
     view.status_rx = Some(rx);
 
-    if let Err(error) = view.start_source(tx) {
+    if let Err(error) = view.start_list(tx) {
         view.loading = false;
-        view.source_complete = true;
+        view.list_complete = true;
         return Err(error);
     }
     view.score_active_sort();
@@ -2661,7 +2661,7 @@ mod tests {
         app
     }
 
-    async fn wait_for_sources(app: &mut App) {
+    async fn wait_for_lists(app: &mut App) {
         tokio::time::timeout(Duration::from_secs(2), async {
             while app.view.loading || app.other_views.iter().any(|view| view.loading) {
                 app.drain_status();
@@ -2680,7 +2680,7 @@ mod tests {
 [views.v]
 {extra}
 
-[views.v.source]
+[views.v.list]
 command = """printf 'beta\\ncharlie\\nalpha\\n'"""
 
 [views.v.sorts.name]
@@ -2689,7 +2689,7 @@ field = "name"
 
 [views.v.sorts.used]
 label = "Popular"
-command = "printf '1 beta\\n9 alpha\\n'"
+score = "printf '1 beta\\n9 alpha\\n'"
 order = "desc"
 
 [keybindings]
@@ -2712,7 +2712,7 @@ order = "desc"
     #[tokio::test]
     async fn sorts_cycle_between_a_field_and_command_scores() {
         let mut app = sorted_app(r#"default_sort = "used""#);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         drain_until(&mut app, |app| !app.view.scores.is_empty()).await;
 
         assert_eq!(app.view.sort_name(), Some("used"));
@@ -2734,7 +2734,7 @@ order = "desc"
     #[tokio::test]
     async fn s_from_unsorted_goes_to_the_first_sort_and_cycles() {
         let mut app = sorted_app("");
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert_eq!(app.view.sort_name(), None);
         assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
 
@@ -2752,7 +2752,7 @@ order = "desc"
     #[tokio::test]
     async fn a_score_command_waits_until_its_sort_is_chosen() {
         let mut app = sorted_app("");
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert_eq!(app.view.scoring_name(), None);
         assert!(app.view.scores.is_empty());
 
@@ -2773,7 +2773,7 @@ order = "desc"
     #[tokio::test]
     async fn leaving_a_sort_cancels_its_command() {
         let mut app = sorted_app("");
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         press_s(&mut app);
         assert_eq!(app.view.sort_name(), Some("name"));
@@ -2789,17 +2789,17 @@ order = "desc"
     #[tokio::test]
     async fn a_reload_expires_scores_without_running_unused_commands() {
         let mut app = sorted_app(r#"default_sort = "used""#);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         drain_until(&mut app, |app| app.view.scoring.is_none()).await;
 
         app.load_view();
         assert_eq!(app.view.scoring_name(), Some("used"));
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         drain_until(&mut app, |app| app.view.scoring.is_none()).await;
 
         press_s(&mut app);
         app.load_view();
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert_eq!(app.view.scoring_name(), None);
 
         press_s(&mut app);
@@ -2812,11 +2812,11 @@ order = "desc"
 [views.v]
 default_action = "open"
 
-[views.v.source]
+[views.v.list]
 command = "seq 1 8"
 
 [views.v.actions]
-slow = { run = "sleep 30", mode = "background", all = true }
+slow = { run = "sleep 30", mode = "background", run_on = "matching" }
 open = { run = "true", mode = "handoff" }
 
 [views.v.keybindings]
@@ -2834,7 +2834,7 @@ open = { run = "true", mode = "handoff" }
                 Some(temp.path().join("handoff")),
                 None,
             );
-            finish_source(&mut app).await;
+            finish_list(&mut app).await;
             app.handle_key(KeyEvent::from(KeyCode::Char('F')));
 
             app.handle_key(KeyEvent::from(leave));
@@ -2849,7 +2849,7 @@ open = { run = "true", mode = "handoff" }
 
     #[test]
     fn long_error_with_multibyte_characters_truncates_without_panicking() {
-        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, None, None);
         app.push_error("v".into(), format!("{}é{}", "a".repeat(38), "b".repeat(10)));
 
@@ -2863,7 +2863,7 @@ open = { run = "true", mode = "handoff" }
     #[tokio::test]
     async fn a_view_without_a_default_sort_starts_unsorted() {
         let mut app = sorted_app("");
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert_eq!(app.view.sort_name(), None);
         assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
@@ -2875,7 +2875,7 @@ open = { run = "true", mode = "handoff" }
     #[tokio::test]
     async fn a_view_with_a_default_sort_starts_on_it() {
         let mut app = sorted_app(r#"default_sort = "used""#);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert_eq!(app.view.sort_name(), Some("used"));
         assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: Popular"));
@@ -2884,7 +2884,7 @@ open = { run = "true", mode = "handoff" }
     #[tokio::test]
     async fn the_sort_picker_lists_labels_marks_the_current_sort_and_filters_by_label_and_name() {
         let mut app = sorted_app(r#"default_sort = "used""#);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         drain_until(&mut app, |app| app.view.scoring.is_none()).await;
 
         press(&mut app, KeyCode::Char('S'));
@@ -2934,7 +2934,7 @@ open = { run = "true", mode = "handoff" }
     #[tokio::test]
     async fn the_sort_picker_has_no_current_marker_when_unsorted_and_applies_the_choice() {
         let mut app = sorted_app("");
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         press(&mut app, KeyCode::Char('S'));
         let menu = app.menu.as_ref().expect("the sort picker opened");
@@ -2961,14 +2961,14 @@ open = { run = "true", mode = "handoff" }
 [views.v]
 default_sort = "used"
 
-[views.v.source]
+[views.v.list]
 command = "printf 'beta\\nalpha\\n'"
 
 [views.v.sorts.name]
 field = "name"
 
 [views.v.sorts.used]
-command = "echo run >> {}; printf '1 beta\\n9 alpha\\n'"
+score = "echo run >> {}; printf '1 beta\\n9 alpha\\n'"
 order = "desc"
 
 [keybindings]
@@ -2978,7 +2978,7 @@ order = "desc"
         ))
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         drain_until(&mut app, |app| {
             app.view.scoring.is_none() && !app.view.scores.is_empty()
         })
@@ -3007,14 +3007,14 @@ order = "desc"
 [views.v]
 default_sort = "name"
 
-[views.v.source]
+[views.v.list]
 command = """printf 'beta\\ncharlie\\nalpha\\n'"""
 
 [views.v.sorts.name]
 field = "name"
 
 [views.v.sorts.used]
-command = "sleep 30; printf '1 beta\\n9 alpha\\n'"
+score = "sleep 30; printf '1 beta\\n9 alpha\\n'"
 order = "desc"
 
 [keybindings]
@@ -3026,7 +3026,7 @@ order = "desc"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert_eq!(app.view.sort_name(), Some("name"));
         assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
 
@@ -3067,7 +3067,7 @@ order = "desc"
 [views.v]
 default_sort = "spaces"
 
-[views.v.source]
+[views.v.list]
 command = """printf 'alpha\\n'"""
 
 [views.v.sorts.empty]
@@ -3088,7 +3088,7 @@ label = "A to Z"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: spaces"));
 
         press(&mut app, KeyCode::Char('S'));
@@ -3109,7 +3109,7 @@ label = "A to Z"
 [views.v]
 default_sort = "first"
 
-[views.v.source]
+[views.v.list]
 command = """printf 'beta\\nalpha\\n'"""
 
 [views.v.sorts.first]
@@ -3128,7 +3128,7 @@ order = "desc"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert_eq!(shown(&app), ["alpha", "beta"]);
 
         press(&mut app, KeyCode::Char('S'));
@@ -3147,7 +3147,7 @@ order = "desc"
     async fn s_and_capital_s_with_no_sorts_say_so_and_do_nothing() {
         let config = Config::from_str(
             r#"
-[views.v.source]
+[views.v.list]
 command = """printf 'beta\\ncharlie\\nalpha\\n'"""
 
 [keybindings]
@@ -3157,7 +3157,7 @@ command = """printf 'beta\\ncharlie\\nalpha\\n'"""
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         let before: Vec<String> = shown(&app).into_iter().map(str::to_string).collect();
         let selected = app.list_selected();
 
@@ -3181,16 +3181,16 @@ command = """printf 'beta\\ncharlie\\nalpha\\n'"""
 [views.v]
 default_sort = "used"
 
-[views.v.source]
+[views.v.list]
 command = """printf 'beta\\nalpha\\n'"""
 
 [views.v.sorts.used]
-command = "echo broken >&2; exit 3"
+score = "echo broken >&2; exit 3"
 "#,
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         drain_until(&mut app, |app| !app.errors.is_empty()).await;
 
         assert_eq!(shown(&app), ["beta", "alpha"]);
@@ -3205,7 +3205,7 @@ command = "echo broken >&2; exit 3"
         std::fs::write(&list, lines).unwrap();
         let config = Config::from_str(&format!(
             r#"
-[views.v.source]
+[views.v.list]
 command = """cat '{}'"""
 
 [views.v.details]
@@ -3225,7 +3225,7 @@ fail = {{ run = "sleep 0.2; echo broke >&2; exit 1", mode = "background" }}
 
     async fn reload_with(app: &mut App, temp: &tempfile::TempDir, lines: &str) {
         std::fs::write(temp.path().join("list"), lines).unwrap();
-        finish_source(app).await;
+        finish_list(app).await;
     }
 
     fn current(app: &App) -> &str {
@@ -3235,7 +3235,7 @@ fail = {{ run = "sleep 0.2; echo broke >&2; exit 1", mode = "background" }}
     #[tokio::test]
     async fn a_reload_keeps_the_rows_and_cursor_until_the_new_list_is_in() {
         let (mut app, temp) = file_app("b\nc\nd\n");
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         app.schedule_details();
         finish_operations(&mut app).await;
         app.move_selection(1);
@@ -3246,7 +3246,7 @@ fail = {{ run = "sleep 0.2; echo broke >&2; exit 1", mode = "background" }}
         assert_eq!(shown(&app), ["b", "c", "d"]);
         assert_eq!(current(&app), "c");
 
-        drain_until(&mut app, |app| app.view.source_complete).await;
+        drain_until(&mut app, |app| app.view.list_complete).await;
 
         assert_eq!(shown(&app), ["a", "c"]);
         assert_eq!(current(&app), "c");
@@ -3261,10 +3261,10 @@ fail = {{ run = "sleep 0.2; echo broke >&2; exit 1", mode = "background" }}
     #[tokio::test]
     async fn a_failed_reload_keeps_the_old_list() {
         let (mut app, temp) = file_app("a\nb\n");
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         std::fs::remove_file(temp.path().join("list")).unwrap();
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert_eq!(shown(&app), ["a", "b"]);
         assert_eq!(app.errors.len(), 1);
@@ -3273,7 +3273,7 @@ fail = {{ run = "sleep 0.2; echo broke >&2; exit 1", mode = "background" }}
     #[tokio::test]
     async fn a_running_action_reports_after_a_reload() {
         let (mut app, temp) = file_app("a\nb\n");
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         app.move_selection(1);
         app.handle_key(KeyEvent::from(KeyCode::Char('x')));
 
@@ -3287,7 +3287,7 @@ fail = {{ run = "sleep 0.2; echo broke >&2; exit 1", mode = "background" }}
     #[tokio::test]
     async fn the_menu_does_nothing_if_its_item_is_gone() {
         let (mut app, temp) = file_app("a\nb\n");
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         app.move_selection(1);
         app.open_action_menu();
 
@@ -3306,7 +3306,7 @@ fail = {{ run = "sleep 0.2; echo broke >&2; exit 1", mode = "background" }}
         let dir = temp.path().display();
         let config = Config::from_str(&format!(
             r#"
-[views.v.source]
+[views.v.list]
 command = """cat '{dir}/list'"""
 
 [views.v.details]
@@ -3325,7 +3325,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
 
     /// List the view, show `rows` rows of it, and run whatever that asks for.
     async fn show(app: &mut App, rows: usize) {
-        finish_source(app).await;
+        finish_list(app).await;
         app.rows_on_screen.set(rows);
         finish_operations(app).await;
     }
@@ -3371,8 +3371,8 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
 
     #[tokio::test]
     async fn loading_selected_waits_for_the_cursor_to_rest() {
-        let (mut app, temp) = logging_app("load = \"selected\"", "a\nb\n");
-        finish_source(&mut app).await;
+        let (mut app, temp) = logging_app("load = \"current\"", "a\nb\n");
+        finish_list(&mut app).await;
 
         app.schedule_details();
         assert!(!app.view.is_busy(), "the cursor has only just arrived");
@@ -3394,8 +3394,8 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
 
     #[tokio::test]
     async fn a_reload_in_a_selected_view_leaves_other_rows_marked_old() {
-        let (mut app, temp) = logging_app("load = \"selected\"", "a\nb\n");
-        finish_source(&mut app).await;
+        let (mut app, temp) = logging_app("load = \"current\"", "a\nb\n");
+        finish_list(&mut app).await;
         for _ in 0..2 {
             tokio::time::sleep(CURSOR_REST).await;
             app.schedule_details();
@@ -3406,7 +3406,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
         assert_eq!(fetched(&temp), ["a", "b"]);
 
         app.dispatch_action(Action::Reload);
-        drain_until(&mut app, |app| app.view.source_complete).await;
+        drain_until(&mut app, |app| app.view.list_complete).await;
         tokio::time::sleep(CURSOR_REST).await;
         finish_operations(&mut app).await;
 
@@ -3426,7 +3426,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
         app.handle_key(KeyEvent::from(KeyCode::Char('R')));
         finish_operations(&mut app).await;
 
-        assert!(!app.view.loading, "the source did not run again");
+        assert!(!app.view.loading, "the list command did not run again");
         assert_eq!(fetched(&temp), ["apple", "banana"]);
         assert_eq!(app.view.items.len(), 2, "not listed again");
         assert!(app.notice.is_none(), "no reload notice");
@@ -3445,7 +3445,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
         app.handle_key(KeyEvent::from(KeyCode::Char('R')));
         finish_operations(&mut app).await;
 
-        assert!(!app.view.loading, "the source did not run again");
+        assert!(!app.view.loading, "the list command did not run again");
         assert_eq!(fetched(&temp), ["apple"]);
         assert_eq!(app.view.items.len(), 2, "not listed again");
         assert_eq!(
@@ -3457,8 +3457,8 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
 
     #[tokio::test]
     async fn refresh_without_a_filter_still_follows_the_load_policy() {
-        let (mut app, temp) = logging_app("load = \"selected\"", "a\nb\n");
-        finish_source(&mut app).await;
+        let (mut app, temp) = logging_app("load = \"current\"", "a\nb\n");
+        finish_list(&mut app).await;
         app.schedule_details();
         tokio::time::sleep(CURSOR_REST).await;
         finish_operations(&mut app).await;
@@ -3494,7 +3494,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
     async fn details_run_only_a_few_at_a_time() {
         let lines: String = (0..20).map(|n| format!("{n}\n")).collect();
         let (mut app, temp) = logging_app("", &lines);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         app.schedule_details();
         assert_eq!(app.view.details_running.len(), workers::DETAILS_CONCURRENCY);
@@ -3507,7 +3507,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
     fn refresh_keys_stay_refresh_without_details() {
         let config = Config::from_str(
             r#"
-[views.v.source]
+[views.v.list]
 command = "true"
 
 [views.v.keybindings]
@@ -3542,7 +3542,7 @@ command = "true"
         std::fs::write(&list, "one\n").unwrap();
         let config = Config::from_str(&format!(
             r#"
-[views.v.source]
+[views.v.list]
 command = "cat '{}'"
 
 [keybindings]
@@ -3554,13 +3554,16 @@ command = "cat '{}'"
         ))
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert_eq!(shown(&app), ["one"]);
 
         std::fs::write(&list, "two\n").unwrap();
         for key in ['r', 'R'] {
             app.handle_key(KeyEvent::from(KeyCode::Char(key)));
-            assert!(!app.view.loading, "{key}: the source did not run again");
+            assert!(
+                !app.view.loading,
+                "{key}: the list command did not run again"
+            );
             assert_eq!(shown(&app), ["one"], "{key}");
             assert!(app.view.stale.is_empty(), "{key}");
             assert!(app.errors.is_empty(), "{key}");
@@ -3582,7 +3585,7 @@ command = "cat '{}'"
         let arrive = |app: &mut App, path: &str| {
             let mut item = Item::new(path);
             item.set_value("path", serde_json::Value::String(path.into()));
-            tx.send(StatusUpdate::SourceItem { item }).unwrap();
+            tx.send(StatusUpdate::ListItem { item }).unwrap();
             app.drain_status();
         };
         let selected = |app: &App| app.view.items[app.list_selected()].id.clone();
@@ -3596,12 +3599,12 @@ command = "cat '{}'"
         assert_eq!(selected(&app), "/c");
     }
 
-    fn details_app(source: &str, details: &str, filter: Option<&str>) -> (App, tempfile::TempDir) {
-        details_app_with(source, details, filter, "")
+    fn details_app(list: &str, details: &str, filter: Option<&str>) -> (App, tempfile::TempDir) {
+        details_app_with(list, details, filter, "")
     }
 
     fn details_app_with(
-        source: &str,
+        list: &str,
         details: &str,
         filter: Option<&str>,
         extra: &str,
@@ -3612,8 +3615,8 @@ command = "cat '{}'"
 [views.listed]
 default_action = "enter"
 
-[views.listed.source]
-command = '''{source}'''
+[views.listed.list]
+command = '''{list}'''
 
 [views.listed.details]
 command = '''{details}'''
@@ -3639,11 +3642,11 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
         (app, temp)
     }
 
-    async fn finish_source(app: &mut App) {
+    async fn finish_list(app: &mut App) {
         // Tests don't draw, so say the screen is tall enough for every row.
         app.rows_on_screen.set(100);
         app.load_view();
-        while !app.view.source_complete {
+        while !app.view.list_complete {
             tokio::time::sleep(Duration::from_millis(5)).await;
             app.drain_status();
         }
@@ -3667,7 +3670,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             "printf '{\"branch\":\"on-%s\"}' {{id}}",
             None,
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         app.schedule_details();
         assert_eq!(app.view.items[0].field("branch"), None);
@@ -3680,7 +3683,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
     #[tokio::test]
     async fn failed_details_report_the_item_and_leave_its_fields_alone() {
         let (mut app, _temp) = details_app("echo alpha", "echo broken >&2; exit 3", None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         app.schedule_details();
         finish_operations(&mut app).await;
@@ -3695,7 +3698,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
     async fn details_output_over_the_limit_is_reported_without_parsing() {
         let details = format!("yes x | head -c {}", crate::process::DETAILS_LIMIT + 1);
         let (mut app, _temp) = details_app("echo alpha", &details, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         app.schedule_details();
         finish_operations(&mut app).await;
@@ -3729,10 +3732,10 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             ),
             None,
             &format!(
-                "[views.listed.keybindings]\n\"m\" = \"mark\"\n\n[views.listed.actions.mark]\nrun = 'touch {dir}/{{{{id}}}}'\nmode = \"background\"\nall = true\nrefresh = \"details\""
+                "[views.listed.keybindings]\n\"m\" = \"mark\"\n\n[views.listed.actions.mark]\nrun = 'touch {dir}/{{{{id}}}}'\nmode = \"background\"\nrun_on = \"matching\"\nrefresh = \"details\""
             ),
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         app.schedule_details();
         finish_operations(&mut app).await;
         assert_eq!(app.view.items[1].text("branch"), Some("new"));
@@ -3757,7 +3760,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             None,
             "[views.listed.keybindings]\n\"m\" = \"fail\"\n\n[views.listed.actions.fail]\nrun = 'echo nope >&2; exit 1'\nmode = \"background\"",
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         app.handle_key(KeyEvent::from(KeyCode::Char('m')));
 
@@ -3773,7 +3776,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             None,
             "\"e\" = \"show_errors\"\n\n[views.listed.keybindings]\n\"m\" = \"fail\"\n\n[views.listed.actions.fail]\nrun = 'echo nope >&2; exit 1'\nmode = \"background\"",
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         app.handle_key(KeyEvent::from(KeyCode::Char('m')));
         drain_until(&mut app, |app| !app.errors.is_empty()).await;
@@ -3787,7 +3790,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
     #[test]
     fn c_clears_the_error_log_and_closes_the_popup() {
         let config = Config::from_str(
-            "[views.v.source]\ncommand = \"true\"\n[keybindings]\n\"c\" = \"quit\"\n",
+            "[views.v.list]\ncommand = \"true\"\n[keybindings]\n\"c\" = \"quit\"\n",
         )
         .unwrap();
         let mut app = App::new(config, None, None);
@@ -3808,7 +3811,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
 
     #[test]
     fn any_other_key_dismisses_the_error_popup_without_clearing() {
-        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, None, None);
         app.push_error("v".into(), "broke".into());
         app.show_errors = true;
@@ -3829,7 +3832,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
             KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
         ] {
-            let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+            let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
             let mut app = App::new(config, None, None);
             app.push_error("v".into(), "broke".into());
             app.show_errors = true;
@@ -3844,7 +3847,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
     #[test]
     fn c_outside_the_error_popup_keeps_its_binding_and_errors() {
         let config = Config::from_str(
-            "[views.v.source]\ncommand = \"true\"\n[keybindings]\n\"c\" = \"quit\"\n",
+            "[views.v.list]\ncommand = \"true\"\n[keybindings]\n\"c\" = \"quit\"\n",
         )
         .unwrap();
         let mut app = App::new(config, None, None);
@@ -3858,7 +3861,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
 
     #[test]
     fn a_long_error_shows_its_first_line_and_keeps_the_hint() {
-        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, None, None);
         app.keymap
             .insert(keymap::parse_key("e").unwrap(), Action::ShowErrors);
@@ -3871,7 +3874,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
 
     #[test]
     fn the_error_hint_follows_the_key_for_the_log() {
-        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, None, None);
         app.push_error("v".into(), "broke".into());
 
@@ -3897,7 +3900,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             None,
             "[views.listed.keybindings]\n\"m\" = \"big\"\n\n[views.listed.actions.big]\nrun = 'dd if=/dev/zero bs=1024 count=200 2>/dev/null'\nmode = \"background\"",
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         app.handle_key(KeyEvent::from(KeyCode::Char('m')));
 
@@ -3906,13 +3909,13 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
     }
 
     #[tokio::test]
-    async fn view_vars_reach_the_source_details_and_actions() {
+    async fn view_vars_reach_the_list_details_and_actions() {
         let config = Config::from_str(
             r#"
 [views.listed.vars]
 greeting = "hello"
 
-[views.listed.source]
+[views.listed.list]
 command = 'echo "$greeting"'
 
 [views.listed.details]
@@ -3927,7 +3930,7 @@ say = { run = 'echo "$greeting" >&2; exit 1', mode = "background" }
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         app.schedule_details();
         finish_operations(&mut app).await;
 
@@ -3947,13 +3950,13 @@ say = { run = 'echo "$greeting" >&2; exit 1', mode = "background" }
 [views.pkgs]
 {default}
 
-[views.pkgs.source]
+[views.pkgs.list]
 command = "printf 'alpha\\n'"
 
 [views.pkgs.actions]
 upgrade = {{ run = 'echo up {{{{id}}}}', mode = "handoff", help = "Upgrade" }}
 remove = {{ run = 'echo rm {{{{id}}}}', mode = "handoff" }}
-remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", all = true }}
+remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", run_on = "matching" }}
 
 [views.pkgs.keybindings]
 "u" = "upgrade"
@@ -3972,7 +3975,7 @@ remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", all = true }}
 
     async fn listed_menu_app(default: &str) -> (App, tempfile::TempDir) {
         let (mut app, temp) = menu_app(default);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         (app, temp)
     }
 
@@ -4041,7 +4044,7 @@ default_action = "copy_branch"
 [views.copying.vars]
 prefix = "refs/heads/"
 
-[views.copying.source]
+[views.copying.list]
 command = "printf 'alpha\\n'"
 
 [views.copying.actions]
@@ -4073,7 +4076,7 @@ copy_list = { copy = '{item.tags}' }
 
     async fn started_copy_app() -> (App, Arc<std::sync::Mutex<Vec<String>>>) {
         let (mut app, copied) = copy_app();
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         let item = &mut app.view.items[0];
         item.set_value("branch", serde_json::Value::String("feature/x".into()));
         item.set_value("count", serde_json::Value::from(41));
@@ -4220,7 +4223,7 @@ copy_list = { copy = '{item.tags}' }
 [views.v]
 default_action = "copy_branch"
 
-[views.v.source]
+[views.v.list]
 command = """printf 'alpha\\n'"""
 
 [views.v.actions]
@@ -4231,7 +4234,7 @@ copy_branch = { copy = '{item.id}' }
         let mut app = App::new(config, None, Some("alpha".into()));
         let (clipboard, copied) = recording_clipboard();
         app.clipboard = clipboard;
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert!(!app.jump_to_only_match());
         assert!(copied.lock().unwrap().is_empty());
@@ -4274,7 +4277,7 @@ copy_branch = { copy = '{item.id}' }
     async fn a_view_without_actions_opens_the_action_picker_on_all_with_reload_in_view() {
         let config = Config::from_str(
             r#"
-[views.v.source]
+[views.v.list]
 command = "echo alpha"
 [keybindings]
 "<Enter>" = "default_action"
@@ -4283,7 +4286,7 @@ command = "echo alpha"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         press(&mut app, KeyCode::Enter);
         assert!(
@@ -4388,7 +4391,7 @@ command = "echo alpha"
     fn the_action_picker_keeps_the_refresh_key_hint_at_40_columns() {
         let config = Config::from_str(
             r#"
-[views.v.source]
+[views.v.list]
 command = "true"
 
 [views.v.details]
@@ -4457,7 +4460,7 @@ command = "true"
         ] {
             let config = Config::from_str(&format!(
                 r#"
-[views.v.source]
+[views.v.list]
 command = "echo alpha"
 {details}
 [keybindings]
@@ -4468,7 +4471,7 @@ command = "echo alpha"
             ))
             .unwrap();
             let mut app = App::new(config, None, None);
-            finish_source(&mut app).await;
+            finish_list(&mut app).await;
             press(&mut app, KeyCode::Char('a'));
             cycle_to_tab(&mut app, "View");
             let labels: Vec<String> = offered(&app).into_iter().map(|(label, _)| label).collect();
@@ -4503,7 +4506,7 @@ command = "echo alpha"
 [views.empty]
 label = "Empty View"
 
-[views.empty.source]
+[views.empty.list]
 command = "true"
 
 [views.empty.actions]
@@ -4515,7 +4518,7 @@ open = { run = "true", help = "Open" }
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert!(app.view.items.is_empty());
 
         press(&mut app, KeyCode::Char('a'));
@@ -4587,7 +4590,7 @@ open = { run = "true", help = "Open" }
 [views.v]
 default_sort = "name"
 
-[views.v.source]
+[views.v.list]
 command = "printf 'beta\\nalpha\\n'"
 
 [views.v.sorts.name]
@@ -4601,7 +4604,7 @@ field = "name"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert_eq!(app.view.sort_name(), Some("name"));
         assert_eq!(shown(&app), ["alpha", "beta"]);
 
@@ -4632,7 +4635,7 @@ field = "name"
     fn built_in_action_picker_entries_show_keys_from_the_live_keymap() {
         let config = Config::from_str(
             r#"
-[views.v.source]
+[views.v.list]
 command = "true"
 
 [views.v.details]
@@ -4689,7 +4692,7 @@ command = "true"
         std::fs::write(&list, "one\n").unwrap();
         let config = Config::from_str(&format!(
             r#"
-[views.v.source]
+[views.v.list]
 command = "cat '{}'"
 
 [keybindings]
@@ -4699,7 +4702,7 @@ command = "cat '{}'"
         ))
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert_eq!(shown(&app), ["one"]);
 
         std::fs::write(&list, "two\n").unwrap();
@@ -4709,7 +4712,7 @@ command = "cat '{}'"
         assert_eq!(offered(&app), [("Reload everything".into(), String::new())]);
         press(&mut app, KeyCode::Enter);
         assert!(app.menu.is_none());
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert_eq!(shown(&app), ["two"]);
     }
 
@@ -4732,7 +4735,7 @@ command = "cat '{}'"
     async fn another_picker_opened_from_the_action_picker_replaces_it_cleanly() {
         let config = Config::from_str(
             r#"
-[views.v.source]
+[views.v.list]
 command = "printf 'beta\\nalpha\\n'"
 
 [views.v.sorts.name]
@@ -4748,7 +4751,7 @@ field = "name"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         // Choose view from the action picker: the view picker replaces it.
         press(&mut app, KeyCode::Char('a'));
@@ -4838,7 +4841,7 @@ field = "name"
 [views.v]
 default_action = "change"
 
-[views.v.source]
+[views.v.list]
 command = """printf 'alpha\\n'"""
 
 [views.v.actions]
@@ -4847,7 +4850,7 @@ change = { run = "exit 0" }
         )
         .unwrap();
         let mut app = App::new(config, None, Some("alpha".into()));
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert!(!app.jump_to_only_match());
         assert!(app.pending_spawn.is_none());
@@ -4874,7 +4877,7 @@ change = { run = "exit 0" }
     async fn single_match_query_without_handoff_opens_the_tui_with_a_warning() {
         let (mut app, _temp) = details_app("printf 'alpha\\nbeta\\n'", "true", Some("beta"));
         app.handoff_file = None;
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert!(!app.jump_to_only_match());
         assert!(app.running);
@@ -4892,7 +4895,7 @@ change = { run = "exit 0" }
         let (mut app, temp) = details_app("printf 'alpha\\nbeta\\n'", "true", Some("beta"));
         let handoff_file = temp.path().join("missing").join("handoff");
         app.handoff_file = Some(handoff_file.clone());
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert!(!app.jump_to_only_match());
         assert!(app.running);
@@ -4906,13 +4909,13 @@ change = { run = "exit 0" }
     }
 
     #[tokio::test]
-    async fn second_match_stops_waiting_for_the_source() {
+    async fn second_match_stops_waiting_for_the_list() {
         let (mut app, _temp) = details_app("printf 'aa\\nab\\n'; sleep 2", "true", Some("a"));
         app.load_view();
 
         app.await_direct_jump().await;
 
-        assert!(!app.view.source_complete);
+        assert!(!app.view.list_complete);
         assert_eq!(app.filtered_indices().len(), 2);
     }
 
@@ -4920,7 +4923,7 @@ change = { run = "exit 0" }
     /// confirmed handoff `asked`, and foreground `stay`. `top` is written
     /// before the view table, and `view` is written inside `[views.v]`.
     fn startup_app(
-        source: &str,
+        list: &str,
         filter: Option<&str>,
         top: &str,
         view: &str,
@@ -4933,8 +4936,8 @@ change = { run = "exit 0" }
 [views.v]
 {view}
 
-[views.v.source]
-command = '''{source}'''
+[views.v.list]
+command = '''{list}'''
 
 [views.v.actions]
 enter = {{ run = 'echo enter {{{{id}}}}', mode = "handoff" }}
@@ -4964,7 +4967,7 @@ stay = {{ run = 'echo stay {{{{id}}}}' }}
 default_action = "enter"
 startup_single_match_action = "open"
 
-[views.v.source]
+[views.v.list]
 command = "printf 'alpha\\nbeta\\n'"
 
 [views.v.actions]
@@ -4998,9 +5001,9 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
 
             tokio::time::timeout(Duration::from_secs(1), app.await_direct_jump())
                 .await
-                .expect("await_direct_jump should not wait for the source");
+                .expect("await_direct_jump should not wait for the list command");
 
-            assert!(!app.view.source_complete);
+            assert!(!app.view.list_complete);
         }
     }
 
@@ -5011,7 +5014,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
             "startup_single_match_action = \"other\"",
         ] {
             let (mut app, temp) = startup_app("printf 'alpha\\nbeta\\n'", Some("beta"), "", view);
-            finish_source(&mut app).await;
+            finish_list(&mut app).await;
 
             assert!(app.jump_to_only_match());
             assert!(!app.running);
@@ -5031,7 +5034,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
                 top,
                 "default_action = \"enter\"\nstartup_single_match_action = false",
             );
-            finish_source(&mut app).await;
+            finish_list(&mut app).await;
 
             assert!(!app.jump_to_only_match());
             assert!(app.running);
@@ -5050,7 +5053,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
             "startup_single_match_action = false\n",
             "default_action = \"enter\"",
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert!(!app.jump_to_only_match());
         assert!(app.running);
         assert!(!temp.path().join("handoff").exists());
@@ -5062,7 +5065,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
             "startup_single_match_action = false\n",
             "default_action = \"enter\"\nstartup_single_match_action = \"other\"",
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert!(app.jump_to_only_match());
         let script = std::fs::read_to_string(temp.path().join("handoff")).unwrap();
         assert!(script.contains("echo other 'beta'"), "got: {script}");
@@ -5075,7 +5078,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
             "startup_single_match_action = true\n",
             "default_action = \"enter\"",
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert!(app.jump_to_only_match());
         let script = std::fs::read_to_string(temp.path().join("handoff")).unwrap();
         assert!(script.contains("echo enter 'beta'"), "got: {script}");
@@ -5093,7 +5096,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
                 "startup_single_match_action = true\ndisable_startup_single_match_action = true\n",
                 view,
             );
-            finish_source(&mut app).await;
+            finish_list(&mut app).await;
 
             assert!(!app.jump_to_only_match());
             assert!(app.running);
@@ -5113,7 +5116,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
             "default_action = \"enter\"\nstartup_single_match_action = \"other\"",
         );
         let mut app = app.without_startup_actions();
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert!(!app.jump_to_only_match());
         assert!(app.running);
@@ -5130,7 +5133,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
             "default_action = \"enter\"\nstartup_single_match_action = \"asked\"",
         ] {
             let (mut app, temp) = startup_app("printf 'alpha\\nbeta\\n'", Some("beta"), "", view);
-            finish_source(&mut app).await;
+            finish_list(&mut app).await;
 
             assert!(!app.jump_to_only_match());
             assert!(app.running);
@@ -5150,7 +5153,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
             "",
             "default_action = \"enter\"\nstartup_single_match_action = \"stay\"",
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert!(!app.jump_to_only_match());
         assert!(app.running);
@@ -5162,14 +5165,14 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
     }
 
     #[tokio::test]
-    async fn a_failing_source_does_not_run_the_startup_action() {
+    async fn a_failing_list_command_does_not_run_the_startup_action() {
         let (mut app, temp) = startup_app(
             "printf 'beta\\n'; exit 1",
             Some("beta"),
             "",
             "default_action = \"enter\"",
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert!(app.show_errors);
         assert!(!app.jump_to_only_match());
@@ -5187,7 +5190,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
             "",
             "default_action = \"enter\"",
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert!(!app.jump_to_only_match());
         assert!(app.running);
@@ -5204,7 +5207,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
             "",
             "default_action = \"enter\"",
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         assert!(!app.jump_to_only_match());
         assert!(app.running);
@@ -5223,7 +5226,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
             "",
             "default_action = \"enter\"",
         );
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
 
         app.handle_key(KeyEvent::from(KeyCode::Char('=')));
         assert!(app.filtering);
@@ -5242,10 +5245,10 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
     }
 
     #[test]
-    fn handoff_quotes_source_item_ids_as_shell_strings() {
+    fn handoff_quotes_listed_item_ids_as_shell_strings() {
         let temp = tempfile::tempdir().unwrap();
         let handoff_file = temp.path().join("handoff");
-        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, Some(handoff_file.clone()), None);
 
         app.handoff("repo's path", "repo's name", "z \"$ITEM\"");
@@ -5258,7 +5261,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
 
     #[test]
     fn handoff_without_shell_integration_warns_and_stays_open() {
-        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, None, None);
 
         app.handoff("item", "Item", "echo hi");
@@ -5277,7 +5280,7 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
     fn handoff_write_failure_warns_with_path_and_stays_open() {
         let temp = tempfile::tempdir().unwrap();
         let handoff_file = temp.path().join("missing").join("handoff");
-        let config = Config::from_str("[views.v.source]\ncommand = \"true\"\n").unwrap();
+        let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, Some(handoff_file.clone()), None);
 
         app.handoff("item", "Item", "echo hi");
@@ -5320,11 +5323,11 @@ open = { run = 'echo open {{id}}', mode = "handoff" }
         let config = Config::from_str(
             r#"
 [views.packages]
-[views.packages.source]
+[views.packages.list]
 command = "printf item"
 
 [views.packages.actions]
-install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refresh = true }
+install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refresh = "list" }
 
 [views.packages.keybindings]
 "i" = "install"
@@ -5346,7 +5349,7 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
         assert_eq!(spawn.command, "npm install 'my-package'@'1.2.3'");
         assert_eq!(spawn.item_id, "my-package");
         assert_eq!(spawn.item_name, "my-package");
-        assert_eq!(spawn.refresh, Refresh::View);
+        assert_eq!(spawn.refresh, Refresh::List);
     }
 
     #[tokio::test]
@@ -5354,7 +5357,7 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
         let config = Config::from_str(
             r#"
 [views.alpha]
-[views.alpha.source]
+[views.alpha.list]
 command = "true"
 [views.alpha.actions]
 act = { run = "x" }
@@ -5364,7 +5367,7 @@ to_beta = { view = "beta" }
 "b" = "to_beta"
 
 [views.beta]
-[views.beta.source]
+[views.beta.list]
 command = "true"
 
 [keybindings]
@@ -5386,7 +5389,7 @@ command = "true"
     fn global_keys_bind_built_ins_and_the_active_views_actions() {
         let config = Config::from_str(
             r#"
-[views.v.source]
+[views.v.list]
 command = "true"
 [views.v.actions]
 act = { run = "x" }
@@ -5417,7 +5420,7 @@ act = { run = "x" }
     fn global_inline_shell_bindings_resolve_through_keymaps_for_view() {
         let config = Config::from_str(
             r#"
-[views.v.source]
+[views.v.list]
 command = "true"
 [keybindings]
 "s" = { shell = "echo hi", mode = "background" }
@@ -5441,7 +5444,7 @@ command = "true"
         for (name, views) in files {
             let toml: String = views
                 .split_whitespace()
-                .map(|view| format!("[views.{view}.source]\ncommand = \"printf {view}\"\n"))
+                .map(|view| format!("[views.{view}.list]\ncommand = \"printf {view}\"\n"))
                 .collect();
             std::fs::write(temp.path().join(format!("views/{name}.toml")), toml).unwrap();
         }
@@ -5498,17 +5501,17 @@ command = "true"
             "alpha",
             "label = \"Alpha File\"\n\
              [views.alpha]\nlabel = \"First View\"\n\
-             [views.alpha.source]\ncommand = \"true\"\n",
+             [views.alpha.list]\ncommand = \"true\"\n",
         );
         write(
             "beta",
             "[views.beta]\nlabel = \"Beta View\"\n\
-             [views.beta.source]\ncommand = \"true\"\n",
+             [views.beta.list]\ncommand = \"true\"\n",
         );
-        write("plain", "[views.plain.source]\ncommand = \"true\"\n");
+        write("plain", "[views.plain.list]\ncommand = \"true\"\n");
         write(
             "blank",
-            "label = \"   \"\n[views.blank.source]\ncommand = \"true\"\n",
+            "label = \"   \"\n[views.blank.list]\ncommand = \"true\"\n",
         );
         write("broken", "not toml [");
         let config_path = temp.path().join("config.toml");
@@ -5563,7 +5566,7 @@ command = "true"
         std::fs::create_dir(&views).unwrap();
         std::fs::write(
             views.join("git.toml"),
-            "label = \"Branches\"\n[views.git.source]\ncommand = \"true\"\n",
+            "label = \"Branches\"\n[views.git.list]\ncommand = \"true\"\n",
         )
         .unwrap();
         let config_path = temp.path().join("config.toml");
@@ -5598,7 +5601,7 @@ command = "true"
         let view_path = elsewhere.join("custom.toml");
         std::fs::write(
             &view_path,
-            "label = \"Path File\"\n[views.custom.source]\ncommand = \"true\"\n",
+            "label = \"Path File\"\n[views.custom.list]\ncommand = \"true\"\n",
         )
         .unwrap();
         let config =
@@ -5663,12 +5666,12 @@ command = "true"
             &[
                 (
                     "git",
-                    "label = \"Branches\"\n[views.git.source]\ncommand = \"true\"\n",
+                    "label = \"Branches\"\n[views.git.list]\ncommand = \"true\"\n",
                 ),
-                ("plain", "[views.plain.source]\ncommand = \"true\"\n"),
+                ("plain", "[views.plain.list]\ncommand = \"true\"\n"),
                 (
                     "dirs",
-                    "label = \"My Directories\"\n[views.dirs.source]\ncommand = \"true\"\n",
+                    "label = \"My Directories\"\n[views.dirs.list]\ncommand = \"true\"\n",
                 ),
             ],
             "git",
@@ -5753,7 +5756,7 @@ command = "true"
         let (_temp, mut app) = picker_app(
             &[(
                 "reports",
-                "label = \"Reports\"\n[views.reports.source]\ncommand = \"true\"\n",
+                "label = \"Reports\"\n[views.reports.list]\ncommand = \"true\"\n",
             )],
             "reports",
         );
@@ -5801,9 +5804,9 @@ command = "true"
             &[
                 (
                     "git",
-                    "label = \"Branches\"\n[views.git.source]\ncommand = \"true\"\n",
+                    "label = \"Branches\"\n[views.git.list]\ncommand = \"true\"\n",
                 ),
-                ("plain", "[views.plain.source]\ncommand = \"true\"\n"),
+                ("plain", "[views.plain.list]\ncommand = \"true\"\n"),
             ],
             "dirs",
         );
@@ -5868,11 +5871,11 @@ command = "true"
             &[
                 (
                     "git",
-                    "label = \"Branches\"\n[views.git.source]\ncommand = \"true\"\n",
+                    "label = \"Branches\"\n[views.git.list]\ncommand = \"true\"\n",
                 ),
                 (
                     "notes",
-                    "label = \"Notes\"\n[views.notes.source]\ncommand = \"true\"\n",
+                    "label = \"Notes\"\n[views.notes.list]\ncommand = \"true\"\n",
                 ),
             ],
             "notes",
@@ -6001,7 +6004,7 @@ default_view = "git"
 
     /// A file whose first view lists repositories and can go to views about one.
     const REPOS: &str = r#"
-[views.repos.source]
+[views.repos.list]
 command = "true"
 [views.repos.actions]
 branches = { view = "branches", with = { repo = '{item.path}' }, help = "Its branches" }
@@ -6010,7 +6013,7 @@ bare = { view = "tags" }
 "b" = "branches"
 "t" = "bare"
 
-[views.branches.source]
+[views.branches.list]
 command = "true"
 [views.branches.vars]
 repo = "."
@@ -6026,15 +6029,15 @@ pin = { view = "commits", with = { repo = "/pinned" } }
 "u" = "up"
 "p" = "pin"
 
-[views.commits.source]
+[views.commits.list]
 command = "true"
 [views.commits.vars]
 repo = "."
 
-[views.elsewhere.source]
+[views.elsewhere.list]
 command = "true"
 
-[views.tags.source]
+[views.tags.list]
 command = "true"
 
 [keybindings]
@@ -6255,7 +6258,7 @@ command = "true"
 
     /// A file whose first view can go to a list of letters, with the cursor on one.
     const LETTERS: &str = r#"
-[views.repos.source]
+[views.repos.list]
 command = "true"
 [views.repos.actions]
 at_c = { view = "letters", select = "c" }
@@ -6272,7 +6275,7 @@ where = "/a/b/../c"
 "z" = "at_nowhere"
 "r" = "at_root"
 
-[views.letters.source]
+[views.letters.list]
 command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
 "#;
 
@@ -6297,7 +6300,7 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
         press(&mut app, KeyCode::Char('c'));
         assert_eq!(app.view.name, "letters");
         assert!(app.view.items.is_empty(), "nothing is listed yet");
-        wait_for_sources(&mut app).await;
+        wait_for_lists(&mut app).await;
 
         assert_eq!(selected_id(&app), Some("c"));
         assert!(app.selection_moved);
@@ -6308,13 +6311,13 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
     async fn what_a_goto_selects_can_come_from_the_item_or_the_vars() {
         let mut app = app_on_letters();
         press(&mut app, KeyCode::Char('i'));
-        wait_for_sources(&mut app).await;
+        wait_for_lists(&mut app).await;
         assert_eq!(selected_id(&app), Some("d"));
 
         // `absolute` works out `..`, and where Portal is for a relative path.
         let mut app = app_on_letters();
         press(&mut app, KeyCode::Char('r'));
-        wait_for_sources(&mut app).await;
+        wait_for_lists(&mut app).await;
         assert_eq!(selected_id(&app), Some("/a/c"));
     }
 
@@ -6324,7 +6327,7 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
             let mut app = app_on_letters();
 
             press(&mut app, KeyCode::Char(key));
-            wait_for_sources(&mut app).await;
+            wait_for_lists(&mut app).await;
 
             assert_eq!(app.view.name, "letters", "{key}: it still went there");
             assert_eq!(selected_id(&app), Some("a"), "{key}");
@@ -6415,25 +6418,25 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
     }
 
     #[tokio::test]
-    async fn reload_lists_a_command_view_source_items_again() {
+    async fn reload_lists_a_command_view_items_again() {
         let temp = tempfile::tempdir().unwrap();
-        let source_file = temp.path().join("version");
-        std::fs::write(&source_file, "v1\n").unwrap();
+        let version_file = temp.path().join("version");
+        std::fs::write(&version_file, "v1\n").unwrap();
         let config = Config::from_str(&format!(
-            "[views.version.source]\ncommand = \"cat {}\"\n\
+            "[views.version.list]\ncommand = \"cat {}\"\n\
              [keybindings]\n\"L\" = \"reload\"\n",
-            source_file.display()
+            version_file.display()
         ))
         .unwrap();
         let mut app = App::new(config, None, None);
 
         app.load_view();
-        wait_for_sources(&mut app).await;
+        wait_for_lists(&mut app).await;
         assert_eq!(app.view.items[0].text("name"), Some("v1"));
 
-        std::fs::write(&source_file, "v2\n").unwrap();
+        std::fs::write(&version_file, "v2\n").unwrap();
         app.handle_key(KeyEvent::from(KeyCode::Char('L')));
-        wait_for_sources(&mut app).await;
+        wait_for_lists(&mut app).await;
 
         assert_eq!(app.view.items.len(), 1);
         assert_eq!(app.view.items[0].text("name"), Some("v2"));
@@ -6445,7 +6448,7 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
             r#"
 [views.directories]
 default_action = "enter"
-[views.directories.source]
+[views.directories.list]
 command = "printf item"
 [views.directories.actions]
 enter = { run = 'z "$ITEM"', mode = "handoff" }
@@ -6476,41 +6479,41 @@ enter = { run = 'z "$ITEM"', mode = "handoff" }
     async fn a_view_loads_when_first_shown_and_keeps_its_results() {
         let temp = tempfile::tempdir().unwrap();
         let runs = temp.path().join("runs");
-        let source = |name: &str| format!("echo {name} >> '{}'; echo {name}", runs.display());
+        let list = |name: &str| format!("echo {name} >> '{}'; echo {name}", runs.display());
         let config = Config::from_str(&format!(
             r#"
-[views.alpha.source]
+[views.alpha.list]
 command = """{}"""
 [views.alpha.actions]
 to_beta = {{ view = "beta" }}
 [views.alpha.keybindings]
 "b" = "to_beta"
 
-[views.beta.source]
+[views.beta.list]
 command = """{}"""
 
 [keybindings]
 "[" = "back"
 "]" = "forward"
 "#,
-            source("alpha"),
-            source("beta"),
+            list("alpha"),
+            list("beta"),
         ))
         .unwrap();
         let ran = || std::fs::read_to_string(&runs).unwrap();
         let mut app = App::new(config, None, None);
 
         app.load_view();
-        wait_for_sources(&mut app).await;
+        wait_for_lists(&mut app).await;
         assert_eq!(ran(), "alpha\n");
         assert!(app.other_views.is_empty(), "beta waits until it's shown");
 
         press(&mut app, KeyCode::Char('b'));
-        wait_for_sources(&mut app).await;
+        wait_for_lists(&mut app).await;
         assert_eq!(app.view.items[0].text("name"), Some("beta"));
 
         press_all(&mut app, &[KeyCode::Char('['), KeyCode::Char(']')]);
-        wait_for_sources(&mut app).await;
+        wait_for_lists(&mut app).await;
         assert_eq!(app.view.items[0].text("name"), Some("beta"));
         assert_eq!(
             ran(),
@@ -6524,11 +6527,11 @@ command = """{}"""
         let config = Config::from_str(
             r#"
 [views.alpha]
-[views.alpha.source]
+[views.alpha.list]
 command = "true"
 
 [views.beta]
-[views.beta.source]
+[views.beta.list]
 command = "true"
 "#,
         )
@@ -6547,7 +6550,7 @@ command = "true"
         let patch = |branch: &str| {
             let mut item = Item::new("same-id");
             item.set_value("branch", serde_json::Value::String(branch.into()));
-            StatusUpdate::SourceItem { item }
+            StatusUpdate::ListItem { item }
         };
         let (active_tx, active_rx) = tokio::sync::mpsc::unbounded_channel();
         let (other_tx, other_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -6650,7 +6653,7 @@ command = "true"
             r#"
 [views.packages]
 search_fields = ["name", "publisher"]
-[views.packages.source]
+[views.packages.list]
 command = "printf package"
 "#,
         )
@@ -6757,7 +6760,7 @@ command = "printf package"
     fn searchable_app(names: &[&str]) -> App {
         // `?` searches backward only where it's bound to, which it isn't by default.
         let config = Config::from_str(&format!(
-            "{}\n[views.v.source]\ncommand = \"true\"\n",
+            "{}\n[views.v.list]\ncommand = \"true\"\n",
             include_str!("../config/defaults.toml")
                 .replace("\"?\" = \"help\"", "\"?\" = \"search_backward\"")
         ))
@@ -6884,7 +6887,7 @@ command = "printf package"
         for name in ["a", "b"] {
             std::fs::write(
                 temp.path().join(format!("views/{name}.toml")),
-                format!("[views.{name}.source]\ncommand = \"true\"\n"),
+                format!("[views.{name}.list]\ncommand = \"true\"\n"),
             )
             .unwrap();
         }
@@ -7415,7 +7418,7 @@ command = "printf package"
     /// A view of rows with details, and a second one whose actions change
     /// something about the rows of the first.
     const INVALIDATING: &str = r#"
-[views.repos.source]
+[views.repos.list]
 command = "true"
 [views.repos.details]
 command = "true"
@@ -7424,13 +7427,13 @@ go = { view = "tags", with = { repo = '{item.id}' } }
 [views.repos.keybindings]
 "g" = "go"
 
-[views.tags.source]
+[views.tags.list]
 command = "true"
 [views.tags.vars]
 repo = "."
 [views.tags.actions]
 rows = { run = "true", mode = "background", invalidates = { view = "repos", item = '{vars.repo}' } }
-every = { run = "true", mode = "background", all = true, invalidates = { view = "repos", item = '{item.id}' } }
+every = { run = "true", mode = "background", run_on = "matching", invalidates = { view = "repos", item = '{item.id}' } }
 several = { run = "true", mode = "background", invalidates = { view = "repos", item = '{[vars.repo, "one"]}' } }
 whole = { run = "true", mode = "background", invalidates = { view = "repos" } }
 slow = { run = "sleep 0.3", mode = "background", invalidates = { view = "repos" } }
@@ -7557,7 +7560,7 @@ ask = { run = "true", mode = "foreground", invalidates = { view = "repos", item 
         press(&mut app, KeyCode::Char('['));
 
         assert_eq!(app.view.name, "repos");
-        assert!(app.view.loading, "its source runs again");
+        assert!(app.view.loading, "its list command runs again");
         assert!(!app.view.reload_on_return, "once");
     }
 
@@ -7604,7 +7607,7 @@ ask = { run = "true", mode = "foreground", invalidates = { view = "repos", item 
 
     // ── background actions that reload ────────────────────────────────
 
-    /// An app on a directory of files, listed by a source that logs each run.
+    /// An app on a directory of files, listed by a command that logs each run.
     fn files_app(temp: &tempfile::TempDir, action: &str) -> App {
         let dir = temp.path().join("files");
         std::fs::create_dir(&dir).unwrap();
@@ -7617,10 +7620,10 @@ ask = { run = "true", mode = "foreground", invalidates = { view = "repos", item 
         );
         let config = Config::from_str(&format!(
             r#"
-[views.files.source]
+[views.files.list]
 command = "echo run >> '{log}'; ls '{dir}'"
 [views.files.actions]
-drop = {{ run = "{action}", mode = "background", refresh = true, all = true }}
+drop = {{ run = "{action}", mode = "background", refresh = "list", run_on = "matching" }}
 [views.files.keybindings]
 "x" = "drop"
 "#
@@ -7641,13 +7644,13 @@ drop = {{ run = "{action}", mode = "background", refresh = true, all = true }}
         let dir = temp.path().join("files").display().to_string();
         let mut app = files_app(&temp, &format!("rm '{dir}/{{{{id}}}}'"));
         app.load_view();
-        wait_for_sources(&mut app).await;
+        wait_for_lists(&mut app).await;
         assert_eq!(app.view.items.len(), 3);
         assert_eq!(runs(&temp), 1);
 
         press(&mut app, KeyCode::Char('x'));
         drain_until(&mut app, |app| {
-            app.view.items.is_empty() && app.view.source_complete
+            app.view.items.is_empty() && app.view.list_complete
         })
         .await;
 
@@ -7660,7 +7663,7 @@ drop = {{ run = "{action}", mode = "background", refresh = true, all = true }}
         let temp = tempfile::tempdir().unwrap();
         let mut app = files_app(&temp, "echo no >&2; exit 1");
         app.load_view();
-        wait_for_sources(&mut app).await;
+        wait_for_lists(&mut app).await;
 
         press(&mut app, KeyCode::Char('x'));
         drain_until(&mut app, |app| runs(&temp) == 2 && app.errors.len() == 3).await;
@@ -7672,11 +7675,11 @@ drop = {{ run = "{action}", mode = "background", refresh = true, all = true }}
     // ── confirming ───────────────────────────────────────────────────
 
     const ASKING: &str = r#"
-[views.pk.source]
+[views.pk.list]
 command = "true"
 [views.pk.actions]
 drop = { run = "echo gone {{name}}", mode = "foreground", confirm = '{"Drop " + item.name + "?"}' }
-sweep = { run = "echo {{name}}", mode = "background", all = true, confirm = '{"Sweep " + string(count) + " items?"}' }
+sweep = { run = "echo {{name}}", mode = "background", run_on = "matching", confirm = '{"Sweep " + string(count) + " items?"}' }
 plain = { run = "echo {{name}}", mode = "foreground" }
 vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}' }
 [views.pk.keybindings]
@@ -7877,7 +7880,7 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
         let mut app = sorted_app("");
         app.take_redraw();
 
-        finish_source(&mut app).await;
+        finish_list(&mut app).await;
         assert!(app.take_redraw(), "the rows arrived");
 
         app.drain_status();
@@ -7940,7 +7943,7 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
     #[test]
     fn a_cursor_that_has_not_rested_wakes_the_app_when_it_has() {
         let mut app = themed_app();
-        app.view.details_load = DetailsLoad::Selected;
+        app.view.details_load = DetailsLoad::Current;
         app.cursor = Some(("alpha".into(), Instant::now()));
         let wait = app.next_wake().unwrap();
         assert!(wait <= CURSOR_REST, "{wait:?}");
@@ -8015,8 +8018,7 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
     async fn an_update_from_a_command_wakes_the_app_at_once() {
         let mut app = themed_app();
         let (tx, _rx) = updates::channel(&app.view.wake);
-        tx.send(StatusUpdate::SourceFinished { error: None })
-            .unwrap();
+        tx.send(StatusUpdate::ListFinished { error: None }).unwrap();
 
         let woke = tokio::time::timeout(PROMPTLY, app.wait_for_something(&mut no_events())).await;
         assert!(woke.is_ok());
@@ -8090,13 +8092,13 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
                     "mixed",
                     "label = \"Mixed File\"\n\
                      [views.secret]\nhidden = true\n\
-                     [views.secret.source]\ncommand = \"true\"\n\
+                     [views.secret.list]\ncommand = \"true\"\n\
                      [views.shown]\nlabel = \"Shown\"\n\
-                     [views.shown.source]\ncommand = \"true\"\n\
+                     [views.shown.list]\ncommand = \"true\"\n\
                      [views.shown.actions]\npeek = { view = \"secret\" }\n\
                      [views.shown.keybindings]\n\"p\" = \"peek\"\n",
                 ),
-                ("other", "[views.other.source]\ncommand = \"true\"\n"),
+                ("other", "[views.other.list]\ncommand = \"true\"\n"),
             ],
             "mixed",
         );
@@ -8123,22 +8125,22 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
         std::fs::create_dir(&views).unwrap();
         std::fs::write(
             views.join("visible.toml"),
-            "[views.visible.source]\ncommand = \"true\"\n",
+            "[views.visible.list]\ncommand = \"true\"\n",
         )
         .unwrap();
         std::fs::write(
             views.join("mixed.toml"),
             "label = \"Mixed File\"\n\
              [views.secret]\nhidden = true\n\
-             [views.secret.source]\ncommand = \"true\"\n\
-             [views.shown]\n[views.shown.source]\ncommand = \"true\"\n",
+             [views.secret.list]\ncommand = \"true\"\n\
+             [views.shown]\n[views.shown.list]\ncommand = \"true\"\n",
         )
         .unwrap();
         std::fs::write(
             views.join("secret.toml"),
             "label = \"Secret File\"\n\
              [views.secret]\nhidden = true\n\
-             [views.secret.source]\ncommand = \"true\"\n",
+             [views.secret.list]\ncommand = \"true\"\n",
         )
         .unwrap();
         let config_path = temp.path().join("config.toml");

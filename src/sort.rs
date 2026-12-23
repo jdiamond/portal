@@ -114,7 +114,7 @@ mod tests {
         let mut sort = SortConfig {
             label: None,
             field: Some("size".into()),
-            command: None,
+            score: None,
             order: SortOrder::Asc,
         };
         assert_eq!(ordered(&sort, "", &items), ["two", "ten", "none"]);
@@ -136,7 +136,7 @@ mod tests {
         let sort = SortConfig {
             label: None,
             field: None,
-            command: Some("scores".into()),
+            score: Some("scores".into()),
             order: SortOrder::Desc,
         };
 

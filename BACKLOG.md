@@ -16,23 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### config-names — Clearer names in view files
-
-Renames only, with no other change in behavior. Do this first: the items below
-use the new names.
-
-| Now | Becomes |
-|---|---|
-| `[views.X.source]` | `[views.X.list]` |
-| A sort's `command` | `score` |
-| An action's `all = true` | `run_on = "matching"` (the default is `"current"`) |
-| An action's `refresh = true` | `refresh = "list"` |
-| Details' `load = "selected"` | `load = "current"` |
-
-The commands are then the **list**, **details**, and **score** commands.
-"Current" is the row under the cursor, "matching" is every row the filter
-leaves, and "selected" is kept for `multi-select`.
-
 ### multi-select — Select rows and run an action on them
 
 `Space` toggles the current row, and `X` selects from the last one toggled to
@@ -311,11 +294,11 @@ details still on the way both read as `null`, so a blank can't tell them apart.
 maybe mark a repository whose branch is checked out in a worktree elsewhere, and
 leave linked worktrees out of `repos`, where they show as rows of their own.
 
-### source-prompts — A source that asks for input
+### source-prompts — A list command that asks for input
 
-Source, details, and sort commands have no terminal, so they can't prompt. If a
-view ever needs to, let its source use the terminal before the interface opens,
-which is when a prompt can be answered.
+List, details, and score commands have no terminal, so they can't prompt. If a
+view ever needs to, let its list command use the terminal before the interface
+opens, which is when a prompt can be answered.
 
 ### readme-sync — Correct stale and duplicated README facts
 
@@ -362,8 +345,8 @@ only where it goes so it doesn't move the text beside it. Overlaps `bars`.
 ### config-warnings — Warn about soft config mistakes without refusing to start
 
 Keep hard errors for mistakes that could change what runs or make the config
-meaningless: TOML syntax and types, missing `source.command`, bad references,
-invalid action `mode`/`refresh`/`all` combinations, and malformed view files.
+meaningless: TOML syntax and types, missing `list.command`, bad references,
+invalid action `mode`/`refresh`/`run_on` combinations, and malformed view files.
 Those are refused at startup.
 
 Other mistakes that are currently ignored or given a safe fallback should
@@ -399,6 +382,14 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `config-names` — clearer names in view files, with no other change in
+  behavior: `[views.X.source]` became `[views.X.list]`, a sort's `command`
+  became `score`, `all = true` became `run_on = "matching"` (the default is
+  `"current"`), `refresh = true` became `refresh = "list"`, and details'
+  `load = "selected"` became `load = "current"`. The commands are the **list**,
+  **details**, and **score** commands. "Current" is the row under the cursor,
+  "matching" is every row the filter leaves, and "selected" is kept for
+  `multi-select`. The old names are refused like any other unknown key or value
 - `theme-colors` — unless `COLORTERM` is `truecolor` or `24bit`
   (case-insensitive), a hex color in a theme is rounded to the nearest fixed
   256-color palette entry, the color cube and grayscale ramp (16–255), rather
@@ -656,12 +647,12 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   sideways switching. `goto` with history is the preferred navigation between
   views; repo-scoped tabs for worktrees, branches, and commits can be considered
   separately if needed.
-- **`sort-detail-fields`** — field sorts should order by fields the source
+- **`sort-detail-fields`** — field sorts should order by fields the list command
   returns. A field only details provide isn't reliable unless the view loads
   every row's details with `load = "all"`, and having sorting trigger details
   loading would couple two independent features and hide work. View authors can
-  return the field from the source, compute deferred ordering with a `command`
-  sort, or explicitly accept loading all details.
+  return the field from the list command, compute deferred ordering with a
+  `score` sort, or explicitly accept loading all details.
 - **`toggle-headers`, `toggle-title`, `cycle-border`** — rarely used cosmetic
   toggles that don't justify default keybindings. Header/title visibility is a
   config setting; runtime toggles would add keymap clutter. If needed later,
@@ -669,7 +660,7 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 - **A source registry separate from views** — a view's columns and actions
   depend on its source's fields.
 - **Merging sources inside Portal, or reshaping their output** — do it in the
-  source command.
+  list command.
 - **A long-lived source that Portal sends requests to** — stateless commands are
   enough.
 - **A paging protocol** (page numbers, cursors, or a JSON envelope from the list
