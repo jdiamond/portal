@@ -17,7 +17,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::AbortHandle;
 
 use crate::config::{
-    DetailsLoad, ListFormat, SortConfig, TableConfig, ViewConfig, ViewListConfig, ViewStartupAction,
+    DetailsLoad, FilterOn, ListFormat, SortConfig, TableConfig, ViewConfig, ViewListConfig,
+    ViewStartupAction,
 };
 use crate::expr::{Element, Rendered, Reports, Row};
 use crate::item::Item;
@@ -123,6 +124,10 @@ pub struct View {
     pub label: String,
     pub table: TableConfig,
     pub search_fields: Vec<String>,
+    /// When a typed filter applies, if set on the view.
+    pub(crate) filter_on: Option<FilterOn>,
+    /// The milliseconds typing pauses first, if set on the view.
+    pub(crate) filter_debounce: Option<u64>,
     /// Environment variables for the view's commands.
     pub env: Vec<(String, String)>,
     pub actions: IndexMap<String, ActionConfig>,
@@ -328,6 +333,8 @@ impl View {
             name: config.name,
             table: config.table,
             search_fields,
+            filter_on: config.filter_on,
+            filter_debounce: config.filter_debounce,
             actions: config.actions,
             default_action: config.default_action,
             startup_single_match_action: config.startup_single_match_action,

@@ -19,7 +19,7 @@ use ratatui::{Frame, Terminal};
 
 use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::config::{
-    Config, DEFAULT_THEME, DetailsLoad, ViewConfig, ViewOrigin, ViewStartupAction,
+    Config, DEFAULT_THEME, DetailsLoad, FilterOn, ViewConfig, ViewOrigin, ViewStartupAction,
 };
 use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
@@ -70,6 +70,7 @@ const VIEW_SCOPE_ACTIONS: &[Action] = &[
 const GLOBAL_SCOPE_ACTIONS: &[Action] = &[
     Action::SelectView,
     Action::SelectTheme,
+    Action::ToggleFilterOn,
     Action::Help,
     Action::ShowErrors,
     Action::Quit,
@@ -145,7 +146,14 @@ pub struct App {
     back: Vec<Location>,
     forward: Vec<Location>,
     pub(crate) selected: usize,
+    /// What has been typed at the filter prompt, which may not be in effect yet.
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
+    /// The filter in effect, which is all that rows and actions follow.
+    applied_filter: String,
+    /// When the typed filter last changed, while it waits out a debounce.
+    filter_typed_at: Option<tokio::time::Instant>,
+    /// What the toggle chose for this session, over every setting.
+    session_filter_on: Option<FilterOn>,
     pub search_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
     /// Where a copy action sends its text.
@@ -219,7 +227,9 @@ impl App {
         let mut view = View::with_wake(config.active_view(), Wake::default());
         view.file = config.file.clone();
         let keymap = keymap_for_view(&config, &view);
-        let filter_textarea = filter_input(&theme, initial_filter.unwrap_or_default());
+        // A startup filter is in effect from the start, whenever typed ones are.
+        let applied_filter = initial_filter.unwrap_or_default();
+        let filter_textarea = filter_input(&theme, applied_filter.clone());
         let search_textarea = filter_input(&theme, String::new());
         Self {
             config,
@@ -234,6 +244,9 @@ impl App {
             forward: Vec::new(),
             selected: 0,
             filter_textarea,
+            applied_filter,
+            filter_typed_at: None,
+            session_filter_on: None,
             search_textarea,
             handoff_file,
             clipboard: Box::new(SystemClipboard::default()),
@@ -275,9 +288,63 @@ impl App {
         self
     }
 
-    /// The current filter text.
+    /// The filter in effect.
     pub fn filter_text(&self) -> &str {
+        &self.applied_filter
+    }
+
+    /// What the filter prompt holds.
+    fn typed_filter(&self) -> &str {
         self.filter_textarea.lines()[0].as_str()
+    }
+
+    /// When a typed filter applies: the session's toggle, else the view's
+    /// setting, else the config's, else as it is typed.
+    fn filter_on(&self) -> FilterOn {
+        self.session_filter_on
+            .or(self.view.filter_on)
+            .or(self.config.filter_on)
+            .unwrap_or_default()
+    }
+
+    /// How long typing pauses before the filter applies as you type.
+    fn filter_debounce(&self) -> Duration {
+        let milliseconds = self.view.filter_debounce.or(self.config.filter_debounce);
+        Duration::from_millis(milliseconds.unwrap_or(0))
+    }
+
+    /// Whether a typed filter can wait to apply, so the prompt needs room to
+    /// say so.
+    pub(crate) fn filter_can_wait(&self) -> bool {
+        self.filter_on() == FilterOn::Enter || !self.filter_debounce().is_zero()
+    }
+
+    /// Whether the prompt holds text that isn't in effect.
+    pub(crate) fn filter_unapplied(&self) -> bool {
+        self.typed_filter() != self.applied_filter
+    }
+
+    /// The typed filter changed: apply it now, later, or leave it for `Enter`.
+    fn filter_edited(&mut self) {
+        self.filter_typed_at = None;
+        if self.filter_on() == FilterOn::Enter || !self.filter_unapplied() {
+            return;
+        }
+        if self.filter_debounce().is_zero() {
+            self.apply_filter();
+        } else {
+            self.filter_typed_at = Some(tokio::time::Instant::now());
+        }
+    }
+
+    /// Apply a filter whose debounce is over.
+    fn apply_due_filter(&mut self) {
+        if self
+            .filter_typed_at
+            .is_some_and(|at| at.elapsed() >= self.filter_debounce())
+        {
+            self.apply_filter();
+        }
     }
 
     /// The active incremental search query, empty when there is none.
@@ -433,6 +500,7 @@ impl App {
             _ = wake.woken() => {}
             _ = sleep_for(deadline) => {}
         }
+        self.apply_due_filter();
         Ok(true)
     }
 
@@ -489,6 +557,9 @@ impl App {
             && let Some(left) = CURSOR_REST.checked_sub(since.elapsed())
         {
             by(left);
+        }
+        if let Some(at) = self.filter_typed_at {
+            by(self.filter_debounce().saturating_sub(at.elapsed()));
         }
         soonest
     }
@@ -1174,8 +1245,18 @@ impl App {
         SPINNER[(dur.as_millis() as u64 / SPINNER_STEP_MS) as usize % SPINNER.len()]
     }
 
-    fn after_filter_change(&mut self) {
+    /// Put the typed filter in effect, dropping any debounce. Every change to
+    /// the filter in effect on this view goes through here.
+    fn set_applied_filter(&mut self) {
+        self.filter_typed_at = None;
+        self.applied_filter = self.typed_filter().to_string();
         self.recompute_cache();
+        self.redraw = true;
+    }
+
+    /// Apply the typed filter, keeping the cursor's row if it still matches.
+    fn apply_filter(&mut self) {
+        self.set_applied_filter();
         if !self.filtered_cache.contains(&self.selected) {
             self.jump_top();
         }
@@ -1198,12 +1279,21 @@ impl App {
     fn clear_filter(&mut self) {
         let had_filter = !self.filter_text().is_empty();
         self.filter_textarea = filter_input(&self.theme, String::new());
-        self.recompute_cache();
+        self.set_applied_filter();
         if had_filter && self.filtered_cache.contains(&self.selected) {
             self.selection_moved = true;
         } else {
             self.clamp_selection();
         }
+    }
+
+    fn toggle_filter_on(&mut self) {
+        let (next, message) = match self.filter_on() {
+            FilterOn::Change => (FilterOn::Enter, "Filtering on Enter"),
+            FilterOn::Enter => (FilterOn::Change, "Filtering as you type"),
+        };
+        self.session_filter_on = Some(next);
+        self.notice = Some((message.into(), Instant::now()));
     }
 
     fn clear_selection(&mut self) {
@@ -1440,10 +1530,10 @@ impl App {
                 self.clear_filter();
             } else if key.code == KeyCode::Enter {
                 self.filtering = false;
-                self.after_filter_change();
-            } else {
-                self.filter_textarea.input(key);
-                self.after_filter_change();
+                self.apply_filter();
+            } else if self.filter_textarea.input(key) {
+                // Moving the cursor isn't typing, so it restarts no debounce.
+                self.filter_edited();
             }
             return;
         }
@@ -1493,6 +1583,7 @@ impl App {
                 }
             }
             Action::Filter => self.filtering = true,
+            Action::ToggleFilterOn => self.toggle_filter_on(),
             Action::Search => self.start_search(SearchDirection::Forward),
             Action::SearchBackward => self.start_search(SearchDirection::Backward),
             Action::SearchNext => self.step_search(self.search_direction),
@@ -2321,7 +2412,11 @@ impl App {
             search_direction,
             cursor,
         } = std::mem::take(&mut self.view.place);
-        self.filter_textarea = filter_input(&self.theme, filter);
+        // Text that never applied stays behind, with its debounce.
+        self.filtering = false;
+        self.filter_typed_at = None;
+        self.filter_textarea = filter_input(&self.theme, filter.clone());
+        self.applied_filter = filter;
         self.search_query = search;
         self.search_direction = search_direction;
         self.searching = false;
@@ -2801,6 +2896,15 @@ mod perf;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl App {
+        /// Type and apply a filter without the prompt, leaving the rows for
+        /// the caller to work out.
+        pub(crate) fn set_filter(&mut self, text: &str) {
+            self.filter_textarea = filter_input(&self.theme, text.into());
+            self.applied_filter = text.into();
+        }
+    }
 
     // ── helpers ──────────────────────────────────────────────────────
 
@@ -3601,8 +3705,8 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
         fetched(&temp);
         std::fs::write(temp.path().join("list"), "apple\nbanana\napricot\n").unwrap();
 
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["ap".into()]);
-        app.after_filter_change();
+        app.set_filter("ap");
+        app.apply_filter();
         app.handle_key(KeyEvent::from(KeyCode::Char('R')));
         finish_operations(&mut app).await;
 
@@ -4541,6 +4645,7 @@ command = "echo alpha"
         let global = expected(&[
             ("Choose view", ""),
             ("Choose theme", ""),
+            ("Toggle filtering on Enter", ""),
             ("Toggle help", ""),
             ("Show error log", ""),
             ("Quit", ""),
@@ -4845,6 +4950,7 @@ command = "true"
             [
                 ("Choose view".into(), "v".into()),
                 ("Choose theme".into(), "t".into()),
+                ("Toggle filtering on Enter".into(), String::new()),
                 ("Toggle help".into(), "?".into()),
                 ("Show error log".into(), "<C-e>".into()),
                 ("Quit".into(), "q".into()),
@@ -6754,7 +6860,7 @@ command = "true"
             ("alpha", "/home/user/code/alpha"),
             ("beta", "/home/user/code/beta"),
         ]);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["beta".into()]);
+        app.set_filter("beta");
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [1usize]);
     }
@@ -6765,7 +6871,7 @@ command = "true"
             ("alpha", "/home/user/code/alpha"),
             ("beta", "/home/user/code/beta"),
         ]);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["b".into()]);
+        app.set_filter("b");
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [1usize]);
     }
@@ -6777,7 +6883,7 @@ command = "true"
             ("beta", "/home/user/code/beta"),
             ("bash", "/home/user/code/bash"),
         ]);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["be".into()]);
+        app.set_filter("be");
         app.recompute_cache();
         // "beta" matches b-e, "bash" does not (no 'e' after 'b')
         assert_eq!(app.filtered_indices(), [1usize]);
@@ -6789,7 +6895,7 @@ command = "true"
             ("Alpha", "/home/user/code/alpha"),
             ("BETA", "/home/user/code/beta"),
         ]);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["beta".into()]);
+        app.set_filter("beta");
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [1usize]);
     }
@@ -6801,7 +6907,7 @@ command = "true"
             ("portal-api", "/home/user/code/portal-api"),
             ("other-thing", "/home/user/code/other-thing"),
         ]);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["portal".into()]);
+        app.set_filter("portal");
         app.recompute_cache();
         // Fuzzy matching: both "portal" and "portal-api" match.
         assert_eq!(app.filtered_indices(), [0usize, 1]);
@@ -6814,7 +6920,7 @@ command = "true"
             ("bar", "/home/user/personal/bar"),
         ]);
         // "personal" is in the path but not the display name.
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["personal".into()]);
+        app.set_filter("personal");
         app.recompute_cache();
         assert!(app.filtered_indices().is_empty());
     }
@@ -6835,7 +6941,7 @@ command = "printf package"
         item.set_value("name", serde_json::Value::String("widget".into()));
         item.set_value("publisher", serde_json::Value::String("Acme Labs".into()));
         app.view.items.push(item);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["acme".into()]);
+        app.set_filter("acme");
 
         app.recompute_cache();
 
@@ -6848,7 +6954,7 @@ command = "printf package"
             ("alpha", "/home/user/code/alpha"),
             ("beta", "/home/user/code/beta"),
         ]);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["zzz".into()]);
+        app.set_filter("zzz");
         app.recompute_cache();
         assert!(app.filtered_indices().is_empty());
     }
@@ -6858,7 +6964,7 @@ command = "printf package"
     #[test]
     fn fuzzy_characters_in_order() {
         let mut app = app_with_repos(&[("portal", "/code/portal"), ("other", "/code/other")]);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["prtl".into()]);
+        app.set_filter("prtl");
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [0usize]);
     }
@@ -6866,7 +6972,7 @@ command = "printf package"
     #[test]
     fn fuzzy_characters_out_of_order_no_match() {
         let mut app = app_with_repos(&[("portal", "/code/portal"), ("other", "/code/other")]);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["latrop".into()]);
+        app.set_filter("latrop");
         app.recompute_cache();
         assert!(app.filtered_indices().is_empty());
     }
@@ -6874,7 +6980,7 @@ command = "printf package"
     #[test]
     fn fuzzy_case_insensitive() {
         let mut app = app_with_repos(&[("Portal", "/code/Portal"), ("other", "/code/other")]);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["prtl".into()]);
+        app.set_filter("prtl");
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [0usize]);
     }
@@ -6885,7 +6991,7 @@ command = "printf package"
             ("portal", "/code/portal"),
             ("p_o_r_t_a_l", "/code/p_o_r_t_a_l"),
         ]);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["portal".into()]);
+        app.set_filter("portal");
         app.recompute_cache();
         // Consecutive match "portal" scores higher than gapped "p_o_r_t_a_l".
         assert_eq!(app.filtered_indices(), [0usize, 1]);
@@ -6899,7 +7005,7 @@ command = "printf package"
             ("beatgen", "/Users/jd/code/beatgen"),
         ]);
         // 'e' is in "Users" (path) but not in "portal" (display).
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["e".into()]);
+        app.set_filter("e");
         app.recompute_cache();
         // Only "beatgen" has 'e' in its display name.
         assert_eq!(app.filtered_indices(), [1usize]);
@@ -6913,17 +7019,17 @@ command = "printf package"
             ("beatgen", "/code/beatgen"),
         ]);
         // 'e' matches excalidraw and beatgen, but not portal.
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["e".into()]);
+        app.set_filter("e");
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [0usize, 2]);
 
         // 'ed' only matches excalidraw (e then d in order).
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["ed".into()]);
+        app.set_filter("ed");
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [0usize]);
 
         // 'eds' still matches excalidraw.
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["eds".into()]);
+        app.set_filter("eds");
         app.recompute_cache();
         assert_eq!(app.filtered_indices(), [0usize]);
     }
@@ -6951,6 +7057,258 @@ command = "printf package"
         for ch in text.chars() {
             press(app, KeyCode::Char(ch));
         }
+    }
+
+    // ── filter timing ────────────────────────────────────────────────
+
+    /// An app on a view of `ant`, `bee`, and `cat`, with these lines of
+    /// `config.toml` and of the view.
+    fn timed_app(global: &str, view: &str) -> App {
+        let config = Config::from_str(&format!(
+            "{global}\n{}\n[views.v]\n{view}\n[views.v.list]\ncommand = \"true\"\n",
+            include_str!("../config/defaults.toml").replace("filter_on = \"change\"\n", ""),
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        for name in ["ant", "bee", "cat"] {
+            let mut item = Item::new(name);
+            item.set_value("name", serde_json::Value::String(name.into()));
+            app.view.upsert_item(item);
+        }
+        app.recompute_cache();
+        app
+    }
+
+    /// Let this much time pass on the paused clock, handling what wakes.
+    async fn pass(app: &mut App, milliseconds: u64) {
+        let until = tokio::time::Instant::now() + Duration::from_millis(milliseconds);
+        while tokio::time::timeout_at(until, app.wait_for_something(&mut no_events()))
+            .await
+            .is_ok()
+        {}
+    }
+
+    #[test]
+    fn a_filter_applies_as_it_is_typed_unless_something_says_otherwise() {
+        let mut app = timed_app("", "");
+        type_keys(&mut app, "=be");
+        assert_eq!(shown(&app), ["bee"]);
+        assert!(!app.filter_can_wait() && !app.filter_unapplied());
+        assert_eq!(app.next_wake(), None, "nothing waits");
+
+        // The shipped defaults say the same.
+        let shipped = Config::from_str(include_str!("../config/defaults.toml")).unwrap();
+        assert_eq!(shipped.filter_on, Some(FilterOn::Change));
+        assert_eq!(shipped.filter_debounce, None);
+    }
+
+    #[test]
+    fn on_enter_nothing_follows_the_typed_text_until_enter() {
+        let mut app = timed_app("filter_on = \"enter\"", "");
+        press(&mut app, KeyCode::Char(' '));
+        type_keys(&mut app, "=be");
+        assert!(app.filter_unapplied());
+        assert_eq!(app.filter_text(), "");
+        assert_eq!(shown(&app), ["ant", "bee", "cat"]);
+        assert_eq!(app.targets(RunOn::Matching).len(), 3);
+        assert_eq!(app.hidden_selected(), 0);
+        assert_eq!(app.next_wake(), None);
+
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.filtering && !app.filter_unapplied());
+        assert_eq!(shown(&app), ["bee"]);
+        assert_eq!(app.targets(RunOn::Matching).len(), 1);
+        assert_eq!(app.hidden_selected(), 1);
+
+        // Emptying the prompt shows the rest only on Enter.
+        press(&mut app, KeyCode::Char('='));
+        press_all(&mut app, &[KeyCode::Backspace, KeyCode::Backspace]);
+        assert!(app.filter_unapplied());
+        assert_eq!(shown(&app), ["bee"]);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(shown(&app), ["ant", "bee", "cat"]);
+    }
+
+    #[test]
+    fn each_level_of_settings_overrides_the_ones_below() {
+        let timing = |global: &str, file: &str, overlay: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir(dir.path().join("views")).unwrap();
+            std::fs::write(
+                dir.path().join("views/v.toml"),
+                format!("[views.v]\n{file}\n[views.v.list]\ncommand = \"true\"\n"),
+            )
+            .unwrap();
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, format!("{global}\n[views.v]\n{overlay}\n")).unwrap();
+            let config = Config::load_view(Some(path), Some("v")).unwrap();
+            let app = App::new(config, None, None);
+            (app.filter_on(), app.filter_debounce().as_millis())
+        };
+        use FilterOn::{Change, Enter};
+        let enter = "filter_on = \"enter\"";
+        let change = "filter_on = \"change\"";
+        assert_eq!(timing("", "", ""), (Change, 0));
+        assert_eq!(timing(enter, "", ""), (Enter, 0));
+        assert_eq!(timing(enter, change, ""), (Change, 0));
+        assert_eq!(timing(enter, change, enter), (Enter, 0));
+        assert_eq!(timing("", enter, change), (Change, 0));
+        assert_eq!(timing("filter_debounce = 10", "", ""), (Change, 10));
+        assert_eq!(
+            timing("filter_debounce = 10", "filter_debounce = 20", ""),
+            (Change, 20)
+        );
+        assert_eq!(
+            timing(
+                "filter_debounce = 10",
+                "filter_debounce = 20",
+                "filter_debounce = 0"
+            ),
+            (Change, 0)
+        );
+        // Each setting is resolved on its own.
+        assert_eq!(timing("filter_debounce = 10", enter, ""), (Enter, 10));
+    }
+
+    #[test]
+    fn bad_filter_settings_are_refused_and_name_the_setting() {
+        for (global, view, name) in [
+            ("filter_on = \"later\"", "", "filter_on"),
+            ("filter_debounce = -1", "", "filter_debounce"),
+            ("", "filter_on = true", "filter_on"),
+            ("", "filter_debounce = \"1s\"", "filter_debounce"),
+        ] {
+            let error = Config::from_str(&format!(
+                "{global}\n[views.v]\n{view}\n[views.v.list]\ncommand = \"true\"\n"
+            ))
+            .unwrap_err();
+            assert!(format!("{error:#}").contains(name), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn the_session_toggle_wins_over_every_view() {
+        let mut app = timed_app("", "filter_on = \"change\"");
+        app.dispatch_action(Action::ToggleFilterOn);
+        assert_eq!(app.filter_on(), FilterOn::Enter);
+        assert_eq!(app.notice.as_ref().unwrap().0, "Filtering on Enter");
+        type_keys(&mut app, "=be");
+        assert_eq!(shown(&app).len(), 3);
+        press(&mut app, KeyCode::Enter);
+
+        app.view.filter_on = Some(FilterOn::Change);
+        assert_eq!(app.filter_on(), FilterOn::Enter);
+        app.dispatch_action(Action::ToggleFilterOn);
+        app.view.filter_on = Some(FilterOn::Enter);
+        assert_eq!(app.filter_on(), FilterOn::Change);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_debounce_waits_for_typing_to_pause() {
+        let mut app = timed_app("filter_debounce = 500", "");
+        type_keys(&mut app, "=b");
+        assert_eq!(app.next_wake(), Some(Duration::from_millis(500)));
+        pass(&mut app, 400).await;
+        type_keys(&mut app, "e");
+        pass(&mut app, 400).await;
+        assert!(app.filter_unapplied(), "typing restarted the wait");
+        assert_eq!(shown(&app).len(), 3);
+        // Moving in the text doesn't.
+        press(&mut app, KeyCode::Left);
+        app.take_redraw();
+        pass(&mut app, 100).await;
+        assert_eq!(shown(&app), ["bee"]);
+        assert!(app.filtering && !app.filter_unapplied());
+        assert!(app.take_redraw());
+        assert_eq!(app.next_wake(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn typing_back_to_the_applied_filter_waits_for_nothing() {
+        let mut app = timed_app("filter_debounce = 500", "");
+        type_keys(&mut app, "=b");
+        press(&mut app, KeyCode::Backspace);
+        assert!(!app.filter_unapplied());
+        assert_eq!(app.next_wake(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn enter_and_escape_end_a_debounce_at_once() {
+        let mut app = timed_app("filter_debounce = 500", "");
+        type_keys(&mut app, "=be");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(shown(&app), ["bee"]);
+        assert_eq!(app.next_wake(), None);
+
+        press(&mut app, KeyCode::Char('='));
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((app.filter_text(), app.typed_filter()), ("", ""));
+        assert_eq!(shown(&app).len(), 3);
+        assert_eq!(app.next_wake(), None);
+        pass(&mut app, 1000).await;
+        assert_eq!(shown(&app).len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leaving_a_view_drops_the_filter_waiting_to_apply() {
+        let (_temp, mut app) = app_with(
+            "default_view = \"git\"\nfilter_debounce = 500\n",
+            &[("git", "branches worktrees"), ("other", "other")],
+        );
+        type_keys(&mut app, "=zz");
+        app.open_view("other");
+        assert_eq!((app.filtering, app.filter_text()), (false, ""));
+        assert!(app.filter_typed_at.is_none());
+        app.go_back();
+        assert_eq!((app.filter_text(), app.typed_filter()), ("", ""));
+        assert!(app.filter_typed_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_startup_filter_applies_at_once_in_every_mode() {
+        for global in ["filter_on = \"enter\"", "filter_debounce = 60000"] {
+            let config = Config::from_str(&format!(
+                "{global}\n[views.v]\ndefault_action = \"go\"\n\
+                 [views.v.list]\ncommand = \"echo ant; echo bee\"\n\
+                 [views.v.actions.go]\nrun = \"true\"\nmode = \"handoff\"\n"
+            ))
+            .unwrap();
+            let mut app = App::new(config, None, Some("be".into()));
+            app.load_view();
+            wait_for_lists(&mut app).await;
+            assert_eq!(shown(&app), ["bee"]);
+            assert!(!app.filter_unapplied());
+
+            // Which is what the single match's action goes by.
+            let handoff = tempfile::NamedTempFile::new().unwrap();
+            app.handoff_file = Some(handoff.path().into());
+            assert!(app.jump_to_only_match());
+        }
+    }
+
+    /// The status bar while filtering on a terminal 40 columns wide.
+    fn prompt(app: &App) -> String {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 5)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..40).map(|x| buffer[(x, 4)].symbol()).collect()
+    }
+
+    #[test]
+    fn the_prompt_says_when_its_text_is_not_applied() {
+        let mut app = timed_app("filter_on = \"enter\"", "");
+        press(&mut app, KeyCode::Char('='));
+        assert!(!prompt(&app).contains("not applied"));
+        type_keys(&mut app, "bee");
+        assert_eq!(prompt(&app), "Filter: bee                  not applied");
+        // Long text scrolls beside the note rather than under it.
+        type_keys(&mut app, &"x".repeat(60));
+        assert!(prompt(&app).ends_with("x  not applied"), "{}", prompt(&app));
+
+        let mut instant = timed_app("", "");
+        type_keys(&mut instant, "=bee");
+        assert!(!prompt(&instant).contains("not applied"));
     }
 
     #[test]
@@ -7258,7 +7616,7 @@ command = "printf package"
             ("beta", "/code/beta"),
             ("gamma", "/code/gamma"),
         ]);
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["alpha".into()]);
+        app.set_filter("alpha");
         app.recompute_cache();
 
         let key = KeyEvent::new(KeyCode::Char('='), crossterm::event::KeyModifiers::NONE);
@@ -8645,7 +9003,7 @@ signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} !=
         let (mut app, _temp) = selecting_app(&["ant-1", "bee", "ant-2", "cat", "ant-3"]);
         toggle(&mut app, &["ant-1"]);
         app.filter_textarea = filter_input(&app.theme, "ant".into());
-        app.after_filter_change();
+        app.apply_filter();
         cursor_on(&mut app, "ant-3");
 
         press(&mut app, KeyCode::Char('X'));
@@ -8664,7 +9022,7 @@ signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} !=
         press(&mut app, KeyCode::Esc);
         toggle(&mut app, &["alpha"]);
         app.filter_textarea = filter_input(&app.theme, "delta".into());
-        app.after_filter_change();
+        app.apply_filter();
         press(&mut app, KeyCode::Char('X'));
         assert_eq!(marked(&app), ["alpha", "delta"]);
     }
@@ -8726,7 +9084,7 @@ signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} !=
         );
 
         app.filter_textarea = filter_input(&app.theme, "alpha".into());
-        app.after_filter_change();
+        app.apply_filter();
         assert_eq!(
             ui::view_title(&app, app.filtered_indices().len()),
             "v · 1 / 4 · 2 selected, 1 hidden"
@@ -8737,7 +9095,7 @@ signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} !=
         // With all of them hidden, nothing runs: not even on the current row.
         app.pending_spawn = None;
         app.filter_textarea = filter_input(&app.theme, "delta".into());
-        app.after_filter_change();
+        app.apply_filter();
         for key in ['u', 'b', 'd'] {
             app.notice = None;
             press(&mut app, KeyCode::Char(key));
@@ -8759,7 +9117,7 @@ signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} !=
         let (mut app, _temp) = selecting_app(&FOUR);
         toggle(&mut app, &["alpha"]);
         app.filter_textarea = filter_input(&app.theme, "a".into());
-        app.after_filter_change();
+        app.apply_filter();
         app.search_query = "br".into();
 
         press(&mut app, KeyCode::Esc);
@@ -8839,7 +9197,7 @@ command = "printf 'a\\nb\\n'"
         // Neither the selection, the filter, nor the order changes the rows.
         app.view.marked.clear();
         app.filter_textarea = filter_input(&app.theme, "alpha".into());
-        app.after_filter_change();
+        app.apply_filter();
         press(&mut app, KeyCode::Char('y'));
         assert_eq!(waiting(&app), ["charlie", "delta"]);
     }

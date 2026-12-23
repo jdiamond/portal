@@ -6,6 +6,11 @@
 # on it) or "none". A view's [table] can set its own `border`.
 border = "top"
 
+# When what you type at the filter prompt applies: "change" (as you type) or
+# "enter". With "change", `filter_debounce = 250` waits for typing to pause that
+# many milliseconds; unset, it doesn't wait. A view can set both too.
+filter_on = "change"
+
 [keybindings]
 "j" = "navigate_down"
 "<Down>" = "navigate_down"

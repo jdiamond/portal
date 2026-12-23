@@ -210,7 +210,7 @@ mod tests {
         let config = Config::from_str("[views.repos.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, None, None);
         app.filtering = filtering;
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec![filter.to_string()]);
+        app.set_filter(filter);
         app
     }
 
@@ -635,12 +635,12 @@ width = "auto"
             &mut app,
             &["item-00", "item-01", "item-02", "item-03", "item-04"],
         );
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["item".into()]);
+        app.set_filter("item");
         app.recompute_cache();
         let filtered = title(&app);
         assert!(filtered.contains("12 / 12 · 5 selected"), "{filtered}");
 
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["11".into()]);
+        app.set_filter("11");
         app.recompute_cache();
         let hidden = title(&app);
         assert!(
@@ -657,7 +657,7 @@ width = "auto"
                 .push(crate::item::Item::new(format!("item-{i:04}")));
         }
         app.view.marked = app.view.items.iter().map(|item| item.id.clone()).collect();
-        app.filter_textarea = ratatui_textarea::TextArea::new(vec!["item-01".into()]);
+        app.set_filter("item-01");
         app.recompute_cache();
         let long = title(&app);
         assert!(long.contains(" / 1200 · 1200 selected, "), "{long}");
@@ -671,7 +671,7 @@ width = "auto"
         app.view.items.truncate(12);
         app.view.label = "Brew".into();
         app.view.marked.retain(|id| id == "item-00");
-        app.filter_textarea = ratatui_textarea::TextArea::default();
+        app.set_filter("");
         app.recompute_cache();
         app.view.marked.clear();
         assert!(title(&app).contains("sort: most used"));

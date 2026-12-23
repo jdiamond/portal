@@ -961,6 +961,28 @@ neither left, the [selection](#selecting-rows). `clear_filter` and
 `clear_search` are also bindable if you want them cleared separately. `q`
 quits.
 
+### When the filter applies
+
+The filter applies as you type. Two settings change that, at the top of
+`config.toml` for every view, or in a `[views.NAME]` table for one:
+
+```toml
+filter_on = "enter"      # "change" (the default) applies it as you type
+filter_debounce = 250    # with "change": milliseconds typing must pause
+```
+
+`Enter` always applies the filter at once, and unset, `filter_debounce` is 0.
+While the prompt holds text that isn't applied, it says `not applied`. Until
+then the rows, counts, and actions, including `run_on = "matching"`, follow the
+filter already in effect. `Esc` clears at once either way, and a
+[startup filter](#default-action) applies from the start.
+
+Each setting comes from the strongest of these that has it: the global setting,
+the view file, the view's table in `config.toml`. The `toggle_filter_on` action
+switches `filter_on` for every view until Portal exits. It has no default key;
+bind one, such as `"F" = "toggle_filter_on"`, or choose **Toggle filtering on
+Enter** from the `a` picker's **Global** tab.
+
 ## Keybindings
 
 Press `?` in the TUI to see the keys in effect. A view's own keys are listed

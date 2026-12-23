@@ -16,23 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### filter-timing — Choose when a filter applies
-
-Today the filter applies on every keystroke. Let that be chosen, for local
-filters and for `list-filter` alike:
-
-- `filter_on = "change"` (the default) applies it as you type, and `"enter"`
-  waits for `Enter`. With `"enter"`, the prompt shows when its text hasn't been
-  applied yet.
-- `filter_debounce` is how many milliseconds typing must pause with `"change"`.
-  Unset, it is 0 for a local filter, as now, and 250 for one that runs the list
-  command. `Enter` applies the filter at once.
-
-From weakest to strongest: Portal's default, the global setting, the view file,
-the view's overlay in `config.toml`, and a toggle of `filter_on` for the
-session. A view can suggest what suits its command, and the user has the last
-word.
-
 ### list-filter — Let the list command do the filtering
 
 For lists too big to filter in memory, or an API that searches better. A list is
@@ -53,7 +36,8 @@ view, so the two never compete, and `/` still searches the rows already loaded.
 `filter_var` names the var the text is written to, so it isn't an expression;
 the var keeps the text as typed, so the prompt can show it on the way back.
 
-When to list again follows `filter-timing`, which comes first.
+When to list again follows `filter_on` and `filter_debounce`, except that a
+debounce nothing sets is 250 ms for a filter that runs the list command.
 
 A startup filter, such as `portal stickr`, sets the var before the first
 listing, so the command runs once, and shows in the prompt as if typed. Every
@@ -364,6 +348,12 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `filter-timing` — `filter_on = "change"` (the default) applies the filter as
+  you type, and `"enter"` waits for `Enter`; `filter_debounce` is the
+  milliseconds typing must pause with `"change"`, 0 when unset. Both are set
+  globally, by a view, or by its overlay, and `toggle_filter_on` overrides
+  `filter_on` for the session. The prompt says `not applied` while its text
+  isn't, and nothing follows that text
 - `multi-select` — `Space` (`toggle_select`) toggles the current row and `X` or
   `<S-Space>` (`select_range`) selects from the last one toggled to the cursor,
   in the order shown. An action with `run_on = "selected"` runs once per

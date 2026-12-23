@@ -274,6 +274,9 @@ fn search_label(direction: crate::search::SearchDirection) -> String {
     format!("Search {}: ", direction.arrow())
 }
 
+/// What the filter prompt says beside text that isn't in effect yet.
+const UNAPPLIED: &str = " not applied";
+
 /// Draw the status bar (always visible).
 pub fn render_status_bar(
     frame: &mut Frame,
@@ -294,14 +297,28 @@ pub fn render_status_bar(
         return;
     }
     if app.filtering {
+        // Kept while the filter can wait, so the input doesn't change width.
+        let note = if app.filter_can_wait() {
+            UNAPPLIED.len() as u16
+        } else {
+            0
+        };
         let layout = Layout::horizontal([
             Constraint::Length("Filter: ".len() as u16),
             Constraint::Min(1),
+            Constraint::Length(note),
         ])
         .split(area);
         let label = Paragraph::new("Filter: ").style(app.theme.style("status"));
         frame.render_widget(label, layout[0]);
         frame.render_widget(&app.filter_textarea, layout[1]);
+        let note = if app.filter_unapplied() {
+            UNAPPLIED
+        } else {
+            ""
+        };
+        let note = Paragraph::new(note).style(app.theme.style("status"));
+        frame.render_widget(note, layout[2]);
         return;
     }
 

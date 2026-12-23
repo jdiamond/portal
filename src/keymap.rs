@@ -115,6 +115,9 @@ pub enum Action {
     SelectSort,
     /// Clear the active sort.
     Unsort,
+    /// Switch between filtering as you type and on `Enter`, for every view
+    /// until Portal exits.
+    ToggleFilterOn,
     SelectView,
     /// Choose a theme, seen as you move through them.
     SelectTheme,
@@ -552,6 +555,7 @@ pub fn parse_action(
             "next_sort" => Some(Action::NextSort),
             "select_sort" => Some(Action::SelectSort),
             "unsort" => Some(Action::Unsort),
+            "toggle_filter_on" => Some(Action::ToggleFilterOn),
             "select_view" => Some(Action::SelectView),
             "select_theme" => Some(Action::SelectTheme),
             "default_action" => Some(Action::DefaultAction),
@@ -607,6 +611,7 @@ impl Action {
             Action::Forward => "Forward again".into(),
             Action::Help => "Toggle help".into(),
             Action::Filter => "Filter items".into(),
+            Action::ToggleFilterOn => "Toggle filtering on Enter".into(),
             Action::Search => "Search forward".into(),
             Action::SearchBackward => "Search backward".into(),
             Action::SearchNext => "Next match".into(),
@@ -701,6 +706,7 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
         Action::SelectSort => (2, 0, 1, ""),
         Action::Unsort => (2, 0, 2, ""),
         Action::Filter => (2, 1, 0, ""),
+        Action::ToggleFilterOn => (2, 1, 3, ""),
         Action::Clear => (2, 1, 1, ""),
         Action::ClearFilter => (2, 1, 2, ""),
         Action::Search => (2, 2, 0, ""),

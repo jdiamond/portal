@@ -38,6 +38,11 @@ pub struct Config {
     path: Option<PathBuf>,
     /// How tables are framed, unless a view's table says otherwise.
     pub border: Border,
+    /// When a typed filter applies, unless a view says otherwise.
+    pub filter_on: Option<FilterOn>,
+    /// The milliseconds typing pauses before a filter applies, unless a view
+    /// says otherwise.
+    pub filter_debounce: Option<u64>,
     /// Whether views whose own `startup_single_match_action` is unset run
     /// `default_action` at startup. `None` and `Some(true)` mean yes; `false`
     /// means off by default.
@@ -63,6 +68,17 @@ pub enum Border {
     Top,
     /// No line; the title sits on its own row.
     None,
+}
+
+/// When what is typed at the filter prompt takes effect.
+#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterOn {
+    /// As it is typed.
+    #[default]
+    Change,
+    /// On `Enter`.
+    Enter,
 }
 
 /// What a theme without a name is called.
@@ -200,6 +216,12 @@ struct ConfigFile {
     /// How tables are framed.
     #[serde(default)]
     border: Option<Border>,
+    /// When a typed filter applies, for views that don't say.
+    #[serde(default)]
+    filter_on: Option<FilterOn>,
+    /// How long typing pauses before a filter applies, for views that don't say.
+    #[serde(default)]
+    filter_debounce: Option<u64>,
     /// The default for a view's `startup_single_match_action`: absent or true
     /// means run `default_action`, false means off by default.
     #[serde(default)]
@@ -338,6 +360,12 @@ pub struct ViewConfig {
     pub table: TableConfig,
     #[serde(default)]
     pub search_fields: Vec<String>,
+    /// When a typed filter applies here.
+    #[serde(default)]
+    pub filter_on: Option<FilterOn>,
+    /// The milliseconds typing pauses before a filter applies here.
+    #[serde(default)]
+    pub filter_debounce: Option<u64>,
     /// In the order written, which is the order the action menu lists them.
     #[serde(default)]
     pub actions: IndexMap<String, ActionConfig>,
@@ -933,6 +961,12 @@ impl Config {
         }
         if let Some(border) = file.border {
             self.border = border;
+        }
+        if file.filter_on.is_some() {
+            self.filter_on = file.filter_on;
+        }
+        if file.filter_debounce.is_some() {
+            self.filter_debounce = file.filter_debounce;
         }
         if file.startup_single_match_action.is_some() {
             self.startup_single_match_action = file.startup_single_match_action;
