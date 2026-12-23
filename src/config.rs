@@ -463,6 +463,10 @@ pub struct ViewListConfig {
     pub fields: Vec<String>,
     #[serde(default)]
     pub key_field: Option<String>,
+    /// The var the filter text is written to, for a list command that does the
+    /// filtering itself.
+    #[serde(default)]
+    pub filter_var: Option<String>,
     #[serde(default = "default_delimiter")]
     pub delimiter: String,
 }
@@ -474,6 +478,7 @@ impl Default for ViewListConfig {
             format: ListFormat::Lines,
             fields: Vec::new(),
             key_field: None,
+            filter_var: None,
             delimiter: default_delimiter(),
         }
     }
@@ -1105,6 +1110,7 @@ impl Config {
                 );
             }
             validate_list(&view.list, &view.name)?;
+            validate_filter_var(view)?;
             if let Some(details) = &view.details
                 && details.command.trim().is_empty()
             {
@@ -1648,6 +1654,27 @@ fn validate_list(list: &ViewListConfig, view_name: &str) -> Result<()> {
     Ok(())
 }
 
+/// The filter is written to a var of the view, as text.
+fn validate_filter_var(view: &ViewConfig) -> Result<()> {
+    let Some(var) = &view.list.filter_var else {
+        return Ok(());
+    };
+    let path = format!("views.{}.list.filter_var", view.name);
+    match view.vars.get(var) {
+        Some(toml::Value::String(_)) => Ok(()),
+        Some(_) => anyhow::bail!("{path}: var `{var}` must have a string as its default"),
+        None => {
+            let declared: Vec<&str> = view.vars.keys().map(String::as_str).collect();
+            let declared = if declared.is_empty() {
+                "none".to_string()
+            } else {
+                declared.join(", ")
+            };
+            anyhow::bail!("{path}: there is no var `{var}`; its vars are {declared}");
+        }
+    }
+}
+
 fn validate_fields(fields: &[String], view_name: &str) -> Result<()> {
     if fields.is_empty() {
         anyhow::bail!("view `{view_name}`: TSV lists need a non-empty `fields` list");
@@ -1909,6 +1936,28 @@ value = "x""#,
             format!("{error:#}").contains("no variable `value`"),
             "got: {error:#}"
         );
+    }
+
+    #[test]
+    fn a_filter_var_must_be_a_var_of_the_view_that_holds_a_string() {
+        let load = |vars: &str| {
+            Config::from_str(&format!(
+                "[views.v.vars]\n{vars}\n[views.v.list]\nfilter_var = \"grep\"\ncommand = \"true\"\n"
+            ))
+        };
+        assert!(load("grep = \"\"").is_ok());
+        assert!(load("grep = \"x\"").is_ok());
+        for (vars, what) in [
+            ("", "there is no var `grep`; its vars are none"),
+            ("greps = \"\"", "there is no var `grep`; its vars are greps"),
+            ("grep = 1", "must have a string as its default"),
+            ("grep = true", "must have a string as its default"),
+            ("grep = [\"a\"]", "must have a string as its default"),
+        ] {
+            let error = format!("{:#}", load(vars).unwrap_err());
+            assert!(error.contains("views.v.list.filter_var: "), "{error}");
+            assert!(error.contains(what), "{error}");
+        }
     }
 
     #[test]

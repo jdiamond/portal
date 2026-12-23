@@ -63,14 +63,9 @@ struct Args {
 fn main() -> Result<()> {
     let args = Args::parse();
 
-    if let Some(filter) = &args.list {
-        let filter = if filter.is_empty() {
-            None
-        } else {
-            Some(filter.as_str())
-        };
+    if let Some(query) = &args.list {
         let config = config::Config::load_view(args.config, args.view.as_deref())?;
-        let matches = run_list(&config, filter)?;
+        let matches = run_list(&config, query)?;
         let lines: String = matches.iter().map(|name| format!("{name}\n")).collect();
         return print_all(&lines);
     }
@@ -122,8 +117,16 @@ fn print_all(text: &str) -> Result<()> {
 
 // ── --list ────────────────────────────────────────────────────────────
 
-fn run_list(config: &config::Config, filter: Option<&str>) -> Result<Vec<String>> {
+fn run_list(config: &config::Config, query: &str) -> Result<Vec<String>> {
     let mut view = View::from_config(config.active_view());
+    // A list command that filters is told the query before it runs.
+    let filtered_by_command = match view.filter_var().map(str::to_string) {
+        Some(var) => {
+            view.set_var(&var, query);
+            true
+        }
+        None => false,
+    };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -131,15 +134,15 @@ fn run_list(config: &config::Config, filter: Option<&str>) -> Result<Vec<String>
             process::kill_on_signals()?;
             view.load_items().await
         })?;
-    let Some(pattern) = filter else {
+    if filtered_by_command || query.is_empty() {
         return Ok(view
             .items
             .iter()
             .map(|item| view.filter_word(item))
             .collect());
-    };
+    }
     let atom = Atom::new(
-        pattern,
+        query,
         CaseMatching::Ignore,
         Normalization::Smart,
         AtomKind::Fuzzy,
@@ -248,16 +251,40 @@ mod tests {
     #[test]
     fn list_all_items() {
         let config = listing("printf 'alpha\\\\nbeta\\\\n'");
-        assert_eq!(run_list(&config, None).unwrap(), ["alpha", "beta"]);
+        assert_eq!(run_list(&config, "").unwrap(), ["alpha", "beta"]);
     }
 
     #[test]
     fn list_fuzzy_filter() {
         let config = listing("printf 'ponytail\\\\nportal\\\\nalpha\\\\n'");
-        let names = run_list(&config, Some("po")).unwrap();
+        let names = run_list(&config, "po").unwrap();
         assert!(names.contains(&"ponytail".to_string()));
         assert!(names.contains(&"portal".to_string()));
         assert!(!names.contains(&"alpha".to_string()));
+    }
+
+    #[test]
+    fn a_list_command_that_filters_is_given_the_query_and_runs_once() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = tmp.path().join("config.toml");
+        fs::write(&config_path, "default_view = \"mine.toml\"\n").unwrap();
+        let log = tmp.path().join("log");
+        fs::write(
+            tmp.path().join("mine.toml"),
+            format!(
+                "[views.mine.vars]\nq = \"start\"\n[views.mine.list]\nfilter_var = \"q\"\n\
+                 command = '''echo \"[$q]\" >> \"{}\"; printf 'alpha\\nbeta\\n''''\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        let config = config::Config::load(Some(config_path)).unwrap();
+
+        // Nothing listed is matched again, or ranked.
+        assert_eq!(run_list(&config, "bet a").unwrap(), ["alpha", "beta"]);
+        // An empty query lists all, whatever the var starts as.
+        assert_eq!(run_list(&config, "").unwrap(), ["alpha", "beta"]);
+        assert_eq!(fs::read_to_string(log).unwrap(), "[bet a]\n[]\n");
     }
 
     #[test]

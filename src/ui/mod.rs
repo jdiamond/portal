@@ -172,11 +172,17 @@ pub(crate) fn view_title_within(app: &crate::app::App, count: usize, width: usiz
 /// was opened with, and how many items it shows and has selected.
 fn title_parts(app: &crate::app::App, count: usize) -> (String, String, String) {
     let total = app.view.items.len();
-    let mut count = if !app.filtering && app.filter_text().is_empty() {
+    // Where the list command filters, there's nothing to count but what it
+    // listed.
+    let filter_var = app.view.filter_var();
+    let mut count = if filter_var.is_some() || !app.filtering && app.filter_text().is_empty() {
         total.to_string()
     } else {
         format!("{count} / {total}")
     };
+    if !app.view.rows_match_filter() {
+        count.push_str(" outdated");
+    }
     let selected = app.view.marked.len();
     if selected > 0 {
         count.push_str(&format!(" · {selected} selected"));
@@ -185,8 +191,15 @@ fn title_parts(app: &crate::app::App, count: usize) -> (String, String, String) 
             count.push_str(&format!(", {hidden} hidden"));
         }
     }
-    // What it was opened with says which one this is.
-    let args: Vec<&str> = app.view.args.iter().map(|(_, arg)| arg.as_str()).collect();
+    // What it was opened with says which one this is. The filter is left out:
+    // it shows along the bottom, and may have changed since.
+    let args: Vec<&str> = app
+        .view
+        .args
+        .iter()
+        .filter(|(var, _)| Some(var.as_str()) != filter_var)
+        .map(|(_, arg)| arg.as_str())
+        .collect();
     (app.view.label.clone(), args.join(", "), count)
 }
 

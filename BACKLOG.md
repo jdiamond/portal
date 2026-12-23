@@ -16,43 +16,10 @@ in this file's Git history.
 
 ## Open
 
-### list-filter — Let the list command do the filtering
-
-For lists too big to filter in memory, or an API that searches better. A list is
-the output of its command for a given set of vars, so a filter is one of them:
-
-```toml
-[views.commits.vars]
-grep = ""
-
-[views.commits.list]
-filter_var = "grep"
-command = 'git log ${grep:+--grep="$grep"} --format=...'
-```
-
-The filter prompt sets the var and lists again, cancelling the listing before
-it. Old rows stay until new ones arrive. The local fuzzy filter is off in such a
-view, so the two never compete, and `/` still searches the rows already loaded.
-`filter_var` names the var the text is written to, so it isn't an expression;
-the var keeps the text as typed, so the prompt can show it on the way back.
-
-When to list again follows `filter_on` and `filter_debounce`, except that a
-debounce nothing sets is 250 ms for a filter that runs the list command.
-`Enter` or `Esc` with the text unchanged shouldn't run the command again. Both
-go through `set_applied_filter`, which will need a guard for no change.
-
-A startup filter, such as `portal stickr`, sets the var before the first
-listing, so the command runs once, and shows in the prompt as if typed. Every
-row listed counts as a match, so the single-match startup action works as it
-does now. The non-interactive list takes its filter the same way.
-
-Narrowing by a field, such as one author's commits, may need nothing new: go to
-the same view with `with = { author = '{item.author}' }`.
-
 ### list-sort — Let the list command do the sorting
 
 A third kind of sort, beside `field` and `score`, that sets vars and lists again
-(sharing that with `list-filter`):
+(as `list-filter` does, through `relist_with`):
 
 ```toml
 [views.commits.sorts.oldest]
@@ -350,6 +317,15 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `list-filter` — `filter_var` in `[views.X.list]` names a var the filter text
+  is written to, and applying a filter runs the list command again with it,
+  cancelling the listing before. The var is the filter: a view opens with its
+  default or `with` value, a startup filter wins over both, and `Esc` empties
+  it. Portal filters nothing itself there, so every listed row matches, and the
+  debounce nothing sets is 250 ms. Rows left from another filter are called
+  `outdated` in the title, and `run_on = "matching"` won't run on them.
+  Narrowing by a field needs nothing more: go to the same view with
+  `with = { author = '{item.author}' }`
 - `filter-timing` — `filter_on = "change"` (the default) applies the filter as
   you type, and `"enter"` waits for `Enter`; `filter_debounce` is the
   milliseconds typing must pause with `"change"`, 0 when unset. Both are set

@@ -322,6 +322,46 @@ A view can set `search_fields` to choose which fields fuzzy filtering searches;
 otherwise it searches `name`. Incremental search (`/` and `?`) instead matches
 the text shown in the row as a substring with smart case.
 
+### Letting the list command filter
+
+For a list too big to filter in memory, or a source that searches better than a
+fuzzy match, `filter_var` names a var the filter text is written to:
+
+```toml
+[views.log.vars]
+grep = ""
+
+[views.log.list]
+filter_var = "grep"
+command = 'git log ${grep:+--grep="$grep"} --format=%h%x09%s'
+format = "tsv"
+fields = ["id", "subject"]
+key_field = "id"
+```
+
+Applying a filter then runs the list command again with that var set, stopping a
+run still going, along with everything it started. The text arrives exactly as
+typed, in the environment like any var: quote it (`"$grep"`), and don't `eval`
+it. The same text applied again runs nothing; `Reload` always lists again.
+
+Portal filters nothing itself in such a view, so every listed row matches, in the
+order listed or sorted, and the title shows one count. `/` still searches the
+rows listed. The var must be declared with a string as its default, which is the
+filter the view opens with, as is a value given by `with`; a
+[startup filter](#default-action) wins over both, and `Esc` empties it. In an
+expression, `vars.grep` reads the filter in effect.
+
+Rows stay until the new list is complete, so meanwhile, or for good if the
+command fails, they may be another filter's. The title then says `outdated`, and
+an action with `run_on = "matching"` doesn't run. The current row and selected
+rows can still be acted on. As on a reload, rows no longer listed leave the
+selection, so a new filter can drop selected rows.
+
+A startup filter is set before the list command first runs, and so is the query
+of `portal --list`, which [shell completion](#shell-integration) uses. Completion
+offers each row's first search field, so it only finds rows again if the command
+matches that field.
+
 ## Item details
 
 When listing items is quick but describing them is slow, split the two. The
@@ -372,6 +412,9 @@ Refresh updates details; reload runs the list command again.
 |---|---|---|
 | `r` | The current item's details | The same |
 | `R` | Details of all items | Details of matching items |
+
+Where the [list command filters](#letting-the-list-command-filter), every listed
+row matches, so `R` is the same either way.
 
 Refreshing never fetches more than `load` would. In a `"current"` view, other
 rows keep their old values, dimmed, until the cursor reaches them.
@@ -730,7 +773,9 @@ while its sort is in effect: when you first switch to it, and again when the
 view reloads. Switching away cancels it. Items with no score or field value go last, in the order
 they were listed. A view without sorts keeps the order they were listed in.
 
-While filtering, the best matches come first and the sort settles ties.
+While filtering, the best matches come first and the sort settles ties. Where
+the [list command filters](#letting-the-list-command-filter), the sort alone
+orders the rows.
 
 ## Columns
 
@@ -971,7 +1016,9 @@ filter_on = "enter"      # "change" (the default) applies it as you type
 filter_debounce = 250    # with "change": milliseconds typing must pause
 ```
 
-`Enter` always applies the filter at once, and unset, `filter_debounce` is 0.
+`Enter` always applies the filter at once, and unset, `filter_debounce` is 0, or
+250 where the [list command filters](#letting-the-list-command-filter), so that
+it doesn't run for every key. A 0 that is set is followed there too.
 Until typed text is applied, the rows, counts, and actions, including
 `run_on = "matching"`, follow the filter already in effect. `Esc` clears at once
 either way, and a [startup filter](#default-action) applies from the start.
@@ -1055,7 +1102,8 @@ eval "$(portal --init zsh)"
 
 This defines a `p()` wrapper function and sets up fuzzy tab completions for
 both `p` and `portal`. Completions run the starting view's list command (`portal
---list`) and match the same `search_fields` as filtering, so `p po<TAB>` can
+--list`) and match the same `search_fields` as filtering, unless the
+[list command filters](#letting-the-list-command-filter), so `p po<TAB>` can
 complete to `p code/portal`. After `-v` they complete view names, or files once
 what you've typed looks like a path.
 

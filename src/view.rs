@@ -171,6 +171,9 @@ pub struct View {
     pub(crate) actions_running: HashMap<String, usize>,
     /// A reload's list, held until complete so the rows on screen stay put.
     incoming: Option<Listing>,
+    /// The filter the list command was given for the rows in `items`, where it
+    /// does the filtering. None when they're only part of what it would list.
+    rows_filter: Option<String>,
     pub loading: bool,
     pub loaded_count: usize,
     pub list_complete: bool,
@@ -316,6 +319,7 @@ impl View {
             details_running: HashSet::new(),
             actions_running: HashMap::new(),
             incoming: None,
+            rows_filter: None,
             active_sort,
             sorts: config.sorts.into_iter().collect(),
             scores: HashMap::new(),
@@ -389,6 +393,51 @@ impl View {
             view: self.name.clone(),
             args: self.args.clone(),
         }
+    }
+
+    /// The var the filter is written to, where the list command does the
+    /// filtering. Every row it lists then matches.
+    pub fn filter_var(&self) -> Option<&str> {
+        self.list.filter_var.as_deref()
+    }
+
+    /// What that var holds, which is the filter.
+    pub(crate) fn filter_value(&self) -> Option<&str> {
+        let name = self.filter_var()?;
+        let (_, value) = self.env.iter().find(|(var, _)| var == name)?;
+        Some(value)
+    }
+
+    /// Give one of the view's vars a new value, for the commands run from now
+    /// on. Returns whether it changed. The list is only as new as the last run
+    /// of the list command.
+    pub fn set_var(&mut self, name: &str, value: &str) -> bool {
+        match self.env.iter_mut().find(|(var, _)| var == name) {
+            Some((_, old)) if old != value => {
+                *old = value.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The values that stand in for the view's vars in an expression: what it
+    /// was opened with, and the filter as it is now.
+    pub(crate) fn current_args(&self) -> Vec<(String, String)> {
+        let mut args = self.args.clone();
+        if let (Some(name), Some(value)) = (self.filter_var(), self.filter_value()) {
+            args.retain(|(var, _)| var != name);
+            args.push((name.to_string(), value.to_string()));
+        }
+        args
+    }
+
+    /// Whether the rows are what the list command lists for the filter in
+    /// effect. Only a view whose list command filters can have other rows.
+    pub(crate) fn rows_match_filter(&self) -> bool {
+        self.filter_var().is_none()
+            || self.items.is_empty()
+            || self.rows_filter.as_deref() == self.filter_value()
     }
 
     /// The name of the sort in effect.
@@ -569,7 +618,15 @@ impl View {
     /// Prepare for the list command to run again. An empty view fills as items
     /// arrive; otherwise the rows stay until the new list is complete.
     pub(crate) fn begin_listing(&mut self) {
+        // Cutting off a list that was filling the view leaves part of it.
+        let cut_short = !self.list_complete && self.incoming.is_none();
         self.incoming = (!self.items.is_empty()).then(Listing::default);
+        if self.incoming.is_none() {
+            // The rows to come are this filter's.
+            self.rows_filter = self.filter_value().map(str::to_string);
+        } else if cut_short {
+            self.rows_filter = None;
+        }
         self.loaded_count = 0;
     }
 
@@ -609,6 +666,7 @@ impl View {
         }
         self.items = incoming.items;
         self.item_indices = incoming.indices;
+        self.rows_filter = self.filter_value().map(str::to_string);
         let listed = &self.item_indices;
         self.cell_cache
             .get_mut()

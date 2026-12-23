@@ -37,6 +37,13 @@ use crate::workers;
 use nucleo_matcher::Matcher as FuzzyMatcher;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 
+/// How long typing pauses before a filter runs the list command, when no setting
+/// says.
+const LIST_FILTER_DEBOUNCE_MS: u64 = 250;
+
+/// Why an action on the matching rows didn't run.
+const ROWS_OUTDATED: &str = "Rows outdated, nothing ran";
+
 /// How many places `back` can return to. Going further drops the oldest.
 const MAX_HISTORY: usize = 100;
 
@@ -150,6 +157,8 @@ pub struct App {
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
     /// The filter in effect, which is all that rows and actions follow.
     applied_filter: String,
+    /// Whether Portal was started with a filter, which a single match may act on.
+    startup_filter: bool,
     /// When the typed filter last changed, while it waits out a debounce.
     filter_typed_at: Option<tokio::time::Instant>,
     /// What the toggle chose for this session, over every setting.
@@ -228,7 +237,17 @@ impl App {
         view.file = config.file.clone();
         let keymap = keymap_for_view(&config, &view);
         // A startup filter is in effect from the start, whenever typed ones are.
-        let applied_filter = initial_filter.unwrap_or_default();
+        // Where the list command filters, it's told before it first runs, and
+        // without one the var's own value is the filter.
+        let startup_filter = initial_filter.as_ref().is_some_and(|text| !text.is_empty());
+        if let (Some(var), Some(text)) = (view.filter_var().map(str::to_string), &initial_filter) {
+            view.set_var(&var, text);
+        }
+        let applied_filter = view
+            .filter_value()
+            .map(str::to_string)
+            .or(initial_filter)
+            .unwrap_or_default();
         let filter_textarea = filter_input(&theme, applied_filter.clone());
         let search_textarea = filter_input(&theme, String::new());
         Self {
@@ -245,6 +264,7 @@ impl App {
             selected: 0,
             filter_textarea,
             applied_filter,
+            startup_filter,
             filter_typed_at: None,
             session_filter_on: None,
             search_textarea,
@@ -310,7 +330,12 @@ impl App {
     /// How long typing pauses before the filter applies as you type.
     fn filter_debounce(&self) -> Duration {
         let milliseconds = self.view.filter_debounce.or(self.config.filter_debounce);
-        Duration::from_millis(milliseconds.unwrap_or(0))
+        // Running the list command for every key is worth a pause by itself.
+        let unset = match self.view.filter_var() {
+            Some(_) => LIST_FILTER_DEBOUNCE_MS,
+            None => 0,
+        };
+        Duration::from_millis(milliseconds.unwrap_or(unset))
     }
 
     /// Whether the prompt holds text that isn't in effect.
@@ -416,8 +441,9 @@ impl App {
 
     /// Whether the initial filter settled on one item and jumped to it.
     fn jump_to_only_match(&mut self) -> bool {
-        if self.filter_text().is_empty()
+        if !self.startup_filter
             || !self.view.list_complete
+            || !self.view.rows_match_filter()
             || self.show_errors
             || self.filtered_indices().len() != 1
         {
@@ -575,7 +601,7 @@ impl App {
     /// With an initial query, hold the TUI until the list command has printed
     /// everything, or until a second match rules out jumping directly.
     async fn await_direct_jump(&mut self) {
-        if self.filter_text().is_empty() || self.jump_action().is_none() {
+        if !self.startup_filter || self.jump_action().is_none() {
             return;
         }
         let wake = self.view.wake.clone();
@@ -876,7 +902,11 @@ impl App {
         self.view.mark_stale(matching);
         self.requested = self.current_item().map(|item| item.id.clone());
         if filtered {
-            let message = format!("Refreshing {count} matching, list not reloaded");
+            let matching = match self.view.rows_match_filter() {
+                true => " matching",
+                false => "",
+            };
+            let message = format!("Refreshing {count}{matching}, list not reloaded");
             self.notice = Some((message, Instant::now()));
         }
     }
@@ -1060,7 +1090,7 @@ impl App {
         };
         let argument = Argument::compile(source, "invalidates.item").map_err(|e| e.to_string())?;
         let ids = argument
-            .evaluate_ids(Some(item), &self.own_vars(), &self.view.args)
+            .evaluate_ids(Some(item), &self.own_vars(), &self.view.current_args())
             .map_err(|message| format!("invalidates.item: {message}"))?;
         Ok(Some(Invalidation {
             view: invalidates.view.clone(),
@@ -1162,6 +1192,19 @@ impl App {
             ));
         }
 
+        // Ahead of the spinner's long line, so that a narrow terminal shows
+        // why the key just pressed did nothing.
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|(_, since)| since.elapsed() < NOTICE)
+            .map(|(message, _)| message.as_str())
+            // Nothing is left to explain once the rows are the filter's.
+            .filter(|&message| message != ROWS_OUTDATED || !self.view.rows_match_filter());
+        if notice == Some(ROWS_OUTDATED) {
+            parts.push(ROWS_OUTDATED.into());
+        }
+
         if self.view.loading {
             let spinner = self.spinner_char();
             // A reload's count would sit oddly under the rows already listed.
@@ -1196,10 +1239,8 @@ impl App {
             parts.push(format!("{spinner} Sorting by {name}..."));
         }
 
-        if let Some((message, since)) = &self.notice
-            && since.elapsed() < NOTICE
-        {
-            parts.push(message.clone());
+        if let Some(message) = notice.filter(|&message| message != ROWS_OUTDATED) {
+            parts.push(message.into());
         }
 
         if !self.errors.is_empty() {
@@ -1244,8 +1285,28 @@ impl App {
     fn set_applied_filter(&mut self) {
         self.filter_typed_at = None;
         self.applied_filter = self.typed_filter().to_string();
-        self.recompute_cache();
+        match self.view.filter_var().map(str::to_string) {
+            // The list command filters, so a new filter is a new list.
+            Some(var) => {
+                let filter = self.applied_filter.clone();
+                self.relist_with(&[(&var, &filter)]);
+            }
+            None => self.recompute_cache(),
+        }
         self.redraw = true;
+    }
+
+    /// Set vars of the view on screen and, if any of them changed, list it
+    /// again. That cancels the listing in progress, along with its processes
+    /// and whatever it has sent that hasn't been read.
+    fn relist_with(&mut self, vars: &[(&str, &str)]) {
+        let mut changed = false;
+        for (name, value) in vars {
+            changed |= self.view.set_var(name, value);
+        }
+        if changed {
+            self.load_view();
+        }
     }
 
     /// Apply the typed filter, keeping the cursor's row if it still matches.
@@ -1660,7 +1721,7 @@ impl App {
             Err(error) => return self.report(name, error),
         };
         let vars = self.own_vars();
-        let text = match argument.evaluate(Some(&item), &vars, &self.view.args) {
+        let text = match argument.evaluate(Some(&item), &vars, &self.view.current_args()) {
             Ok(text) => text,
             Err(message) => {
                 return self.report(name, anyhow::anyhow!("copy: {message}"));
@@ -1699,6 +1760,12 @@ impl App {
     /// Run a command against the rows its `run_on` names, after asking if it
     /// says to.
     fn run_command(&mut self, action: &CommandConfig) {
+        // Rows of another filter are on screen until the list command has
+        // listed this one's, or for good if it failed.
+        if action.run_on == RunOn::Matching && !self.view.rows_match_filter() {
+            self.notice = Some((ROWS_OUTDATED.into(), Instant::now()));
+            return;
+        }
         let targets = self.targets(action.run_on);
         if targets.is_empty() {
             // Never the current row instead of a selection that doesn't show.
@@ -1729,7 +1796,7 @@ impl App {
         let item = about.and_then(|index| self.view.items.get(index)).cloned();
         let text = match Argument::question(question, "confirm") {
             Ok(question) => {
-                let (vars, args) = (self.own_vars(), self.view.args.clone());
+                let (vars, args) = (self.own_vars(), self.view.current_args());
                 question.ask(item.as_ref(), &vars, &args, targets.len())
             }
             Err(error) => Err(error.to_string()),
@@ -2238,11 +2305,11 @@ impl App {
             return self.report(view.into(), anyhow::anyhow!("there is no view `{view}`"));
         };
         // What this view was opened with carries over to the ones it declares.
-        let mut args: BTreeMap<String, String> = self
-            .view
-            .args
+        let current = self.view.current_args();
+        let opened_with = |var: &str| self.view.args.iter().any(|(name, _)| name == var);
+        let mut args: BTreeMap<String, String> = current
             .iter()
-            .filter(|(var, _)| target.vars.contains_key(var))
+            .filter(|(var, _)| opened_with(var) && target.vars.contains_key(var))
             .cloned()
             .collect();
         let mut arguments = Vec::new();
@@ -2269,7 +2336,7 @@ impl App {
         let own = self.own_vars();
         let mut select = None;
         for (path, var, argument) in arguments {
-            let value = match argument.evaluate_optional(item.as_ref(), &own, &self.view.args) {
+            let value = match argument.evaluate_optional(item.as_ref(), &own, &current) {
                 Ok(value) => value,
                 Err(message) => {
                     return self.report(view.into(), anyhow::anyhow!("{path}: {message}"));
@@ -2304,6 +2371,15 @@ impl App {
     fn visit(&mut self, target: Location, fresh: bool, select: Option<String>) {
         let here = self.view.location();
         if target == here {
+            // The filter may have changed since the view was opened with one.
+            let asked = target
+                .args
+                .iter()
+                .find(|(var, _)| Some(var.as_str()) == self.view.filter_var());
+            if let Some((_, filter)) = asked {
+                self.filter_textarea = filter_input(&self.theme, filter.clone());
+                self.apply_filter();
+            }
             return;
         }
         if fresh {
@@ -2411,6 +2487,9 @@ impl App {
             search_direction,
             cursor,
         } = std::mem::take(&mut self.view.place);
+        // Where the list command filters, the var says what the filter is,
+        // whether the view was here before or has just been opened with it.
+        let filter = self.view.filter_value().map_or(filter, str::to_string);
         // Text that never applied stays behind, with its debounce.
         self.filtering = false;
         self.filter_typed_at = None;
@@ -2525,7 +2604,11 @@ impl App {
         // every item scores zero, so the view's sort decides the whole order.
         let mut scored: Vec<(usize, u16)>;
 
-        let filter = self.filter_text();
+        // Where the list command filters, every row it listed matches.
+        let filter = match self.view.filter_var() {
+            Some(_) => "",
+            None => self.filter_text(),
+        };
         if filter.is_empty() {
             scored = (0..self.view.items.len()).map(|i| (i, 0)).collect();
         } else {
@@ -7056,6 +7139,461 @@ command = "printf package"
         for ch in text.chars() {
             press(app, KeyCode::Char(ch));
         }
+    }
+
+    // ── a list command that filters ──────────────────────────────────
+
+    /// A list command that does the filtering: it logs the filter it was given,
+    /// then lists the words holding it. Files beside the log change how it goes:
+    /// `hold` keeps it waiting, `fail` fails it, `partial` prints a row before
+    /// waiting, `spawn` has it start a child and wait, once, and `all` has it
+    /// list every word.
+    const FILTERING_LIST: &str = r#"
+printf '[%s]\n' "$q" >> "$dir/runs"
+if [ -e "$dir/spawn" ]; then rm "$dir/spawn"; sleep 30 & echo $! > "$dir/child"; wait; fi
+if [ -e "$dir/partial" ]; then echo ant; fi
+while [ -e "$dir/hold" ]; do sleep 0.01; done
+if [ -e "$dir/fail" ]; then echo broke >&2; exit 1; fi
+for word in ant bee cat; do
+  if [ -e "$dir/all" ]; then echo "$word"; else case $word in *"$q"*) echo "$word";; esac; fi
+done
+"#;
+
+    /// An app on view `v`, whose list command filters by `q`, and view `w`.
+    /// `default` is the default of `q`, and `global` goes in `config.toml`.
+    fn filtering_app(
+        global: &str,
+        default: &str,
+        initial: Option<&str>,
+    ) -> (App, tempfile::TempDir) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().display();
+        let config = Config::from_str(&format!(
+            r#"
+{global}
+
+[views.v]
+default_action = "open"
+
+[views.v.vars]
+q = "{default}"
+dir = "{dir}"
+
+[views.v.list]
+filter_var = "q"
+command = '''{FILTERING_LIST}'''
+
+[views.v.actions]
+open = {{ run = 'echo {{{{name}}}}', mode = "handoff" }}
+each = {{ run = 'echo {{{{name}}}} >> "$dir/ran"', mode = "background", run_on = "matching" }}
+one = {{ run = 'echo {{{{name}}}} >> "$dir/ran"', mode = "background" }}
+marked = {{ run = 'echo {{{{name}}}} >> "$dir/ran"', mode = "background", run_on = "selected" }}
+ask = {{ run = 'true', confirm = '{{"q is " + vars.q}}' }}
+away = {{ view = "w" }}
+narrow = {{ view = "v", with = {{ q = "b" }} }}
+
+[views.w.vars]
+q = "w"
+
+[views.w.list]
+command = 'echo "$q"'
+
+[views.w.actions]
+narrow = {{ view = "v", with = {{ q = "b" }} }}
+
+[keybindings]
+"=" = "filter"
+"/" = "search"
+"<Esc>" = "clear"
+"#
+        ))
+        .unwrap();
+        let handoff = temp.path().join("handoff");
+        let app = App::new(config, Some(handoff), initial.map(str::to_string));
+        (app, temp)
+    }
+
+    /// Wait for the list command to end, however it does.
+    async fn listed(app: &mut App) {
+        drain_until(app, |app| app.view.list_complete).await;
+    }
+
+    async fn open(app: &mut App) {
+        app.rows_on_screen.set(100);
+        app.load_view();
+        listed(app).await;
+    }
+
+    /// Apply a filter, as `Enter` at the prompt does.
+    fn filter_by(app: &mut App, text: &str) {
+        app.filter_textarea = filter_input(&app.theme, text.into());
+        app.apply_filter();
+    }
+
+    fn flag(temp: &tempfile::TempDir, name: &str) {
+        std::fs::write(temp.path().join(name), "").unwrap();
+    }
+
+    fn unflag(temp: &tempfile::TempDir, name: &str) {
+        std::fs::remove_file(temp.path().join(name)).unwrap();
+    }
+
+    /// The filter each run of the list command was given, in brackets.
+    fn filters(temp: &tempfile::TempDir) -> Vec<String> {
+        std::fs::read_to_string(temp.path().join("runs"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Wait for the listing to send this many updates, without reading them.
+    async fn queued(app: &App, count: usize) {
+        for _ in 0..600 {
+            if app.view.status_rx.as_ref().unwrap().len() >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the list command didn't send its rows");
+    }
+
+    fn run_named(app: &mut App, name: &str) {
+        let action = app.view.actions[name].clone();
+        app.run_action(&action);
+    }
+
+    /// What the actions have run on since last asked, sorted.
+    async fn ran(app: &mut App, temp: &tempfile::TempDir) -> Vec<String> {
+        finish_operations(app).await;
+        let path = temp.path().join("ran");
+        let mut names: Vec<String> = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let _ = std::fs::remove_file(path);
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn the_filter_goes_to_the_list_command_exactly_as_typed() {
+        let (mut app, temp) = filtering_app("filter_on = \"enter\"", "", None);
+        open(&mut app).await;
+        let text = r#" a b'"$(touch "$dir/oops")`;* "#;
+        press(&mut app, KeyCode::Char('='));
+        type_keys(&mut app, text);
+        assert_eq!(filters(&temp), ["[]"], "nothing runs before Enter");
+        press(&mut app, KeyCode::Enter);
+        listed(&mut app).await;
+
+        assert_eq!(filters(&temp), ["[]".to_string(), format!("[{text}]")]);
+        assert!(!temp.path().join("oops").exists());
+        assert!(shown(&app).is_empty());
+    }
+
+    #[tokio::test]
+    async fn every_row_a_filtering_list_command_lists_matches() {
+        let (mut app, temp) = filtering_app("", "", None);
+        flag(&temp, "all");
+        open(&mut app).await;
+        filter_by(&mut app, "zzz");
+        listed(&mut app).await;
+
+        assert_eq!(filters(&temp), ["[]", "[zzz]"]);
+        assert_eq!(shown(&app), ["ant", "bee", "cat"]);
+        assert_eq!(app.targets(RunOn::Matching).len(), 3);
+        assert_eq!(ui::view_title(&app, 3), "v · 3");
+        run_named(&mut app, "each");
+        assert_eq!(ran(&mut app, &temp).await, ["ant", "bee", "cat"]);
+
+        // Search still finds its way among the rows listed.
+        press(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "be");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.current_item().unwrap().id, "bee");
+    }
+
+    #[tokio::test]
+    async fn the_var_is_the_filter_and_a_startup_filter_wins() {
+        for (default, initial, filter, rows) in [
+            ("e", None, "e", vec!["bee"]),
+            ("e", Some("a"), "a", vec!["ant", "cat"]),
+            ("e", Some(""), "", vec!["ant", "bee", "cat"]),
+            ("", None, "", vec!["ant", "bee", "cat"]),
+        ] {
+            let (mut app, temp) = filtering_app("", default, initial);
+            assert_eq!(app.filter_text(), filter);
+            assert_eq!(app.typed_filter(), filter);
+            open(&mut app).await;
+            assert_eq!(filters(&temp), [format!("[{filter}]")], "it runs once");
+            assert_eq!(shown(&app), rows);
+
+            // `Esc` empties the var, whatever it started as.
+            press(&mut app, KeyCode::Esc);
+            listed(&mut app).await;
+            assert_eq!(app.view.filter_value(), Some(""));
+            assert_eq!(shown(&app), ["ant", "bee", "cat"]);
+            assert_eq!(filters(&temp).len(), if filter.is_empty() { 1 } else { 2 });
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_startup_filter_runs_a_single_matchs_action() {
+        let (mut app, temp) = filtering_app("", "", Some("be"));
+        app.load_view();
+        app.await_direct_jump().await;
+        assert!(app.jump_to_only_match());
+        assert_eq!(filters(&temp), ["[be]"]);
+
+        let (mut app, _temp) = filtering_app("", "be", None);
+        open(&mut app).await;
+        assert_eq!(shown(&app), ["bee"]);
+        assert!(!app.jump_to_only_match());
+    }
+
+    #[tokio::test]
+    async fn the_same_text_lists_nothing_again_but_a_reload_does() {
+        let (mut app, temp) = filtering_app("filter_on = \"enter\"", "a", None);
+        open(&mut app).await;
+
+        press(&mut app, KeyCode::Char('='));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('='));
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.view.list_complete, "nothing was started");
+
+        // A reload uses the applied text, not what's being typed.
+        press(&mut app, KeyCode::Char('='));
+        press(&mut app, KeyCode::Char('x'));
+        app.dispatch_action(Action::Reload);
+        listed(&mut app).await;
+        assert_eq!(filters(&temp), ["[a]", "[a]"]);
+        assert_eq!((app.typed_filter(), app.filter_text()), ("ax", "a"));
+
+        press(&mut app, KeyCode::Esc);
+        listed(&mut app).await;
+        press(&mut app, KeyCode::Char('='));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.view.list_complete);
+        assert_eq!(filters(&temp), ["[a]", "[a]", "[]"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_filtering_list_command_waits_250_ms_unless_something_says_otherwise() {
+        let (mut app, _temp) = filtering_app("", "", None);
+        type_keys(&mut app, "=b");
+        assert_eq!(app.next_wake(), Some(Duration::from_millis(250)));
+        pass(&mut app, 249).await;
+        assert_eq!(app.view.filter_value(), Some(""));
+        pass(&mut app, 1).await;
+        assert_eq!(app.view.filter_value(), Some("b"));
+        assert!(app.view.loading);
+
+        let (mut app, _temp) = filtering_app("filter_debounce = 0", "", None);
+        type_keys(&mut app, "=b");
+        assert_eq!(app.view.filter_value(), Some("b"), "at once");
+
+        let (mut app, _temp) = filtering_app("filter_debounce = 40", "", None);
+        assert_eq!(app.filter_debounce(), Duration::from_millis(40));
+        app.goto("w", &BTreeMap::new(), None);
+        assert_eq!(app.view.name, "w");
+        app.config.filter_debounce = None;
+        assert_eq!(app.filter_debounce(), Duration::ZERO, "a local filter");
+    }
+
+    #[tokio::test]
+    async fn what_a_cancelled_listing_had_sent_never_reaches_the_view() {
+        for failing in [false, true] {
+            let (mut app, temp) = filtering_app("", "", None);
+            if failing {
+                flag(&temp, "partial");
+                flag(&temp, "fail");
+            }
+            app.load_view();
+            // Its rows and its end are all waiting to be read.
+            queued(&app, if failing { 2 } else { 4 }).await;
+            if failing {
+                unflag(&temp, "partial");
+                unflag(&temp, "fail");
+            }
+            flag(&temp, "hold");
+
+            filter_by(&mut app, "b");
+            app.drain_status();
+            assert!(app.view.items.is_empty());
+            assert!(!app.view.list_complete, "the old end isn't the new one's");
+            assert!(app.errors.is_empty() && !app.show_errors);
+
+            unflag(&temp, "hold");
+            listed(&mut app).await;
+            assert_eq!(shown(&app), ["bee"]);
+            assert!(app.errors.is_empty());
+        }
+    }
+
+    fn alive(process: i32) -> bool {
+        // Signal 0 only asks whether the process exists.
+        rustix::process::Pid::from_raw(process)
+            .is_some_and(|process| rustix::process::test_kill_process(process).is_ok())
+    }
+
+    #[tokio::test]
+    async fn a_new_filter_kills_the_listing_and_what_it_started() {
+        let (mut app, temp) = filtering_app("", "", None);
+        flag(&temp, "spawn");
+        app.load_view();
+        let child = || std::fs::read_to_string(temp.path().join("child")).unwrap_or_default();
+        drain_until(&mut app, |_| child().ends_with('\n')).await;
+        let child: i32 = child().trim().parse().unwrap();
+        assert!(alive(child));
+
+        filter_by(&mut app, "b");
+        drain_until(&mut app, |_| !alive(child)).await;
+        listed(&mut app).await;
+        assert_eq!(shown(&app), ["bee"]);
+        assert!(app.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_action_on_matching_rows_waits_for_the_filters_own() {
+        let (mut app, temp) = filtering_app("", "", None);
+        open(&mut app).await;
+        app.move_selection(1);
+        app.toggle_select();
+        flag(&temp, "hold");
+        filter_by(&mut app, "a");
+
+        // The old rows are still there, and can be used one by one.
+        assert_eq!(shown(&app), ["ant", "bee", "cat"]);
+        assert_eq!(ui::view_title(&app, 3), "v · 3 outdated · 1 selected");
+        run_named(&mut app, "each");
+        assert_eq!(app.notice.as_ref().unwrap().0, ROWS_OUTDATED);
+        assert!(app.view.actions_running.is_empty());
+        run_named(&mut app, "one");
+        assert_eq!(ran(&mut app, &temp).await, ["bee"]);
+        run_named(&mut app, "marked");
+        assert_eq!(ran(&mut app, &temp).await, ["bee"]);
+
+        assert!(app.footer_text().unwrap().starts_with(ROWS_OUTDATED));
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        let footer = app.footer_text().unwrap_or_default();
+        assert!(!footer.contains(ROWS_OUTDATED), "{footer}");
+        assert_eq!(ui::view_title(&app, 2), "v · 2");
+        run_named(&mut app, "each");
+        assert_eq!(ran(&mut app, &temp).await, ["ant", "cat"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_listing_doesnt_make_old_rows_match() {
+        let (mut app, temp) = filtering_app("", "", None);
+        open(&mut app).await;
+        flag(&temp, "fail");
+        filter_by(&mut app, "a");
+        listed(&mut app).await;
+
+        assert_eq!(shown(&app), ["ant", "bee", "cat"]);
+        assert!(app.show_errors);
+        assert!(app.errors[0].1.contains("broke"));
+        assert!(!app.view.rows_match_filter());
+        run_named(&mut app, "each");
+        assert!(app.view.actions_running.is_empty());
+        // The same text isn't tried again by itself.
+        filter_by(&mut app, "a");
+        assert!(app.view.list_complete);
+
+        // The old rows are the empty filter's, even before it has listed again.
+        flag(&temp, "hold");
+        filter_by(&mut app, "");
+        assert!(app.view.rows_match_filter());
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+    }
+
+    #[tokio::test]
+    async fn part_of_a_cut_off_list_isnt_every_match() {
+        let (mut app, temp) = filtering_app("", "", None);
+        flag(&temp, "partial");
+        flag(&temp, "hold");
+        app.load_view();
+        drain_until(&mut app, |app| !app.view.items.is_empty()).await;
+        // As in any view, what has been listed so far matches.
+        assert!(app.view.rows_match_filter());
+
+        filter_by(&mut app, "b");
+        assert!(!app.view.rows_match_filter());
+        filter_by(&mut app, "");
+        assert!(!app.view.rows_match_filter(), "only some of its rows");
+
+        unflag(&temp, "partial");
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        assert!(app.view.rows_match_filter());
+    }
+
+    #[tokio::test]
+    async fn going_back_restores_the_filter_its_var_and_its_rows() {
+        let (mut app, temp) = filtering_app("", "", None);
+        open(&mut app).await;
+        filter_by(&mut app, "a");
+        listed(&mut app).await;
+        run_named(&mut app, "away");
+        assert_eq!((app.view.name.as_str(), app.filter_text()), ("w", ""));
+
+        app.go_back();
+        assert_eq!((app.filter_text(), app.typed_filter()), ("a", "a"));
+        assert_eq!(app.view.filter_value(), Some("a"));
+        assert_eq!(shown(&app), ["ant", "cat"]);
+        assert!(app.view.list_complete && app.view.rows_match_filter());
+        assert_eq!(filters(&temp), ["[]", "[a]"]);
+
+        // A listing left running finishes while away.
+        flag(&temp, "hold");
+        filter_by(&mut app, "b");
+        app.go_forward();
+        unflag(&temp, "hold");
+        drain_until(&mut app, |app| {
+            app.other_views.iter().all(|view| view.list_complete)
+        })
+        .await;
+        app.go_back();
+        assert_eq!((app.filter_text(), shown(&app)), ("b", vec!["bee"]));
+        assert!(app.view.rows_match_filter());
+    }
+
+    #[tokio::test]
+    async fn a_view_opened_with_a_filter_follows_what_the_var_holds_now() {
+        let (mut app, temp) = filtering_app("", "", None);
+        open(&mut app).await;
+        run_named(&mut app, "narrow");
+        listed(&mut app).await;
+        assert_eq!((app.filter_text(), shown(&app)), ("b", vec!["bee"]));
+        assert_eq!(
+            ui::view_title(&app, 1),
+            "v · 1",
+            "the filter isn't named twice"
+        );
+
+        filter_by(&mut app, "c");
+        listed(&mut app).await;
+        run_named(&mut app, "ask");
+        assert_eq!(app.confirming.take().unwrap().question, "q is c");
+
+        // Asking for the same again brings its filter back.
+        run_named(&mut app, "narrow");
+        listed(&mut app).await;
+        assert_eq!((app.filter_text(), shown(&app)), ("b", vec!["bee"]));
+        assert_eq!(filters(&temp), ["[]", "[b]", "[c]", "[b]"]);
+
+        // What it was opened with carries on as it is now.
+        filter_by(&mut app, "c");
+        run_named(&mut app, "away");
+        assert_eq!(app.view.args, [("q".to_string(), "c".to_string())]);
     }
 
     // ── filter timing ────────────────────────────────────────────────
