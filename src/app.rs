@@ -2289,7 +2289,7 @@ impl App {
             }
         }
 
-        // Stable, so ties that the sort leaves stay in source order.
+        // Stable, so ties that the sort leaves stay in the order listed.
         let view = &self.view;
         scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| view.compare(a.0, b.0)));
         self.filtered_cache = scored.into_iter().map(|(i, _)| i).collect();
@@ -3001,7 +3001,7 @@ order = "desc"
     }
 
     #[tokio::test]
-    async fn unsort_clears_the_sort_cancels_scores_and_restores_source_order() {
+    async fn unsort_clears_the_sort_cancels_scores_and_restores_the_listed_order() {
         let config = Config::from_str(
             r#"
 [views.v]
@@ -3175,7 +3175,7 @@ command = """printf 'beta\\ncharlie\\nalpha\\n'"""
     }
 
     #[tokio::test]
-    async fn a_failing_score_command_is_reported_and_keeps_source_order() {
+    async fn a_failing_score_command_is_reported_and_keeps_the_listed_order() {
         let config = Config::from_str(
             r#"
 [views.v]
@@ -3370,7 +3370,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
     }
 
     #[tokio::test]
-    async fn loading_selected_waits_for_the_cursor_to_rest() {
+    async fn loading_current_waits_for_the_cursor_to_rest() {
         let (mut app, temp) = logging_app("load = \"current\"", "a\nb\n");
         finish_list(&mut app).await;
 
@@ -3393,7 +3393,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
     }
 
     #[tokio::test]
-    async fn a_reload_in_a_selected_view_leaves_other_rows_marked_old() {
+    async fn a_reload_in_a_current_view_leaves_other_rows_marked_old() {
         let (mut app, temp) = logging_app("load = \"current\"", "a\nb\n");
         finish_list(&mut app).await;
         for _ in 0..2 {

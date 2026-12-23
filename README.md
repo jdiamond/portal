@@ -13,7 +13,7 @@ Portal tries to do no work you haven't asked for, on the network or on disk:
 - A view runs nothing until you first show it.
 - Details are fetched for the rows on screen. A view can fetch only the current
   one instead, or all of them.
-- A sort's command runs only while you're using that sort.
+- A sort's score command runs only while you're using that sort.
 - Cancelling a command also stops everything it started.
 - Actions run only when you invoke them.
 
@@ -676,7 +676,7 @@ sort by its name. Choosing the sort already in effect does nothing and doesn't
 run its score command again. A view with no sorts shows "This view has no sorts"
 in the status bar and does nothing for either key.
 
-The `unsort` action clears the active sort so items return to source order and
+The `unsort` action clears the active sort so items return to the order listed and
 cancels any running score command. It has no default key; bind one in
 `[keybindings]` if you want it, such as `"u" = "unsort"`, or choose it from the
 `a` picker's **View** tab. Unsorted is not a sort-picker entry or a cycle step,

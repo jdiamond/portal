@@ -2924,12 +2924,29 @@ act = {action}
             ))
         };
 
-        assert!(load("[views.v.source]\ncommand = \"true\"").is_err());
-        assert!(load("[views.v.sorts.used]\ncommand = \"scores\"").is_err());
-        assert!(load("[views.v.details]\ncommand = \"x\"\nload = \"selected\"").is_err());
-        assert!(action("all = true").is_err());
-        assert!(action("refresh = true").is_err());
-        assert!(action(r#"run_on = "selected""#).is_err());
+        let refused = |result: std::result::Result<(), String>, why: &str| {
+            let error = result.unwrap_err();
+            assert!(error.contains(why), "{why}: {error}");
+        };
+
+        refused(
+            load("[views.v.source]\ncommand = \"true\""),
+            "unknown field `source`",
+        );
+        refused(
+            load("[views.v.sorts.used]\ncommand = \"scores\""),
+            "unknown field `command`",
+        );
+        refused(
+            load("[views.v.details]\ncommand = \"x\"\nload = \"selected\""),
+            "unknown variant `selected`",
+        );
+        refused(action("all = true"), "unknown field `all`");
+        refused(action("refresh = true"), "not true");
+        refused(
+            action(r#"run_on = "selected""#),
+            "unknown variant `selected`",
+        );
     }
 
     #[test]

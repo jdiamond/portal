@@ -155,7 +155,7 @@ fn run_list(config: &config::Config, filter: Option<&str>) -> Result<Vec<String>
             Some((score, item))
         })
         .collect();
-    // Stable, so equal matches stay in source order.
+    // Stable, so equal matches stay in the order listed.
     matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     Ok(matches
         .into_iter()

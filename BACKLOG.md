@@ -27,6 +27,10 @@ for each selected row, or for the current row when none are selected. The
 default stays `"current"`, for actions such as Lazygit or `cd`. The bundled
 fetch and pull would use `"selected"`.
 
+"Selected" still means the row under the cursor in the built-in
+`refresh_selected` action and in README prose ("selected item"). Rename those to
+"current" as part of this item.
+
 - Selection goes by ID, so it survives sorting and reloading. A row that is no
   longer listed is dropped.
 - An action runs only on selected rows the filter still shows. The title counts
