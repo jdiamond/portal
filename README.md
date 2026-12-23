@@ -831,10 +831,11 @@ theme = "catppuccin-mocha"
 palette and works anywhere. The `catppuccin-latte`, `catppuccin-frappe`,
 `catppuccin-macchiato`, and `catppuccin-mocha` themes ship too. They use hex
 colors. When the terminal advertises 24-bit color (`COLORTERM=truecolor` or
-`24bit`) they are shown as written; elsewhere, such as macOS's Terminal.app,
-each hex color is rounded to the nearest fixed 256-color palette entry (16–255,
-the color cube and grayscale ramp) so the colors stay close. They also paint the
-screen's background, which `body = ""` turns off.
+`24bit`), as modern terminals including Terminal.app on macOS 26 and later do,
+they are shown as written; elsewhere, including older Terminal.app, each hex
+color is rounded to the nearest fixed 256-color palette entry (16–255, the color
+cube and grayscale ramp) so the colors stay close. They also paint the screen's
+background, which `body = ""` turns off.
 
 A theme is a `[themes.NAME]` table with a `label` to show in the picker and a
 `classes` table of `class = "style"` (the label falls back to the name, and a

@@ -258,6 +258,7 @@ mod tests {
         assert!(supports_true_color(Some("truecolor")));
         assert!(supports_true_color(Some("24bit")));
         assert!(supports_true_color(Some("TRUECOLOR")));
+        assert!(supports_true_color(Some("24BIT")));
         assert!(!supports_true_color(Some("")));
         assert!(!supports_true_color(Some("yes")));
         assert!(!supports_true_color(None));
@@ -292,6 +293,10 @@ mod tests {
         let style = parse_style("red on 42", &HashMap::new(), false);
         assert_eq!(style.fg, Some(Color::Red));
         assert_eq!(style.bg, Some(Color::Indexed(42)));
+
+        // A hex color written directly in a style, outside a palette.
+        let style = parse_style("on #ff0000", &HashMap::new(), false);
+        assert_eq!(style.bg, Some(Color::Indexed(196)));
     }
 
     fn themes(source: &str) -> BTreeMap<String, ThemeDef> {
