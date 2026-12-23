@@ -16,6 +16,159 @@ in this file's Git history.
 
 ## Open
 
+### config-names — Clearer names in view files
+
+Renames only, with no other change in behavior. Do this first: the items below
+use the new names.
+
+| Now | Becomes |
+|---|---|
+| `[views.X.source]` | `[views.X.list]` |
+| A sort's `command` | `score` |
+| An action's `all = true` | `run_on = "matching"` (the default is `"current"`) |
+| An action's `refresh = true` | `refresh = "list"` |
+| Details' `load = "selected"` | `load = "current"` |
+
+The commands are then the **list**, **details**, and **score** commands.
+"Current" is the row under the cursor, "matching" is every row the filter
+leaves, and "selected" is kept for `multi-select`.
+
+### multi-select — Select rows and run an action on them
+
+`Space` toggles the current row, and `X` selects from the last one toggled to
+the cursor. `<S-Space>` can do the same as `X`, but many terminals send it as a
+plain `Space`, so it can't be the only key.
+
+An action opts in with `run_on = "selected"` (see `config-names`): it runs once
+for each selected row, or for the current row when none are selected. The
+default stays `"current"`, for actions such as Lazygit or `cd`. The bundled
+fetch and pull would use `"selected"`.
+
+- Selection goes by ID, so it survives sorting and reloading. A row that is no
+  longer listed is dropped.
+- An action runs only on selected rows the filter still shows. The title counts
+  the others, as `5 selected, 2 hidden`, and clearing the filter brings them
+  back.
+- `clear` clears the selection once there is no filter or search to clear.
+
+Foreground actions can run on several rows too, such as upgrading three of the
+packages in `brew`: Portal leaves the screen once, runs the command for each row
+in turn, and comes back after the last, refreshing once. A failure is reported
+and the rest still run; `Ctrl+C` stops them all. The view decides whether that
+makes sense for an action, through `run_on`. The same goes for `"matching"`,
+which is background only today. A handoff takes one row, so it allows only
+`"current"`.
+
+Reading what several commands printed makes `foreground-pause` more useful, and
+`view-output` would be nicer still.
+
+### filter-timing — Choose when a filter applies
+
+Today the filter applies on every keystroke. Let that be chosen, for local
+filters and for `list-filter` alike:
+
+- `filter_on = "change"` (the default) applies it as you type, and `"enter"`
+  waits for `Enter`. With `"enter"`, the prompt shows when its text hasn't been
+  applied yet.
+- `filter_debounce` is how many milliseconds typing must pause with `"change"`.
+  Unset, it is 0 for a local filter, as now, and 250 for one that runs the list
+  command. `Enter` applies the filter at once.
+
+From weakest to strongest: Portal's default, the global setting, the view file,
+the view's overlay in `config.toml`, and a toggle of `filter_on` for the
+session. A view can suggest what suits its command, and the user has the last
+word.
+
+### list-filter — Let the list command do the filtering
+
+For lists too big to filter in memory, or an API that searches better. A list is
+the output of its command for a given set of vars, so a filter is one of them:
+
+```toml
+[views.commits.vars]
+grep = ""
+
+[views.commits.list]
+filter_var = "grep"
+command = 'git log ${grep:+--grep="$grep"} --format=...'
+```
+
+The filter prompt sets the var and lists again, cancelling the listing before
+it. Old rows stay until new ones arrive. The local fuzzy filter is off in such a
+view, so the two never compete, and `/` still searches the rows already loaded.
+`filter_var` names the var the text is written to, so it isn't an expression;
+the var keeps the text as typed, so the prompt can show it on the way back.
+
+When to list again follows `filter-timing`, which comes first.
+
+A startup filter, such as `portal stickr`, sets the var before the first
+listing, so the command runs once, and shows in the prompt as if typed. Every
+row listed counts as a match, so the single-match startup action works as it
+does now. The non-interactive list takes its filter the same way.
+
+Narrowing by a field, such as one author's commits, may need nothing new: go to
+the same view with `with = { author = '{item.author}' }`.
+
+### list-sort — Let the list command do the sorting
+
+A third kind of sort, beside `field` and `score`, that sets vars and lists again
+(sharing that with `list-filter`):
+
+```toml
+[views.commits.sorts.oldest]
+vars = { direction = "--reverse" }
+```
+
+Rows keep the order they are printed in. Score commands stay as they are, for
+ranking a full list by something else, such as zoxide.
+
+### lazy-list — Read a long list as you scroll
+
+`lazy = true` in `[views.X.list]` reads a few screens past the cursor and then
+stops reading. The pipe fills, and the command waits until more is read, as with
+`git log | less`. A script that pages through an API works the same way and keeps
+its cursor in its own variables, so there is no paging protocol (see Rejected).
+The title counts what is loaded, as `200+`, until the list ends.
+
+- **Never quietly wrong**: whatever needs every row reads the rest. That is a
+  local filter, a `field` or `score` sort, and `jump_bottom`. `Esc` stops the
+  reading. A view avoids it with `list-filter` and `list-sort`.
+- A reload reads through the current page and then swaps the rows in, or reads
+  everything when the sort or filter needs it. Today rows are swapped only when
+  the command ends, which a waiting command doesn't.
+- `run_on = "matching"` is refused at load in a lazy view, until one needs it.
+- Updates go through an unbounded channel today, so reading has to be held back
+  before it.
+
+The costs: a waiting process for as long as its view is open or in the history,
+and reading ahead by about a pipe buffer. In a test with pages of 100 rows of
+about 100 bytes, 7 pages were fetched before any row was read.
+
+Portal never sends the process anything, so this isn't the long-lived source
+under Rejected.
+
+### commits-view — A repository's history
+
+A view of `git log`, reached from `repos`, that lists, filters, and sorts
+without loading every commit, even in a repository the size of Linux. It is what
+`list-filter`, `list-sort`, and `lazy-list` are for, and tests them together.
+
+### mouse — Basic mouse support
+
+Portal doesn't read the mouse today. Start small: click a row to make it current,
+and scroll the list with the wheel. Then, each on its own:
+
+- Right-click a row to open its action picker.
+- Click the view's name for the view picker, and the sort for the sort picker.
+- Click to toggle a row, once there is `multi-select`.
+
+Portal uses the alternate screen, so the wheel has no terminal scrollback to
+conflict with there. Many terminals turn it into arrow keys in that case, which
+can look like mouse support. The real conflict is selecting text: capturing the
+mouse takes over dragging to copy, so it needs a setting to turn it off. Many
+terminals keep Shift+click for their own selection, and macOS often treats
+Ctrl+click as a right click, so nothing should depend on either.
+
 ### view-output — Show a command's output
 
 An action mode that captures stdout and shows it in a scrollable popup, for
@@ -519,6 +672,9 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   source command.
 - **A long-lived source that Portal sends requests to** — stateless commands are
   enough.
+- **A paging protocol** (page numbers, cursors, or a JSON envelope from the list
+  command) — a command that waits while Portal isn't reading pages by itself;
+  see `lazy-list`. Reconsider if reading ahead costs an API too many requests.
 - **Row-level class rules (`class-rules`)** — whole-row tinting was too narrow;
   `class` expressions on elements cover coloring by value, and composing
   elements still covers styled pieces. See `element-expressions`.
