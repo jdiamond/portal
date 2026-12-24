@@ -352,13 +352,17 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
         Slot::Activity => all(vec![Form::message(app.activity()?)]),
         Slot::Sorting => all(vec![Form::message(app.sorting()?)]),
         Slot::Title => {
+            let forms = title(app, app.filtered_indices().len());
             // What is selected matters more than how it's sorted.
             let holds = if app.view.marked.is_empty() {
-                USEFUL
+                // The last form is the counts alone, which are never cut to
+                // make room for what is below.
+                let counts = forms.last().map_or(0, |form| cells(&form.full()));
+                USEFUL.max(counts)
             } else {
                 usize::MAX
             };
-            Piece::text(slot, holds, title(app, app.filtered_indices().len()))
+            Piece::text(slot, holds, forms)
         }
         Slot::Sort => all(vec![Form::cut("sort: ", app.view.sort_label()?)]),
         Slot::Hints => {

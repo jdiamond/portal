@@ -7709,6 +7709,7 @@ each = {{ run = 'echo {{{{name}}}} >> "$dir/ran"', mode = "background", run_on =
 one = {{ run = 'echo "$order" >> "$dir/ran"', mode = "background" }}
 ask = {{ run = 'true', confirm = '{{vars.order + "/" + vars.tag}}' }}
 again = {{ view = "v" }}
+there = {{ view = "v", with = {{ order = "down" }} }}
 away = {{ view = "w" }}
 hand = {{ view = "w", with = {{ got = '{{vars.order}}' }} }}
 opened = {{ view = "v", with = {{ order = "down", tag = "given" }} }}
@@ -7982,6 +7983,67 @@ command = 'echo "$order:$got"'
         unflag(&temp, "hold");
         listed(&mut app).await;
         assert!(app.view.rows_current());
+    }
+
+    #[tokio::test]
+    async fn a_reload_that_cuts_off_the_first_listing_leaves_the_rows_outdated() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::from_str(&format!(
+            r#"
+[views.v.vars]
+dir = "{}"
+
+[views.v.list]
+command = 'echo ant; while [ -e "$dir/hold" ]; do sleep 0.01; done; echo bee'
+
+[views.v.actions]
+each = {{ run = 'true', mode = "background", run_on = "matching" }}
+"#,
+            temp.path().display()
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        flag(&temp, "hold");
+        app.load_view();
+        drain_until(&mut app, |app| !app.view.items.is_empty()).await;
+        assert_eq!(title_of(&app), "v · 1");
+
+        app.dispatch_action(Action::Reload);
+        assert_eq!(title_of(&app), "v · 1 outdated");
+        run_named(&mut app, "each");
+        assert_eq!(app.notice.as_ref().unwrap().0, ROWS_OUTDATED);
+        assert!(app.view.actions_running.is_empty());
+
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        assert_eq!(title_of(&app), "v · 2");
+    }
+
+    #[tokio::test]
+    async fn the_details_command_is_given_what_the_sort_set() {
+        let details = r#"details = { command = 'printf "{\"by\":\"%s\"}" "$order"' }"#;
+        let (mut app, _temp) = sorting_app(details, "");
+        open(&mut app).await;
+        sort_by(&mut app, "up");
+        drain_until(&mut app, |app| {
+            let by = |item: &crate::item::Item| item.text("by") == Some("up");
+            app.view.list_complete && app.view.items.iter().all(by)
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn going_to_the_same_view_with_what_the_sort_set_opens_another() {
+        let (mut app, _temp) = sorting_app("", "");
+        open(&mut app).await;
+        sort_by(&mut app, "down");
+        listed(&mut app).await;
+
+        // What's on screen wasn't opened with it, whatever the sort set.
+        run_named(&mut app, "there");
+        assert_eq!(app.back.len(), 1);
+        assert_eq!(app.view.args, [("order".to_string(), "down".to_string())]);
+        assert_eq!(app.view.sort_name(), None);
     }
 
     #[tokio::test]

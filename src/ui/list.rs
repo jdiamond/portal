@@ -576,6 +576,35 @@ width = "auto"
     }
 
     #[test]
+    fn at_40_columns_the_sort_never_cuts_into_the_counts() {
+        let config = Config::from_str(
+            "border = \"rounded\"\n[views.v.vars]\norder = \"\"\n\
+             [views.v.list]\ncommand = \"true\"\n\
+             [views.v.sorts.newest]\nvars = { order = \"new\" }\nlabel = \"newest first\"\n",
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        for i in 0..23456 {
+            let mut item = crate::item::Item::new(i.to_string());
+            item.set_value("name", serde_json::Value::String(i.to_string()));
+            app.view.items.push(item);
+        }
+        // These rows were listed without the sort, so they're outdated.
+        app.view.active_sort = Some(0);
+        app.set_filter("2");
+        app.recompute_cache();
+        let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, frame.area(), &app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let title: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
+
+        assert!(title.contains("10334 / 23456 outdated "), "{title}");
+        assert!(title.contains("sort: "), "the sort gives way: {title}");
+    }
+
+    #[test]
     fn at_40_columns_what_is_selected_stays_in_the_title() {
         let config = Config::from_str(
             "[views.v]\nlabel = \"Outdated Homebrew packages\"\ndefault_sort = \"name\"\n\

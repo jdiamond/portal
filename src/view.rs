@@ -321,7 +321,7 @@ impl View {
             .as_ref()
             .and_then(|name| config.sorts.get_index_of(name));
         let (action_tx, action_rx) = updates::channel(&wake);
-        Self {
+        let mut view = Self {
             wake,
             action_tx,
             action_rx,
@@ -373,7 +373,10 @@ impl View {
             list_complete: false,
             operations_done_at: None,
             list: config.list,
-        }
+        };
+        // Until it is first listed, its rows are taken to be for these vars.
+        view.rows_env = Some(view.env());
+        view
     }
 
     /// How well an item matches a filter, going by its best search field.
@@ -470,11 +473,8 @@ impl View {
     }
 
     /// Whether the rows are what the list command lists for the vars in effect.
-    /// Only a view whose filter or sorts set vars can have other rows.
     pub(crate) fn rows_current(&self) -> bool {
-        let sets_vars =
-            self.filter_var().is_some() || self.sorts.iter().any(|(_, sort)| sort.vars.is_some());
-        !sets_vars || self.items.is_empty() || self.rows_env.as_ref() == Some(&self.env())
+        self.items.is_empty() || self.rows_env.as_ref() == Some(&self.env())
     }
 
     /// The name of the sort in effect.

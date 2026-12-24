@@ -1682,16 +1682,24 @@ fn validate_filter_var(view: &ViewConfig) -> Result<()> {
 /// set.
 fn validate_sort(sort: &SortConfig, view: &ViewConfig, path: &str) -> Result<()> {
     let sources = [
-        sort.field.is_some(),
-        sort.score.is_some(),
-        sort.vars.is_some(),
+        ("`field`", sort.field.is_some()),
+        ("`score`", sort.score.is_some()),
+        ("`vars`", sort.vars.is_some()),
     ];
-    let blank = sort
-        .score
-        .as_ref()
-        .is_some_and(|score| score.trim().is_empty());
-    if sources.into_iter().filter(|&set| set).count() != 1 || blank {
-        anyhow::bail!("{path}: needs one of a `field`, a `score`, or `vars`");
+    let set: Vec<&str> = sources
+        .into_iter()
+        .filter_map(|(source, set)| set.then_some(source))
+        .collect();
+    if set.len() != 1 {
+        let has = match set.is_empty() {
+            true => "none".to_string(),
+            false => set.join(" and "),
+        };
+        anyhow::bail!("{path}: needs exactly one of `field`, `score`, or `vars`, and has {has}");
+    }
+    let score = sort.score.as_deref();
+    if score.is_some_and(|score| score.trim().is_empty()) {
+        anyhow::bail!("{path}.score: cannot be empty");
     }
     let Some(vars) = &sort.vars else {
         return Ok(());
@@ -2294,17 +2302,23 @@ drop = false
             (
                 "vars = { direction = \"x\" }\nfield = \"name\"",
                 "views.v.sorts.oldest: ",
-                "needs one of",
+                "needs exactly one of `field`, `score`, or `vars`, and has `field` and `vars`",
             ),
             (
                 "vars = { direction = \"x\" }\nscore = \"true\"",
                 "views.v.sorts.oldest: ",
-                "needs one of",
+                "has `score` and `vars`",
             ),
             (
                 "vars = { direction = \"x\" }\norder = \"asc\"",
                 "views.v.sorts.oldest.order: ",
                 "the list command decides",
+            ),
+            ("order = \"asc\"", "views.v.sorts.oldest: ", "and has none"),
+            (
+                "score = \" \"",
+                "views.v.sorts.oldest.score: ",
+                "cannot be empty",
             ),
             (
                 "vars = {}",
@@ -2366,13 +2380,14 @@ drop = false
         assert_eq!(config.views[0].default_sort, None);
 
         // Merged, a sort has both, whichever two they are.
-        for sort in ["name", "used"] {
+        for (sort, own) in [("name", "`field`"), ("used", "`score`")] {
             let patch = format!("[views.base.sorts.{sort}]\nvars = {{ depth = \"1\" }}\n");
             let error = format!("{:#}", load(&patch).unwrap_err());
             assert!(
-                error.contains(&format!("views.base.sorts.{sort}: needs one of")),
+                error.contains(&format!("views.base.sorts.{sort}: ")),
                 "{error}"
             );
+            assert!(error.contains(&format!("has {own} and `vars`")), "{error}");
         }
     }
 

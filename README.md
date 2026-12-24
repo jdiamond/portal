@@ -239,6 +239,11 @@ otherwise, so check the spelling if a change seems to do nothing.
 
 The view file applies first, then `config.toml`.
 
+A [sort](#sorting) orders by one of `field`, `score`, or `vars`, and since tables
+merge, setting a second one is an error. To change which one a sort has, remove
+it with `false` and add a sort under another name, naming that in `default_sort`
+if it was the default.
+
 ### Variables
 
 A view's `vars` become environment variables for its list, details, and score
@@ -434,6 +439,10 @@ bind a key to `reload` (it has no default key).
 
 A reload keeps the rows and cursor in place until the new list is complete, and
 keeps the old list if the list command fails. Running actions carry on.
+
+A reload while a view is first being listed leaves only part of the list on
+screen, so the title says `outdated`, and an action with `run_on = "matching"`
+doesn't run, until a listing completes.
 
 A failed list command opens the error log, except while you're typing a filter
 or search, where the popup would take your next key. The error is logged all the
@@ -786,9 +795,12 @@ and neither `Esc` nor `clear` changes the sort.
 
 A score command prints a number, whitespace, and an item ID on each line, which
 is the shape `zoxide query --list --score` and `du -sk` print. It runs only
-while its sort is in effect: when you first switch to it, and again when the
-view reloads. Switching away cancels it. Items with no score or field value go last, in the order
-they were listed. A view without sorts keeps the order they were listed in.
+while its sort is in effect: when you first switch to it, and again whenever the
+list command runs again, as for a reload, a
+[filter it applies](#letting-the-list-command-filter), or a
+[sort's vars](#letting-the-list-command-sort). Switching away cancels it. Items
+with no score or field value go last, in the order they were listed. A view
+without sorts keeps the order they were listed in.
 
 While filtering, the best matches come first and the sort settles ties. Where
 the [list command filters](#letting-the-list-command-filter), the sort alone
@@ -820,7 +832,8 @@ any others: `$direction` is left unquoted here so that when empty it is no
 argument at all.
 
 While the sort is in effect its values stand in for the vars, for every command
-of the view and for `vars` in an [expression](#columns). Leaving it, for another
+of the view and for `vars` in an action's
+[expressions](#going-to-another-view). Leaving it, for another
 sort or with `unsort`, puts back what each var held: its default, or what the
 view was [opened with](#going-to-another-view). What a sort sets doesn't go on
 to other views.
@@ -972,7 +985,8 @@ When not everything fits, what matters least gives way first, shortening with
    below takes any.
 5. Loading, operations in progress, `✓ Done`, and sorting.
 6. The title and the sort. The title loses the start of what the view was opened
-   with, then the end of its label, and keeps its counts.
+   with, then the end of its label, and keeps its counts, for which the sort
+   shortens or goes.
 7. Hints.
 
 A message, such as `Copied`, and `✓ Done` show for three seconds.
