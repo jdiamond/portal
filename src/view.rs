@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
@@ -119,6 +119,12 @@ pub struct View {
     pub(crate) marked: HashSet<String>,
     /// The ID of the row toggled last, where a range selection starts.
     pub(crate) anchor: Option<String>,
+    /// The IDs of rows that an action which lists again was run on: their going
+    /// is its own doing.
+    pub(crate) acted_on: HashSet<String>,
+    /// How many selected rows a new list dropped, still to be told, and when
+    /// that was first on screen.
+    pub(crate) lost_selected: Option<(usize, Option<Instant>)>,
     pub name: String,
     /// What a person sees the view called.
     pub label: String,
@@ -333,6 +339,8 @@ impl View {
             place: Place::default(),
             marked: HashSet::new(),
             anchor: None,
+            acted_on: HashSet::new(),
+            lost_selected: None,
             label: config.label.unwrap_or_else(|| config.name.clone()),
             name: config.name,
             table: config.table,
@@ -671,8 +679,25 @@ impl View {
         self.cell_cache
             .get_mut()
             .retain(|id, _| listed.contains_key(id));
+        let lost = self
+            .marked
+            .iter()
+            .filter(|&id| !listed.contains_key(id) && !self.acted_on.contains(id))
+            .count();
         self.marked.retain(|id| listed.contains_key(id));
         self.anchor.take_if(|id| !listed.contains_key(id));
+        // Once none is running, this list shows what the actions did.
+        if self.actions_running.is_empty() {
+            self.acted_on.clear();
+        }
+        if lost > 0 {
+            // Added to what has yet to be seen.
+            let unseen = match self.lost_selected {
+                Some((count, None)) => count,
+                _ => 0,
+            };
+            self.lost_selected = Some((unseen + lost, None));
+        }
         true
     }
 

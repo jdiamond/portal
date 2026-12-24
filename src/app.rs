@@ -566,6 +566,11 @@ impl App {
         {
             by(left);
         }
+        if let Some((_, Some(since))) = &self.view.lost_selected
+            && let Some(left) = NOTICE.checked_sub(since.elapsed())
+        {
+            by(left);
+        }
         if self.queued_actions.load(Ordering::Relaxed) > 0
             && let Some(at) = self.leave_warned
             && let Some(left) = LEAVE_CONFIRM.checked_sub(at.elapsed())
@@ -592,6 +597,14 @@ impl App {
     /// compared; every other change comes from a key, a resize, an update from
     /// a command, or an error, each of which says so.
     fn take_redraw(&mut self) -> bool {
+        // A notice of rows lost has its time from when it can be seen, which a
+        // prompt puts off.
+        if !self.filtering
+            && !self.searching
+            && let Some((_, since @ None)) = &mut self.view.lost_selected
+        {
+            *since = Some(Instant::now());
+        }
         let status = self.status_text();
         let changed = std::mem::take(&mut self.redraw) || status != self.drawn_status;
         self.drawn_status = status;
@@ -743,6 +756,10 @@ impl App {
                 target
             })
             .collect();
+        if action.refresh == Refresh::List {
+            let ids = targets.iter().map(|target| target.id.clone());
+            self.view.acted_on.extend(ids);
+        }
         for target in &targets {
             *self
                 .view
@@ -814,7 +831,10 @@ impl App {
     fn after_foreground(&mut self, ran: Ran) {
         if !ran.ids.is_empty() {
             match ran.refresh {
-                Refresh::List => self.load_view(),
+                Refresh::List => {
+                    self.view.acted_on.extend(ran.ids.iter().cloned());
+                    self.load_view();
+                }
                 Refresh::Details => {
                     let indices: Vec<usize> = ran
                         .ids
@@ -846,7 +866,7 @@ impl App {
         if let Err(error) = start_view_list(&mut self.view) {
             self.view.loading = false;
             self.view.list_complete = true;
-            self.show_errors = true;
+            self.show_list_failure();
             self.push_error(name, error.to_string());
         }
         if self.view.items.is_empty() {
@@ -856,6 +876,29 @@ impl App {
         self.recompute_cache();
         if !self.selection_moved {
             self.jump_top();
+        }
+    }
+
+    /// Open the error log for a list that failed, which can happen at any
+    /// moment. At a prompt it would take the next key, so there the error only
+    /// waits in the log.
+    fn show_list_failure(&mut self) {
+        self.show_errors |= !self.filtering && !self.searching;
+    }
+
+    /// How many selected rows a new list dropped, while that's to be said.
+    pub(crate) fn lost_selected(&self) -> Option<usize> {
+        let (count, since) = self.view.lost_selected?;
+        since
+            .is_none_or(|at| at.elapsed() < NOTICE)
+            .then_some(count)
+    }
+
+    /// What says there are errors, for where the status bar cuts theirs off.
+    pub(crate) fn error_marker(&self) -> String {
+        match keymap::key_for(&self.keymap, &Action::ShowErrors) {
+            Some(key) => format!("… ⚠ {key} to show"),
+            None => "… ⚠ errors".into(),
         }
     }
 
@@ -1060,7 +1103,7 @@ impl App {
             self.view.select = None;
         }
         if list_failed {
-            self.show_errors = true;
+            self.show_list_failure();
         }
         for (name, message) in errors {
             self.push_error(name, message);
@@ -1190,6 +1233,12 @@ impl App {
             parts.push(format!(
                 "{queued} queued {actions} would be dropped. Press again to leave"
             ));
+        }
+
+        // Early, since the next action on the selection goes by it.
+        if let Some(count) = self.lost_selected() {
+            let rows = if count == 1 { "row" } else { "rows" };
+            parts.push(format!("{count} selected {rows} no longer listed"));
         }
 
         // Ahead of the spinner's long line, so that a narrow terminal shows
@@ -7594,6 +7643,225 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         filter_by(&mut app, "c");
         run_named(&mut app, "away");
         assert_eq!(app.view.args, [("q".to_string(), "c".to_string())]);
+    }
+
+    // ── failures and losses that arrive on their own ─────────────────
+
+    /// The line along the bottom, as drawn on a terminal 40 columns wide.
+    fn status_line(app: &mut App) -> String {
+        use ratatui::backend::TestBackend;
+        app.take_redraw();
+        let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..40).map(|x| buffer[(x, 9)].symbol()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_list_failing_at_the_filter_prompt_leaves_the_typing_alone() {
+        let (mut app, temp) = filtering_app("filter_debounce = 0", "", None);
+        open(&mut app).await;
+        flag(&temp, "fail");
+        type_keys(&mut app, "=a");
+        listed(&mut app).await;
+        assert!(!app.show_errors, "no popup to take the next key");
+        assert_eq!(app.errors.len(), 1);
+
+        unflag(&temp, "fail");
+        type_keys(&mut app, "nt");
+        assert_eq!((app.filtering, app.typed_filter()), (true, "ant"));
+        listed(&mut app).await;
+        assert_eq!(shown(&app), ["ant"]);
+
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.show_errors);
+        let line = status_line(&mut app);
+        assert!(line.contains('⚠'), "{line}");
+    }
+
+    #[tokio::test]
+    async fn a_reload_failing_at_the_search_prompt_leaves_the_typing_alone() {
+        let (mut app, temp) = file_app("ant\nbee\n");
+        finish_list(&mut app).await;
+        app.dispatch_action(Action::Search);
+        std::fs::remove_file(temp.path().join("list")).unwrap();
+        app.load_view();
+        listed(&mut app).await;
+
+        assert!(!app.show_errors);
+        assert_eq!(app.errors.len(), 1);
+        type_keys(&mut app, "be");
+        assert_eq!(app.search_textarea.lines()[0], "be");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.current_item().unwrap().id, "bee");
+        assert!(status_line(&mut app).contains('⚠'));
+
+        // With no prompt open, the log opens as ever.
+        app.load_view();
+        listed(&mut app).await;
+        assert!(app.show_errors);
+    }
+
+    #[tokio::test]
+    async fn a_list_that_cant_start_leaves_a_prompt_alone_too() {
+        let (mut app, _temp) = filtering_app("", "", None);
+        open(&mut app).await;
+        app.filtering = true;
+        // Nothing can be started with a NUL in its environment.
+        filter_by(&mut app, "a\0");
+        assert_eq!(app.errors.len(), 1);
+        assert!(!app.show_errors);
+
+        app.filtering = false;
+        filter_by(&mut app, "b\0");
+        assert!(app.show_errors);
+    }
+
+    #[tokio::test]
+    async fn the_sign_of_an_error_is_never_cut_off() {
+        let (mut app, _temp) = file_app("ant\n");
+        finish_list(&mut app).await;
+        app.push_error("v".into(), "broke".into());
+        let line = status_line(&mut app);
+        assert!(line.starts_with("⚠ v: broke"), "{line}");
+        assert!(!line.contains('…'), "nothing is cut: {line}");
+
+        filter_by(&mut app, &"a".repeat(50));
+        let line = status_line(&mut app);
+        assert!(line.starts_with("Filter: aaa"), "{line}");
+        assert!(line.ends_with("… ⚠ errors"), "no key is bound here: {line}");
+
+        let key = Key::from(KeyEvent::from(KeyCode::Char('e')));
+        app.keymap.insert(key, Action::ShowErrors);
+        let line = status_line(&mut app);
+        assert!(line.ends_with("… ⚠ e to show"), "{line}");
+    }
+
+    /// Select these rows, which the view must list.
+    fn select(app: &mut App, ids: &[&str]) {
+        app.view.marked = ids.iter().map(|id| id.to_string()).collect();
+    }
+
+    #[tokio::test]
+    async fn a_new_list_says_how_many_selected_rows_it_dropped() {
+        let (mut app, temp) = file_app("ant\nbee\ncat\ndog\n");
+        finish_list(&mut app).await;
+        select(&mut app, &["ant", "bee", "cat"]);
+        reload_with(&mut app, &temp, "cat\ndog\n").await;
+        assert_eq!(
+            app.footer_text().unwrap(),
+            "2 selected rows no longer listed"
+        );
+        // Ahead of a filter long enough to push it off the line.
+        filter_by(&mut app, &"c".repeat(30));
+        let line = status_line(&mut app);
+        assert!(
+            line.starts_with("2 selected rows no longer listed"),
+            "{line}"
+        );
+
+        filter_by(&mut app, "");
+        reload_with(&mut app, &temp, "dog\n").await;
+        assert_eq!(
+            app.footer_text().unwrap(),
+            "1 selected row no longer listed"
+        );
+
+        // Losing none says nothing.
+        app.view.lost_selected = None;
+        reload_with(&mut app, &temp, "elk\n").await;
+        assert_eq!(app.footer_text(), None);
+    }
+
+    #[tokio::test]
+    async fn a_loss_at_a_prompt_or_in_another_view_is_told_when_it_can_be_seen() {
+        let (mut app, temp) = filtering_app("filter_debounce = 0", "", None);
+        open(&mut app).await;
+        select(&mut app, &["bee"]);
+        type_keys(&mut app, "=a");
+        listed(&mut app).await;
+        app.take_redraw();
+        assert!(
+            matches!(app.view.lost_selected, Some((1, None))),
+            "its time hasn't started"
+        );
+        press(&mut app, KeyCode::Enter);
+        let line = status_line(&mut app);
+        assert!(
+            line.starts_with("1 selected row no longer listed"),
+            "{line}"
+        );
+        assert!(matches!(app.view.lost_selected, Some((1, Some(_)))));
+
+        app.view.lost_selected = None;
+        select(&mut app, &["ant"]);
+        flag(&temp, "hold");
+        filter_by(&mut app, "b");
+        run_named(&mut app, "away");
+        unflag(&temp, "hold");
+        drain_until(&mut app, |app| {
+            app.other_views.iter().all(|view| view.list_complete)
+        })
+        .await;
+        assert!(!status_line(&mut app).contains("selected"), "another view");
+        app.go_back();
+        let line = status_line(&mut app);
+        assert!(
+            line.starts_with("1 selected row no longer listed"),
+            "{line}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rows_an_action_removed_are_not_said_to_be_lost() {
+        let temp = tempfile::tempdir().unwrap();
+        let list = temp.path().join("list");
+        std::fs::write(&list, "ant\nbee\ncat\ndog\n").unwrap();
+        let dir = temp.path().display();
+        let config = Config::from_str(&format!(
+            r#"
+[views.v.list]
+command = "cat '{dir}/list'"
+
+[views.v.actions.remove]
+run = """cd '{dir}' && grep -vx "$ITEM" list > "$ITEM" && mv "$ITEM" list"""
+mode = "background"
+run_on = "selected"
+refresh = "list"
+"#
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_list(&mut app).await;
+        // One row at a time, so they don't write over each other.
+        for id in ["ant", "bee"] {
+            select(&mut app, &[id]);
+            run_named(&mut app, "remove");
+            drain_until(&mut app, |app| {
+                app.view.index_of(id).is_none() && app.view.list_complete
+            })
+            .await;
+        }
+        assert!(app.view.lost_selected.is_none());
+
+        // A row that goes some other way still counts.
+        select(&mut app, &["cat"]);
+        reload_with(&mut app, &temp, "dog\n").await;
+        assert_eq!(app.lost_selected(), Some(1));
+
+        // Nor does one a foreground action removed.
+        app.view.lost_selected = None;
+        select(&mut app, &["dog"]);
+        std::fs::write(&list, "elk\n").unwrap();
+        app.after_foreground(Ran {
+            refresh: Refresh::List,
+            ids: vec!["dog".into()],
+            invalidation: None,
+            interrupted: None,
+        });
+        listed(&mut app).await;
+        assert!(app.view.index_of("elk").is_some());
+        assert!(app.view.lost_selected.is_none());
     }
 
     // ── filter timing ────────────────────────────────────────────────

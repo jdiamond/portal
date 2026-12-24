@@ -330,7 +330,12 @@ pub fn render_status_bar(
         ));
     }
     if let Some(text) = dynamic_text {
-        parts.push(text.to_string());
+        // Rows lost from the selection are said first, where a long filter
+        // can't push them off the line.
+        match app.lost_selected() {
+            Some(_) => parts.insert(0, text.to_string()),
+            None => parts.push(text.to_string()),
+        }
     }
     if parts.is_empty() {
         let hints = app
@@ -343,8 +348,26 @@ pub fn render_status_bar(
         return;
     }
     let text = parts.join(" │ ");
-    let paragraph = Paragraph::new(text).style(app.theme.style("status"));
+    let paragraph = Paragraph::new(text.as_str()).style(app.theme.style("status"));
     frame.render_widget(paragraph, area);
+
+    // The sign of an error is never cut off: if it would be, it takes the end
+    // of the line.
+    let sign = dynamic_text.and_then(|dynamic| dynamic.find('⚠').map(|at| &dynamic[at..]));
+    let cut_off = sign
+        .and_then(|sign| text.find(sign))
+        .is_some_and(|at| Line::from(&text[..at]).width() + 2 > usize::from(area.width));
+    if cut_off {
+        let marker = Line::from(app.error_marker());
+        let width = area.width.min(marker.width() as u16);
+        let corner = Rect {
+            x: area.right() - width,
+            width,
+            ..area
+        };
+        let paragraph = Paragraph::new(marker).style(app.theme.style("status"));
+        frame.render_widget(paragraph, corner);
+    }
 }
 
 /// Draw a small centered message (for empty states, loading, errors).

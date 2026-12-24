@@ -355,7 +355,8 @@ Rows stay until the new list is complete, so meanwhile, or for good if the
 command fails, they may be another filter's. The title then says `outdated`, and
 an action with `run_on = "matching"` doesn't run. The current row and selected
 rows can still be acted on. As on a reload, rows no longer listed leave the
-selection, so a new filter can drop selected rows.
+selection, so a new filter can drop selected rows, and the status bar says how
+many.
 
 A startup filter is set before the list command first runs, and so is the query
 of `portal --list`, which [shell completion](#shell-integration) uses. Completion
@@ -427,6 +428,11 @@ bind a key to `reload` (it has no default key).
 
 A reload keeps the rows and cursor in place until the new list is complete, and
 keeps the old list if the list command fails. Running actions carry on.
+
+A failed list command opens the error log, except while you're typing a filter
+or search, where the popup would take your next key. The error is logged all the
+same, and the status bar shows it once the prompt closes. Where a long line
+would cut its `⚠` off, the end of the line says `⚠ e to show` instead.
 
 A startup filter such as `portal stickr` can skip the list: see
 [default action](#default-action).
@@ -509,7 +515,10 @@ Of the built-in views' actions, fetch and pull in `repos` and upgrading in
 use the current row.
 
 - The selection stays through sorting, filtering, reloading, and running an
-  action. A row that is no longer listed is dropped from it.
+  action. A row that is no longer listed is dropped from it, and the status bar
+  says so, as `3 selected rows no longer listed`, since with none left a
+  `"selected"` action runs on the current row. Rows that an action with
+  `refresh = "list"` ran on aren't counted: removing them may be what it's for.
 - An action runs only on the selected rows the filter shows. The title counts
   the others, as `5 selected, 2 hidden`, and clearing the filter brings them
   back. With all of them hidden, the action does nothing.
