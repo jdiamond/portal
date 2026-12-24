@@ -922,8 +922,9 @@ When not everything fits, what matters least gives way first, shortening with
 2. Warnings and messages. Quitting with actions still queued drops them, so the
    first press only says so, and the second, within five seconds, quits. Opening
    a prompt takes the warning back.
-3. The error, which shortens to `⚠ 2 · e to show`, then `⚠ 2`. While you're
-   typing a filter or search it is only `⚠ 2`, since `e` is text there.
+3. The error. Its message shortens and then goes, leaving the item's name,
+   which shortens too; then `⚠ 2 · e to show`, then `⚠ 2`. While you're typing a
+   filter or search it is only `⚠ 2`, since `e` is text there.
 4. The filter and search in effect. A long one keeps 20 columns before what is
    below takes any.
 5. Loading, operations in progress, `✓ Done`, and sorting.

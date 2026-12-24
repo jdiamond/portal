@@ -66,7 +66,7 @@ const PROMPT_WIDTH: usize = 22;
 /// The cells a long filter, search, or title keeps before lower priorities get
 /// any.
 const USEFUL: usize = 20;
-/// The most characters of an error's message to show.
+/// The most cells of an error's message to show.
 const ERROR_MESSAGE: usize = 40;
 /// The fewest cells of a message worth showing beside the `…`.
 const WORTH: usize = 8;
@@ -241,10 +241,10 @@ struct Placed<'a> {
     text: String,
 }
 
-/// Fit pieces to a line `width` cells wide, at least `gap` cells apart, the
+/// Fit pieces to a line `width` cells wide, at least [`GAP`] cells apart, the
 /// left ones from its start and the right ones to its end. Those that don't fit
 /// are left out, the lowest priorities first.
-fn fit<'a>(left: &'a [Piece], right: &'a [Piece], width: usize, gap: usize) -> Vec<Placed<'a>> {
+fn fit<'a>(left: &'a [Piece], right: &'a [Piece], width: usize) -> Vec<Placed<'a>> {
     let pieces: Vec<&Piece> = left.iter().chain(right).collect();
     let mut order: Vec<usize> = (0..pieces.len()).collect();
     order.sort_by_key(|&i| (!pieces[i].is_prompt(), pieces[i].slot));
@@ -261,7 +261,7 @@ fn fit<'a>(left: &'a [Piece], right: &'a [Piece], width: usize, gap: usize) -> V
             }
             let (mine, apart) = match &shown[i] {
                 Some((mine, _)) => (*mine, 0),
-                None => (0, if used == 0 { 0 } else { gap }),
+                None => (0, if used == 0 { 0 } else { GAP }),
             };
             let free = (width - used).saturating_sub(apart) + mine;
             let limit = if claiming {
@@ -285,9 +285,9 @@ fn fit<'a>(left: &'a [Piece], right: &'a [Piece], width: usize, gap: usize) -> V
     let right_width = shown[left.len()..]
         .iter()
         .flatten()
-        .map(|(wide, _)| wide + gap)
+        .map(|(wide, _)| wide + GAP)
         .sum::<usize>()
-        .saturating_sub(gap);
+        .saturating_sub(GAP);
     let mut placed = Vec::new();
     let mut shown = shown.into_iter();
     for (side, start) in [(left, 0), (right, width - right_width)] {
@@ -303,7 +303,7 @@ fn fit<'a>(left: &'a [Piece], right: &'a [Piece], width: usize, gap: usize) -> V
                 width: wide,
                 text,
             });
-            x += wide + gap;
+            x += wide + GAP;
         }
     }
     placed
@@ -317,18 +317,13 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
         Slot::Leaving => {
             let queued = app.leave_warning()?;
             let actions = if queued == 1 { "action" } else { "actions" };
-            // Whole at 40 columns, for up to 999.
-            let short = format!("Press again to leave and drop {queued} queued");
-            Piece::text(
-                slot,
-                cells(&short),
-                vec![
-                    Form::whole(format!(
-                        "{queued} queued {actions} would be dropped. Press again to leave"
-                    )),
-                    Form::message(short),
-                ],
-            )
+            all(vec![
+                Form::whole(format!(
+                    "{queued} queued {actions} would be dropped. Press again to leave"
+                )),
+                // Whole at 40 columns, for up to 999.
+                Form::message(format!("Press again to leave and drop {queued} queued")),
+            ])
         }
         Slot::Notice => all(vec![Form::message(app.live_notice()?)]),
         Slot::LostRows => {
@@ -397,12 +392,10 @@ fn errors(app: &App) -> Option<Piece> {
         return Some(Piece::text(Slot::Errors, usize::MAX, vec![bare]));
     }
     // One line: what follows a newline would be cut off, hint and all.
-    let line = message.lines().find(|line| !line.trim().is_empty());
-    let mut line = line.unwrap_or_default().trim().to_string();
-    if line.chars().count() > ERROR_MESSAGE {
-        line = line.chars().take(ERROR_MESSAGE - 1).collect();
-        line.push('…');
-    }
+    let line = message.lines().map(str::trim).find(|line| !line.is_empty());
+    let line = Form::cut("", line.unwrap_or_default())
+        .within(ERROR_MESSAGE)
+        .unwrap_or_default();
     let how = app
         .show_errors_key()
         .map(|key| format!(" · {key} to show"))
@@ -420,6 +413,12 @@ fn errors(app: &App) -> Option<Piece> {
             said(format!(" ({count} total){how}")),
             // What it says comes before how many there are.
             said(how.clone()),
+            // Without room for the message, which item it was.
+            Form {
+                head: "⚠ ".into(),
+                tail: how.clone(),
+                ..Form::message(name.as_str())
+            },
             Form::whole(short),
             bare,
         ],
@@ -527,7 +526,7 @@ fn draw_title_bar(frame: &mut Frame, area: Rect, app: &App, bar: &Bar) {
     if line.is_empty() {
         return;
     }
-    for placed in fit(&left, &right, line.width.into(), GAP) {
+    for placed in fit(&left, &right, line.width.into()) {
         // A space on each side keeps the text off the rule it sits on.
         let style = style(app, placed.piece.slot);
         let start = line.x + placed.x as u16;
@@ -553,7 +552,7 @@ pub(crate) fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     let hints_only = left.iter().chain(&right).all(|p| p.slot == Slot::Hints);
     let class = if hints_only { "muted" } else { "status" };
     frame.buffer_mut().set_style(area, app.theme().style(class));
-    for placed in fit(&left, &right, area.width.into(), GAP) {
+    for placed in fit(&left, &right, area.width.into()) {
         if placed.follows {
             let x = area.x + (placed.x - GAP) as u16;
             let style = app.theme().style("status");
@@ -655,7 +654,7 @@ mod tests {
     /// What goes in each cell of a line `width` wide, with `.` where nothing does.
     fn line(left: &[Piece], right: &[Piece], width: usize) -> String {
         let mut line = vec![".".to_string(); width];
-        for placed in fit(left, right, width, GAP) {
+        for placed in fit(left, right, width) {
             let mut x = placed.x;
             let text = match &placed.piece.shape {
                 Shape::Prompt(_) => "_".repeat(placed.width),
@@ -705,7 +704,7 @@ mod tests {
         let prompt = [Piece::prompt(Slot::Filter, "Filter: ")];
         assert_eq!(line(&prompt, &[], 0), "");
         assert_eq!(line(&prompt, &[], 1), "_");
-        assert_eq!(fit(&[], &[], 0, GAP).len(), 0);
+        assert_eq!(fit(&[], &[], 0).len(), 0);
         for nothing in ["", "\t\n"] {
             let empty = [said(Slot::Errors, "error"), said(Slot::Activity, nothing)];
             assert_eq!(line(&empty, &[], 5), "error", "nothing takes no gap");
@@ -755,7 +754,7 @@ mod tests {
             let (left, right) = pieces.split_at(split);
             for width in 0..=120 {
                 let mut end = 0;
-                for placed in fit(left, right, width, GAP) {
+                for placed in fit(left, right, width) {
                     assert!(placed.width > 0, "{width}");
                     let apart = if end == 0 { 0 } else { GAP };
                     assert!(placed.x >= end + apart, "{width} {split}");
@@ -777,7 +776,7 @@ mod tests {
             said(Slot::Notice, "notice"),
         ];
         let shown = |left: &[Piece], right: &[Piece], width| {
-            let mut shown: Vec<(Slot, String)> = fit(left, right, width, GAP)
+            let mut shown: Vec<(Slot, String)> = fit(left, right, width)
                 .into_iter()
                 .map(|placed| (placed.piece.slot, placed.text))
                 .collect();
@@ -825,7 +824,7 @@ mod tests {
         let notice = said(Slot::Notice, "a notice longer than it gets");
         let width = |width: usize, others: &[Piece]| {
             let pieces = [std::slice::from_ref(&prompt), others].concat();
-            fit(&pieces, &[], width, GAP)[0].width
+            fit(&pieces, &[], width)[0].width
         };
         assert_eq!(width(80, &[]), 80);
         assert_eq!(width(80, &[said(Slot::Errors, "error")]), 72);
@@ -888,9 +887,26 @@ mod tests {
         // Too little of it to say beside the total, which goes first.
         assert_eq!(at(39), says("⚠ alpha: it broke in some… · e to show"));
         assert_eq!(at(30), says("⚠ alpha: it broke… · e to show"));
-        assert_eq!(at(29), says("⚠ 2 · e to show"));
+        // Then which item it was, and then how many.
+        assert_eq!(at(29), says("⚠ alpha · e to show"));
+        assert_eq!(at(18), says("⚠ 2 · e to show"));
         assert_eq!(at(14), says("⚠ 2"));
         assert_eq!(at(2), None);
+    }
+
+    #[test]
+    fn an_errors_message_is_capped_without_splitting_a_character() {
+        // One character of two cells, made of several.
+        let family = "👩\u{200d}👩\u{200d}👧";
+        let shown = |before: usize| {
+            let message = format!("{}{family}bbbb", "a".repeat(before));
+            let app = failed(&[("x", &message)]);
+            let errors = piece(&app, Slot::Errors).unwrap();
+            errors.within(usize::MAX).unwrap().1
+        };
+        let says = |line: String| format!("⚠ x: {line}… (1 total) · e to show");
+        assert_eq!(shown(37), says(format!("{}{family}", "a".repeat(37))));
+        assert_eq!(shown(38), says("a".repeat(38)));
     }
 
     #[test]

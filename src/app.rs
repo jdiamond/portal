@@ -7731,7 +7731,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         let key = Key::from(KeyEvent::from(KeyCode::Char('e')));
         app.keymap.insert(key, Action::ShowErrors);
         let line = status_line(&mut app);
-        assert!(line.ends_with("…   ⚠ 1 · e to show"), "{line}");
+        assert!(line.ends_with("…   ⚠ v · e to show"), "{line}");
     }
 
     /// A themed app with `e` showing errors and these keys besides.
@@ -7906,6 +7906,24 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
             "? help · / search · = filter · a actions"
         );
         assert_eq!(status_line_at(&mut app, 12).trim_end(), "? help");
+    }
+
+    #[test]
+    fn an_error_without_room_for_its_message_keeps_its_name() {
+        let mut app = barred_app("");
+        app.push_error(
+            "owner/some-repository-with-a-long-name".into(),
+            "could not reach the server".into(),
+        );
+        assert_eq!(
+            status_line(&mut app).trim(),
+            "⚠ owner/some-repository-wit… · e to show"
+        );
+        // With room for some of the message, that is said instead.
+        assert_eq!(
+            status_line_at(&mut app, 80),
+            "⚠ owner/some-repository-with-a-long-name: could not reach… (1 total) · e to show"
+        );
     }
 
     #[test]
