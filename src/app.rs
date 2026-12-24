@@ -1499,14 +1499,18 @@ impl App {
         self.filtered_cache.contains(&index).then_some(index)
     }
 
-    /// Put the cursor back where a search started. If that row has gone, it
-    /// stays where it is, on a row that shows.
+    /// Put the cursor back where a search started. If that row has gone, or
+    /// there was none, a cursor that had been moved stays where it is, on a row
+    /// that shows.
     fn return_to(&mut self, origin: Option<usize>, moved: bool) {
         match origin {
             Some(index) => {
                 self.selected = index;
                 self.selection_moved = moved;
             }
+            // A cursor never moved belongs at the top, as when no row had been
+            // listed to start from.
+            None if !moved => self.jump_top(),
             None => self.clamp_selection(),
         }
     }
@@ -7942,6 +7946,33 @@ refresh = "list"
         assert_eq!(app.current_item().unwrap().id, "ant");
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.current_item().unwrap().id, "ant");
+    }
+
+    #[tokio::test]
+    async fn a_search_opened_before_any_row_returns_to_the_top() {
+        for undo in [KeyCode::Char('z'), KeyCode::Backspace, KeyCode::Esc] {
+            let temp = tempfile::tempdir().unwrap();
+            let go = temp.path().join("go");
+            let config = Config::from_str(&format!(
+                "[views.v.list]\ncommand = \"while [ ! -e '{}' ]; do sleep 0.01; done; printf 'ant\\\\nbat\\\\nbee\\\\n'\"\n",
+                go.display()
+            ))
+            .unwrap();
+            let mut app = App::new(config, None, None);
+            app.load_view();
+            app.dispatch_action(Action::Search);
+            std::fs::write(&go, "").unwrap();
+            listed(&mut app).await;
+
+            type_keys(&mut app, "be");
+            assert_eq!(app.current_item().unwrap().id, "bee");
+            press(&mut app, undo);
+            if undo == KeyCode::Backspace {
+                press(&mut app, undo);
+            }
+            assert_eq!(app.current_item().unwrap().id, "ant", "{undo:?}");
+            assert!(!app.selection_moved, "{undo:?}");
+        }
     }
 
     // ── what a narrow terminal is told ───────────────────────────────
