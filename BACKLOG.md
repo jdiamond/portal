@@ -16,6 +16,42 @@ in this file's Git history.
 
 ## Open
 
+### bars — Build the title and status bars from pieces
+
+The status bar is one string of parts joined by `│`, so they compete for the
+line and each needs a rule of its own: notices go ahead of the filter, and a `⚠`
+that would be cut off takes over the end. Parts that come and go move the rest,
+as `✓ Done` does to an error, and an open prompt hides everything else.
+
+Make each bar two lists of pieces in the code, on its left and on its right:
+
+- Title bar: the title and counts; the sort on the right.
+- Status bar: the filter, search, notices, activity, and hints; errors on the
+  right, where they stay put.
+
+A list's order says where a piece goes and nothing else. Each piece has a
+priority, and one rule covers both bars: **when not everything fits, the lowest
+priority gives way first**, by shortening with `…` if it can. From the highest:
+the prompt being typed in, warnings and notices, errors, the applied filter and
+search, activity, counts and the sort, then hints. So hints need no rule about
+showing alone: they use the room left, dropping whole hints from the end.
+
+- The filter and search pieces are also their prompts, so a prompt takes only
+  its own place, and moving it to the title bar is a change to a list.
+- One function fits the pieces to a width, replacing the title bar's own
+  shortening and the status bar's special cases.
+- The warning that quitting drops queued actions must show at 40 columns. A long
+  filter pushes it off today, so a second press drops them unwarned.
+- `notice_duration`, in milliseconds, is how long a notice shows: 3000 unless
+  set. `✓ Done` follows it too, instead of its own 1.5 seconds. The time to
+  confirm quitting stays fixed, since it changes what a key does.
+
+Ratatui's layouts split a line but can't drop or shorten by priority, and a
+one-row table adds nothing to them. Do this before `list-sort` and `lazy-list`,
+which will have more to say in the bars.
+
+Maybe later: reading the two lists from config. Nobody needs it yet.
+
 ### list-sort — Let the list command do the sorting
 
 A third kind of sort, beside `field` and `score`, that sets vars and lists again
@@ -167,18 +203,29 @@ Also here: a key for the few files used most, such as `1` for `repos`. A view
 that exists only to be gone to can be hidden with `hidden = true` (see
 `hidden-views`).
 
-### hint-config — Choose the hints and their labels
+### hint-config — Choose the hints and when they show
 
 The line along the bottom shows a fixed set of hints, read from the live keymap.
-Let config choose which show, and relabel built-in actions; view actions already
-have `help`.
+Let config list them, relabel built-in actions (view actions already have
+`help`), and give each a condition:
 
-### bars — Configurable top and bottom lines
+```toml
+hints = [
+  { action = "show_errors", when = '{errors > 0}' },
+  { action = "clear", when = '{filter != ""}' },
+  { action = "help" },
+]
+```
 
-Today the top line is the title (item count, view, sort) and the bottom line is
-the filter, the status, or else key hints. A bar would be a list of named pieces
-chosen in config, including counts over the items, such as "3 behind" or "5
-dirty": the number of items with a given field set.
+The order is which to keep when they don't all fit. The key always comes from
+the keymap. `when` is CEL (see `cel-uniform`) over facts such as the number of
+errors, the filter, and how many rows are selected. `title-format` needs the
+same facts, so define them once. After `bars`.
+
+### item-counts — Count items in a bar
+
+Counts over the items, such as "3 behind" or "5 dirty": the number of items with
+a given field set, as a piece of a bar (see `bars`).
 
 ### title-format — An expression for the title
 
@@ -189,8 +236,8 @@ label, the count, the visible count, the sort, and the view's vars. The title
 shows the arguments a view was opened with, as `label: a, b`; this would let a
 view write that itself.
 
-Counts over the items (see `bars`) are the same need, so build them once. Don't
-build this for the title alone.
+Counts over the items (see `item-counts`) are the same need, so build
+them once. Don't build this for the title alone.
 
 ### translations — Portal's own words in other languages
 
@@ -267,15 +314,6 @@ Those keys are not rebindable through `[keybindings]`. Consider scoped
 keybindings for modes or popups (for example errors, help, and pickers),
 keeping in mind that pickers type-to-filter from an insert-mode-like state while
 normal mode does not. Low priority: hardcoded local keys are practical for now.
-
-### status-steady — Keep the status bar from jumping
-
-The status bar is a row of parts joined by `│`, and the parts come and go: the
-`✓ Done` that flashes after an action pushes the error text to the right while it
-shows, then back. Put what is persistent, such as the error and warning counts
-(see `config-warnings`), in a fixed place, as VS Code's status bar does, and let
-what comes and goes use the rest. `✓ Done` is worth keeping; the question is
-only where it goes so it doesn't move the text beside it. Overlaps `bars`.
 
 ### config-warnings — Warn about soft config mistakes without refusing to start
 
