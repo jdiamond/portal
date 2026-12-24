@@ -358,6 +358,10 @@ rows can still be acted on. As on a reload, rows no longer listed leave the
 selection, so a new filter can drop selected rows, and the status bar says how
 many.
 
+A row listed again keeps what it had for any field the new list leaves out,
+which here may be from another filter. For a field that no longer applies,
+print `null` in a JSONL record, or leave the TSV column empty.
+
 A startup filter is set before the list command first runs, and so is the query
 of `portal --list`, which [shell completion](#shell-integration) uses. Completion
 offers each row's first search field, so it only finds rows again if the command

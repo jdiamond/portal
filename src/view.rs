@@ -181,6 +181,8 @@ pub struct View {
     /// does the filtering. None when they're only part of what it would list.
     rows_filter: Option<String>,
     pub loading: bool,
+    /// The last listing ended in failure, and none has started since.
+    pub(crate) list_failed: bool,
     pub loaded_count: usize,
     pub list_complete: bool,
     pub(crate) operations_done_at: Option<SystemTime>,
@@ -365,6 +367,7 @@ impl View {
             status_tx: None,
             status_rx: None,
             loading: false,
+            list_failed: false,
             loaded_count: 0,
             list_complete: false,
             operations_done_at: None,
@@ -436,6 +439,7 @@ impl View {
         if let (Some(name), Some(value)) = (self.filter_var(), self.filter_value()) {
             args.retain(|(var, _)| var != name);
             args.push((name.to_string(), value.to_string()));
+            args.sort();
         }
         args
     }
@@ -636,6 +640,7 @@ impl View {
             self.rows_filter = None;
         }
         self.loaded_count = 0;
+        self.list_failed = false;
     }
 
     /// Take an item from the list command. Returns whether the rows changed.
@@ -686,10 +691,10 @@ impl View {
             .count();
         self.marked.retain(|id| listed.contains_key(id));
         self.anchor.take_if(|id| !listed.contains_key(id));
-        // Once none is running, this list shows what the actions did.
-        if self.actions_running.is_empty() {
-            self.acted_on.clear();
-        }
+        // This list shows what finished actions did, so only a row still being
+        // acted on may yet go by it.
+        self.acted_on
+            .retain(|id| self.actions_running.contains_key(id));
         if lost > 0 {
             // Added to what has yet to be seen.
             let unseen = match self.lost_selected {

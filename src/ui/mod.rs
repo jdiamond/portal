@@ -9,7 +9,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use crate::config::ColumnDef;
 use crate::expr::Rendered;
@@ -96,6 +96,9 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
     if app.view.items.is_empty() {
         let message = if app.view.loading {
             format!("Loading {}...", app.view.name)
+        } else if app.view.list_failed {
+            // Not the same as a list with nothing in it.
+            format!("Listing '{}' failed", app.view.name)
         } else {
             format!("No items found for view '{}'.", app.view.name)
         };
@@ -330,11 +333,9 @@ pub fn render_status_bar(
         ));
     }
     if let Some(text) = dynamic_text {
-        // Rows lost from the selection are said first, where a long filter
-        // can't push them off the line.
-        match app.lost_selected() {
-            Some(_) => parts.insert(0, text.to_string()),
-            None => parts.push(text.to_string()),
+        match app.footer_leads() {
+            true => parts.insert(0, text.to_string()),
+            false => parts.push(text.to_string()),
         }
     }
     if parts.is_empty() {
@@ -375,6 +376,7 @@ pub fn centered_message(frame: &mut Frame, area: ratatui::layout::Rect, message:
     let block = Block::default().borders(Borders::NONE);
     let paragraph = Paragraph::new(message.to_string())
         .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true })
         .block(block);
     let v_center = ratatui::layout::Layout::vertical([
         ratatui::layout::Constraint::Fill(1),
@@ -382,7 +384,12 @@ pub fn centered_message(frame: &mut Frame, area: ratatui::layout::Rect, message:
         ratatui::layout::Constraint::Fill(1),
     ])
     .split(area);
-    frame.render_widget(paragraph, v_center[1]);
+    // A message too long for the line carries on below it.
+    let from_center = Rect {
+        height: area.bottom() - v_center[1].y,
+        ..v_center[1]
+    };
+    frame.render_widget(paragraph, from_center);
 }
 
 #[cfg(test)]

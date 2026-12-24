@@ -86,7 +86,8 @@ const GLOBAL_SCOPE_ACTIONS: &[Action] = &[
 /// The active search before a prompt opened, restored when it is cancelled.
 struct SearchPromptState {
     query: String,
-    selected: usize,
+    /// The ID of the row the cursor was on, which a new list may move.
+    origin: Option<String>,
     selection_moved: bool,
     direction: SearchDirection,
 }
@@ -886,8 +887,22 @@ impl App {
         self.show_errors |= !self.filtering && !self.searching;
     }
 
+    /// The notice to show, while it still says something.
+    fn live_notice(&self) -> Option<&str> {
+        let (message, since) = self.notice.as_ref()?;
+        // Nothing is left to explain once the rows are the filter's.
+        let answered = message == ROWS_OUTDATED && self.view.rows_match_filter();
+        (since.elapsed() < NOTICE && !answered).then_some(message.as_str())
+    }
+
+    /// Whether the footer has something to say that goes ahead of the filter
+    /// and search, which could push it off the line.
+    pub(crate) fn footer_leads(&self) -> bool {
+        self.live_notice().is_some() || self.lost_selected().is_some()
+    }
+
     /// How many selected rows a new list dropped, while that's to be said.
-    pub(crate) fn lost_selected(&self) -> Option<usize> {
+    fn lost_selected(&self) -> Option<usize> {
         let (count, since) = self.view.lost_selected?;
         since
             .is_none_or(|at| at.elapsed() < NOTICE)
@@ -1066,6 +1081,7 @@ impl App {
                         active_rows_replaced |= replaced;
                         active_items_changed |= replaced;
                         if let Some(error) = error {
+                            view.list_failed = true;
                             errors.push((view.name.clone(), error));
                             list_failed = true;
                         }
@@ -1235,23 +1251,15 @@ impl App {
             ));
         }
 
+        // It answers the key just pressed, so it goes before what can wait.
+        if let Some(message) = self.live_notice() {
+            parts.push(message.to_string());
+        }
+
         // Early, since the next action on the selection goes by it.
         if let Some(count) = self.lost_selected() {
             let rows = if count == 1 { "row" } else { "rows" };
             parts.push(format!("{count} selected {rows} no longer listed"));
-        }
-
-        // Ahead of the spinner's long line, so that a narrow terminal shows
-        // why the key just pressed did nothing.
-        let notice = self
-            .notice
-            .as_ref()
-            .filter(|(_, since)| since.elapsed() < NOTICE)
-            .map(|(message, _)| message.as_str())
-            // Nothing is left to explain once the rows are the filter's.
-            .filter(|&message| message != ROWS_OUTDATED || !self.view.rows_match_filter());
-        if notice == Some(ROWS_OUTDATED) {
-            parts.push(ROWS_OUTDATED.into());
         }
 
         if self.view.loading {
@@ -1286,10 +1294,6 @@ impl App {
         {
             let spinner = self.spinner_char();
             parts.push(format!("{spinner} Sorting by {name}..."));
-        }
-
-        if let Some(message) = notice.filter(|&message| message != ROWS_OUTDATED) {
-            parts.push(message.into());
         }
 
         if !self.errors.is_empty() {
@@ -1460,7 +1464,7 @@ impl App {
         self.searching = true;
         self.search_prompt = Some(SearchPromptState {
             query: self.search_query.clone(),
-            selected: self.selected,
+            origin: self.current_item().map(|item| item.id.clone()),
             selection_moved: self.selection_moved,
             direction: self.search_direction,
         });
@@ -1476,19 +1480,34 @@ impl App {
         let Some(saved) = self.search_prompt.as_ref() else {
             return;
         };
-        let (origin, origin_moved) = (saved.selected, saved.selection_moved);
-        if input.is_empty() {
-            self.selected = origin;
-            self.selection_moved = origin_moved;
-            return;
-        }
+        let origin_moved = saved.selection_moved;
+        let origin = self.shown_row(saved.origin.as_deref());
         let direction = self.search_direction;
-        if let Some(index) = self.find_search_match(&input, Some(origin), direction, true) {
+        let from = origin.or(Some(self.selected));
+        // Nothing matches an empty query.
+        if let Some(index) = self.find_search_match(&input, from, direction, true) {
             self.selected = index;
             self.selection_moved = true;
         } else {
-            self.selected = origin;
-            self.selection_moved = origin_moved;
+            self.return_to(origin, origin_moved);
+        }
+    }
+
+    /// The list index of the row with this ID, if it's one of those shown.
+    fn shown_row(&self, id: Option<&str>) -> Option<usize> {
+        let index = self.view.index_of(id?)?;
+        self.filtered_cache.contains(&index).then_some(index)
+    }
+
+    /// Put the cursor back where a search started. If that row has gone, it
+    /// stays where it is, on a row that shows.
+    fn return_to(&mut self, origin: Option<usize>, moved: bool) {
+        match origin {
+            Some(index) => {
+                self.selected = index;
+                self.selection_moved = moved;
+            }
+            None => self.clamp_selection(),
         }
     }
 
@@ -1511,8 +1530,8 @@ impl App {
         };
         self.search_query = saved.query;
         self.search_direction = saved.direction;
-        self.selected = saved.selected;
-        self.selection_moved = saved.selection_moved;
+        let origin = self.shown_row(saved.origin.as_deref());
+        self.return_to(origin, saved.selection_moved);
         self.search_textarea = filter_input(&self.theme, String::new());
     }
 
@@ -2419,8 +2438,16 @@ impl App {
     /// is shown as it was left, unless it's to be listed afresh.
     fn visit(&mut self, target: Location, fresh: bool, select: Option<String>) {
         let here = self.view.location();
+        // What's on screen: the view as opened, but with the filter it has now.
+        let current = Location {
+            args: self.view.current_args(),
+            ..here.clone()
+        };
+        if target == current {
+            return;
+        }
         if target == here {
-            // The filter may have changed since the view was opened with one.
+            // The filter has changed since the view was opened with one.
             let asked = target
                 .args
                 .iter()
@@ -2878,6 +2905,7 @@ fn start_view_list(view: &mut View) -> Result<()> {
     if let Err(error) = view.start_list(tx) {
         view.loading = false;
         view.list_complete = true;
+        view.list_failed = true;
         return Err(error);
     }
     view.score_active_sort();
@@ -3845,7 +3873,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
         assert_eq!(fetched(&temp), ["apple"]);
         assert_eq!(app.view.items.len(), 2, "not listed again");
         assert_eq!(
-            app.footer_text().unwrap().split(" │ ").last(),
+            app.footer_text().unwrap().split(" │ ").next(),
             Some("Refreshing 1 matching, list not reloaded")
         );
         assert!(app.errors.is_empty());
@@ -7711,6 +7739,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         filter_by(&mut app, "a\0");
         assert_eq!(app.errors.len(), 1);
         assert!(!app.show_errors);
+        assert!(app.view.list_failed);
 
         app.filtering = false;
         filter_by(&mut app, "b\0");
@@ -7862,6 +7891,239 @@ refresh = "list"
         listed(&mut app).await;
         assert!(app.view.index_of("elk").is_some());
         assert!(app.view.lost_selected.is_none());
+    }
+
+    // ── searching while the list changes ─────────────────────────────
+
+    /// A view filtered by `from` with the cursor on `on`, then filtered by `to`,
+    /// with a search prompt opened before that list is in.
+    async fn searching_as_the_list_changes(
+        from: &str,
+        on: &str,
+        to: &str,
+    ) -> (App, tempfile::TempDir) {
+        let (mut app, temp) = filtering_app("", from, None);
+        open(&mut app).await;
+        app.selected = app.view.index_of(on).unwrap();
+        app.selection_moved = true;
+        flag(&temp, "hold");
+        filter_by(&mut app, to);
+        press(&mut app, KeyCode::Char('/'));
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        (app, temp)
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_search_returns_to_its_row_wherever_the_list_put_it() {
+        for (from, on, to) in [("a", "cat", ""), ("", "cat", "a")] {
+            let (mut app, _temp) = searching_as_the_list_changes(from, on, to).await;
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.current_item().unwrap().id, on, "{from:?} to {to:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_search_that_matches_nothing_returns_to_its_row() {
+        let (mut app, _temp) = searching_as_the_list_changes("a", "cat", "").await;
+        type_keys(&mut app, "zzz");
+        assert_eq!(app.current_item().unwrap().id, "cat");
+        // As does one erased again.
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        assert_eq!(app.current_item().unwrap().id, "cat");
+    }
+
+    #[tokio::test]
+    async fn a_search_whose_row_has_gone_leaves_the_cursor_where_it_is() {
+        let (mut app, _temp) = searching_as_the_list_changes("", "bee", "a").await;
+        type_keys(&mut app, "an");
+        assert_eq!(app.current_item().unwrap().id, "ant");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.current_item().unwrap().id, "ant");
+    }
+
+    // ── what a narrow terminal is told ───────────────────────────────
+
+    /// What a terminal 40 columns wide shows.
+    fn screen(app: &mut App) -> String {
+        use ratatui::backend::TestBackend;
+        app.take_redraw();
+        let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = |y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+        (0..10).map(row).collect::<Vec<_>>().join("\n")
+    }
+
+    #[tokio::test]
+    async fn an_empty_view_whose_listing_failed_doesnt_say_it_found_nothing() {
+        let (mut app, temp) = filtering_app("filter_debounce = 0", "", None);
+        app.filtering = true;
+        flag(&temp, "fail");
+        open(&mut app).await;
+        let failed = screen(&mut app);
+        assert!(failed.contains("Listing 'v' failed"), "{failed}");
+        assert!(!failed.contains("No items"), "{failed}");
+
+        // Until another listing starts, and then for as long as none fails.
+        unflag(&temp, "fail");
+        flag(&temp, "hold");
+        filter_by(&mut app, "zzz");
+        let loading = screen(&mut app);
+        assert!(loading.contains("Loading v..."), "{loading}");
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        let nothing = screen(&mut app);
+        assert!(nothing.contains("No items found"), "{nothing}");
+
+        // A long name carries on to the next line.
+        app.view.name = "a-view-with-quite-a-long-name".into();
+        app.view.list_failed = true;
+        let wrapped = screen(&mut app);
+        assert!(
+            wrapped.contains("a-view-with-quite-a-long-name"),
+            "{wrapped}"
+        );
+        assert!(wrapped.contains("failed"), "{wrapped}");
+    }
+
+    #[tokio::test]
+    async fn a_notice_goes_first_on_the_line() {
+        let (mut app, temp) = filtering_app("", "", None);
+        open(&mut app).await;
+        flag(&temp, "hold");
+        filter_by(&mut app, &"a".repeat(30));
+        app.view.lost_selected = Some((2, None));
+        run_named(&mut app, "each");
+
+        let line = status_line(&mut app);
+        assert!(line.starts_with(ROWS_OUTDATED), "{line}");
+        let footer = app.footer_text().unwrap();
+        assert!(
+            footer.starts_with("Rows outdated, nothing ran │ 2 selected rows"),
+            "{footer}"
+        );
+
+        // Any notice does.
+        app.notice = Some(("Copied".into(), Instant::now()));
+        app.view.lost_selected = None;
+        let line = status_line(&mut app);
+        assert!(line.starts_with("Copied │ "), "{line}");
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+    }
+
+    // ── rows an action was run on ────────────────────────────────────
+
+    /// A view of a file of names, less those in `gone`. `remove` adds to that
+    /// file and `touch` changes nothing, each listing again; `wait` runs for as
+    /// long as `hold` exists and lists nothing again.
+    fn removing_app() -> (App, tempfile::TempDir) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("list"), "ant\nbee\ncat\ndog\n").unwrap();
+        std::fs::write(temp.path().join("gone"), "").unwrap();
+        let dir = temp.path().display();
+        let config = Config::from_str(&format!(
+            r#"
+[views.v.list]
+command = "grep -vxFf '{dir}/gone' '{dir}/list'"
+
+[views.v.actions]
+remove = {{ run = """echo "$ITEM" >> '{dir}/gone'""", mode = "background", run_on = "selected", refresh = "list" }}
+touch = {{ run = "true", mode = "background", refresh = "list" }}
+wait = {{ run = """while [ -e '{dir}/hold' ]; do sleep 0.01; done""", mode = "background" }}
+"#
+        ))
+        .unwrap();
+        (App::new(config, None, None), temp)
+    }
+
+    #[tokio::test]
+    async fn removing_several_selected_rows_says_nothing_of_them() {
+        let (mut app, _temp) = removing_app();
+        finish_list(&mut app).await;
+        select(&mut app, &["ant", "bee", "cat"]);
+        run_named(&mut app, "remove");
+        drain_until(&mut app, |app| {
+            app.view.items.len() == 1 && app.view.list_complete
+        })
+        .await;
+        assert!(app.view.lost_selected.is_none());
+        assert!(app.view.acted_on.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_row_an_action_left_alone_is_missed_once_it_does_go() {
+        let (mut app, temp) = removing_app();
+        finish_list(&mut app).await;
+        flag(&temp, "hold");
+        app.selected = app.view.index_of("bee").unwrap();
+        run_named(&mut app, "wait");
+        app.selected = app.view.index_of("ant").unwrap();
+        run_named(&mut app, "touch");
+        // It lists again when it ends, with the other action still running.
+        drain_until(&mut app, |app| {
+            !app.view.actions_running.contains_key("ant") && app.view.list_complete
+        })
+        .await;
+        assert!(app.view.actions_running.contains_key("bee"));
+
+        select(&mut app, &["ant"]);
+        std::fs::write(temp.path().join("gone"), "ant\n").unwrap();
+        finish_list(&mut app).await;
+        assert_eq!(app.lost_selected(), Some(1));
+        unflag(&temp, "hold");
+        finish_operations(&mut app).await;
+    }
+
+    #[tokio::test]
+    async fn going_to_what_is_already_on_screen_goes_nowhere() {
+        let (mut app, temp) = filtering_app("", "", None);
+        open(&mut app).await;
+        run_named(&mut app, "narrow");
+        listed(&mut app).await;
+        filter_by(&mut app, "c");
+        listed(&mut app).await;
+        let history = app.back.len();
+
+        app.goto("v", &BTreeMap::new(), None);
+        let with = BTreeMap::from([("q".to_string(), "c".to_string())]);
+        app.goto("v", &with, None);
+        assert_eq!(app.back.len(), history);
+        assert!(app.view.list_complete, "not listed again");
+        assert_eq!(filters(&temp), ["[]", "[b]", "[c]"]);
+    }
+
+    #[tokio::test]
+    async fn a_field_a_new_list_leaves_out_stays_until_it_is_null() {
+        let config = Config::from_str(
+            r#"
+[views.v.vars]
+q = ""
+
+[views.v.list]
+filter_var = "q"
+format = "jsonl"
+key_field = "id"
+command = '''
+case $q in
+  null) echo '{"id":"x","hit":null}' ;;
+  out) echo '{"id":"x"}' ;;
+  *) echo '{"id":"x","hit":"first"}' ;;
+esac
+'''
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        open(&mut app).await;
+        for (filter, hit) in [("out", Some("first")), ("null", None)] {
+            filter_by(&mut app, filter);
+            listed(&mut app).await;
+            assert_eq!(app.view.items[0].text("hit"), hit, "{filter}");
+        }
     }
 
     // ── filter timing ────────────────────────────────────────────────
