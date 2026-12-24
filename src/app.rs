@@ -965,6 +965,11 @@ impl App {
             self.selected = index;
             self.selection_moved = true;
             self.view.select = None;
+            // A search opened before the row was listed returns to it.
+            if let Some(saved) = &mut self.search_prompt {
+                saved.origin = Some(id);
+                saved.selection_moved = true;
+            }
         }
     }
 
@@ -8169,6 +8174,39 @@ refresh = "list"
             }
             assert_eq!(app.current_item().unwrap().id, "ant", "{undo:?}");
             assert!(!app.selection_moved, "{undo:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_search_returns_to_the_row_selected_after_it_opened() {
+        // What the list prints before the search opens, and after.
+        for (before, after) in [("", "ant bat bee"), ("ant", "bat bee")] {
+            for undo in [&[KeyCode::Char('z'), KeyCode::Esc][..], &[KeyCode::Esc]] {
+                let temp = tempfile::tempdir().unwrap();
+                let go = temp.path().join("go");
+                let config = Config::from_str(&format!(
+                    "[views.v.list]\ncommand = \"for i in {before}; do echo $i; done; \
+                     while [ ! -e '{}' ]; do sleep 0.01; done; \
+                     for i in {after}; do echo $i; done\"\n",
+                    go.display()
+                ))
+                .unwrap();
+                let mut app = App::new(config, None, None);
+                app.view.select = Some("bat".into());
+                app.load_view();
+                let listed_first = before.split_whitespace().count();
+                drain_until(&mut app, |app| app.view.items.len() == listed_first).await;
+                app.dispatch_action(Action::Search);
+                std::fs::write(&go, "").unwrap();
+                listed(&mut app).await;
+                assert_eq!(app.current_item().unwrap().id, "bat");
+
+                for &key in undo {
+                    press(&mut app, key);
+                    assert_eq!(app.current_item().unwrap().id, "bat", "{before:?} {key:?}");
+                }
+                assert!(app.selection_moved);
+            }
         }
     }
 
