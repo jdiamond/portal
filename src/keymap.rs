@@ -816,15 +816,16 @@ pub fn help_entries(
 
 /// The keys worth showing along the bottom, read from the keymap in effect so a
 /// rebound key is never wrong: each as its key and what it does. An action
-/// with no key is left out.
+/// with no key is left out. Those at the end are the first to go where there's
+/// no room, so `help`, which leads to the rest, is first.
 pub fn hints(keymap: &HashMap<Key, Action>) -> Vec<(String, &'static str)> {
     let shown: [(Action, &str); 7] = [
+        (Action::Help, "help"),
         (Action::Search, "search"),
         (Action::Filter, "filter"),
         (Action::ActionMenu, "actions"),
         (Action::SelectView, "views"),
         (Action::SelectTheme, "themes"),
-        (Action::Help, "help"),
         (Action::Quit, "quit"),
     ];
     shown

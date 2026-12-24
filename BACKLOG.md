@@ -330,7 +330,8 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   search, activity, counts and the sort, then hints. One function fits them,
   shortening what it can. The filter and search pieces are also their prompts,
   so moving one is a change to a list. Errors stay at the right edge and shorten
-  to `⚠ 2 · e to show`, then `⚠ 2`; hints use the room left; the warning about
+  to `⚠ 2 · e to show`, then `⚠ 2`, which is all they are at a prompt; hints use
+  the room left; the warning about
   queued actions shows whole at 40 columns, and a prompt takes it back.
   `notice_duration`, in milliseconds, is how long a notice and `✓ Done` show,
   3000 unless set

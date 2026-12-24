@@ -435,8 +435,8 @@ keeps the old list if the list command fails. Running actions carry on.
 
 A failed list command opens the error log, except while you're typing a filter
 or search, where the popup would take your next key. The error is logged all the
-same, and the [status bar](#the-title-and-status-bars) shows it beside the
-prompt.
+same, and the [status bar](#the-title-and-status-bars) counts it beside the
+prompt, as `⚠ 1`.
 
 A startup filter such as `portal stickr` can skip the list: see
 [default action](#default-action).
@@ -911,7 +911,8 @@ Portal is doing, and on its right the last error, as
 
 A dim line of hints shows what you can press, in whatever room the status bar
 has left. It reads your keys, so a rebound key shows as rebound. Hints that don't
-fit are left out, from the end, and there are none while you're typing.
+fit are left out, from the end, so the one for help, which leads to the rest,
+comes first. There are none while you're typing.
 
 When not everything fits, what matters least gives way first, shortening with
 `…` where it can. From what matters most:
@@ -921,7 +922,8 @@ When not everything fits, what matters least gives way first, shortening with
 2. Warnings and messages. Quitting with actions still queued drops them, so the
    first press only says so, and the second, within five seconds, quits. Opening
    a prompt takes the warning back.
-3. The error, which shortens to `⚠ 2 · e to show`, then `⚠ 2`.
+3. The error, which shortens to `⚠ 2 · e to show`, then `⚠ 2`. While you're
+   typing a filter or search it is only `⚠ 2`, since `e` is text there.
 4. The filter and search in effect. A long one keeps 20 columns before what is
    below takes any.
 5. Loading, operations in progress, `✓ Done`, and sorting.

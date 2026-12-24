@@ -7653,7 +7653,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         assert!(!app.show_errors, "no popup to take the next key");
         assert_eq!(app.errors.len(), 1);
         let line = status_line(&mut app);
-        assert_eq!(line, "Filter: a                ⚠ v: list comm…");
+        assert_eq!(line, "Filter: a                            ⚠ 1");
 
         unflag(&temp, "fail");
         type_keys(&mut app, "nt");
@@ -7804,7 +7804,8 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         for change in changes {
             change(&mut app);
             let line = status_line_at(&mut app, 80);
-            assert!(line.ends_with(error), "{line}");
+            let shown = if app.filtering { "  ⚠ 1" } else { error };
+            assert!(line.ends_with(shown), "{line}");
         }
         app.filtering = false;
         let line = status_line_at(&mut app, 80);
@@ -7849,6 +7850,57 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         assert!(long.contains("789"), "the end shows: {long}");
         assert!(!long.contains("abc"), "the start has scrolled off: {long}");
         assert!(cursor.is_some_and(|x| x > 11), "{long}");
+    }
+
+    #[test]
+    fn an_error_at_a_prompt_takes_only_the_room_of_its_count() {
+        use ratatui::backend::TestBackend;
+        for open in ['=', '/'] {
+            let mut app = barred_app("");
+            press(&mut app, KeyCode::Char(open));
+            type_keys(&mut app, &"a".repeat(150));
+            // The line, and the column of the cursor at the end of the input.
+            let draw = |app: &mut App| {
+                let mut terminal = Terminal::new(TestBackend::new(120, 10)).unwrap();
+                terminal.draw(|frame| app.draw(frame)).unwrap();
+                let buffer = terminal.backend().buffer();
+                let line: String = (0..120).map(|x| buffer[(x, 9)].symbol()).collect();
+                let cursor = (0..120).find(|&x| {
+                    buffer[(x, 9)]
+                        .modifier
+                        .contains(ratatui::style::Modifier::REVERSED)
+                });
+                (line, cursor)
+            };
+            assert_eq!(draw(&mut app).1, Some(119), "the whole line");
+
+            app.push_error("v".into(), "connection timed out".into());
+            let (line, cursor) = draw(&mut app);
+            assert_eq!(cursor, Some(113), "{line}");
+            assert!(line.ends_with("a    ⚠ 1"), "{line}");
+
+            press(&mut app, KeyCode::Enter);
+            let line = status_line_at(&mut app, 120);
+            assert!(
+                line.ends_with("⚠ v: connection timed out (1 total) · e to show"),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_idle_line_at_40_columns_starts_with_help() {
+        let config = Config::from_str(&format!(
+            "{}\n[views.v.list]\ncommand = \"true\"\n",
+            include_str!("../config/defaults.toml")
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        assert_eq!(
+            status_line(&mut app),
+            "? help · / search · = filter · a actions"
+        );
+        assert_eq!(status_line_at(&mut app, 12).trim_end(), "? help");
     }
 
     #[test]

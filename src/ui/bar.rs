@@ -386,9 +386,16 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
     })
 }
 
-/// The last error, how many there are, and how to see them.
+/// The last error, how many there are, and how to see them. At a prompt, only
+/// how many.
 fn errors(app: &App) -> Option<Piece> {
     let (name, message) = app.errors.back()?;
+    let count = app.errors.len();
+    let bare = Form::whole(format!("⚠ {count}"));
+    // There the keys are text, and a message would crowd what is being typed.
+    if app.filtering || app.searching {
+        return Some(Piece::text(Slot::Errors, usize::MAX, vec![bare]));
+    }
     // One line: what follows a newline would be cut off, hint and all.
     let line = message.lines().find(|line| !line.trim().is_empty());
     let mut line = line.unwrap_or_default().trim().to_string();
@@ -396,7 +403,6 @@ fn errors(app: &App) -> Option<Piece> {
         line = line.chars().take(ERROR_MESSAGE - 1).collect();
         line.push('…');
     }
-    let count = app.errors.len();
     let how = app
         .show_errors_key()
         .map(|key| format!(" · {key} to show"))
@@ -415,7 +421,7 @@ fn errors(app: &App) -> Option<Piece> {
             // What it says comes before how many there are.
             said(how.clone()),
             Form::whole(short),
-            Form::whole(format!("⚠ {count}")),
+            bare,
         ],
     ))
 }
