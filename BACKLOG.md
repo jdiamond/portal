@@ -16,42 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### bars — Build the title and status bars from pieces
-
-The status bar is one string of parts joined by `│`, so they compete for the
-line and each needs a rule of its own: notices go ahead of the filter, and a `⚠`
-that would be cut off takes over the end. Parts that come and go move the rest,
-as `✓ Done` does to an error, and an open prompt hides everything else.
-
-Make each bar two lists of pieces in the code, on its left and on its right:
-
-- Title bar: the title and counts; the sort on the right.
-- Status bar: the filter, search, notices, activity, and hints; errors on the
-  right, where they stay put.
-
-A list's order says where a piece goes and nothing else. Each piece has a
-priority, and one rule covers both bars: **when not everything fits, the lowest
-priority gives way first**, by shortening with `…` if it can. From the highest:
-the prompt being typed in, warnings and notices, errors, the applied filter and
-search, activity, counts and the sort, then hints. So hints need no rule about
-showing alone: they use the room left, dropping whole hints from the end.
-
-- The filter and search pieces are also their prompts, so a prompt takes only
-  its own place, and moving it to the title bar is a change to a list.
-- One function fits the pieces to a width, replacing the title bar's own
-  shortening and the status bar's special cases.
-- The warning that quitting drops queued actions must show at 40 columns. A long
-  filter pushes it off today, so a second press drops them unwarned.
-- `notice_duration`, in milliseconds, is how long a notice shows: 3000 unless
-  set. `✓ Done` follows it too, instead of its own 1.5 seconds. The time to
-  confirm quitting stays fixed, since it changes what a key does.
-
-Ratatui's layouts split a line but can't drop or shorten by priority, and a
-one-row table adds nothing to them. Do this before `list-sort` and `lazy-list`,
-which will have more to say in the bars.
-
-Maybe later: reading the two lists from config. Nobody needs it yet.
-
 ### list-sort — Let the list command do the sorting
 
 A third kind of sort, beside `field` and `score`, that sets vars and lists again
@@ -220,7 +184,11 @@ hints = [
 The order is which to keep when they don't all fit. The key always comes from
 the keymap. `when` is CEL (see `cel-uniform`) over facts such as the number of
 errors, the filter, and how many rows are selected. `title-format` needs the
-same facts, so define them once. After `bars`.
+same facts, so define them once. The hints are one piece of a bar (see `bars`).
+
+### bar-config — Say what goes where in the bars
+
+Read the two lists of each bar from config (see `bars`). Nobody needs it yet.
 
 ### item-counts — Count items in a bar
 
@@ -355,6 +323,17 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `bars` — the title bar and the status bar are each two lists of pieces, on the
+  left and on the right, in `src/ui/bar.rs`: a list says where a piece goes, and
+  one order of priority says which gives way, in both bars. From the highest: the
+  prompt being typed in, warnings and notices, errors, the applied filter and
+  search, activity, counts and the sort, then hints. One function fits them,
+  shortening what it can. The filter and search pieces are also their prompts,
+  so moving one is a change to a list. Errors stay at the right edge and shorten
+  to `⚠ 2 · e to show`, then `⚠ 2`; hints use the room left; the warning about
+  queued actions shows whole at 40 columns, and a prompt takes it back.
+  `notice_duration`, in milliseconds, is how long a notice and `✓ Done` show,
+  3000 unless set
 - `list-filter` — `filter_var` in `[views.X.list]` names a var the filter text
   is written to, and applying a filter runs the list command again with it,
   cancelling the listing before. The var is the filter: a view opens with its

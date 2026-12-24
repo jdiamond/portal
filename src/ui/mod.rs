@@ -1,4 +1,5 @@
 /// UI module: views and helpers.
+pub mod bar;
 pub mod elements;
 pub mod list;
 pub mod popup;
@@ -6,7 +7,7 @@ pub mod sync;
 pub mod theme;
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
@@ -109,108 +110,6 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
     }
 }
 
-/// The left of the title bar: what the view is called, what it was opened with,
-/// and how many items it shows.
-pub(crate) fn view_title(app: &crate::app::App, count: usize) -> String {
-    let (label, args, count) = title_parts(app, count);
-    if args.is_empty() {
-        format!("{label} · {count}")
-    } else {
-        format!("{label}: {args} · {count}")
-    }
-}
-
-/// The same, within `width` cells. What the view was opened with gives way from
-/// its start, since the end of a path says the most, and the counts stay. With
-/// rows selected the label gives way too, from its end.
-pub(crate) fn view_title_within(app: &crate::app::App, count: usize, width: usize) -> String {
-    let full = view_title(app, count);
-    let (label, args, count) = title_parts(app, count);
-    let cells = |text: &str| Line::from(text).width();
-    if cells(&full) <= width {
-        return full;
-    }
-    let tail = format!(" · {count}");
-    if !args.is_empty() {
-        let head = format!("{label}: ");
-        if let Some(room) = width.checked_sub(cells(&head) + cells(&tail) + 1) {
-            let mut kept: Vec<char> = Vec::new();
-            for c in args.chars().rev() {
-                let mut next = vec![c];
-                next.extend(&kept);
-                if cells(&next.iter().collect::<String>()) > room {
-                    break;
-                }
-                kept = next;
-            }
-            return format!("{head}…{}{tail}", kept.into_iter().collect::<String>());
-        }
-    }
-    if app.view.marked.is_empty() {
-        return full;
-    }
-    let start = |text: &str, room: usize| {
-        let mut kept = String::new();
-        for c in text.chars() {
-            kept.push(c);
-            if cells(&kept) > room {
-                kept.pop();
-                break;
-            }
-        }
-        kept
-    };
-    let kept = start(&label, width.saturating_sub(cells(&tail) + 1));
-    if !kept.trim_end().is_empty() {
-        return format!("{}…{tail}", kept.trim_end());
-    }
-    // With no room for any of the label, the counts stand alone.
-    if cells(&count) <= width {
-        return count;
-    }
-    format!("{}…", start(&count, width.saturating_sub(1)).trim_end())
-}
-
-/// What the title bar's left says, in pieces: the view's label, the values it
-/// was opened with, and how many items it shows and has selected.
-fn title_parts(app: &crate::app::App, count: usize) -> (String, String, String) {
-    let total = app.view.items.len();
-    // Where the list command filters, there's nothing to count but what it
-    // listed.
-    let filter_var = app.view.filter_var();
-    let mut count = if filter_var.is_some() || !app.filtering && app.filter_text().is_empty() {
-        total.to_string()
-    } else {
-        format!("{count} / {total}")
-    };
-    if !app.view.rows_match_filter() {
-        count.push_str(" outdated");
-    }
-    let selected = app.view.marked.len();
-    if selected > 0 {
-        count.push_str(&format!(" · {selected} selected"));
-        let hidden = app.hidden_selected();
-        if hidden > 0 {
-            count.push_str(&format!(", {hidden} hidden"));
-        }
-    }
-    // What it was opened with says which one this is. The filter is left out:
-    // it shows along the bottom, and may have changed since.
-    let args: Vec<&str> = app
-        .view
-        .args
-        .iter()
-        .filter(|(var, _)| Some(var.as_str()) != filter_var)
-        .map(|(_, arg)| arg.as_str())
-        .collect();
-    (app.view.label.clone(), args.join(", "), count)
-}
-
-/// The right of the title bar: the sort in effect, if the view has any.
-pub(crate) fn sort_title(app: &crate::app::App) -> Option<String> {
-    app.view.sort_label().map(|label| format!("sort: {label}"))
-}
-
 /// The visible text of a rendered line.
 pub(crate) fn line_text(line: &Line) -> String {
     line.spans
@@ -285,92 +184,6 @@ pub(crate) fn item_matches_search(
             .any(|(column, cells)| search::contains(&column_text(column, cells), query))
 }
 
-/// Status-bar label for the active search or prompt, with its direction arrow.
-fn search_label(direction: crate::search::SearchDirection) -> String {
-    format!("Search {}: ", direction.arrow())
-}
-
-/// Draw the status bar (always visible).
-pub fn render_status_bar(
-    frame: &mut Frame,
-    area: Rect,
-    app: &crate::app::App,
-    dynamic_text: Option<&str>,
-) {
-    if app.searching {
-        let label_text = search_label(app.search_direction);
-        let layout = Layout::horizontal([
-            Constraint::Length(label_text.chars().count() as u16),
-            Constraint::Min(1),
-        ])
-        .split(area);
-        let label = Paragraph::new(label_text).style(app.theme.style("status"));
-        frame.render_widget(label, layout[0]);
-        frame.render_widget(&app.search_textarea, layout[1]);
-        return;
-    }
-    if app.filtering {
-        let layout = Layout::horizontal([
-            Constraint::Length("Filter: ".len() as u16),
-            Constraint::Min(1),
-        ])
-        .split(area);
-        let label = Paragraph::new("Filter: ").style(app.theme.style("status"));
-        frame.render_widget(label, layout[0]);
-        frame.render_widget(&app.filter_textarea, layout[1]);
-        return;
-    }
-
-    let mut parts = Vec::new();
-    if !app.filter_text().is_empty() {
-        parts.push(format!("Filter: {}", app.filter_text()));
-    }
-    if !app.search_text().is_empty() {
-        parts.push(format!(
-            "{}{}",
-            search_label(app.search_direction),
-            app.search_text()
-        ));
-    }
-    if let Some(text) = dynamic_text {
-        match app.footer_leads() {
-            true => parts.insert(0, text.to_string()),
-            false => parts.push(text.to_string()),
-        }
-    }
-    if parts.is_empty() {
-        let hints = app
-            .hints()
-            .iter()
-            .map(|(key, what)| format!("{key} {what}"))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        frame.render_widget(Paragraph::new(hints).style(app.theme.style("muted")), area);
-        return;
-    }
-    let text = parts.join(" │ ");
-    let paragraph = Paragraph::new(text.as_str()).style(app.theme.style("status"));
-    frame.render_widget(paragraph, area);
-
-    // The sign of an error is never cut off: if it would be, it takes the end
-    // of the line.
-    let sign = dynamic_text.and_then(|dynamic| dynamic.find('⚠').map(|at| &dynamic[at..]));
-    let cut_off = sign
-        .and_then(|sign| text.find(sign))
-        .is_some_and(|at| Line::from(&text[..at]).width() + 2 > usize::from(area.width));
-    if cut_off {
-        let marker = Line::from(app.error_marker());
-        let width = area.width.min(marker.width() as u16);
-        let corner = Rect {
-            x: area.right() - width,
-            width,
-            ..area
-        };
-        let paragraph = Paragraph::new(marker).style(app.theme.style("status"));
-        frame.render_widget(paragraph, corner);
-    }
-}
-
 /// Draw a small centered message (for empty states, loading, errors).
 pub fn centered_message(frame: &mut Frame, area: ratatui::layout::Rect, message: &str) {
     let block = Block::default().borders(Borders::NONE);
@@ -397,13 +210,6 @@ mod tests {
     use super::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-
-    #[test]
-    fn search_status_label_shows_the_direction() {
-        use crate::search::SearchDirection;
-        assert_eq!(search_label(SearchDirection::Forward), "Search ↓: ");
-        assert_eq!(search_label(SearchDirection::Backward), "Search ↑: ");
-    }
 
     #[test]
     fn highlight_line_styles_only_matched_characters() {

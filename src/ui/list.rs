@@ -2,7 +2,6 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
-use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Padding, Row, Table, TableState};
 
 use crate::app::App;
@@ -16,6 +15,7 @@ const MARK: &str = "✓";
 /// Draw the item list.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     if ui::draw_empty_state(frame, area, app) {
+        ui::bar::draw_title(frame, area, app);
         return;
     }
 
@@ -23,32 +23,13 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     let theme = app.theme();
     let border = app.border();
-    let mut sort = ui::sort_title(app).map(|sort| framed_sort(border, &sort));
-    // The title gives way to the sort, which sits on the same line, with a
-    // little room left for the corners and the rule between them.
-    let width = usize::from(area.width);
-    let mut room = width.saturating_sub(
-        sort.as_ref()
-            .map_or(0, |sort| Line::from(sort.as_str()).width())
-            + 4,
-    );
-    // Except that what is selected matters more than how it's sorted.
     let selecting = !app.view.marked.is_empty();
-    if selecting && Line::from(ui::view_title(app, indices.len())).width() > room {
-        sort = None;
-        room = width.saturating_sub(4);
-    }
     let padding = padding(border, selecting);
-    let mut block = frame_block(border)
+    let block = frame_block(border)
         .border_style(theme.style("border"))
         .padding(padding)
-        .title(Line::styled(
-            framed_title(border, &ui::view_title_within(app, indices.len(), room)),
-            theme.style("title"),
-        ));
-    if let Some(sort) = sort {
-        block = block.title(Line::styled(sort, theme.style("muted")).right_aligned());
-    }
+        // Keeps the line for the title bar, which is drawn over it.
+        .title_top("");
 
     // The frame, and the header if there is one, take from the rows that fit.
     let inner = block.inner(area);
@@ -128,6 +109,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     frame.render_stateful_widget(table, area, &mut table_state);
+    ui::bar::draw_title(frame, area, app);
 
     // The marks go in the space left of the cells, which the table leaves be.
     if !selecting || padding.left == 0 {
@@ -173,29 +155,9 @@ fn padding(border: Border, selecting: bool) -> Padding {
     }
 }
 
-/// The title with the room it needs: space from a box's corner, and from the
-/// line it sits on. Where nothing frames it, it starts at the edge like the
-/// cells under it.
-fn framed_title(border: Border, title: &str) -> String {
-    match border {
-        Border::Full | Border::Rounded => format!(" {title} "),
-        Border::Top => format!("{title} "),
-        Border::None => title.to_string(),
-    }
-}
-
-/// The sort's room, the same but the other way round.
-fn framed_sort(border: Border, sort: &str) -> String {
-    match border {
-        Border::Full | Border::Rounded => format!(" {sort} "),
-        Border::Top => format!(" {sort}"),
-        Border::None => sort.to_string(),
-    }
-}
-
 #[cfg(test)]
 fn title(app: &App, count: usize) -> String {
-    ui::view_title(app, count)
+    ui::bar::view_title(app, count)
 }
 
 #[cfg(test)]
@@ -508,11 +470,18 @@ width = "auto"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: name"));
+        assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: name"));
         app.view.active_sort = Some(1);
-        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: most used"));
+        assert_eq!(
+            ui::bar::sort_title(&app).as_deref(),
+            Some("sort: most used")
+        );
         app.view.active_sort = None;
-        assert_eq!(ui::sort_title(&app), None, "unsorted has no title text");
+        assert_eq!(
+            ui::bar::sort_title(&app),
+            None,
+            "unsorted has no title text"
+        );
     }
 
     #[test]
@@ -525,9 +494,9 @@ width = "auto"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: empty"));
+        assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: empty"));
         app.view.active_sort = Some(1);
-        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: spaces"));
+        assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: spaces"));
     }
 
     #[test]
@@ -539,7 +508,7 @@ width = "auto"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        assert_eq!(ui::sort_title(&app), None);
+        assert_eq!(ui::bar::sort_title(&app), None);
         let mut item = crate::item::Item::new("a");
         item.set_value("name", serde_json::Value::String("a".into()));
         app.view.items.push(item);

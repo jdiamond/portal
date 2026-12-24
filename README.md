@@ -435,8 +435,8 @@ keeps the old list if the list command fails. Running actions carry on.
 
 A failed list command opens the error log, except while you're typing a filter
 or search, where the popup would take your next key. The error is logged all the
-same, and the status bar shows it once the prompt closes. Where a long line
-would cut its `⚠` off, the end of the line says `⚠ e to show` instead.
+same, and the [status bar](#the-title-and-status-bars) shows it beside the
+prompt.
 
 A startup filter such as `portal stickr` can skip the list: see
 [default action](#default-action).
@@ -902,8 +902,40 @@ border = "rounded"          # "full", "rounded", "top" (the default) or "none"
 border = "none"
 ```
 
-Along the bottom, until the status bar has something to say, a dim line shows
-what you can press. It reads your keys, so a rebound key shows as rebound.
+### The title and status bars
+
+The title bar has the title on the left and the sort on the right. The status
+bar, the bottom line, has on its left the filter, the search, messages, and what
+Portal is doing, and on its right the last error, as
+`⚠ portal: exited with 1 (2 total) · e to show`, where it stays.
+
+A dim line of hints shows what you can press, in whatever room the status bar
+has left. It reads your keys, so a rebound key shows as rebound. Hints that don't
+fit are left out, from the end, and there are none while you're typing.
+
+When not everything fits, what matters least gives way first, shortening with
+`…` where it can. From what matters most:
+
+1. The filter or search being typed, which keeps at least 22 columns and takes
+   what the rest leave.
+2. Warnings and messages. Quitting with actions still queued drops them, so the
+   first press only says so, and the second, within five seconds, quits. Opening
+   a prompt takes the warning back.
+3. The error, which shortens to `⚠ 2 · e to show`, then `⚠ 2`.
+4. The filter and search in effect. A long one keeps 20 columns before what is
+   below takes any.
+5. Loading, operations in progress, `✓ Done`, and sorting.
+6. The title and the sort. The title loses the start of what the view was opened
+   with, then the end of its label, and keeps its counts.
+7. Hints.
+
+A message, such as `Copied`, and `✓ Done` show for three seconds.
+`notice_duration` in `config.toml` sets that in milliseconds, and 0 shows none
+of them:
+
+```toml
+notice_duration = 5000
+```
 
 ## Theme
 

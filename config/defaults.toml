@@ -11,6 +11,10 @@ border = "top"
 # many milliseconds; unset, it doesn't wait. A view can set both too.
 filter_on = "change"
 
+# How long a notice, or "✓ Done", stays in the status bar, in milliseconds.
+# Unset it is 3000, and 0 shows none.
+# notice_duration = 3000
+
 [keybindings]
 "j" = "navigate_down"
 "<Down>" = "navigate_down"

@@ -53,10 +53,8 @@ const LEAVE_CONFIRM: Duration = Duration::from_secs(5);
 /// How long the cursor rests on a row before a view that loads only the
 /// current item fetches it, so scrolling past starts nothing.
 const CURSOR_REST: Duration = Duration::from_millis(150);
-/// How long a footer notice stays.
-const NOTICE: Duration = Duration::from_secs(3);
-/// How long "Done" stays in the status bar.
-const DONE_FLASH: Duration = Duration::from_millis(1500);
+/// How long a notice or "Done" stays in the status bar, when no setting says.
+const NOTICE_DURATION_MS: u64 = 3000;
 /// How long each step of the spinner lasts.
 const SPINNER_STEP_MS: u64 = 120;
 
@@ -204,9 +202,9 @@ pub struct App {
     notice: Option<(String, Instant)>,
     /// Something happened since the screen was last drawn.
     redraw: bool,
-    /// The status text the screen last showed. It's where time passing shows,
-    /// as a spinner turns or a message expires.
-    drawn_status: Option<String>,
+    /// What the bars said when the screen was last drawn. They are where time
+    /// passing shows, as a spinner turns or a message expires.
+    drawn_bars: Vec<ui::bar::Piece>,
     /// Fuzzy matching engine (from nucleo-matcher).
     fuzzy_matcher: FuzzyMatcher,
     /// Scratch buffer for UTF-32 encoding of matched strings.
@@ -283,7 +281,7 @@ impl App {
             requested: None,
             notice: None,
             redraw: true,
-            drawn_status: None,
+            drawn_bars: Vec::new(),
             queued_actions: Arc::default(),
             leave_warned: None,
             show_errors: false,
@@ -326,6 +324,11 @@ impl App {
             .or(self.view.filter_on)
             .or(self.config.filter_on)
             .unwrap_or_default()
+    }
+
+    /// How long a notice stays.
+    fn notice_duration(&self) -> Duration {
+        Duration::from_millis(self.config.notice_duration.unwrap_or(NOTICE_DURATION_MS))
     }
 
     /// How long typing pauses before the filter applies as you type.
@@ -534,9 +537,9 @@ impl App {
     }
 
     /// How long until something on screen changes with nothing to say so:
-    /// a spinner's next step, or a message that has had its time. These are
-    /// what [`App::footer_text`] shows, and the moment the cursor has rested
-    /// long enough for its details to be fetched.
+    /// a spinner's next step, or a message that has had its time, which the
+    /// bars show, and the moment the cursor has rested long enough for its
+    /// details to be fetched.
     fn next_wake(&self) -> Option<Duration> {
         let mut soonest: Option<Duration> = None;
         let mut by = |wait: Duration| soonest = Some(soonest.map_or(wait, |s| s.min(wait)));
@@ -558,17 +561,17 @@ impl App {
             let elapsed = SystemTime::now()
                 .duration_since(done_at)
                 .unwrap_or_default();
-            if let Some(left) = DONE_FLASH.checked_sub(elapsed) {
+            if let Some(left) = self.notice_duration().checked_sub(elapsed) {
                 by(left);
             }
         }
         if let Some((_, since)) = &self.notice
-            && let Some(left) = NOTICE.checked_sub(since.elapsed())
+            && let Some(left) = self.notice_duration().checked_sub(since.elapsed())
         {
             by(left);
         }
         if let Some((_, Some(since))) = &self.view.lost_selected
-            && let Some(left) = NOTICE.checked_sub(since.elapsed())
+            && let Some(left) = self.notice_duration().checked_sub(since.elapsed())
         {
             by(left);
         }
@@ -594,21 +597,18 @@ impl App {
     /// costs rebuilding the screen, and whatever it sends over the wire, even
     /// when nothing on it moved.
     ///
-    /// What changes without anything happening is the status text, so it's
+    /// What changes without anything happening is what the bars say, so that's
     /// compared; every other change comes from a key, a resize, an update from
     /// a command, or an error, each of which says so.
     fn take_redraw(&mut self) -> bool {
-        // A notice of rows lost has its time from when it can be seen, which a
-        // prompt puts off.
-        if !self.filtering
-            && !self.searching
-            && let Some((_, since @ None)) = &mut self.view.lost_selected
-        {
+        // A notice of rows lost has its time from when it can be seen, which is
+        // once its view is on screen.
+        if let Some((_, since @ None)) = &mut self.view.lost_selected {
             *since = Some(Instant::now());
         }
-        let status = self.status_text();
-        let changed = std::mem::take(&mut self.redraw) || status != self.drawn_status;
-        self.drawn_status = status;
+        let bars = ui::bar::contents(self);
+        let changed = std::mem::take(&mut self.redraw) || bars != self.drawn_bars;
+        self.drawn_bars = bars;
         changed
     }
 
@@ -888,33 +888,67 @@ impl App {
     }
 
     /// The notice to show, while it still says something.
-    fn live_notice(&self) -> Option<&str> {
+    pub(crate) fn live_notice(&self) -> Option<&str> {
         let (message, since) = self.notice.as_ref()?;
         // Nothing is left to explain once the rows are the filter's.
         let answered = message == ROWS_OUTDATED && self.view.rows_match_filter();
-        (since.elapsed() < NOTICE && !answered).then_some(message.as_str())
-    }
-
-    /// Whether the footer has something to say that goes ahead of the filter
-    /// and search, which could push it off the line.
-    pub(crate) fn footer_leads(&self) -> bool {
-        self.live_notice().is_some() || self.lost_selected().is_some()
+        (since.elapsed() < self.notice_duration() && !answered).then_some(message.as_str())
     }
 
     /// How many selected rows a new list dropped, while that's to be said.
-    fn lost_selected(&self) -> Option<usize> {
+    pub(crate) fn lost_selected(&self) -> Option<usize> {
         let (count, since) = self.view.lost_selected?;
         since
-            .is_none_or(|at| at.elapsed() < NOTICE)
+            .is_none_or(|at| at.elapsed() < self.notice_duration())
             .then_some(count)
     }
 
-    /// What says there are errors, for where the status bar cuts theirs off.
-    pub(crate) fn error_marker(&self) -> String {
-        match keymap::key_for(&self.keymap, &Action::ShowErrors) {
-            Some(key) => format!("… ⚠ {key} to show"),
-            None => "… ⚠ errors".into(),
+    /// How many queued actions another try at leaving would drop, while the
+    /// warning about that waits to be confirmed.
+    pub(crate) fn leave_warning(&self) -> Option<usize> {
+        let queued = self.queued_actions.load(Ordering::Relaxed);
+        (queued > 0 && self.leave_pending()).then_some(queued)
+    }
+
+    /// The key that opens the error log, if one does.
+    pub(crate) fn show_errors_key(&self) -> Option<String> {
+        keymap::key_for(&self.keymap, &Action::ShowErrors)
+    }
+
+    /// What the view on screen is doing, or has just done.
+    pub(crate) fn activity(&self) -> Option<String> {
+        if self.view.loading {
+            let spinner = self.spinner_char();
+            // A reload's count would sit oddly under the rows already listed.
+            Some(if self.view.items.len() > self.view.loaded_count {
+                format!("{spinner} Reloading {}...", self.view.name)
+            } else {
+                format!(
+                    "{spinner} Loading {}... ({} found)",
+                    self.view.name, self.view.loaded_count
+                )
+            })
+        } else if self.view.is_busy() {
+            Some(format!(
+                "{} {} operation(s) in progress...",
+                self.spinner_char(),
+                self.view.busy_items()
+            ))
+        } else {
+            let elapsed = SystemTime::now()
+                .duration_since(self.view.operations_done_at?)
+                .unwrap_or_default();
+            (elapsed < self.notice_duration()).then(|| "✓ Done".into())
         }
+    }
+
+    /// That a score command is running, once the rows it ranks are listed.
+    pub(crate) fn sorting(&self) -> Option<String> {
+        if self.view.loading {
+            return None;
+        }
+        let name = self.view.scoring_name()?;
+        Some(format!("{} Sorting by {name}...", self.spinner_char()))
     }
 
     /// Put the cursor on the item the view was opened to select, as soon as the
@@ -1195,7 +1229,7 @@ impl App {
 
         ui::list::draw(frame, main_area, self);
 
-        ui::render_status_bar(frame, status_area, self, self.status_text().as_deref());
+        ui::bar::draw_status(frame, status_area, self);
 
         if self.show_help {
             let (global, own) = keymaps_for_view(&self.config, &self.view);
@@ -1226,102 +1260,6 @@ impl App {
         }
         if let Some(confirm) = &self.confirming {
             ui::popup::confirm(frame, area, &confirm.question, &self.theme);
-        }
-    }
-
-    /// What the status bar says besides the filter and search, which are
-    /// shown instead while one is being typed.
-    fn status_text(&self) -> Option<String> {
-        if self.filtering || self.searching {
-            None
-        } else {
-            self.footer_text()
-        }
-    }
-
-    fn footer_text(&self) -> Option<String> {
-        let mut parts = Vec::new();
-
-        // First, so a narrow terminal still shows it.
-        let queued = self.queued_actions.load(Ordering::Relaxed);
-        if queued > 0 && self.leave_pending() {
-            let actions = if queued == 1 { "action" } else { "actions" };
-            parts.push(format!(
-                "{queued} queued {actions} would be dropped. Press again to leave"
-            ));
-        }
-
-        // It answers the key just pressed, so it goes before what can wait.
-        if let Some(message) = self.live_notice() {
-            parts.push(message.to_string());
-        }
-
-        // Early, since the next action on the selection goes by it.
-        if let Some(count) = self.lost_selected() {
-            let rows = if count == 1 { "row" } else { "rows" };
-            parts.push(format!("{count} selected {rows} no longer listed"));
-        }
-
-        if self.view.loading {
-            let spinner = self.spinner_char();
-            // A reload's count would sit oddly under the rows already listed.
-            parts.push(if self.view.items.len() > self.view.loaded_count {
-                format!("{spinner} Reloading {}...", self.view.name)
-            } else {
-                format!(
-                    "{spinner} Loading {}... ({} found)",
-                    self.view.name, self.view.loaded_count
-                )
-            });
-        } else if self.view.is_busy() {
-            let spinner = self.spinner_char();
-            parts.push(format!(
-                "{} {} operation(s) in progress...",
-                spinner,
-                self.view.busy_items()
-            ));
-        } else if let Some(done_at) = self.view.operations_done_at {
-            let elapsed = SystemTime::now()
-                .duration_since(done_at)
-                .unwrap_or_default();
-            if elapsed < DONE_FLASH {
-                parts.push("✓ Done".into());
-            }
-        }
-
-        if !self.view.loading
-            && let Some(name) = self.view.scoring_name()
-        {
-            let spinner = self.spinner_char();
-            parts.push(format!("{spinner} Sorting by {name}..."));
-        }
-
-        if !self.errors.is_empty() {
-            let last = self.errors.back().unwrap();
-            // One line: what follows a newline would be cut off, hint and all.
-            let line = last.1.lines().find(|line| !line.trim().is_empty());
-            let line = line.unwrap_or_default().trim();
-            let msg = if line.chars().count() > 40 {
-                let truncated: String = line.chars().take(39).collect();
-                format!("{truncated}…")
-            } else {
-                line.to_string()
-            };
-            let how = keymap::key_for(&self.keymap, &Action::ShowErrors)
-                .map(|key| format!(" · {key} to show"))
-                .unwrap_or_default();
-            parts.push(format!(
-                "⚠ {}: {} ({} total){how}",
-                last.0,
-                msg,
-                self.errors.len()
-            ));
-        }
-
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join(" │ "))
         }
     }
 
@@ -1461,6 +1399,7 @@ impl App {
     }
 
     fn start_search(&mut self, direction: SearchDirection) {
+        self.withdraw_leave_warning();
         self.searching = true;
         self.search_prompt = Some(SearchPromptState {
             query: self.search_query.clone(),
@@ -1714,7 +1653,10 @@ impl App {
                     self.show_errors = true;
                 }
             }
-            Action::Filter => self.filtering = true,
+            Action::Filter => {
+                self.withdraw_leave_warning();
+                self.filtering = true;
+            }
             Action::ToggleFilterOn => self.toggle_filter_on(),
             Action::Search => self.start_search(SearchDirection::Forward),
             Action::SearchBackward => self.start_search(SearchDirection::Backward),
@@ -2762,6 +2704,12 @@ impl App {
         false
     }
 
+    /// Ask again the next time. At a prompt the keys are text, so there is no
+    /// trying again and the warning would only be in the way.
+    fn withdraw_leave_warning(&mut self) {
+        self.leave_warned = None;
+    }
+
     /// Whether a warning about leaving is waiting to be confirmed.
     fn leave_pending(&self) -> bool {
         self.leave_warned
@@ -3295,7 +3243,7 @@ open = { run = "true", mode = "handoff" }
 
         assert_eq!(app.view.sort_name(), None);
         assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
-        assert_eq!(ui::sort_title(&app), None);
+        assert_eq!(ui::bar::sort_title(&app), None);
         assert_eq!(app.view.scoring_name(), None);
         assert!(app.view.scores.is_empty());
     }
@@ -3306,7 +3254,7 @@ open = { run = "true", mode = "handoff" }
         finish_list(&mut app).await;
 
         assert_eq!(app.view.sort_name(), Some("used"));
-        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: Popular"));
+        assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: Popular"));
     }
 
     #[tokio::test]
@@ -3465,7 +3413,7 @@ order = "desc"
 
         press(&mut app, KeyCode::Char('u'));
         assert_eq!(app.view.sort_name(), None);
-        assert_eq!(ui::sort_title(&app), None);
+        assert_eq!(ui::bar::sort_title(&app), None);
         assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
         assert_eq!(current(&app), "charlie", "the current item stays current");
         assert_eq!(app.list_selected(), 1);
@@ -3479,7 +3427,7 @@ order = "desc"
         press(&mut app, KeyCode::Char('u'));
         assert_eq!(app.view.sort_name(), None);
         assert_eq!(app.view.scoring_name(), None, "the score command stops");
-        assert_eq!(ui::sort_title(&app), None);
+        assert_eq!(ui::bar::sort_title(&app), None);
         assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
         app.drain_status();
         assert!(app.errors.is_empty());
@@ -3517,7 +3465,7 @@ label = "A to Z"
         .unwrap();
         let mut app = App::new(config, None, None);
         finish_list(&mut app).await;
-        assert_eq!(ui::sort_title(&app).as_deref(), Some("sort: spaces"));
+        assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: spaces"));
 
         press(&mut app, KeyCode::Char('S'));
         assert_eq!(
@@ -6529,11 +6477,11 @@ command = "true"
     #[tokio::test]
     async fn the_title_bar_says_what_a_view_was_opened_with() {
         let mut app = app_on_repos(&["/code/one"]);
-        assert_eq!(ui::view_title(&app, 1), "repos · 1");
+        assert_eq!(ui::bar::view_title(&app, 1), "repos · 1");
 
         press(&mut app, KeyCode::Char('b'));
 
-        assert_eq!(ui::view_title(&app, 0), "branches: /code/one · 0");
+        assert_eq!(ui::bar::view_title(&app, 0), "branches: /code/one · 0");
     }
 
     #[tokio::test]
@@ -6542,7 +6490,7 @@ command = "true"
         press(&mut app, KeyCode::Char('b'));
         let width = |text: &str| ratatui::text::Line::from(text).width();
 
-        let room = |cells| ui::view_title_within(&app, 7, cells);
+        let room = |cells| ui::bar::view_title_within(&app, 7, cells);
         assert_eq!(
             room(80),
             "branches: /home/someone/code/portal/src/ui · 0",
@@ -6555,8 +6503,10 @@ command = "true"
         );
         assert!(width(&short) <= 30, "{short}");
         assert!(short.ends_with("/src/ui · 0"), "the count stays: {short}");
-        // Too little room to say anything of it: all of it, for Ratatui to cut.
-        assert_eq!(room(8), room(80));
+        // With no room to say anything of it, the label goes next, and then
+        // the counts stand alone.
+        assert_eq!(room(8), "bra… · 0");
+        assert_eq!(room(4), "0");
     }
 
     #[tokio::test]
@@ -7385,7 +7335,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         assert_eq!(filters(&temp), ["[]", "[zzz]"]);
         assert_eq!(shown(&app), ["ant", "bee", "cat"]);
         assert_eq!(app.targets(RunOn::Matching).len(), 3);
-        assert_eq!(ui::view_title(&app, 3), "v · 3");
+        assert_eq!(ui::bar::view_title(&app, 3), "v · 3");
         run_named(&mut app, "each");
         assert_eq!(ran(&mut app, &temp).await, ["ant", "bee", "cat"]);
 
@@ -7551,7 +7501,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
 
         // The old rows are still there, and can be used one by one.
         assert_eq!(shown(&app), ["ant", "bee", "cat"]);
-        assert_eq!(ui::view_title(&app, 3), "v · 3 outdated · 1 selected");
+        assert_eq!(ui::bar::view_title(&app, 3), "v · 3 outdated · 1 selected");
         run_named(&mut app, "each");
         assert_eq!(app.notice.as_ref().unwrap().0, ROWS_OUTDATED);
         assert!(app.view.actions_running.is_empty());
@@ -7565,7 +7515,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         listed(&mut app).await;
         let footer = app.footer_text().unwrap_or_default();
         assert!(!footer.contains(ROWS_OUTDATED), "{footer}");
-        assert_eq!(ui::view_title(&app, 2), "v · 2");
+        assert_eq!(ui::bar::view_title(&app, 2), "v · 2");
         run_named(&mut app, "each");
         assert_eq!(ran(&mut app, &temp).await, ["ant", "cat"]);
     }
@@ -7655,7 +7605,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         listed(&mut app).await;
         assert_eq!((app.filter_text(), shown(&app)), ("b", vec!["bee"]));
         assert_eq!(
-            ui::view_title(&app, 1),
+            ui::bar::view_title(&app, 1),
             "v · 1",
             "the filter isn't named twice"
         );
@@ -7681,12 +7631,16 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
 
     /// The line along the bottom, as drawn on a terminal 40 columns wide.
     fn status_line(app: &mut App) -> String {
+        status_line_at(app, 40)
+    }
+
+    fn status_line_at(app: &mut App, width: u16) -> String {
         use ratatui::backend::TestBackend;
         app.take_redraw();
-        let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
         let buffer = terminal.backend().buffer();
-        (0..40).map(|x| buffer[(x, 9)].symbol()).collect()
+        (0..width).map(|x| buffer[(x, 9)].symbol()).collect()
     }
 
     #[tokio::test]
@@ -7698,6 +7652,8 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         listed(&mut app).await;
         assert!(!app.show_errors, "no popup to take the next key");
         assert_eq!(app.errors.len(), 1);
+        let line = status_line(&mut app);
+        assert_eq!(line, "Filter: a                ⚠ v: list comm…");
 
         unflag(&temp, "fail");
         type_keys(&mut app, "nt");
@@ -7756,18 +7712,207 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         finish_list(&mut app).await;
         app.push_error("v".into(), "broke".into());
         let line = status_line(&mut app);
-        assert!(line.starts_with("⚠ v: broke"), "{line}");
+        assert!(line.ends_with("  ⚠ v: broke (1 total)"), "{line}");
         assert!(!line.contains('…'), "nothing is cut: {line}");
 
         filter_by(&mut app, &"a".repeat(50));
         let line = status_line(&mut app);
         assert!(line.starts_with("Filter: aaa"), "{line}");
-        assert!(line.ends_with("… ⚠ errors"), "no key is bound here: {line}");
+        assert!(
+            line.ends_with("…   ⚠ v: broke"),
+            "no key is bound here: {line}"
+        );
 
         let key = Key::from(KeyEvent::from(KeyCode::Char('e')));
         app.keymap.insert(key, Action::ShowErrors);
         let line = status_line(&mut app);
-        assert!(line.ends_with("… ⚠ e to show"), "{line}");
+        assert!(line.ends_with("…   ⚠ 1 · e to show"), "{line}");
+    }
+
+    /// A themed app with `e` showing errors and these keys besides.
+    fn barred_app(settings: &str) -> App {
+        let config = Config::from_str(&format!(
+            "{settings}\n[views.v.list]\ncommand = \"true\"\n\
+             [keybindings]\n\"e\" = \"show_errors\"\n\"q\" = \"quit\"\n\
+             \"/\" = \"search\"\n\"=\" = \"filter\"\n"
+        ))
+        .unwrap();
+        App::new(config, None, None)
+    }
+
+    #[test]
+    fn the_warning_about_queued_actions_is_whole_at_40_columns() {
+        let mut app = barred_app("");
+        app.set_filter(&"a long filter ".repeat(9));
+        app.set_applied_filter();
+        app.search_query = "something searched for".into();
+        app.push_error("v".into(), "broke".into());
+        app.notice = Some(("Copied".into(), Instant::now()));
+        app.view.lost_selected = Some((2, None));
+        app.view.loading = true;
+        for queued in [1, 12, 999] {
+            app.queued_actions.store(queued, Ordering::Relaxed);
+            app.leave_warned = Some(Instant::now());
+            let line = status_line(&mut app);
+            assert_eq!(
+                line.trim_end(),
+                format!("Press again to leave and drop {queued} queued")
+            );
+        }
+        let line = status_line_at(&mut app, 200);
+        assert!(
+            line.starts_with("Filter: a long"),
+            "where there's room: {line}"
+        );
+        assert!(
+            line.contains("999 queued actions would be dropped. Press again to leave"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn opening_a_prompt_withdraws_the_warning_about_leaving() {
+        for open in ['=', '/'] {
+            let mut app = barred_app("");
+            app.queued_actions.store(2, Ordering::Relaxed);
+            press(&mut app, KeyCode::Char('q'));
+            assert!(app.leave_warning().is_some());
+
+            press(&mut app, KeyCode::Char(open));
+            assert!(app.leave_warning().is_none());
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Char('q'));
+            assert!(app.running, "it asks again");
+        }
+    }
+
+    #[test]
+    fn errors_stay_at_the_right_edge_as_other_things_come_and_go() {
+        let mut app = barred_app("");
+        app.push_error("v".into(), "broke".into());
+        let error = "⚠ v: broke (1 total) · e to show";
+        let changes: [fn(&mut App); 5] = [
+            |_| {},
+            |app| app.view.operations_done_at = Some(SystemTime::now()),
+            |app| app.notice = Some(("Copied".into(), Instant::now())),
+            |app| {
+                app.set_filter("abc");
+                app.set_applied_filter();
+            },
+            |app| app.filtering = true,
+        ];
+        for change in changes {
+            change(&mut app);
+            let line = status_line_at(&mut app, 80);
+            assert!(line.ends_with(error), "{line}");
+        }
+        app.filtering = false;
+        let line = status_line_at(&mut app, 80);
+        assert!(
+            line.starts_with("Filter: abc │ Copied │ ✓ Done │ "),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn an_open_prompt_keeps_its_width_and_scrolls_as_it_is_typed_in() {
+        use ratatui::backend::TestBackend;
+        let mut app = barred_app("");
+        app.push_error("v".into(), "a rather long error message".into());
+        app.view.operations_done_at = Some(SystemTime::now());
+        let draw = |app: &mut App| {
+            let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let line: String = (0..60).map(|x| buffer[(x, 9)].symbol()).collect();
+            let cursor = (0..60).find(|&x| {
+                buffer[(x, 9)]
+                    .modifier
+                    .contains(ratatui::style::Modifier::REVERSED)
+            });
+            (line, cursor)
+        };
+        press(&mut app, KeyCode::Char('='));
+        let (empty, cursor) = draw(&mut app);
+        assert_eq!(cursor, Some(8), "after the label: {empty}");
+        let beside = |line: &str| line[line.find(" │ ").unwrap()..].to_string();
+
+        type_keys(&mut app, "abc");
+        let (short, cursor) = draw(&mut app);
+        assert_eq!(cursor, Some(11), "{short}");
+        assert_eq!(beside(&short), beside(&empty), "nothing moved");
+
+        type_keys(&mut app, &"0123456789".repeat(4));
+        let (long, cursor) = draw(&mut app);
+        assert_eq!(beside(&long), beside(&empty), "nothing moved");
+        assert!(long.starts_with("Filter: "), "{long}");
+        assert!(long.contains("789"), "the end shows: {long}");
+        assert!(!long.contains("abc"), "the start has scrolled off: {long}");
+        assert!(cursor.is_some_and(|x| x > 11), "{long}");
+    }
+
+    #[test]
+    fn hints_use_the_room_left_and_none_of_a_prompt() {
+        let mut app = barred_app("");
+        app.view.operations_done_at = Some(SystemTime::now());
+        let line = status_line_at(&mut app, 80);
+        assert!(line.starts_with("✓ Done │ / search · = filter"), "{line}");
+        assert_eq!(status_line_at(&mut app, 20).trim_end(), "✓ Done │ / search");
+        press(&mut app, KeyCode::Char('='));
+        let line = status_line_at(&mut app, 80);
+        assert!(!line.contains("search"), "keys are text here: {line}");
+    }
+
+    #[test]
+    fn notice_duration_says_how_long_notices_and_done_show() {
+        let millis = Duration::from_millis;
+        for (setting, lasts) in [("", 3000), ("notice_duration = 100", 100)] {
+            let mut app = barred_app(setting);
+            for (ago, shown) in [(lasts - 50, true), (lasts + 50, false)] {
+                app.notice = Some(("Copied".into(), Instant::now() - millis(ago)));
+                app.view.lost_selected = Some((1, Some(Instant::now() - millis(ago))));
+                app.view.operations_done_at = Some(SystemTime::now() - millis(ago));
+                assert_eq!(app.live_notice().is_some(), shown, "{setting}");
+                assert_eq!(app.lost_selected().is_some(), shown, "{setting}");
+                assert_eq!(app.activity().is_some(), shown, "{setting}");
+                let wake = app.next_wake();
+                assert_eq!(wake.is_some(), shown, "{setting} {wake:?}");
+                assert!(wake.is_none_or(|wait| wait <= millis(50)), "{wake:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_notice_duration_of_zero_shows_none_and_wakes_for_none() {
+        let mut app = barred_app("notice_duration = 0");
+        app.take_redraw();
+        app.notice = Some(("Copied".into(), Instant::now()));
+        app.view.lost_selected = Some((1, None));
+        app.view.operations_done_at = Some(SystemTime::now());
+        app.take_redraw();
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(app.footer_text(), None);
+        assert_eq!(app.next_wake(), None);
+        // Leaving has its own time.
+        app.queued_actions.store(1, Ordering::Relaxed);
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.leave_warning().is_some());
+    }
+
+    #[test]
+    fn a_notice_duration_that_isnt_milliseconds_is_refused() {
+        for value in ["-1", "\"3s\""] {
+            let error = Config::from_str(&format!("notice_duration = {value}")).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("notice_duration"),
+                "{error:#}"
+            );
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(&path, "notice_duration = 5\n").unwrap();
+        let config = Config::load_view(Some(path), None).unwrap();
+        assert_eq!(config.notice_duration, Some(5));
     }
 
     /// Select these rows, which the view must list.
@@ -7813,18 +7958,18 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         select(&mut app, &["bee"]);
         type_keys(&mut app, "=a");
         listed(&mut app).await;
-        app.take_redraw();
+        let line = status_line(&mut app);
         assert!(
-            matches!(app.view.lost_selected, Some((1, None))),
-            "its time hasn't started"
+            line.contains("1 selected gone"),
+            "beside the prompt: {line}"
+        );
+        assert!(
+            matches!(app.view.lost_selected, Some((1, Some(_)))),
+            "it can be seen, so its time has started"
         );
         press(&mut app, KeyCode::Enter);
         let line = status_line(&mut app);
-        assert!(
-            line.starts_with("1 selected row no longer listed"),
-            "{line}"
-        );
-        assert!(matches!(app.view.lost_selected, Some((1, Some(_)))));
+        assert!(line.contains("1 selected row no longer listed"), "{line}");
 
         app.view.lost_selected = None;
         select(&mut app, &["ant"]);
@@ -8021,7 +8166,7 @@ refresh = "list"
     }
 
     #[tokio::test]
-    async fn a_notice_goes_first_on_the_line() {
+    async fn a_long_filter_gives_way_to_a_notice() {
         let (mut app, temp) = filtering_app("", "", None);
         open(&mut app).await;
         flag(&temp, "hold");
@@ -8041,7 +8186,7 @@ refresh = "list"
         app.notice = Some(("Copied".into(), Instant::now()));
         app.view.lost_selected = None;
         let line = status_line(&mut app);
-        assert!(line.starts_with("Copied │ "), "{line}");
+        assert!(line.contains("… │ Copied"), "{line}");
         unflag(&temp, "hold");
         listed(&mut app).await;
     }
@@ -9483,6 +9628,14 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
         assert!(screen.contains("Enter or y: yes"), "{screen}");
     }
 
+    impl App {
+        /// What the status bar says besides the filter, search, and hints.
+        fn footer_text(&self) -> Option<String> {
+            let messages = ui::bar::messages(self);
+            (!messages.is_empty()).then(|| messages.join(" │ "))
+        }
+    }
+
     // ── redrawing ────────────────────────────────────────────────────
 
     #[test]
@@ -9517,22 +9670,22 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
         assert!(app.take_redraw(), "the message appeared");
         assert!(!app.take_redraw());
 
-        let long_ago = Instant::now() - NOTICE - Duration::from_secs(1);
+        let long_ago = Instant::now() - notice() - Duration::from_secs(1);
         app.notice = Some(("Refreshing".into(), long_ago));
         assert!(app.take_redraw(), "the message went away");
         assert!(!app.take_redraw());
     }
 
     #[test]
-    fn the_status_text_stands_in_for_what_is_hidden_while_typing() {
+    fn a_message_beside_a_prompt_asks_for_a_redraw_when_it_goes() {
         let mut app = themed_app();
         app.notice = Some(("Refreshing".into(), Instant::now()));
         app.take_redraw();
 
-        // A message under a prompt isn't on screen, so its expiry isn't news.
         app.filtering = true;
-        assert!(app.take_redraw(), "the prompt replaced the message");
+        assert!(app.take_redraw(), "the prompt opened");
         app.notice = None;
+        assert!(app.take_redraw(), "the message was beside it");
         assert!(!app.take_redraw());
     }
 
@@ -9550,6 +9703,11 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
     }
 
     // ── sleeping ─────────────────────────────────────────────────────
+
+    /// How long a notice stays when nothing says.
+    fn notice() -> Duration {
+        Duration::from_millis(NOTICE_DURATION_MS)
+    }
 
     #[test]
     fn an_idle_app_has_nothing_to_wake_for() {
@@ -9571,11 +9729,11 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
         app.notice = Some(("Refreshing".into(), Instant::now()));
         let wait = app.next_wake().unwrap();
         assert!(
-            wait > NOTICE - Duration::from_secs(1) && wait <= NOTICE,
+            wait > notice() - Duration::from_secs(1) && wait <= notice(),
             "{wait:?}"
         );
 
-        app.notice = Some(("Refreshing".into(), Instant::now() - NOTICE * 2));
+        app.notice = Some(("Refreshing".into(), Instant::now() - notice() * 2));
         assert_eq!(app.next_wake(), None, "it's over already");
     }
 
@@ -9584,9 +9742,9 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
         let mut app = themed_app();
         app.view.operations_done_at = Some(SystemTime::now());
         let wait = app.next_wake().unwrap();
-        assert!(wait <= DONE_FLASH, "{wait:?}");
+        assert!(wait <= notice(), "{wait:?}");
 
-        app.view.operations_done_at = Some(SystemTime::now() - DONE_FLASH * 2);
+        app.view.operations_done_at = Some(SystemTime::now() - notice() * 2);
         assert_eq!(app.next_wake(), None);
     }
 
@@ -9636,7 +9794,7 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
         for (name, set) in states {
             let mut app = themed_app();
             set(&mut app);
-            assert!(app.status_text().is_some(), "{name} shows in the status");
+            assert!(app.footer_text().is_some(), "{name} shows in the status");
             assert!(app.next_wake().is_some(), "{name} doesn't wake the app");
         }
     }
@@ -9703,7 +9861,7 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
     #[tokio::test]
     async fn a_message_wakes_the_app_when_it_ends() {
         let mut app = themed_app();
-        let almost_over = Instant::now() - NOTICE + Duration::from_millis(150);
+        let almost_over = Instant::now() - notice() + Duration::from_millis(150);
         app.notice = Some(("Refreshing".into(), almost_over));
 
         let started = Instant::now();
@@ -10185,14 +10343,14 @@ signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} !=
         let (mut app, _temp) = selecting_app(&FOUR);
         toggle(&mut app, &["alpha", "bravo"]);
         assert_eq!(
-            ui::view_title(&app, app.filtered_indices().len()),
+            ui::bar::view_title(&app, app.filtered_indices().len()),
             "v · 4 · 2 selected"
         );
 
         app.filter_textarea = filter_input(&app.theme, "alpha".into());
         app.apply_filter();
         assert_eq!(
-            ui::view_title(&app, app.filtered_indices().len()),
+            ui::bar::view_title(&app, app.filtered_indices().len()),
             "v · 1 / 4 · 2 selected, 1 hidden"
         );
         press(&mut app, KeyCode::Char('u'));

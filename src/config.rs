@@ -43,6 +43,8 @@ pub struct Config {
     /// The milliseconds typing pauses before a filter applies, unless a view
     /// says otherwise.
     pub filter_debounce: Option<u64>,
+    /// The milliseconds a notice shows. 0 shows none.
+    pub notice_duration: Option<u64>,
     /// Whether views whose own `startup_single_match_action` is unset run
     /// `default_action` at startup. `None` and `Some(true)` mean yes; `false`
     /// means off by default.
@@ -222,6 +224,9 @@ struct ConfigFile {
     /// How long typing pauses before a filter applies, for views that don't say.
     #[serde(default)]
     filter_debounce: Option<u64>,
+    /// How long a notice shows.
+    #[serde(default)]
+    notice_duration: Option<u64>,
     /// The default for a view's `startup_single_match_action`: absent or true
     /// means run `default_action`, false means off by default.
     #[serde(default)]
@@ -972,6 +977,9 @@ impl Config {
         }
         if file.filter_debounce.is_some() {
             self.filter_debounce = file.filter_debounce;
+        }
+        if file.notice_duration.is_some() {
+            self.notice_duration = file.notice_duration;
         }
         if file.startup_single_match_action.is_some() {
             self.startup_single_match_action = file.startup_single_match_action;
