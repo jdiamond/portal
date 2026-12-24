@@ -120,13 +120,7 @@ fn print_all(text: &str) -> Result<()> {
 fn run_list(config: &config::Config, query: &str) -> Result<Vec<String>> {
     let mut view = View::from_config(config.active_view());
     // A list command that filters is told the query before it runs.
-    let filtered_by_command = match view.filter_var().map(str::to_string) {
-        Some(var) => {
-            view.set_var(&var, query);
-            true
-        }
-        None => false,
-    };
+    view.set_filter(query);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -134,7 +128,7 @@ fn run_list(config: &config::Config, query: &str) -> Result<Vec<String>> {
             process::kill_on_signals()?;
             view.load_items().await
         })?;
-    if filtered_by_command || query.is_empty() {
+    if view.filter_var().is_some() || query.is_empty() {
         return Ok(view
             .items
             .iter()
@@ -285,6 +279,29 @@ mod tests {
         // An empty query lists all, whatever the var starts as.
         assert_eq!(run_list(&config, "").unwrap(), ["alpha", "beta"]);
         assert_eq!(fs::read_to_string(log).unwrap(), "[bet a]\n[]\n");
+    }
+
+    #[test]
+    fn a_default_sort_with_vars_orders_what_is_listed_in_one_run() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = tmp.path().join("config.toml");
+        fs::write(&config_path, "default_view = \"mine.toml\"\n").unwrap();
+        let log = tmp.path().join("log");
+        fs::write(
+            tmp.path().join("mine.toml"),
+            format!(
+                "[views.mine]\ndefault_sort = \"oldest\"\n[views.mine.vars]\norder = \"\"\n\
+                 [views.mine.sorts.oldest]\nvars = {{ order = \"-r\" }}\n\
+                 [views.mine.list]\n\
+                 command = '''echo \"[$order]\" >> \"{}\"; printf 'alpha\\nbeta\\n' | sort $order'''\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        let config = config::Config::load(Some(config_path)).unwrap();
+
+        assert_eq!(run_list(&config, "").unwrap(), ["beta", "alpha"]);
+        assert_eq!(fs::read_to_string(log).unwrap(), "[-r]\n");
     }
 
     #[test]

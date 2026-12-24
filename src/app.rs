@@ -239,8 +239,8 @@ impl App {
         // Where the list command filters, it's told before it first runs, and
         // without one the var's own value is the filter.
         let startup_filter = initial_filter.as_ref().is_some_and(|text| !text.is_empty());
-        if let (Some(var), Some(text)) = (view.filter_var().map(str::to_string), &initial_filter) {
-            view.set_var(&var, text);
+        if let Some(text) = &initial_filter {
+            view.set_filter(text);
         }
         let applied_filter = view
             .filter_value()
@@ -447,7 +447,7 @@ impl App {
     fn jump_to_only_match(&mut self) -> bool {
         if !self.startup_filter
             || !self.view.list_complete
-            || !self.view.rows_match_filter()
+            || !self.view.rows_current()
             || self.show_errors
             || self.filtered_indices().len() != 1
         {
@@ -726,7 +726,7 @@ impl App {
                 Ok(command) => {
                     let target = workers::ActionTarget {
                         id: item.id.clone(),
-                        env: self.view.env.clone(),
+                        env: self.view.env(),
                         item_id: item_target(item).to_string(),
                         item_name: name,
                         command,
@@ -890,8 +890,8 @@ impl App {
     /// The notice to show, while it still says something.
     pub(crate) fn live_notice(&self) -> Option<&str> {
         let (message, since) = self.notice.as_ref()?;
-        // Nothing is left to explain once the rows are the filter's.
-        let answered = message == ROWS_OUTDATED && self.view.rows_match_filter();
+        // Nothing is left to explain once the rows are current.
+        let answered = message == ROWS_OUTDATED && self.view.rows_current();
         (since.elapsed() < self.notice_duration() && !answered).then_some(message.as_str())
     }
 
@@ -999,7 +999,7 @@ impl App {
         self.view.mark_stale(matching);
         self.requested = self.current_item().map(|item| item.id.clone());
         if filtered {
-            let matching = match self.view.rows_match_filter() {
+            let matching = match self.view.rows_current() {
                 true => " matching",
                 false => "",
             };
@@ -1281,26 +1281,23 @@ impl App {
     fn set_applied_filter(&mut self) {
         self.filter_typed_at = None;
         self.applied_filter = self.typed_filter().to_string();
-        match self.view.filter_var().map(str::to_string) {
-            // The list command filters, so a new filter is a new list.
-            Some(var) => {
-                let filter = self.applied_filter.clone();
-                self.relist_with(&[(&var, &filter)]);
-            }
-            None => self.recompute_cache(),
+        // Where the list command filters, a new filter is a new list.
+        if self.view.filter_var().is_some() {
+            let filter = self.applied_filter.clone();
+            self.relist_with(|view| view.set_filter(&filter));
+        } else {
+            self.recompute_cache();
         }
         self.redraw = true;
     }
 
-    /// Set vars of the view on screen and, if any of them changed, list it
-    /// again. That cancels the listing in progress, along with its processes
-    /// and whatever it has sent that hasn't been read.
-    fn relist_with(&mut self, vars: &[(&str, &str)]) {
-        let mut changed = false;
-        for (name, value) in vars {
-            changed |= self.view.set_var(name, value);
-        }
-        if changed {
+    /// Make a change to the view on screen and, if that changed any var's value,
+    /// list it again. That cancels the listing in progress, along with its
+    /// processes and whatever it has sent that hasn't been read.
+    fn relist_with(&mut self, change: impl FnOnce(&mut View)) {
+        let before = self.view.env();
+        change(&mut self.view);
+        if self.view.env() != before {
             self.load_view();
         }
     }
@@ -1779,9 +1776,9 @@ impl App {
     /// Run a command against the rows its `run_on` names, after asking if it
     /// says to.
     fn run_command(&mut self, action: &CommandConfig) {
-        // Rows of another filter are on screen until the list command has
-        // listed this one's, or for good if it failed.
-        if action.run_on == RunOn::Matching && !self.view.rows_match_filter() {
+        // Rows listed for other vars are on screen until the list command has
+        // listed them for these, or for good if it failed.
+        if action.run_on == RunOn::Matching && !self.view.rows_current() {
             self.notice = Some((ROWS_OUTDATED.into(), Instant::now()));
             return;
         }
@@ -2324,9 +2321,9 @@ impl App {
             return self.report(view.into(), anyhow::anyhow!("there is no view `{view}`"));
         };
         // What this view was opened with carries over to the ones it declares.
-        let current = self.view.current_args();
+        let carried = self.view.carried_args();
         let opened_with = |var: &str| self.view.args.iter().any(|(name, _)| name == var);
-        let mut args: BTreeMap<String, String> = current
+        let mut args: BTreeMap<String, String> = carried
             .iter()
             .filter(|(var, _)| opened_with(var) && target.vars.contains_key(var))
             .cloned()
@@ -2353,6 +2350,7 @@ impl App {
             return;
         }
         let own = self.own_vars();
+        let current = self.view.current_args();
         let mut select = None;
         for (path, var, argument) in arguments {
             let value = match argument.evaluate_optional(item.as_ref(), &own, &current) {
@@ -2391,7 +2389,7 @@ impl App {
         let here = self.view.location();
         // What's on screen: the view as opened, but with the filter it has now.
         let current = Location {
-            args: self.view.current_args(),
+            args: self.view.carried_args(),
             ..here.clone()
         };
         if target == current {
@@ -2577,7 +2575,9 @@ impl App {
         if self.view.active_sort == sort {
             return;
         }
-        self.view.active_sort = sort;
+        // A sort that sets vars, or the one left behind, lists again.
+        self.relist_with(|view| view.active_sort = sort);
+        // Listing again has started the score command, if the sort has one.
         self.view.score_active_sort();
         self.recompute_cache();
         if self.selection_moved {
@@ -2805,6 +2805,7 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
     let (Some(template), Some(tx)) = (view.details.clone(), view.status_tx.clone()) else {
         return errors;
     };
+    let env = view.env();
     let mut targets = Vec::new();
     for index in indices {
         let Some(item) = view.items.get_mut(index) else {
@@ -2816,7 +2817,7 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
                 view.details_running.insert(item.id.clone());
                 view.operations_done_at = None;
                 targets.push(workers::DetailsTarget {
-                    env: view.env.clone(),
+                    env: env.clone(),
                     item_id: item.id.clone(),
                     command,
                     cwd: item_path(item),
@@ -6469,13 +6470,22 @@ command = "true"
         assert_eq!(args(&app), [("repo", "/code/two")]);
         let env = |name: &str| {
             app.view
-                .env
-                .iter()
+                .env()
+                .into_iter()
                 .find(|(var, _)| var == name)
-                .map(|(_, value)| value.as_str())
+                .map(|(_, value)| value)
         };
-        assert_eq!(env("repo"), Some("/code/two"), "stands in for the default");
-        assert_eq!(env("untouched"), Some("x"), "the rest keep theirs");
+        let repo = env("repo");
+        assert_eq!(
+            repo.as_deref(),
+            Some("/code/two"),
+            "stands in for the default"
+        );
+        assert_eq!(
+            env("untouched").as_deref(),
+            Some("x"),
+            "the rest keep theirs"
+        );
         assert!(app.keymap.contains_key(&Key::from(KeyCode::Char('c'))));
     }
 
@@ -7536,7 +7546,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         assert_eq!(shown(&app), ["ant", "bee", "cat"]);
         assert!(app.show_errors);
         assert!(app.errors[0].1.contains("broke"));
-        assert!(!app.view.rows_match_filter());
+        assert!(!app.view.rows_current());
         run_named(&mut app, "each");
         assert!(app.view.actions_running.is_empty());
         // The same text isn't tried again by itself.
@@ -7546,7 +7556,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         // The old rows are the empty filter's, even before it has listed again.
         flag(&temp, "hold");
         filter_by(&mut app, "");
-        assert!(app.view.rows_match_filter());
+        assert!(app.view.rows_current());
         unflag(&temp, "hold");
         listed(&mut app).await;
     }
@@ -7559,17 +7569,17 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         app.load_view();
         drain_until(&mut app, |app| !app.view.items.is_empty()).await;
         // As in any view, what has been listed so far matches.
-        assert!(app.view.rows_match_filter());
+        assert!(app.view.rows_current());
 
         filter_by(&mut app, "b");
-        assert!(!app.view.rows_match_filter());
+        assert!(!app.view.rows_current());
         filter_by(&mut app, "");
-        assert!(!app.view.rows_match_filter(), "only some of its rows");
+        assert!(!app.view.rows_current(), "only some of its rows");
 
         unflag(&temp, "partial");
         unflag(&temp, "hold");
         listed(&mut app).await;
-        assert!(app.view.rows_match_filter());
+        assert!(app.view.rows_current());
     }
 
     #[tokio::test]
@@ -7585,7 +7595,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         assert_eq!((app.filter_text(), app.typed_filter()), ("a", "a"));
         assert_eq!(app.view.filter_value(), Some("a"));
         assert_eq!(shown(&app), ["ant", "cat"]);
-        assert!(app.view.list_complete && app.view.rows_match_filter());
+        assert!(app.view.list_complete && app.view.rows_current());
         assert_eq!(filters(&temp), ["[]", "[a]"]);
 
         // A listing left running finishes while away.
@@ -7599,7 +7609,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         .await;
         app.go_back();
         assert_eq!((app.filter_text(), shown(&app)), ("b", vec!["bee"]));
-        assert!(app.view.rows_match_filter());
+        assert!(app.view.rows_current());
     }
 
     #[tokio::test]
@@ -7630,6 +7640,463 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
         filter_by(&mut app, "c");
         run_named(&mut app, "away");
         assert_eq!(app.view.args, [("q".to_string(), "c".to_string())]);
+    }
+
+    // ── a list command that sorts ────────────────────────────────────
+
+    /// A list command that does the sorting: it logs the vars it was given,
+    /// then lists in that order the words holding `q`. Files beside the log
+    /// change how it goes: `hold` keeps it waiting, `fail` fails it, `partial`
+    /// prints a row before waiting, `spawn` has it start a child and wait,
+    /// once, and `short` has it leave out `bee`.
+    const SORTING_LIST: &str = r#"
+printf '%s[%s]\n' "$order" "$q" >> "$dir/runs"
+if [ -e "$dir/spawn" ]; then rm "$dir/spawn"; sleep 30 & echo $! > "$dir/child"; wait; fi
+if [ -e "$dir/partial" ]; then echo ant; fi
+while [ -e "$dir/hold" ]; do sleep 0.01; done
+if [ -e "$dir/fail" ]; then echo broke >&2; exit 1; fi
+words="bee ant cat"
+if [ "$order" = up ]; then words="ant bee cat"; fi
+if [ "$order" = down ]; then words="cat bee ant"; fi
+for word in $words; do
+  if [ -e "$dir/short" ] && [ $word = bee ]; then continue; fi
+  case $word in *"$q"*) echo "$word";; esac
+done
+"#;
+
+    /// An app on view `v`, whose list command sorts by `order` and filters by
+    /// `q`. `view` goes in the view's table, and `list` in its list command's.
+    fn sorting_app(view: &str, list: &str) -> (App, tempfile::TempDir) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().display();
+        let config = Config::from_str(&format!(
+            r#"
+[views.v]
+{view}
+
+[views.v.vars]
+order = ""
+q = ""
+tag = "plain"
+dir = "{dir}"
+
+[views.v.list]
+{list}
+command = '''{SORTING_LIST}'''
+
+[views.v.sorts.up]
+vars = {{ order = "up", tag = "upward" }}
+
+[views.v.sorts.down]
+vars = {{ order = "down" }}
+label = "Z to A"
+
+[views.v.sorts.name]
+field = "name"
+
+[views.v.sorts.reversed]
+field = "name"
+order = "desc"
+
+[views.v.sorts.used]
+score = 'echo "$order $tag" >> "$dir/scores"; printf "3 cat\n2 ant\n1 bee\n"'
+
+[views.v.sorts."also down"]
+vars = {{ order = "down" }}
+
+[views.v.actions]
+each = {{ run = 'echo {{{{name}}}} >> "$dir/ran"', mode = "background", run_on = "matching" }}
+one = {{ run = 'echo "$order" >> "$dir/ran"', mode = "background" }}
+ask = {{ run = 'true', confirm = '{{vars.order + "/" + vars.tag}}' }}
+again = {{ view = "v" }}
+away = {{ view = "w" }}
+hand = {{ view = "w", with = {{ got = '{{vars.order}}' }} }}
+opened = {{ view = "v", with = {{ order = "down", tag = "given" }} }}
+
+[views.w.vars]
+order = "w"
+got = ""
+
+[views.w.list]
+command = 'echo "$order:$got"'
+
+[keybindings]
+"s" = "next_sort"
+"S" = "select_sort"
+"u" = "unsort"
+"=" = "filter"
+"<Esc>" = "clear"
+"#
+        ))
+        .unwrap();
+        let app = App::new(config, None, None);
+        (app, temp)
+    }
+
+    /// The `order` and filter each run of the list command was given.
+    fn listings(temp: &tempfile::TempDir) -> Vec<String> {
+        filters(temp)
+    }
+
+    fn sort_by(app: &mut App, name: &str) {
+        let sort = app.view.sorts.iter().position(|(sort, _)| sort == name);
+        app.apply_sort(Some(sort.expect("there is such a sort")));
+    }
+
+    fn var(app: &App, name: &str) -> String {
+        let env = app.view.env();
+        let (_, value) = env.into_iter().find(|(var, _)| var == name).unwrap();
+        value
+    }
+
+    fn title_of(app: &App) -> String {
+        ui::bar::view_title(app, app.filtered_indices().len())
+    }
+
+    fn asked(app: &mut App) -> String {
+        run_named(app, "ask");
+        app.confirming.take().unwrap().question
+    }
+
+    #[tokio::test]
+    async fn a_vars_sort_lists_again_and_keeps_the_order_printed() {
+        let (mut app, temp) = sorting_app("", "");
+        open(&mut app).await;
+        assert_eq!(shown(&app), ["bee", "ant", "cat"]);
+
+        sort_by(&mut app, "down");
+        listed(&mut app).await;
+        assert_eq!(shown(&app), ["cat", "bee", "ant"]);
+        assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: Z to A"));
+
+        // `s` cycles through them with the others.
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.view.sort_name(), Some("name"));
+        listed(&mut app).await;
+        assert_eq!(shown(&app), ["ant", "bee", "cat"]);
+        press(&mut app, KeyCode::Char('S'));
+        assert_eq!(
+            app.menu.as_ref().unwrap().highlighted().unwrap().label,
+            "name"
+        );
+        assert_eq!(listings(&temp), ["[]", "down[]", "[]"]);
+    }
+
+    #[tokio::test]
+    async fn leaving_a_sort_puts_back_what_it_alone_set() {
+        let (mut app, _temp) = sorting_app("", "");
+        open(&mut app).await;
+        let both = |app: &App| (var(app, "order"), var(app, "tag"));
+        let expected = |order: &str, tag: &str| (order.to_string(), tag.to_string());
+
+        sort_by(&mut app, "up");
+        assert_eq!(both(&app), expected("up", "upward"));
+        sort_by(&mut app, "down");
+        assert_eq!(both(&app), expected("down", "plain"));
+        sort_by(&mut app, "up");
+        press(&mut app, KeyCode::Char('u'));
+        assert_eq!(both(&app), expected("", "plain"));
+
+        // What `with` gave is what comes back.
+        run_named(&mut app, "opened");
+        listed(&mut app).await;
+        assert_eq!(both(&app), expected("down", "given"));
+        sort_by(&mut app, "up");
+        assert_eq!(both(&app), expected("up", "upward"));
+        sort_by(&mut app, "name");
+        assert_eq!(both(&app), expected("down", "given"));
+        listed(&mut app).await;
+    }
+
+    #[tokio::test]
+    async fn only_a_change_of_values_lists_again() {
+        let (mut app, temp) = sorting_app("", "");
+        open(&mut app).await;
+
+        for sort in ["name", "reversed", "name"] {
+            sort_by(&mut app, sort);
+            assert!(app.view.list_complete, "{sort}");
+        }
+        sort_by(&mut app, "up");
+        listed(&mut app).await;
+        sort_by(&mut app, "up");
+        assert!(app.view.list_complete, "the sort in effect already");
+        sort_by(&mut app, "reversed");
+        listed(&mut app).await;
+        assert_eq!(listings(&temp), ["[]", "up[]", "[]"]);
+
+        // Nor does a sort that sets what the vars hold already: what the view
+        // was opened with, or what another sort set.
+        run_named(&mut app, "opened");
+        listed(&mut app).await;
+        sort_by(&mut app, "down");
+        assert!(app.view.list_complete);
+        sort_by(&mut app, "also down");
+        assert!(app.view.list_complete);
+        assert_eq!(listings(&temp).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_default_sort_with_vars_applies_to_the_first_listing() {
+        let (mut app, temp) = sorting_app(r#"default_sort = "down""#, "");
+        open(&mut app).await;
+        assert_eq!(shown(&app), ["cat", "bee", "ant"]);
+        assert_eq!(title_of(&app), "v · 3");
+        assert_eq!(listings(&temp), ["down[]"]);
+    }
+
+    #[tokio::test]
+    async fn expressions_read_what_the_sort_set_and_other_views_dont_get_it() {
+        let (mut app, temp) = sorting_app("", "");
+        open(&mut app).await;
+        sort_by(&mut app, "up");
+        listed(&mut app).await;
+        assert_eq!(asked(&mut app), "up/upward");
+        run_named(&mut app, "one");
+        assert_eq!(ran(&mut app, &temp).await, ["up"], "commands see it too");
+
+        // Going to the same view, with nothing new, is going nowhere.
+        run_named(&mut app, "again");
+        assert!(app.back.is_empty());
+        assert_eq!(app.view.sort_name(), Some("up"));
+
+        // A var of the same name isn't handed what the sort set,
+        run_named(&mut app, "away");
+        listed(&mut app).await;
+        assert!(app.view.args.is_empty());
+        assert_eq!(shown(&app), ["w:"]);
+
+        // though an expression can ask for it.
+        app.go_back();
+        run_named(&mut app, "hand");
+        listed(&mut app).await;
+        assert_eq!(shown(&app), ["w:up"]);
+
+        // Coming back shows the sort as it was left, running nothing.
+        app.go_back();
+        assert_eq!(app.view.sort_name(), Some("up"));
+        assert_eq!(
+            (var(&app, "order"), title_of(&app)),
+            ("up".into(), "v · 3".into())
+        );
+        assert_eq!(shown(&app), ["ant", "bee", "cat"]);
+        assert!(app.view.list_complete);
+        assert_eq!(listings(&temp), ["[]", "up[]"]);
+    }
+
+    #[tokio::test]
+    async fn what_a_view_was_opened_with_goes_on_whatever_the_sort_sets() {
+        let (mut app, _temp) = sorting_app("", "");
+        open(&mut app).await;
+        run_named(&mut app, "opened");
+        listed(&mut app).await;
+        sort_by(&mut app, "up");
+        listed(&mut app).await;
+        assert_eq!(title_of(&app), "v: down, given · 3");
+
+        run_named(&mut app, "away");
+        assert_eq!(app.view.args, [("order".to_string(), "down".to_string())]);
+        listed(&mut app).await;
+
+        // The sort is no part of which view it is.
+        app.go_back();
+        run_named(&mut app, "again");
+        assert_eq!(app.view.sort_name(), Some("up"));
+        assert_eq!(app.back.len(), 1, "it went nowhere");
+    }
+
+    #[tokio::test]
+    async fn rows_listed_for_other_vars_are_outdated_until_replaced() {
+        let (mut app, temp) = sorting_app("", "");
+        open(&mut app).await;
+        flag(&temp, "hold");
+        sort_by(&mut app, "down");
+
+        assert_eq!(shown(&app), ["bee", "ant", "cat"]);
+        assert_eq!(title_of(&app), "v · 3 outdated");
+        run_named(&mut app, "each");
+        assert_eq!(app.notice.as_ref().unwrap().0, ROWS_OUTDATED);
+        assert!(app.view.actions_running.is_empty());
+
+        // Back to the vars they were listed with, they're current again.
+        sort_by(&mut app, "name");
+        assert_eq!(title_of(&app), "v · 3");
+        run_named(&mut app, "each");
+        assert_eq!(ran(&mut app, &temp).await, ["ant", "bee", "cat"]);
+
+        sort_by(&mut app, "down");
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        assert_eq!(title_of(&app), "v · 3");
+        assert_eq!(shown(&app), ["cat", "bee", "ant"]);
+
+        // A field sort orders the old rows, but they're still old ones.
+        flag(&temp, "hold");
+        sort_by(&mut app, "name");
+        assert_eq!(shown(&app), ["ant", "bee", "cat"]);
+        assert_eq!(title_of(&app), "v · 3 outdated");
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        assert_eq!(title_of(&app), "v · 3");
+    }
+
+    #[tokio::test]
+    async fn a_failed_listing_leaves_a_vars_sort_outdated() {
+        let (mut app, temp) = sorting_app("", "");
+        open(&mut app).await;
+        flag(&temp, "fail");
+        sort_by(&mut app, "down");
+        listed(&mut app).await;
+
+        assert_eq!(shown(&app), ["bee", "ant", "cat"]);
+        assert_eq!(title_of(&app), "v · 3 outdated");
+        assert!(app.errors[0].1.contains("broke"));
+        run_named(&mut app, "each");
+        assert!(app.view.actions_running.is_empty());
+
+        // Choosing it again tries nothing, and leaving it lists again.
+        sort_by(&mut app, "down");
+        assert!(app.view.list_complete);
+        unflag(&temp, "fail");
+        sort_by(&mut app, "name");
+        assert_eq!(title_of(&app), "v · 3");
+        listed(&mut app).await;
+        assert_eq!(listings(&temp), ["[]", "down[]", "[]"]);
+    }
+
+    #[tokio::test]
+    async fn part_of_a_list_a_sort_cut_off_isnt_current() {
+        let (mut app, temp) = sorting_app("", "");
+        flag(&temp, "partial");
+        flag(&temp, "hold");
+        app.load_view();
+        drain_until(&mut app, |app| !app.view.items.is_empty()).await;
+        assert!(app.view.rows_current());
+
+        sort_by(&mut app, "down");
+        assert!(!app.view.rows_current());
+        sort_by(&mut app, "name");
+        assert!(!app.view.rows_current(), "only some of its rows");
+
+        unflag(&temp, "partial");
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        assert!(app.view.rows_current());
+    }
+
+    #[tokio::test]
+    async fn switching_sorts_stops_the_listing_in_progress() {
+        let (mut app, temp) = sorting_app("", "");
+        flag(&temp, "spawn");
+        app.load_view();
+        let child = || std::fs::read_to_string(temp.path().join("child")).unwrap_or_default();
+        drain_until(&mut app, |_| child().ends_with('\n')).await;
+        let child: i32 = child().trim().parse().unwrap();
+
+        // Each cancels the one before, leaving nothing of it behind.
+        for sort in ["up", "down", "up", "down"] {
+            sort_by(&mut app, sort);
+        }
+        drain_until(&mut app, |_| !alive(child)).await;
+        listed(&mut app).await;
+        assert_eq!(shown(&app), ["cat", "bee", "ant"]);
+        assert!(app.view.rows_current());
+        assert!(app.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_cursor_and_selection_follow_a_vars_sort_as_they_do_a_reload() {
+        let (mut app, temp) = sorting_app("", "");
+        open(&mut app).await;
+        sort_by(&mut app, "down");
+        assert_eq!(app.current_item().unwrap().id, "bee", "the old top row");
+        listed(&mut app).await;
+        assert_eq!(app.current_item().unwrap().id, "cat", "the new one");
+
+        // A cursor that was moved stays on its item,
+        app.move_selection(1);
+        app.toggle_select();
+        sort_by(&mut app, "up");
+        listed(&mut app).await;
+        assert_eq!(app.current_item().unwrap().id, "bee");
+        assert!(app.view.marked.contains("bee"));
+
+        // and what isn't listed any more leaves the selection.
+        flag(&temp, "short");
+        sort_by(&mut app, "down");
+        listed(&mut app).await;
+        assert!(app.view.marked.is_empty());
+        assert_eq!(app.lost_selected(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_vars_sort_and_the_listed_filter_each_keep_the_other() {
+        let (mut app, temp) = sorting_app("", r#"filter_var = "q""#);
+        open(&mut app).await;
+        sort_by(&mut app, "down");
+        listed(&mut app).await;
+        filter_by(&mut app, "a");
+        listed(&mut app).await;
+        assert_eq!(shown(&app), ["cat", "ant"]);
+        sort_by(&mut app, "up");
+        listed(&mut app).await;
+        assert_eq!(shown(&app), ["ant", "cat"]);
+        press(&mut app, KeyCode::Char('u'));
+        listed(&mut app).await;
+        assert_eq!(app.filter_text(), "a");
+        assert_eq!(listings(&temp), ["[]", "down[]", "down[a]", "up[a]", "[a]"]);
+
+        // Either one makes rows outdated, and both must be theirs again.
+        flag(&temp, "hold");
+        sort_by(&mut app, "down");
+        filter_by(&mut app, "");
+        sort_by(&mut app, "name");
+        assert!(!app.view.rows_current());
+        filter_by(&mut app, "a");
+        assert!(app.view.rows_current());
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+    }
+
+    #[tokio::test]
+    async fn a_local_filter_ranks_the_rows_a_vars_sort_listed() {
+        let (mut app, temp) = sorting_app(r#"default_sort = "down""#, "");
+        open(&mut app).await;
+        filter_by(&mut app, "t");
+        assert_eq!(shown(&app), ["cat", "ant"], "ties keep the order listed");
+        filter_by(&mut app, "a");
+        assert_eq!(shown(&app), ["ant", "cat"], "the best match comes first");
+        assert_eq!(listings(&temp), ["down[]"]);
+    }
+
+    #[tokio::test]
+    async fn a_score_command_runs_once_per_switch_with_the_vars_in_effect() {
+        let (mut app, temp) = sorting_app("", "");
+        open(&mut app).await;
+        let scored = || std::fs::read_to_string(temp.path().join("scores")).unwrap_or_default();
+        let settled = |app: &App| app.view.list_complete && app.view.scoring.is_none();
+
+        for expected in [
+            // From a sort that changes no vars,
+            " plain\n",
+            // and from one that does, which lists again.
+            " plain\n plain\n",
+        ] {
+            sort_by(&mut app, "used");
+            drain_until(&mut app, settled).await;
+            assert_eq!(scored(), expected);
+            assert_eq!(shown(&app), ["bee", "ant", "cat"]);
+            sort_by(&mut app, "up");
+            drain_until(&mut app, settled).await;
+            assert_eq!(scored(), expected);
+        }
+
+        // A view opened on other values scores with them.
+        run_named(&mut app, "opened");
+        drain_until(&mut app, settled).await;
+        sort_by(&mut app, "used");
+        drain_until(&mut app, settled).await;
+        assert_eq!(scored(), " plain\n plain\ndown given\n");
     }
 
     // ── failures and losses that arrive on their own ─────────────────

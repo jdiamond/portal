@@ -399,7 +399,8 @@ pub struct ViewConfig {
     pub portal_env: Vec<(String, String)>,
 }
 
-/// One ordering of a view's items: by a field, or by a score command.
+/// One ordering of a view's items: by a field, by a score command, or as the
+/// list command prints them once it's given other vars.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SortConfig {
@@ -411,8 +412,13 @@ pub struct SortConfig {
     /// A command that prints a score and an item ID per line.
     #[serde(default)]
     pub score: Option<String>,
+    /// Values for some of the view's vars, for a list command that does the
+    /// sorting.
     #[serde(default)]
-    pub order: SortOrder,
+    pub vars: Option<BTreeMap<String, String>>,
+    /// Which way a field or score goes, ascending when unset.
+    #[serde(default)]
+    pub order: Option<SortOrder>,
 }
 
 impl SortConfig {
@@ -1101,13 +1107,7 @@ impl Config {
             }
             view.env()?;
             for (name, sort) in &view.sorts {
-                let score = sort.score.as_deref().map(str::trim);
-                if sort.field.is_some() == score.is_some() || score == Some("") {
-                    anyhow::bail!(
-                        "views.{}.sorts.{name}: needs either a `field` or a `score`",
-                        view.name
-                    );
-                }
+                validate_sort(sort, view, &format!("views.{}.sorts.{name}", view.name))?;
             }
             if let Some(name) = &view.default_sort
                 && !view.sorts.contains_key(name)
@@ -1428,12 +1428,17 @@ impl ViewConfig {
             })
             .collect::<Result<Vec<_>>>()?;
         for (name, value) in args {
-            match vars.iter_mut().find(|(var, _)| var == name) {
-                Some(var) => var.1 = value.clone(),
-                None => vars.push((name.clone(), value.clone())),
-            }
+            set_var(&mut vars, name, value);
         }
         Ok([self.portal_env.clone(), vars].concat())
+    }
+}
+
+/// Give a var a value, among vars and their values.
+pub(crate) fn set_var(vars: &mut Vec<(String, String)>, name: &str, value: &str) {
+    match vars.iter_mut().find(|(var, _)| var == name) {
+        Some((_, old)) => *old = value.to_string(),
+        None => vars.push((name.to_string(), value.to_string())),
     }
 }
 
@@ -1552,15 +1557,10 @@ fn validate_goto(goto: &GotoConfig, views: &[ViewConfig], path: &str) -> Result<
     };
     for (var, source) in &goto.with {
         if !target.vars.contains_key(var) {
-            let declared: Vec<&str> = target.vars.keys().map(String::as_str).collect();
-            let declared = if declared.is_empty() {
-                "none".to_string()
-            } else {
-                declared.join(", ")
-            };
             anyhow::bail!(
-                "{path}.with.{var}: view `{}` has no var `{var}`; its vars are {declared}",
-                target.name
+                "{path}.with.{var}: view `{}` has no var `{var}`; its vars are {}",
+                target.name,
+                declared_vars(target)
             );
         }
         Argument::compile(source, &format!("{path}.with.{var}"))?;
@@ -1671,16 +1671,62 @@ fn validate_filter_var(view: &ViewConfig) -> Result<()> {
     match view.vars.get(var) {
         Some(toml::Value::String(_)) => Ok(()),
         Some(_) => anyhow::bail!("{path}: var `{var}` must have a string as its default"),
-        None => {
-            let declared: Vec<&str> = view.vars.keys().map(String::as_str).collect();
-            let declared = if declared.is_empty() {
-                "none".to_string()
-            } else {
-                declared.join(", ")
-            };
-            anyhow::bail!("{path}: there is no var `{var}`; its vars are {declared}");
+        None => anyhow::bail!(
+            "{path}: there is no var `{var}`; its vars are {}",
+            declared_vars(view)
+        ),
+    }
+}
+
+/// A sort orders by one thing. Where that is vars, they must be the view's to
+/// set.
+fn validate_sort(sort: &SortConfig, view: &ViewConfig, path: &str) -> Result<()> {
+    let sources = [
+        sort.field.is_some(),
+        sort.score.is_some(),
+        sort.vars.is_some(),
+    ];
+    let blank = sort
+        .score
+        .as_ref()
+        .is_some_and(|score| score.trim().is_empty());
+    if sources.into_iter().filter(|&set| set).count() != 1 || blank {
+        anyhow::bail!("{path}: needs one of a `field`, a `score`, or `vars`");
+    }
+    let Some(vars) = &sort.vars else {
+        return Ok(());
+    };
+    if sort.order.is_some() {
+        anyhow::bail!("{path}.order: the list command decides the order of a sort with `vars`");
+    }
+    if vars.is_empty() {
+        anyhow::bail!("{path}.vars: needs at least one var");
+    }
+    for (var, value) in vars {
+        let path = format!("{path}.vars.{var}");
+        if view.list.filter_var.as_ref() == Some(var) {
+            anyhow::bail!("{path}: `{var}` is the view's `filter_var`, which holds the filter");
+        }
+        if !view.vars.contains_key(var) {
+            anyhow::bail!(
+                "{path}: there is no var `{var}`; its vars are {}",
+                declared_vars(view)
+            );
+        }
+        if value.contains(['\n', '\0']) {
+            anyhow::bail!("{path}: must be a single-line value");
         }
     }
+    Ok(())
+}
+
+/// The names of a view's vars, to say in an error.
+fn declared_vars(view: &ViewConfig) -> String {
+    if view.vars.is_empty() {
+        return "none".to_string();
+    }
+    let names: Vec<&str> = view.vars.keys().map(String::as_str).collect();
+    names.join(", ")
 }
 
 fn validate_fields(fields: &[String], view_name: &str) -> Result<()> {
@@ -2229,6 +2275,105 @@ drop = false
         assert!(neither.contains("sorts.size"), "{neither}");
         let unknown = error("[views.base]\ndefault_sort = \"nope\"\n");
         assert!(unknown.contains("default_sort"), "{unknown}");
+    }
+
+    #[test]
+    fn a_sort_with_vars_sets_vars_the_view_declares_and_nothing_else() {
+        let load = |sort: &str| {
+            Config::from_str(&format!(
+                "[views.v.vars]\ndirection = \"\"\ngrep = \"\"\n\
+                 [views.v.list]\ncommand = \"true\"\nfilter_var = \"grep\"\n\
+                 [views.v.sorts.oldest]\n{sort}\n"
+            ))
+        };
+        let config = load("vars = { direction = \"--reverse\" }").unwrap();
+        let vars = config.views[0].sorts["oldest"].vars.as_ref().unwrap();
+        assert_eq!(vars["direction"], "--reverse");
+
+        for (sort, path, what) in [
+            (
+                "vars = { direction = \"x\" }\nfield = \"name\"",
+                "views.v.sorts.oldest: ",
+                "needs one of",
+            ),
+            (
+                "vars = { direction = \"x\" }\nscore = \"true\"",
+                "views.v.sorts.oldest: ",
+                "needs one of",
+            ),
+            (
+                "vars = { direction = \"x\" }\norder = \"asc\"",
+                "views.v.sorts.oldest.order: ",
+                "the list command decides",
+            ),
+            (
+                "vars = {}",
+                "views.v.sorts.oldest.vars: ",
+                "at least one var",
+            ),
+            (
+                "vars = { way = \"x\" }",
+                "views.v.sorts.oldest.vars.way: ",
+                "there is no var `way`; its vars are direction, grep",
+            ),
+            (
+                "vars = { grep = \"x\" }",
+                "views.v.sorts.oldest.vars.grep: ",
+                "`filter_var`",
+            ),
+            (
+                "vars = { direction = \"a\\nb\" }",
+                "views.v.sorts.oldest.vars.direction: ",
+                "single-line",
+            ),
+            (
+                "vars = { direction = 1 }",
+                "sorts.oldest.vars.direction",
+                "expected a string",
+            ),
+        ] {
+            let error = format!("{:#}", load(sort).unwrap_err());
+            assert!(error.contains(path), "{path}: {error}");
+            assert!(error.contains(what), "{what}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_sort_with_vars_merges_and_is_removed_like_any_other() {
+        let base = format!(
+            "{BASE}[views.base]\ndefault_sort = \"old\"\n\
+             [views.base.sorts.old]\nvars = {{ depth = \"1\" }}\n\
+             [views.base.sorts.name]\nfield = \"name\"\n\
+             [views.base.sorts.used]\nscore = \"scores\"\n"
+        );
+        let load = |patch: &str| {
+            let (_temp, path) = config_with(
+                &format!("view_files = [\"base.toml\"]\ndefault_view = \"base\"\n{patch}"),
+                &[("base.toml", base.clone())],
+            );
+            Config::load(Some(path))
+        };
+
+        let config = load("[views.base.sorts.old.vars]\nroots = \"c\"\n").unwrap();
+        let vars = config.views[0].sorts["old"].vars.as_ref().unwrap();
+        assert_eq!(vars.len(), 2, "vars merge key by key: {vars:?}");
+
+        let config = load("[views.base.sorts]\nold = false\n").unwrap();
+        assert_eq!(
+            config.views[0].sorts.keys().collect::<Vec<_>>(),
+            ["name", "used"]
+        );
+        assert_eq!(config.views[0].default_sort, None);
+
+        // Merged, a sort has both, whichever two they are.
+        for sort in ["name", "used"] {
+            let patch = format!("[views.base.sorts.{sort}]\nvars = {{ depth = \"1\" }}\n");
+            let error = format!("{:#}", load(&patch).unwrap_err());
+            assert!(
+                error.contains(&format!("views.base.sorts.{sort}: needs one of")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

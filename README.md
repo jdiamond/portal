@@ -354,9 +354,11 @@ expression, `vars.grep` reads the filter in effect.
 Rows stay until the new list is complete, so meanwhile, or for good if the
 command fails, they may be another filter's. The title then says `outdated`, and
 an action with `run_on = "matching"` doesn't run. The current row and selected
-rows can still be acted on. As on a reload, rows no longer listed leave the
-selection, so a new filter can drop selected rows, and the status bar says how
-many.
+rows can still be acted on. Applying the filter those rows were listed for makes
+them current again. As on a reload, rows no longer listed leave the selection,
+so a new filter can drop selected rows, and the status bar says how many. A
+[sort that sets vars](#letting-the-list-command-sort) lists again in the same
+way, and leaves rows outdated in the same way.
 
 A row listed again keeps what it had for any field the new list leaves out,
 which here may be from another filter. For a field that no longer applies,
@@ -544,7 +546,7 @@ programs that read `Ctrl+C` themselves do, stops the rest too.
 An action with `copy` copies a value for the current item to the system
 clipboard instead of running a shell command. The value is literal text or one
 CEL expression in curlies, like a `with` value, seeing `item` and the view's
-`vars` (with what the view was opened with):
+`vars` as a `with` value does:
 
 ```toml
 [views.worktrees.actions]
@@ -579,7 +581,7 @@ remove = { run = 'git worktree remove {{path}}', confirm = '{"Remove worktree " 
 ```
 
 The question is literal text or one expression in curlies, like an element's
-fields. It sees `item`, `vars`, the view's vars as it was opened, and `count`,
+fields. It sees `item`, `vars` as a `with` value does, and `count`,
 how many rows the action will run on. It asks once, however many that is, so say
 what the action will do, such as `'{"Delete " + string(count) + " files?"}'`.
 `item` is the current item if the action will run on it, and otherwise the first
@@ -618,8 +620,9 @@ Each name in `with` is a [var](#variables) of the view, and each value is what
 to set it to, written like an [element's](#columns) fields: literal text, or one
 expression in curlies. Here `$repo` is the current item's `path`. An expression
 sees `item`, the current item's fields, and `vars`, the vars of the view you're
-leaving, as it was opened. A `with` that reads `item` needs a current one, and
-that needs nothing else does not:
+leaving, as it was opened and with what its filter or
+[sort](#letting-the-list-command-sort) has set since. A `with` that reads `item`
+needs a current one, and that needs nothing else does not:
 
 ```toml
 # Above the directory the view lists, even where it lists nothing.
@@ -749,8 +752,9 @@ then `default_action`. Other action modes always show the list first.
 ## Sorting
 
 A view can declare sorts, which `s` cycles through and `S` chooses from a
-picker. Each orders by an item field the list command returns, or by the scores a
-score command prints:
+picker. Each orders by one thing: a `field` the list command returns, the scores
+a `score` command prints, or `vars` for a
+[list command that sorts](#letting-the-list-command-sort):
 
 ```toml
 [views.repos]
@@ -762,7 +766,7 @@ field = "name"
 [views.repos.sorts.frecency]
 label = "most used"         # what the title bar and picker say; the name if unset
 score = "command -v zoxide >/dev/null || exit 0; zoxide query --list --score"
-order = "desc"              # the default is "asc"
+order = "desc"              # for field and score; the default is "asc"
 ```
 
 A view without `default_sort` starts unsorted, in the order the list command
@@ -789,6 +793,45 @@ they were listed. A view without sorts keeps the order they were listed in.
 While filtering, the best matches come first and the sort settles ties. Where
 the [list command filters](#letting-the-list-command-filter), the sort alone
 orders the rows.
+
+### Letting the list command sort
+
+For a list too long to sort in memory, or an order only its source knows, a sort
+can set `vars` and run the list command again:
+
+```toml
+[views.log.vars]
+direction = ""
+
+[views.log.list]
+command = 'git log $direction --format=%h%x09%s'
+format = "tsv"
+fields = ["id", "subject"]
+key_field = "id"
+
+[views.log.sorts.oldest]
+vars = { direction = "--reverse" }
+```
+
+Rows keep the order they are printed in, so such a sort takes no `order`. Each
+name in `vars` is a [var](#variables) the view declares, other than its
+`filter_var`, and each value is text. The vars arrive in the environment like
+any others: `$direction` is left unquoted here so that when empty it is no
+argument at all.
+
+While the sort is in effect its values stand in for the vars, for every command
+of the view and for `vars` in an [expression](#columns). Leaving it, for another
+sort or with `unsort`, puts back what each var held: its default, or what the
+view was [opened with](#going-to-another-view). What a sort sets doesn't go on
+to other views.
+
+The list command runs only when a var's value changes, so switching between two
+`field` sorts runs nothing, while leaving a `vars` sort for one lists again. A
+view whose `default_sort` has `vars` uses them from its first listing, as does
+`portal --list`. Switching stops a run still going, and rows, cursor, and
+selection behave as with a
+[list command that filters](#letting-the-list-command-filter): the title says
+`outdated` until the rows are the ones listed for the sort in effect.
 
 ## Columns
 

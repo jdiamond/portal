@@ -1,4 +1,5 @@
-/// Orderings a view declares: by an item field, or by scores from a command.
+/// Orderings a view declares: by an item field, or by scores from a command. A
+/// sort that sets vars has neither, so it leaves items in the order listed.
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -33,7 +34,7 @@ pub fn compare(
     match (key(a), key(b)) {
         (Some(a), Some(b)) => {
             let order = a.partial_cmp(&b).unwrap_or(Ordering::Equal);
-            match sort.order {
+            match sort.order.unwrap_or_default() {
                 SortOrder::Asc => order,
                 SortOrder::Desc => order.reverse(),
             }
@@ -115,14 +116,15 @@ mod tests {
             label: None,
             field: Some("size".into()),
             score: None,
-            order: SortOrder::Asc,
+            vars: None,
+            order: None,
         };
         assert_eq!(ordered(&sort, "", &items), ["two", "ten", "none"]);
-        sort.order = SortOrder::Desc;
+        sort.order = Some(SortOrder::Desc);
         assert_eq!(ordered(&sort, "", &items), ["ten", "two", "none"]);
 
         let words = [item("b", "beta".into()), item("a", "Alpha".into())];
-        sort.order = SortOrder::Asc;
+        sort.order = Some(SortOrder::Asc);
         assert_eq!(ordered(&sort, "", &words), ["a", "b"]);
     }
 
@@ -137,7 +139,8 @@ mod tests {
             label: None,
             field: None,
             score: Some("scores".into()),
-            order: SortOrder::Desc,
+            vars: None,
+            order: Some(SortOrder::Desc),
         };
 
         let sorted = ordered(&sort, "   4.0 /low\n 120\t/a dir/high\n\n", &items);

@@ -18,7 +18,7 @@ use tokio::task::AbortHandle;
 
 use crate::config::{
     DetailsLoad, FilterOn, ListFormat, SortConfig, TableConfig, ViewConfig, ViewListConfig,
-    ViewStartupAction,
+    ViewStartupAction, set_var,
 };
 use crate::expr::{Element, Rendered, Reports, Row};
 use crate::item::Item;
@@ -134,8 +134,9 @@ pub struct View {
     pub(crate) filter_on: Option<FilterOn>,
     /// The milliseconds typing pauses first, if set on the view.
     pub(crate) filter_debounce: Option<u64>,
-    /// Environment variables for the view's commands.
-    pub env: Vec<(String, String)>,
+    /// The environment the view's commands get, but for what the sort in effect
+    /// sets: its vars as it was opened, with the filter in its var.
+    vars: Vec<(String, String)>,
     pub actions: IndexMap<String, ActionConfig>,
     pub default_action: Option<String>,
     /// The action a single startup filter match runs, if set on the view.
@@ -177,9 +178,9 @@ pub struct View {
     pub(crate) actions_running: HashMap<String, usize>,
     /// A reload's list, held until complete so the rows on screen stay put.
     incoming: Option<Listing>,
-    /// The filter the list command was given for the rows in `items`, where it
-    /// does the filtering. None when they're only part of what it would list.
-    rows_filter: Option<String>,
+    /// The environment the list command was given for the rows in `items`. None
+    /// when they're only part of what it would list.
+    rows_env: Option<Vec<(String, String)>>,
     pub loading: bool,
     /// The last listing ended in failure, and none has started since.
     pub(crate) list_failed: bool,
@@ -307,7 +308,7 @@ impl View {
 
     /// A view opened with values for some of its vars.
     pub(crate) fn opened(config: ViewConfig, wake: Wake, args: Vec<(String, String)>) -> Self {
-        let env = config
+        let vars = config
             .env_with(&args)
             .expect("vars are validated when loaded");
         let search_fields = if config.search_fields.is_empty() {
@@ -327,13 +328,13 @@ impl View {
             details_running: HashSet::new(),
             actions_running: HashMap::new(),
             incoming: None,
-            rows_filter: None,
+            rows_env: None,
             active_sort,
             sorts: config.sorts.into_iter().collect(),
             scores: HashMap::new(),
             scored: HashSet::new(),
             scoring: None,
-            env,
+            vars,
             file: String::new(),
             args,
             select: None,
@@ -415,41 +416,65 @@ impl View {
     /// What that var holds, which is the filter.
     pub(crate) fn filter_value(&self) -> Option<&str> {
         let name = self.filter_var()?;
-        let (_, value) = self.env.iter().find(|(var, _)| var == name)?;
+        let (_, value) = self.vars.iter().find(|(var, _)| var == name)?;
         Some(value)
     }
 
-    /// Give one of the view's vars a new value, for the commands run from now
-    /// on. Returns whether it changed. The list is only as new as the last run
-    /// of the list command.
-    pub fn set_var(&mut self, name: &str, value: &str) -> bool {
-        match self.env.iter_mut().find(|(var, _)| var == name) {
-            Some((_, old)) if old != value => {
-                *old = value.to_string();
-                true
-            }
-            _ => false,
+    /// Write the filter to its var, for the commands run from now on. Where
+    /// Portal does the filtering there is none, and this does nothing.
+    pub fn set_filter(&mut self, text: &str) {
+        if let Some(name) = &self.list.filter_var {
+            set_var(&mut self.vars, name, text);
         }
     }
 
-    /// The values that stand in for the view's vars in an expression: what it
-    /// was opened with, and the filter as it is now.
-    pub(crate) fn current_args(&self) -> Vec<(String, String)> {
+    /// The vars the sort in effect sets.
+    fn sort_vars(&self) -> impl Iterator<Item = (&String, &String)> {
+        let active = self.active_sort.map(|active| &self.sorts[active].1);
+        active
+            .and_then(|sort| sort.vars.as_ref())
+            .into_iter()
+            .flatten()
+    }
+
+    /// The environment for the view's commands: its vars as it was opened,
+    /// with what the sort in effect sets, and the filter.
+    pub(crate) fn env(&self) -> Vec<(String, String)> {
+        let mut env = self.vars.clone();
+        for (name, value) in self.sort_vars() {
+            set_var(&mut env, name, value);
+        }
+        env
+    }
+
+    /// What it was opened with, but for the filter, which is as it is now.
+    /// This is what goes on to other views: what a sort sets stays with the
+    /// sort.
+    pub(crate) fn carried_args(&self) -> Vec<(String, String)> {
         let mut args = self.args.clone();
         if let (Some(name), Some(value)) = (self.filter_var(), self.filter_value()) {
-            args.retain(|(var, _)| var != name);
-            args.push((name.to_string(), value.to_string()));
+            set_var(&mut args, name, value);
             args.sort();
         }
         args
     }
 
-    /// Whether the rows are what the list command lists for the filter in
-    /// effect. Only a view whose list command filters can have other rows.
-    pub(crate) fn rows_match_filter(&self) -> bool {
-        self.filter_var().is_none()
-            || self.items.is_empty()
-            || self.rows_filter.as_deref() == self.filter_value()
+    /// The values that stand in for the view's vars in an expression: what it
+    /// was opened with, and what the sort and the filter have set since.
+    pub(crate) fn current_args(&self) -> Vec<(String, String)> {
+        let mut args = self.carried_args();
+        for (name, value) in self.sort_vars() {
+            set_var(&mut args, name, value);
+        }
+        args
+    }
+
+    /// Whether the rows are what the list command lists for the vars in effect.
+    /// Only a view whose filter or sorts set vars can have other rows.
+    pub(crate) fn rows_current(&self) -> bool {
+        let sets_vars =
+            self.filter_var().is_some() || self.sorts.iter().any(|(_, sort)| sort.vars.is_some());
+        !sets_vars || self.items.is_empty() || self.rows_env.as_ref() == Some(&self.env())
     }
 
     /// The name of the sort in effect.
@@ -496,7 +521,7 @@ impl View {
         let (Some(command), Some(tx)) = (&self.sorts[active].1.score, &self.status_tx) else {
             return;
         };
-        let (command, env, tx) = (command.clone(), self.env.clone(), tx.clone());
+        let (command, env, tx) = (command.clone(), self.env(), tx.clone());
         let task = tokio::spawn(async move {
             let result = tokio::select! {
                 _ = tx.closed() => return,
@@ -531,7 +556,7 @@ impl View {
         command
             .arg("-c")
             .arg(&self.list.command)
-            .envs(self.env.iter().map(|(name, value)| (name, value)))
+            .envs(self.env())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -634,10 +659,10 @@ impl View {
         let cut_short = !self.list_complete && self.incoming.is_none();
         self.incoming = (!self.items.is_empty()).then(Listing::default);
         if self.incoming.is_none() {
-            // The rows to come are this filter's.
-            self.rows_filter = self.filter_value().map(str::to_string);
+            // The rows to come are for these vars.
+            self.rows_env = Some(self.env());
         } else if cut_short {
-            self.rows_filter = None;
+            self.rows_env = None;
         }
         self.loaded_count = 0;
         self.list_failed = false;
@@ -679,7 +704,7 @@ impl View {
         }
         self.items = incoming.items;
         self.item_indices = incoming.indices;
-        self.rows_filter = self.filter_value().map(str::to_string);
+        self.rows_env = Some(self.env());
         let listed = &self.item_indices;
         self.cell_cache
             .get_mut()

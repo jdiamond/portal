@@ -16,19 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### list-sort — Let the list command do the sorting
-
-A third kind of sort, beside `field` and `score`, that sets vars and lists again
-(as `list-filter` does, through `relist_with`):
-
-```toml
-[views.commits.sorts.oldest]
-vars = { direction = "--reverse" }
-```
-
-Rows keep the order they are printed in. Score commands stay as they are, for
-ranking a full list by something else, such as zoxide.
-
 ### lazy-list — Read a long list as you scroll
 
 `lazy = true` in `[views.X.list]` reads a few screens past the cursor and then
@@ -323,6 +310,15 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `list-sort` — a third kind of sort, beside `field` and `score`: `vars` sets
+  vars of the view and the list command runs again, and rows keep the order
+  printed. It takes no `order`, and can't name `filter_var`. The sort's values
+  stand over the vars the view was opened with, for its commands and
+  expressions, and leaving the sort puts those back; history and other views
+  get only what it was opened with. The list runs only when a value changes,
+  and one rule covers filter and sort: rows listed with other vars than those in
+  effect are `outdated`. A score command still ranks a full list by something
+  else, such as zoxide
 - `bars` — the title bar and the status bar are each two lists of pieces, on the
   left and on the right, in `src/ui/bar.rs`: a list says where a piece goes, and
   one order of priority says which gives way, in both bars. From the highest: the
