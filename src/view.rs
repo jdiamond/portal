@@ -122,6 +122,10 @@ pub struct View {
     /// The ID of the item to put the cursor on once the list has it, asked for
     /// by whatever opened the view. Dropped when the list has ended.
     pub(crate) select: Option<String>,
+    /// The ID of the row the cursor was on when a new list took the rows' place
+    /// without it, to go back to if it turns up. Unlike `select`, nothing is
+    /// read for it.
+    pub(crate) was_on: Option<String>,
     /// Something done in another view changed what it lists, so the list command is to
     /// run again when it's next on screen.
     pub(crate) reload_on_return: bool,
@@ -193,9 +197,11 @@ pub struct View {
     pub(crate) details_running: HashSet<String>,
     /// Running actions per item ID.
     pub(crate) actions_running: HashMap<String, usize>,
-    /// A reload's list, held until there's enough of it to take the place of the
-    /// rows on screen.
+    /// A new list, held until it takes the place of the rows on screen.
     incoming: Option<Listing>,
+    /// Rows a new list took the place of that it has yet to list, for what is
+    /// known about them. Empty once a list has ended.
+    replaced: HashMap<String, Item>,
     /// The environment the list command was given for the rows in `items`.
     rows_env: Vec<(String, String)>,
     /// Whether those are all the rows it lists, having ended without failing.
@@ -360,6 +366,7 @@ impl View {
             details_running: HashSet::new(),
             actions_running: HashMap::new(),
             incoming: None,
+            replaced: HashMap::new(),
             // Until it is first listed, its rows are taken to be all of those
             // for its vars.
             rows_env: Vec::new(),
@@ -373,6 +380,7 @@ impl View {
             file: String::new(),
             args,
             select: None,
+            was_on: None,
             reload_on_return: false,
             place: Place::default(),
             marked: HashSet::new(),
@@ -732,7 +740,7 @@ impl View {
     }
 
     /// Prepare for the list command to run again. An empty view fills as items
-    /// arrive; otherwise the rows stay until there are enough new ones.
+    /// arrive; otherwise the rows stay until the new list takes their place.
     pub(crate) fn begin_listing(&mut self) {
         self.incoming = (!self.items.is_empty()).then(Listing::default);
         if self.incoming.is_none() {
@@ -791,39 +799,58 @@ impl View {
             incoming.upsert(item);
             return None;
         }
+        let item = self.recall(item);
         let index = self.upsert_item(item);
         self.mark_stale([index]);
         Some(index)
     }
 
-    /// Put a new list in place of the rows once there's enough of it, for the
-    /// rest to be added to. Returns whether it did.
+    /// An item as listed, with what the row it replaces had that it leaves out.
+    fn recall(&mut self, item: Item) -> Item {
+        match self.replaced.remove(&item.id) {
+            Some(mut known) => {
+                known.merge_fields_from(item);
+                known
+            }
+            None => item,
+        }
+    }
+
+    /// Whether a new list is to take the rows' place for having any row at
+    /// all, since they were listed for other vars. A reload of current rows
+    /// waits until there's enough of it.
+    fn replaces_at_once(&self) -> bool {
+        let started = self.incoming.as_ref().map(|new| !new.items.is_empty());
+        started == Some(true) && self.outdated()
+    }
+
+    /// Put a new list in place of the rows once it's time, for the rest to be
+    /// added to. Returns whether it did.
     pub(crate) fn swap_if_ready(&mut self) -> bool {
-        let ready = self.is_relisting() && !self.is_reading();
+        let ready = self.is_relisting() && (!self.is_reading() || self.replaces_at_once());
         if ready {
             self.swap(false);
         }
         ready
     }
 
-    /// The list command has ended. Swap in a reload, unless it failed, which
-    /// leaves the rows alone. Returns whether the rows changed.
+    /// The list command has ended. Swap in a new list, unless it's one that
+    /// failed before it could take the rows' place, which leaves them alone.
+    /// Returns whether the rows changed.
     pub(crate) fn finish_listing(&mut self, succeeded: bool) -> bool {
         self.listing = false;
         self.list_failed = !succeeded;
-        let relisted = self.is_relisting();
-        if !succeeded {
-            if relisted {
-                self.keep_rows();
-            }
-            return false;
-        }
+        let relisted = self.is_relisting() && (succeeded || self.replaces_at_once());
         if relisted {
-            self.swap(true);
-        } else {
+            self.swap(succeeded);
+        } else if succeeded {
             self.whole = true;
             self.settle_marks();
+        } else if self.is_relisting() {
+            self.keep_rows();
         }
+        // Not `clear`, which would hold on to the room for every row.
+        self.replaced = HashMap::new();
         relisted
     }
 
@@ -834,13 +861,11 @@ impl View {
         self.mark_stale(0..self.items.len());
     }
 
-    /// Read no further until more is asked for. A new list for another filter
-    /// or sort holds what is now in effect, so what has come of it takes the
-    /// old rows' place at the next look for updates. A reload of rows that are
-    /// still current is dropped, its command with it, rather than leave only
-    /// the start of them.
+    /// Read no further until more is asked for. A new list that hasn't taken
+    /// the rows' place is dropped, its command with it, and they stay as they
+    /// were.
     pub(crate) fn stop_loading(&mut self) {
-        if self.is_relisting() && !self.outdated() {
+        if self.is_relisting() {
             self.listing = false;
             self.list_rx = None;
             self.keep_rows();
@@ -852,27 +877,23 @@ impl View {
     /// Put the new list, or as much as there is of it, in place of the rows,
     /// keeping what is already known about each item that is still listed.
     fn swap(&mut self, whole: bool) {
-        let Some(mut incoming) = self.incoming.take() else {
+        let Some(incoming) = self.incoming.take() else {
             return;
         };
-        for item in &mut incoming.items {
-            if let Some(&index) = self.item_indices.get(&item.id) {
-                // It has one ID, so nothing else will ask for the old one.
-                let known = std::mem::replace(&mut self.items[index], Item::new(""));
-                let new = std::mem::replace(item, known);
-                item.merge_fields_from(new);
-            }
-        }
-        self.items = incoming.items;
+        let old = std::mem::take(&mut self.items);
+        self.replaced
+            .extend(old.into_iter().map(|item| (item.id.clone(), item)));
+        let new = incoming.items.into_iter();
+        self.items = new.map(|item| self.recall(item)).collect();
         self.item_indices = incoming.indices;
         self.rows_env = self.env();
         self.whole = whole;
-        let listed = &self.item_indices;
+        let (listed, replaced) = (&self.item_indices, &self.replaced);
         self.cell_cache
             .get_mut()
             .retain(|id, _| listed.contains_key(id));
-        self.fetched.retain(|id| listed.contains_key(id));
-        self.anchor.take_if(|id| !listed.contains_key(id));
+        self.fetched
+            .retain(|id| listed.contains_key(id) || replaced.contains_key(id));
         self.mark_stale(0..self.items.len());
         self.settle_marks();
         // This list shows what finished actions did, so only a row still being
@@ -886,6 +907,10 @@ impl View {
     /// yet come.
     fn settle_marks(&mut self) {
         let (listed, acted_on) = (&self.item_indices, &self.acted_on);
+        // A range selection starts nowhere once its row is known to be gone.
+        if self.whole {
+            self.anchor.take_if(|id| !listed.contains_key(id));
+        }
         let mut lost = 0;
         self.marked.retain(|id| {
             let gone = !listed.contains_key(id) && (self.whole || acted_on.contains(id));
@@ -1111,6 +1136,21 @@ show_header = false
     }
 
     #[tokio::test]
+    async fn text_that_isnt_utf8_is_listed_and_scored_with_the_bytes_replaced() {
+        let command = "printf '1 J\\366rg\\n2 next\\n'";
+        let config =
+            Config::from_str(&format!("[views.v.list]\ncommand = '''{command}'''\n")).unwrap();
+        let mut view = View::from_config(config.active_view());
+
+        view.load_items().await.unwrap();
+        let scores = run_scores(command, Vec::new()).await.unwrap();
+
+        assert_eq!(view.items[0].id, "1 J\u{fffd}rg");
+        assert_eq!(view.items[1].id, "2 next");
+        assert!(scores.contains_key("J\u{fffd}rg"), "{scores:?}");
+    }
+
+    #[tokio::test]
     async fn command_view_reports_nonzero_exit_and_stderr() {
         let config = Config::from_str(
             r#"
@@ -1125,21 +1165,6 @@ command = "echo list-failed >&2; exit 1"
         let error = view.load_items().await.unwrap_err();
 
         assert!(error.to_string().contains("list-failed"));
-    }
-
-    #[tokio::test]
-    async fn text_that_isnt_utf8_is_listed_and_scored_with_the_bytes_replaced() {
-        let command = "printf '1 J\\366rg\\n2 next\\n'";
-        let config =
-            Config::from_str(&format!("[views.v.list]\ncommand = '''{command}'''\n")).unwrap();
-        let mut view = View::from_config(config.active_view());
-
-        view.load_items().await.unwrap();
-        let scores = run_scores(command, Vec::new()).await.unwrap();
-
-        assert_eq!(view.items[0].id, "1 J\u{fffd}rg");
-        assert_eq!(view.items[1].id, "2 next");
-        assert!(scores.contains_key("J\u{fffd}rg"), "{scores:?}");
     }
 
     #[tokio::test]
@@ -1306,6 +1331,34 @@ width = "fill"
         let before = view.cells(&named("a", "alpha"), &reports);
         let after = view.cells(&named("a", "alpha"), &reports);
         assert!(!Arc::ptr_eq(&before, &after));
+    }
+
+    #[test]
+    fn a_row_listed_after_the_new_list_took_over_keeps_what_was_known() {
+        let config = Config::from_str(
+            "[views.v.vars]\nq = \"\"\n[views.v.list]\ncommand = \"true\"\nfilter_var = \"q\"\n",
+        )
+        .unwrap();
+        let mut view = View::from_config(config.active_view());
+        view.list_item(named("a", "alpha"));
+        let mut beta = named("b", "beta");
+        beta.set_value("extra", Value::from(1));
+        view.list_item(beta);
+
+        view.set_filter("x");
+        view.begin_listing();
+        view.list_item(named("a", "alpha"));
+        assert!(view.swap_if_ready());
+        assert_eq!(view.items.len(), 1);
+        view.list_item(named("b", "beta again"));
+
+        assert_eq!(view.items[1].text("name"), Some("beta again"));
+        assert_eq!(
+            view.items[1].field("extra"),
+            Some(&FieldValue::Value(Value::from(1)))
+        );
+        view.finish_listing(true);
+        assert!(view.replaced.is_empty());
     }
 
     #[test]

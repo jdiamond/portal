@@ -904,9 +904,10 @@ impl App {
     /// lazy or is looking for a row to select, or else a few screens past the
     /// cursor. It goes by whole screens, so that not every step reads.
     fn want_rows(&mut self) {
-        // Moving the cursor gives up on a row to select.
+        // Moving the cursor gives up on a row to select, or to go back to.
         if self.selection_moved {
             self.view.select = None;
+            self.view.was_on = None;
         }
         self.view.wanted = if !self.view.is_lazy() || self.view.select.is_some() {
             usize::MAX
@@ -1035,18 +1036,21 @@ impl App {
         Some(format!("{} Sorting by {name}...", self.spinner_char()))
     }
 
-    /// Put the cursor on the item the view was opened to select, as soon as the
-    /// list has it. Where the cursor has been moved already it stays.
+    /// Put the cursor on the item the view was opened to select, or else the
+    /// one it was on before a new list, as soon as the list has it. Where the
+    /// cursor has been moved since it stays.
     fn apply_select(&mut self) {
-        let Some(id) = self.view.select.clone() else {
+        let Some(id) = self.view.select.as_ref().or(self.view.was_on.as_ref()) else {
             return;
         };
-        if let Some(index) = self.view.index_of(&id)
+        if let Some(index) = self.view.index_of(id)
             && self.rows.contains(index)
         {
+            let id = id.clone();
             self.selected = index;
             self.selection_moved = true;
             self.view.select = None;
+            self.view.was_on = None;
             // A search opened before the row was listed returns to it.
             if let Some(saved) = &mut self.search_prompt {
                 saved.origin = Some(id);
@@ -1230,10 +1234,13 @@ impl App {
                 changed.dedup();
                 self.place_rows(&changed);
             }
-            self.apply_select();
             let gone = active_rows_replaced && kept.is_none();
             if !self.selection_moved || (gone && outdated) {
-                // Its place among rows listed for other vars means nothing here.
+                // Its place among rows listed for other vars means nothing
+                // here, though the row itself may yet be listed.
+                if self.selection_moved {
+                    self.view.was_on = selected_id;
+                }
                 self.jump_top();
             } else if gone {
                 // Stay at the same place in the list.
@@ -1243,9 +1250,11 @@ impl App {
             } else {
                 self.clamp_selection();
             }
+            self.apply_select();
         }
         if !self.view.listing {
             self.view.select = None;
+            self.view.was_on = None;
         }
         if list_failed {
             self.show_list_failure();
@@ -1762,6 +1771,7 @@ impl App {
             Action::NavigateUp => self.move_selection(-1),
             Action::JumpTop => {
                 self.view.select = None;
+                self.view.was_on = None;
                 self.jump_top();
             }
             Action::JumpBottom => self.jump_bottom(),
@@ -2791,15 +2801,16 @@ impl App {
     }
 
     /// Put the cursor on the last row loaded. Going there asks for more, so a
-    /// list that was stopped goes on being read, and one left partly read with
-    /// no command to go on from, as by a dropped reload, is listed again.
+    /// list that was stopped goes on being read, and rows that are partial or
+    /// outdated with no command to go on from, as after a dropped new list, are
+    /// listed again.
     fn jump_bottom(&mut self) {
         self.view.stopped = false;
         if let Some(&last) = self.rows.indices().last() {
             self.selected = last;
             self.selection_moved = true;
         }
-        if !self.view.whole && !self.view.listing && !self.view.list_failed {
+        if self.rows_unsure().is_some() && !self.view.listing && !self.view.list_failed {
             self.load_view();
         }
     }
@@ -8800,7 +8811,7 @@ seq $q $((q + 2)); while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
         read_ahead(&mut app).await;
         filter_by(&mut app, "7");
         loaded(&mut app, 3).await;
-        assert_eq!(title_of(&app), "v · 40+ outdated");
+        assert_eq!(title_of(&app), "v · 3+");
 
         press(&mut app, KeyCode::Esc);
         app.drain_status();
@@ -8815,20 +8826,149 @@ seq $q $((q + 2)); while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
     }
 
     #[tokio::test]
-    async fn escape_before_the_first_match_shows_that_it_stopped() {
-        let list =
-            r#"if [ -n "$q" ]; then while [ -e "$dir/hold" ]; do sleep 0.01; done; fi; seq 9"#;
-        let (mut app, temp) = lazy_app_with(list, "");
+    async fn escape_before_the_first_row_of_a_new_list_drops_it() {
+        // Every filtered run waits for good, with a child, until `hold` is gone.
+        let list = r#"if [ -n "$q" ] && [ -e "$dir/hold" ]; then
+sleep 10 >/dev/null 2>&1 & trap 'kill $!' EXIT
+echo $$ $! > "$dir/processes"; wait; fi
+seq 9"#;
+        for keys in ["filter_var = \"q\"", "lazy = true\nfilter_var = \"q\""] {
+            let (mut app, temp) = list_app_with(list, "", keys);
+            app.load_view();
+            read_ahead(&mut app).await;
+            app.move_selection(3);
+            let asks: [fn(&mut App); 3] = [
+                |app| press(app, KeyCode::Char('G')),
+                |app| app.dispatch_action(Action::Reload),
+                |app| filter_by(app, "8"),
+            ];
+            for (ask, filter) in asks.into_iter().zip(["7", "77", "777"]) {
+                flag(&temp, "hold");
+                filter_by(&mut app, filter);
+                drain_until(&mut app, |_| temp.path().join("processes").exists()).await;
+                press(&mut app, KeyCode::Esc);
+                app.drain_status();
+                // The rows are all there were, but for another filter.
+                assert_eq!(title_of(&app), "v · 9 outdated");
+                assert!(!app.view.listing && app.view.whole && !app.view.list_failed);
+                ended(&mut app, list_processes(&temp)).await;
+                std::fs::remove_file(temp.path().join("processes")).unwrap();
+
+                unflag(&temp, "hold");
+                ask(&mut app);
+                assert!(app.view.listing, "{filter}");
+                listed(&mut app).await;
+                assert_eq!(title_of(&app), "v · 9");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn escape_on_a_first_listing_with_no_rows_says_it_stopped() {
+        let (mut app, temp) = lazy_app_with(
+            r#"while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 9"#,
+            "",
+        );
         flag(&temp, "hold");
         app.load_view();
-        read_ahead(&mut app).await;
-        filter_by(&mut app, "7");
         press(&mut app, KeyCode::Esc);
         app.drain_status();
         assert_eq!(title_of(&app), "v · 0+");
         let shown = screen(&mut app);
         assert!(shown.contains("Stopped loading v"), "{shown}");
         assert!(!shown.contains("No items found"), "{shown}");
+        unflag(&temp, "hold");
+    }
+
+    #[tokio::test]
+    async fn new_rows_replace_outdated_ones_as_soon_as_the_first_arrives() {
+        // A filtered or sorted run prints one row and then looks for more.
+        let list = r#"if [ -z "$q$order" ]; then seq 30; else
+echo 7; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 8 9; fi"#;
+        let asks: [fn(&mut App); 2] = [|app| filter_by(app, "x"), |app| sort_by(app, "vars")];
+        for keys in ["filter_var = \"q\"", "lazy = true\nfilter_var = \"q\""] {
+            for ask in asks {
+                let (mut app, temp) = list_app_with(list, "", keys);
+                app.load_view();
+                read_ahead(&mut app).await;
+                flag(&temp, "hold");
+                ask(&mut app);
+                loaded(&mut app, 1).await;
+                assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 1+", "7"));
+                assert!(app.loading() && !app.view.is_relisting(), "{keys}");
+                unflag(&temp, "hold");
+                listed(&mut app).await;
+                assert_eq!(shown(&app), ["7", "8", "9"]);
+                assert_eq!(title_of(&app), "v · 3");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_list_that_fails_keeps_the_rows_it_brought() {
+        let list = r#"if [ -z "$q" ]; then seq 30; else echo 7; exit 1; fi"#;
+        let (mut app, _temp) = lazy_app_with(list, "");
+        app.load_view();
+        read_ahead(&mut app).await;
+        filter_by(&mut app, "x");
+        listed(&mut app).await;
+        assert_eq!(shown(&app), ["7"]);
+        assert_eq!(title_of(&app), "v · 1+");
+        assert!(app.view.list_failed);
+    }
+
+    /// Lists thirty rows, or when filtered the first of them and the rest once
+    /// `hold` is gone.
+    const REST_LATER: &str = r#"if [ -z "$q" ]; then seq 30; else
+echo 1; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 2 30; fi"#;
+
+    #[tokio::test]
+    async fn the_cursor_goes_back_to_its_row_when_a_new_list_reaches_it() {
+        let (mut app, temp) = lazy_app_with(REST_LATER, "");
+        app.load_view();
+        read_ahead(&mut app).await;
+        toggle(&mut app, &["9"]);
+        press(&mut app, KeyCode::Char('g'));
+        app.move_selection(4);
+        flag(&temp, "hold");
+        filter_by(&mut app, "x");
+        loaded(&mut app, 1).await;
+        assert_eq!(cursor(&app), "1");
+        assert_eq!(title_of(&app), "v · 1+ · 1 selected, 1 hidden");
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        assert_eq!(cursor(&app), "5");
+        assert_eq!(title_of(&app), "v · 30 · 1 selected");
+    }
+
+    #[tokio::test]
+    async fn moving_the_cursor_gives_up_on_the_row_it_was_on() {
+        for key in [KeyCode::Char('j'), KeyCode::Char('g'), KeyCode::Char(' ')] {
+            let (mut app, temp) = lazy_app_with(REST_LATER, "");
+            app.load_view();
+            read_ahead(&mut app).await;
+            app.move_selection(4);
+            flag(&temp, "hold");
+            filter_by(&mut app, "x");
+            loaded(&mut app, 1).await;
+            press(&mut app, key);
+            app.drain_status();
+            unflag(&temp, "hold");
+            listed(&mut app).await;
+            assert_eq!(cursor(&app), "1", "{key:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_row_the_cursor_was_on_is_not_read_for() {
+        let list = r#"if [ -z "$q" ]; then seq 500 900; else seq 900; fi"#;
+        let (mut app, _temp) = lazy_app_with(list, "");
+        app.load_view();
+        read_ahead(&mut app).await;
+        app.move_selection(1);
+        filter_by(&mut app, "x");
+        read_ahead(&mut app).await;
+        assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 40+", "1"));
     }
 
     #[tokio::test]
@@ -8848,6 +8988,7 @@ seq 30"#;
             flag(&temp, "again");
             app.dispatch_action(Action::Reload);
             loaded(&mut app, 5).await;
+            assert_eq!(title_of(&app), title, "the old rows stay meanwhile");
             drain_until(&mut app, |_| temp.path().join("processes").exists()).await;
             press(&mut app, KeyCode::Esc);
             app.drain_status();
@@ -9846,6 +9987,32 @@ refresh = "list"
     }
 
     #[tokio::test]
+    async fn a_list_that_is_only_part_isnt_said_to_have_no_match() {
+        // Portal does the filtering here.
+        let (mut app, temp) = list_app_with(HELD, "", "");
+        flag(&temp, "hold");
+        app.load_view();
+        loaded(&mut app, 10).await;
+        filter_by(&mut app, "zzz");
+        let loading = screen(&mut app);
+        assert!(loading.contains("Loading v..."), "{loading}");
+        press(&mut app, KeyCode::Esc);
+        app.drain_status();
+        let stopped = screen(&mut app);
+        assert!(stopped.contains("Stopped loading v"), "{stopped}");
+        assert!(!stopped.contains("Nothing matches"), "{stopped}");
+        unflag(&temp, "hold");
+
+        let (mut app, _temp) = list_app_with("seq 5; exit 1", "", "");
+        app.load_view();
+        listed(&mut app).await;
+        app.show_errors = false;
+        filter_by(&mut app, "zzz");
+        let failed = screen(&mut app);
+        assert!(failed.contains("Listing 'v' failed"), "{failed}");
+    }
+
+    #[tokio::test]
     async fn a_long_filter_gives_way_to_a_notice() {
         let (mut app, temp) = filtering_app("", "", None);
         open(&mut app).await;
@@ -9950,32 +10117,6 @@ wait = {{ run = """while [ -e '{dir}/hold' ]; do sleep 0.01; done""", mode = "ba
         assert_eq!(app.back.len(), history);
         assert!(!app.view.listing, "not listed again");
         assert_eq!(filters(&temp), ["[]", "[b]", "[c]"]);
-    }
-
-    #[tokio::test]
-    async fn a_list_that_is_only_part_isnt_said_to_have_no_match() {
-        // Portal does the filtering here.
-        let (mut app, temp) = list_app_with(HELD, "", "");
-        flag(&temp, "hold");
-        app.load_view();
-        loaded(&mut app, 10).await;
-        filter_by(&mut app, "zzz");
-        let loading = screen(&mut app);
-        assert!(loading.contains("Loading v..."), "{loading}");
-        press(&mut app, KeyCode::Esc);
-        app.drain_status();
-        let stopped = screen(&mut app);
-        assert!(stopped.contains("Stopped loading v"), "{stopped}");
-        assert!(!stopped.contains("Nothing matches"), "{stopped}");
-        unflag(&temp, "hold");
-
-        let (mut app, _temp) = list_app_with("seq 5; exit 1", "", "");
-        app.load_view();
-        listed(&mut app).await;
-        app.show_errors = false;
-        filter_by(&mut app, "zzz");
-        let failed = screen(&mut app);
-        assert!(failed.contains("Listing 'v' failed"), "{failed}");
     }
 
     #[tokio::test]

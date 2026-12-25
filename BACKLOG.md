@@ -399,6 +399,14 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `filter-feedback` — five things that came up trying `commits` on 1.4 million
+  commits. The rows of a new filter or `vars` sort replace outdated ones as soon
+  as the first arrives, and the cursor goes back to its row if that turns up
+  later and it hasn't been moved. `Esc` drops a new list that hasn't replaced
+  the rows yet, and otherwise stops reading and keeps what has come. A view with
+  no rows keeps its title and headers, and says why, such as
+  `Nothing matches "text"`. Bytes that aren't UTF-8 are replaced, so they no
+  longer end a list. A tab in a cell shows as a space
 - `commits-view` — `c` in `repos` and `worktrees` goes to a `commits` view of
   `git log`, the first built-in view to use `lazy`, `filter_var`, and `vars`
   sorts. It opens at once in 1.4 million commits. One filter, of the commit
@@ -413,10 +421,8 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   around but says where it looked. A reload reads as far as the cursor and the
   selected rows were. Opening a view on a row (`select`) still reads until it's
   found. While the status bar says Portal is loading, `Esc` stops it, in any
-  view, until `jump_bottom`, a reload, or a new listing: rows of a new filter or
-  `vars` sort take over however few, and a reload of the same rows is dropped.
-  `src/rows.rs` stays: ordinary views would otherwise sort everything for every
-  batch
+  view, until `jump_bottom`, a reload, or a new listing. `src/rows.rs` stays:
+  ordinary views would otherwise sort everything for every batch
 - `lazy-list` — `lazy = true` in `[views.X.list]` reads a few screens past the
   cursor and then stops, so the pipe fills and the command waits, as with
   `git log | less`. Portal sends it nothing. How many rows are wanted is worked

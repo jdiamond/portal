@@ -185,9 +185,14 @@ rows read so far.
 
 Oldest first makes Git read the whole history before it prints anything, and
 hold on to it for as long as the view is open or in the history behind `[` and
-`]`. In a very large repository that is seconds, and over a gigabyte. The same
-wait comes with a filter that matches few commits: after `Enter` keeps the
-filter, `Esc` stops waiting and shows what has been found.
+`]`. In a very large repository that is seconds, and over a gigabyte. The old
+rows stay meanwhile, marked `outdated`, and `Esc` gives up and keeps them.
+
+A filter that matches few commits makes Git search the whole history, but each
+match shows as soon as Git finds it. After `Enter` keeps the filter, `Esc` gives
+up: before the first match it keeps the old rows, and after it, what has been
+found. Once a screenful is in, the status bar no longer says it is loading, and
+`Esc` clears the filter.
 
 `Enter` tells `less` not to quit when a commit fits on one screen. A pager
 command of your own that passes `less` that option, such as `less -F`, still
@@ -423,19 +428,19 @@ scroll to any. And the whole list is kept in memory once read.
 
 While the status bar says Portal is loading, `Esc` (`clear`) stops it, and does
 nothing else. This is so in any view, lazy or not: think of a `git log --grep`
-that has found three matches and keeps looking.
+that has found three matches and keeps looking. What happens to the rows depends
+on whether the new ones have taken their place yet:
 
-- With no older rows on screen, the rows read stay, and the title keeps its `+`.
-- After a new filter, or a sort that sets vars, the new rows take the old ones'
-  place, however few.
-- A reload of the same rows is dropped, and the old rows stay as they were.
+- If the old rows are still on screen, the new list is dropped, its command and
+  all, and they stay as they were, `outdated` if they were.
+- Otherwise the rows read stay, and the title keeps its `+`.
 
 A stopped list stays stopped, however far you scroll, until you ask for more
 with `G`, a reload, or a new filter or `vars` sort. Its command isn't killed, so
 it may keep working until it next has something to print, and that row still
 turns up. After that it waits, as a lazy one does, once it has filled the pipe
-to Portal. A dropped reload's command is killed, so where the rows were only
-part of a list, `G` runs the list command again to read on.
+to Portal. A dropped list's command is killed, so where the rows are only part of
+a list, or `outdated`, `G` runs the list command again.
 
 ### Letting the list command filter
 
@@ -466,16 +471,20 @@ filter the view opens with, as is a value given by `with`; a
 [startup filter](#default-action) wins over both, and `Esc` empties it. In an
 expression, `vars.grep` reads the filter in effect.
 
-Rows stay until the new list is complete, or as much of a
-[lazy one](#reading-a-long-list-as-you-scroll) as is wanted, so meanwhile, or
-for good if the command fails, they may be another filter's. The title then says
-`outdated`, and an action with `run_on = "matching"` doesn't run. The current row
-and selected rows can still be acted on. Applying the filter those rows were
-listed for makes them current again. The cursor stays on its row if that is
-among the new ones, and otherwise goes to the top. As on a reload, rows no longer
-listed leave the selection, so a new filter can drop selected rows, and the status bar
-says how many. A [sort that sets vars](#letting-the-list-command-sort) lists
-again in the same way, and leaves rows outdated in the same way.
+The old rows stay until the new list has a row, and the rest stream in after it.
+So until then, or for good if the command fails or you
+[stop it](#stopping-a-list-thats-loading) before that, they are another filter's.
+The title then says `outdated`, and an action with `run_on = "matching"` doesn't
+run. The current row and selected rows can still be acted on. Applying the filter
+those rows were listed for makes them current again.
+
+The cursor stays on its row if that is among the first new ones. Otherwise it
+goes to the top, and returns to its row if that turns up later, unless you have
+moved it by then. Portal reads no further to find it. As on a reload, rows no
+longer listed leave the selection, so a new filter can drop selected rows, and
+the status bar says how many. A
+[sort that sets vars](#letting-the-list-command-sort) lists again in the same
+way, and leaves rows outdated in the same way.
 
 A row listed again keeps what it had for any field the new list leaves out,
 which here may be from another filter. For a field that no longer applies,
@@ -549,17 +558,18 @@ operation: it runs the list command again, then refreshes details and sort
 scores. Choose "Reload everything" in the `a` picker's **View** tab (and **All**), or
 bind a key to `reload` (it has no default key).
 
-A reload keeps the rows and cursor in place until the new list is complete, and
-keeps the old list if the list command fails. Running actions carry on. A
+A reload of rows that aren't `outdated` keeps the rows and cursor in place until
+the new list is complete, and keeps the old list if the list command fails.
+Running actions carry on. A
 [lazy list](#reading-a-long-list-as-you-scroll) takes the old one's place once
 it has been read as far as the cursor and any selected rows were, and a few
 screens more.
 
 Until a list has ended without failing, its rows may be only part of it. The
 title says so with a `+`, as `12+`, and an action with `run_on = "matching"`
-doesn't run. This is so while a view is first being listed, after a first
-listing that failed or that a reload cut short, and for a list you
-[stopped](#stopping-a-list-thats-loading).
+doesn't run. This is so while a view is first being listed or a new filter or
+sort is streaming in, after such a listing failed or a reload cut it short, and
+for a list you [stopped](#stopping-a-list-thats-loading).
 
 A failed list command opens the error log, except while you're typing a filter
 or search, where the popup would take your next key. The error is logged all the
@@ -653,10 +663,10 @@ use the current row.
   `refresh = "list"` ran on aren't counted: removing them may be what it's for.
 - An action runs only on the selected rows the filter shows. The title counts
   the others, as `5 selected, 2 hidden`, and clearing the filter brings them
-  back. Selected rows that a [lazy](#reading-a-long-list-as-you-scroll) or
-  [stopped](#stopping-a-list-thats-loading) list hasn't come to count as hidden
-  too, until they turn up or the list ends without them. With all of them
-  hidden, the action does nothing.
+  back. Selected rows that a [lazy](#reading-a-long-list-as-you-scroll),
+  [stopped](#stopping-a-list-thats-loading), or still loading list hasn't come to
+  count as hidden too, until they turn up or the list ends without them. With all
+  of them hidden, the action does nothing.
 - If a reload drops a selected row while the action picker is open, choosing an
   action on the selection runs nothing and says the list changed.
 - `clear` (`Esc` or `Ctrl+C`) clears the selection once there is no filter or
