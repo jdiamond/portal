@@ -398,7 +398,7 @@ async fn a_new_filter_kills_the_listing_and_what_it_started() {
 async fn an_action_on_matching_rows_waits_for_the_filters_own() {
     let (mut app, temp) = filtering_app("", "", None);
     open(&mut app).await;
-    app.move_selection(1);
+    app.rows.step(1);
     app.toggle_select();
     flag(&temp, "hold");
     filter_by(&mut app, "a");

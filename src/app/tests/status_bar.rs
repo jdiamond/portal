@@ -20,7 +20,7 @@ async fn the_position_follows_the_cursor_through_the_rows_shown() {
     app.view.sorts = vec![("name".into(), by_name)];
     finish_list(&mut app).await;
     assert!(status_line(&mut app).ends_with(" 1 of 3"));
-    app.move_selection(1);
+    app.rows.step(1);
     assert!(status_line(&mut app).ends_with(" 2 of 3"));
     app.dispatch_action(Action::JumpBottom);
     assert!(status_line(&mut app).ends_with(" 3 of 3"));
@@ -34,7 +34,7 @@ async fn the_position_follows_the_cursor_through_the_rows_shown() {
 
     filter_by(&mut app, "o");
     assert!(status_line(&mut app).ends_with(" 1 of 2"));
-    app.move_selection(1);
+    app.rows.step(1);
     assert!(status_line(&mut app).ends_with(" 2 of 2"));
     filter_by(&mut app, "zzz");
     assert!(!status_line(&mut app).contains(" of "));

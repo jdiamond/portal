@@ -4,7 +4,7 @@ use super::*;
 async fn the_menu_does_nothing_if_its_item_is_gone() {
     let (mut app, temp) = file_app("a\nb\n");
     finish_list(&mut app).await;
-    app.move_selection(1);
+    app.rows.step(1);
     app.open_action_menu();
 
     reload_with(&mut app, &temp, "a\n").await;
@@ -898,7 +898,7 @@ async fn a_view_action_chosen_for_a_dropped_item_goes_nowhere() {
     let (mut app, temp) = going_app();
     std::fs::write(temp.path().join("list"), "a\nb\n").unwrap();
     finish_list(&mut app).await;
-    app.move_selection(1);
+    app.rows.step(1);
     app.open_action_menu();
     assert_eq!(offered(&app)[0].0, "Go up");
 

@@ -74,7 +74,7 @@ async fn asking_for_an_empty_error_log_says_there_are_none() {
     let mut app = help_app().await;
     app.keymap
         .insert(keymap::parse_key("e").unwrap(), Action::ShowErrors);
-    let cursor = app.selected;
+    let cursor = app.list_selected();
     for from_help in [false, true] {
         for close in [KeyCode::Char('q'), KeyCode::Char('e'), KeyCode::Esc] {
             if from_help {
@@ -98,7 +98,7 @@ async fn asking_for_an_empty_error_log_says_there_are_none() {
             assert!(app.error_log().is_none());
             assert!(app.running);
             assert!(app.menu().is_none());
-            assert_eq!(app.selected, cursor);
+            assert_eq!(app.list_selected(), cursor);
         }
     }
 }

@@ -42,9 +42,9 @@ async fn a_row_an_action_left_alone_is_missed_once_it_does_go() {
     let (mut app, temp) = removing_app();
     finish_list(&mut app).await;
     flag(&temp, "hold");
-    app.selected = app.view.index_of("bee").unwrap();
+    app.rows.put(app.view.index_of("bee").unwrap());
     run_named(&mut app, "wait");
-    app.selected = app.view.index_of("ant").unwrap();
+    app.rows.put(app.view.index_of("ant").unwrap());
     run_named(&mut app, "touch");
     // It lists again when it ends, with the other action still running.
     drain_until(&mut app, |app| {

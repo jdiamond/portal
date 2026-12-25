@@ -106,7 +106,7 @@ fn draw(app: &App, terminal: &mut Terminal<TestBackend>) -> Duration {
 
 fn search(app: &mut App) -> Duration {
     app.search_query = "zzz-no-match".into();
-    let from = app.selected;
+    let from = app.list_selected();
     let (elapsed, found) = time(|| app.find_search_match(from, true, SearchDirection::Forward));
     assert!(found.is_none());
     elapsed
@@ -150,11 +150,11 @@ fn rows() {
         results.push(median(
             (0..REPEATS).map(|_| draw(&app, &mut terminal)).collect(),
         ));
-        app.selected = count / 2;
+        app.rows.put(count / 2);
         results.push(median(
             (0..REPEATS).map(|_| draw(&app, &mut terminal)).collect(),
         ));
-        app.selected = 0;
+        app.rows.put(0);
 
         // Work out every row's cells, whether or not drawing already has.
         for item in &app.view.items {

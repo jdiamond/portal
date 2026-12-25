@@ -6,7 +6,7 @@ async fn a_reload_keeps_the_rows_and_cursor_until_the_new_list_is_in() {
     finish_list(&mut app).await;
     app.schedule_details();
     finish_operations(&mut app).await;
-    app.move_selection(1);
+    app.rows.step(1);
 
     std::fs::write(temp.path().join("list"), "a\nc\n").unwrap();
     app.load_view();
@@ -60,7 +60,7 @@ fn selection_stays_on_top_while_items_stream_in_until_moved() {
     arrive(&mut app, "/b");
     assert_eq!(selected(&app), "/b");
 
-    app.move_selection(1);
+    app.rows.step(1);
     arrive(&mut app, "/a");
     assert_eq!(selected(&app), "/c");
 }
@@ -338,15 +338,15 @@ async fn a_lazy_list_is_read_a_few_screens_past_the_cursor() {
     assert!(list_processes(&temp).iter().all(|&process| alive(process)));
 
     // Steps within a screen read nothing, and the next screen one more.
-    app.move_selection(9);
+    app.rows.step(9);
     read_ahead(&mut app).await;
     assert_eq!(title_of(&app), "v · 40+");
-    app.move_selection(1);
+    app.rows.step(1);
     read_ahead(&mut app).await;
     assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 50+", "11"));
 
     // As does a taller screen.
-    app.rows_on_screen.set(20);
+    app.set_rows_on_screen(20);
     read_ahead(&mut app).await;
     assert_eq!(title_of(&app), "v · 80+");
 
@@ -362,7 +362,7 @@ async fn rows_and_not_lines_are_what_a_lazy_list_is_read_for() {
     let (mut app, _temp) =
         lazy_app(r#"awk 'BEGIN { while (1) print int(i++ / 3) (i % 2 ? "\\n" : "") }'"#).await;
     assert_eq!(title_of(&app), "v · 40+");
-    app.move_selection(39);
+    app.rows.step(39);
     read_ahead(&mut app).await;
     assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 70+", "39"));
 }
@@ -378,7 +378,7 @@ async fn a_list_that_waits_leaves_portal_idle() {
     assert!(!app.take_redraw());
 
     // Reading ahead isn't waited for, but a first screen is.
-    app.move_selection(10);
+    app.rows.step(10);
     app.drain_status();
     assert!(app.view.is_reading() && !app.loading());
     let (mut app, _temp) = lazy_app_with(ENDLESS, "");
@@ -506,7 +506,7 @@ async fn a_search_covers_the_rows_loaded_and_says_how_many() {
 async fn a_search_of_a_list_that_has_ended_goes_around_it() {
     let (mut app, _temp) = lazy_app("seq 30").await;
     assert!(!app.view.listing);
-    app.move_selection(20);
+    app.rows.step(20);
     type_keys(&mut app, "/5");
     press(&mut app, KeyCode::Enter);
     assert_eq!(cursor(&app), "25");
@@ -540,7 +540,7 @@ async fn a_list_that_failed_is_searched_no_further_than_it_got() {
     listed(&mut app).await;
     // The error log would take the keys.
     app.dismiss_errors();
-    app.move_selection(2);
+    app.rows.step(2);
     type_keys(&mut app, "/1");
     press(&mut app, KeyCode::Enter);
     assert_eq!(cursor(&app), "3");
@@ -770,7 +770,7 @@ seq 9"#;
         let (mut app, temp) = list_app_with(list, "", keys);
         app.load_view();
         read_ahead(&mut app).await;
-        app.move_selection(3);
+        app.rows.step(3);
         let asks: [fn(&mut App); 3] = [
             |app| press(app, KeyCode::Char('G')),
             |app| app.dispatch_action(Action::Reload),
@@ -863,7 +863,7 @@ async fn the_cursor_goes_back_to_its_row_when_a_new_list_reaches_it() {
     read_ahead(&mut app).await;
     toggle(&mut app, &["9"]);
     press(&mut app, KeyCode::Char('g'));
-    app.move_selection(4);
+    app.rows.step(4);
     flag(&temp, "hold");
     filter_by(&mut app, "x");
     loaded(&mut app, 1).await;
@@ -881,7 +881,7 @@ async fn moving_the_cursor_gives_up_on_the_row_it_was_on() {
         let (mut app, temp) = lazy_app_with(REST_LATER, "");
         app.load_view();
         read_ahead(&mut app).await;
-        app.move_selection(4);
+        app.rows.step(4);
         flag(&temp, "hold");
         filter_by(&mut app, "x");
         loaded(&mut app, 1).await;
@@ -899,7 +899,7 @@ async fn the_row_the_cursor_was_on_is_not_read_for() {
     let (mut app, _temp) = lazy_app_with(list, "");
     app.load_view();
     read_ahead(&mut app).await;
-    app.move_selection(1);
+    app.rows.step(1);
     filter_by(&mut app, "x");
     read_ahead(&mut app).await;
     assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 40+", "1"));
@@ -917,7 +917,7 @@ while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 2 30; fi"#;
         let (mut app, temp) = lazy_app_with(list, "");
         app.load_view();
         read_ahead(&mut app).await;
-        app.move_selection(4);
+        app.rows.step(4);
         flag(&temp, "first");
         flag(&temp, "hold");
         filter_by(&mut app, "x");
@@ -954,7 +954,7 @@ async fn acting_on_a_row_keeps_the_cursor_on_it() {
         app.clipboard = recording_clipboard().0;
         app.load_view();
         read_ahead(&mut app).await;
-        app.move_selection(4);
+        app.rows.step(4);
         flag(&temp, "hold");
         filter_by(&mut app, "x");
         loaded(&mut app, 1).await;
@@ -976,7 +976,7 @@ async fn escape_keeps_the_cursor_on_a_match_of_a_list_not_ended() {
         let (mut app, _temp) = lazy_app_with(list, "");
         app.load_view();
         read_ahead(&mut app).await;
-        app.move_selection(2);
+        app.rows.step(2);
         type_keys(&mut app, "=x");
         if enter {
             press(&mut app, KeyCode::Enter);
@@ -1044,7 +1044,7 @@ async fn a_row_a_list_ends_without_is_not_gone_back_to() {
     let (mut app, _temp) = lazy_app_with(list, "");
     app.load_view();
     listed(&mut app).await;
-    app.move_selection(4);
+    app.rows.step(4);
     filter_by(&mut app, "x");
     listed(&mut app).await;
     assert_eq!(cursor(&app), "1");
@@ -1088,18 +1088,18 @@ async fn rows_an_action_removed_leave_the_selection_of_a_list_read_in_part() {
 #[tokio::test]
 async fn a_reload_read_in_part_keeps_where_a_range_starts() {
     let (mut app, _temp) = lazy_app("seq 100").await;
-    app.move_selection(39);
+    app.rows.step(39);
     read_ahead(&mut app).await;
-    app.move_selection(21);
+    app.rows.step(21);
     press(&mut app, KeyCode::Char(' '));
     press(&mut app, KeyCode::Char(' '));
     press(&mut app, KeyCode::Char('g'));
     app.dispatch_action(Action::Reload);
     read_ahead(&mut app).await;
     assert_eq!(title_of(&app), "v · 40+", "not as far as the range's start");
-    app.move_selection(39);
+    app.rows.step(39);
     read_ahead(&mut app).await;
-    app.move_selection(23);
+    app.rows.step(23);
     app.dispatch_action(Action::SelectRange);
     assert_eq!(marked(&app), ["61", "62", "63"]);
 }
@@ -1115,7 +1115,7 @@ seq 30"#;
         let (mut app, temp) = list_app_with(list, "", keys);
         app.load_view();
         read_ahead(&mut app).await;
-        app.move_selection(3);
+        app.rows.step(3);
         let title = title_of(&app);
 
         flag(&temp, "again");
@@ -1140,7 +1140,7 @@ seq 3 -1 1; while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
     flag(&temp, "hold");
     app.load_view();
     listed(&mut app).await;
-    app.move_selection(1);
+    app.rows.step(1);
     sort_by(&mut app, "vars");
     loaded(&mut app, 3).await;
     press(&mut app, KeyCode::Esc);
@@ -1168,7 +1168,7 @@ async fn rows_for_another_filter_count_from_the_top() {
         let (mut app, _temp) = lazy_app_with(list, "");
         app.load_view();
         read_ahead(&mut app).await;
-        app.move_selection(row);
+        app.rows.step(row);
         read_ahead(&mut app).await;
         filter_by(&mut app, "x");
         assert!(title_of(&app).contains("outdated"));
@@ -1193,7 +1193,7 @@ async fn an_action_on_matching_rows_needs_all_of_a_lazy_list() {
 #[tokio::test]
 async fn a_reload_of_a_lazy_list_swaps_in_as_much_as_is_wanted() {
     let (mut app, temp) = lazy_app(ENDLESS_WITH_CHILD).await;
-    app.move_selection(25);
+    app.rows.step(25);
     read_ahead(&mut app).await;
     assert_eq!(title_of(&app), "v · 60+");
 
@@ -1206,7 +1206,7 @@ async fn a_reload_of_a_lazy_list_swaps_in_as_much_as_is_wanted() {
     ended(&mut app, before).await;
 
     // The rest is added to those.
-    app.move_selection(5);
+    app.rows.step(5);
     read_ahead(&mut app).await;
     assert_eq!(title_of(&app), "v · 70+");
 }
@@ -1214,10 +1214,10 @@ async fn a_reload_of_a_lazy_list_swaps_in_as_much_as_is_wanted() {
 #[tokio::test]
 async fn a_reload_reads_as_far_as_the_selected_rows_were() {
     let (mut app, _temp) = lazy_app(ENDLESS).await;
-    app.move_selection(400);
-    app.move_selection(400);
+    app.rows.step(400);
+    app.rows.step(400);
     read_ahead(&mut app).await;
-    app.move_selection(400);
+    app.rows.step(400);
     toggle(&mut app, &["70"]);
     press(&mut app, KeyCode::Char('g'));
     app.dispatch_action(Action::Reload);
@@ -1285,9 +1285,9 @@ async fn details_are_fetched_for_the_rows_on_screen_while_a_list_waits() {
     assert_eq!(seen(&app), (1..=10).collect::<Vec<_>>());
 
     // As are those that come later.
-    app.move_selection(39);
+    app.rows.step(39);
     read_ahead(&mut app).await;
-    app.move_selection(5);
+    app.rows.step(5);
     drain_until(&mut app, |app| seen(app).contains(&45)).await;
     assert!(!seen(&app).contains(&46) && app.view.listing);
 
@@ -1310,13 +1310,13 @@ async fn details_are_fetched_for_the_rows_on_screen_while_a_list_waits() {
 #[tokio::test]
 async fn history_keeps_a_waiting_list_and_goes_on_with_it() {
     let (mut app, temp) = lazy_app(ENDLESS_WITH_CHILD).await;
-    app.move_selection(25);
+    app.rows.step(25);
     read_ahead(&mut app).await;
     run_named(&mut app, "away");
     listed(&mut app).await;
     app.go_back();
     assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 60+", "26"));
-    app.move_selection(30);
+    app.rows.step(30);
     read_ahead(&mut app).await;
     assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 90+", "56"));
     assert_eq!(filters(&temp), ["[]"]);
@@ -1531,7 +1531,7 @@ async fn a_move_since_counts_before_a_new_list_is_judged_long_enough() {
     )
     .unwrap();
     let mut app = App::new(config, None, None);
-    app.rows_on_screen.set(10);
+    app.set_rows_on_screen(10);
     for index in 0..100 {
         app.view.upsert_item(Item::new(index.to_string()));
     }
@@ -1546,7 +1546,7 @@ async fn a_move_since_counts_before_a_new_list_is_judged_long_enough() {
     }
 
     // Far enough down that what has come is no longer enough.
-    app.move_selection(90);
+    app.rows.step(90);
     app.drain_status();
 
     assert!(app.view.is_relisting(), "the old rows are still there");

@@ -45,7 +45,7 @@ open = { run = "true", mode = "handoff" }
 async fn a_running_action_reports_after_a_reload() {
     let (mut app, temp) = file_app("a\nb\n");
     finish_list(&mut app).await;
-    app.move_selection(1);
+    app.rows.step(1);
     app.handle_key(KeyEvent::from(KeyCode::Char('x')));
 
     reload_with(&mut app, &temp, "a\n").await;

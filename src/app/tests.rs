@@ -33,6 +33,11 @@ impl App {
         self.applied_filter = text.into();
     }
 
+    /// Put the cursor on an item, for tests outside this module.
+    pub(crate) fn put_cursor(&mut self, item: usize) {
+        self.rows.put(item);
+    }
+
     fn help(&self) -> Option<&Scroll> {
         self.popups.iter().find_map(|popup| match popup {
             Popup::Help(scroll) => Some(scroll),
@@ -234,7 +239,7 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
 
 async fn finish_list(app: &mut App) {
     // Tests don't draw, so say the screen is tall enough for every row.
-    app.rows_on_screen.set(100);
+    app.set_rows_on_screen(100);
     app.load_view();
     while app.view.listing {
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -516,7 +521,7 @@ async fn listed(app: &mut App) {
 }
 
 async fn open(app: &mut App) {
-    app.rows_on_screen.set(100);
+    app.set_rows_on_screen(100);
     app.load_view();
     listed(app).await;
 }
@@ -639,7 +644,7 @@ back = {{ view = "v", select = "300" }}
         .unwrap();
     let app = App::new(config, None, None);
     // Ten rows fit, so a lazy view wants forty at first.
-    app.rows_on_screen.set(10);
+    app.set_rows_on_screen(10);
     (app, temp)
 }
 
@@ -711,7 +716,7 @@ fn list_again(app: &mut App, ids: &[&str]) {
     }
     app.view.finish_listing(true);
     app.recompute_cache();
-    app.clamp_selection();
+    app.rows.keep_shown();
 }
 
 impl App {
@@ -786,7 +791,7 @@ quits = {{ run = "[ {{{{name}}}} != bravo ] || kill -INT $$", run_on = "selected
     }
 
     app.recompute_cache();
-    app.jump_top();
+    app.rows.go_to_top();
     (app, temp)
 }
 
@@ -801,8 +806,7 @@ fn marked(app: &App) -> Vec<String> {
 
 /// Put the cursor on a row by its ID.
 fn cursor_on(app: &mut App, id: &str) {
-    app.selected = app.view.index_of(id).unwrap();
-    app.selection_moved = true;
+    app.rows.go_to(app.view.index_of(id).unwrap());
 }
 
 fn toggle(app: &mut App, ids: &[&str]) {

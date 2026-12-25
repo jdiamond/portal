@@ -140,7 +140,7 @@ async fn the_short_help_shows_the_keys_bound_now_and_leaves_out_the_rest() {
 async fn only_the_keys_it_shows_do_anything_from_the_short_help() {
     let mut app = help_app().await;
     press(&mut app, KeyCode::Char('?'));
-    let cursor = app.selected;
+    let cursor = app.list_selected();
     for code in [
         KeyCode::Up,
         KeyCode::Down,
@@ -156,7 +156,7 @@ async fn only_the_keys_it_shows_do_anything_from_the_short_help() {
     ] {
         press(&mut app, code);
         assert!(app.help().is_some(), "{code:?} closed help");
-        assert_eq!(app.selected, cursor, "{code:?} moved");
+        assert_eq!(app.list_selected(), cursor, "{code:?} moved");
     }
     assert!(app.pending_spawn.is_none());
     assert!(app.view.marked.is_empty());
@@ -286,7 +286,7 @@ async fn a_long_error_can_be_read_to_its_last_line() {
 #[tokio::test]
 async fn moving_keys_scroll_the_error_log_and_dont_close_it() {
     let mut app = long_log(60).await;
-    let cursor = app.selected;
+    let cursor = app.list_selected();
     let (first, _) = place_at(&app, 40, 12).unwrap();
     // A page is what shows, less one line, and as many show as the first
     // place says.
@@ -307,13 +307,13 @@ async fn moving_keys_scroll_the_error_log_and_dont_close_it() {
         press(&mut app, code);
         assert_eq!(place_at(&app, 40, 12), Some((at, 60)), "{code:?}");
     }
-    assert_eq!(app.selected, cursor, "the list under it stayed");
+    assert_eq!(app.list_selected(), cursor, "the list under it stayed");
 }
 
 #[tokio::test]
 async fn only_the_closing_keys_close_the_error_log_and_none_quits() {
     let mut app = long_log(60).await;
-    let cursor = app.selected;
+    let cursor = app.list_selected();
     screen_rows(&app, 40, 12);
     press(&mut app, KeyCode::PageDown);
     let place = place_at(&app, 40, 12);
@@ -327,7 +327,7 @@ async fn only_the_closing_keys_close_the_error_log_and_none_quits() {
     assert!(app.menu().is_none() && app.help().is_none() && app.pending_spawn.is_none());
     assert!(!app.filtering && !app.searching);
     assert!(app.view.marked.is_empty());
-    assert_eq!(app.selected, cursor);
+    assert_eq!(app.list_selected(), cursor);
 
     for close in [
         KeyEvent::from(KeyCode::Esc),

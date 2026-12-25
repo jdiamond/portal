@@ -82,7 +82,7 @@ fn a_yes_runs_on_the_row_asked_about_wherever_the_cursor_went() {
     let mut app = asking_app(&["alpha", "beta"]);
     press(&mut app, KeyCode::Char('d'));
 
-    app.selected = 1;
+    app.rows.put(1);
     press(&mut app, KeyCode::Char('y'));
 
     let spawn = app.pending_spawn.as_ref().expect("it ran");

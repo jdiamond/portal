@@ -1,4 +1,5 @@
-/// Which of a view's items the list shows, and in what order.
+/// Which of a view's items the list shows, in what order, and where the cursor
+/// is among them.
 use std::cell::Cell;
 use std::cmp::Ordering;
 
@@ -14,6 +15,14 @@ pub(crate) struct Rows {
     /// The item last looked up and its row, since the list and the status bar
     /// keep asking for the cursor's.
     found: Cell<Option<(usize, usize)>>,
+    /// The item the cursor is on, which may not be among those shown.
+    cursor: usize,
+    /// Whether the cursor stays with its item, as it does once the user moves
+    /// it or uses it where it is. Until then it stays on the top row while
+    /// listed items stream in.
+    held: bool,
+    /// How many rows fit, as of the last draw.
+    rows_on_screen: Cell<usize>,
 }
 
 /// What decides where a row goes. No two rows are equal, so there is one order.
@@ -47,6 +56,110 @@ impl Rows {
         Some(row)
     }
 
+    /// The item the cursor is on, whether or not it's shown.
+    pub(crate) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// The item the cursor is on, if it's shown.
+    pub(crate) fn current(&self) -> Option<usize> {
+        self.contains(self.cursor).then_some(self.cursor)
+    }
+
+    /// The row the cursor is on, if its item is shown.
+    pub(crate) fn cursor_row(&self) -> Option<usize> {
+        self.position(self.cursor)
+    }
+
+    /// Whether the cursor stays with its item rather than on the top row.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held
+    }
+
+    /// The user went to an item, so the cursor stays with it.
+    pub(crate) fn go_to(&mut self, item: usize) {
+        self.cursor = item;
+        self.held = true;
+    }
+
+    /// The user moved up or down, as far as there are rows.
+    pub(crate) fn step(&mut self, delta: isize) {
+        let row = self.cursor_row();
+        self.put_on_row(row.map_or(0, |row| row.saturating_add_signed(delta)));
+        self.held = true;
+    }
+
+    /// The user went to the top, so the cursor follows the top row again. With
+    /// no rows it stays on its item until there is one.
+    pub(crate) fn go_to_top(&mut self) {
+        self.held = false;
+        if let Some(&first) = self.order.first() {
+            self.cursor = first;
+        }
+    }
+
+    /// The cursor was used where it is, so it stays with that item.
+    pub(crate) fn hold(&mut self) {
+        self.held = true;
+    }
+
+    /// Put the cursor on an item, without that holding it there or letting it
+    /// go: the rows moved under it, or something else is about to use it.
+    pub(crate) fn put(&mut self, item: usize) {
+        self.cursor = item;
+    }
+
+    /// The same, on the item on this row, or on the last row if there are fewer.
+    pub(crate) fn put_on_row(&mut self, row: usize) {
+        let row = row.min(self.order.len().saturating_sub(1));
+        self.cursor = self.order.get(row).copied().unwrap_or(0);
+    }
+
+    /// Put the cursor on the top row if its item isn't shown.
+    pub(crate) fn keep_shown(&mut self) {
+        if self.current().is_none() {
+            self.put_on_row(0);
+        }
+    }
+
+    /// Put the cursor back as it was, on its item and held or not.
+    pub(crate) fn restore(&mut self, item: usize, held: bool) {
+        self.cursor = item;
+        self.held = held;
+    }
+
+    /// Start again, with no item to stay with.
+    pub(crate) fn forget_cursor(&mut self) {
+        self.cursor = 0;
+        self.held = false;
+    }
+
+    /// Say how many rows fit, which only drawing can tell.
+    pub(crate) fn set_rows_on_screen(&self, rows: usize) {
+        self.rows_on_screen.set(rows);
+    }
+
+    /// How many rows fit, as of the last draw.
+    pub(crate) fn rows_on_screen(&self) -> usize {
+        self.rows_on_screen.get()
+    }
+
+    /// How many rows make a screenful, which is one until it has been drawn.
+    pub(crate) fn screenful(&self) -> usize {
+        self.rows_on_screen.get().max(1)
+    }
+
+    /// The items the list is showing, which scrolls only as far as it must to
+    /// keep the cursor in view.
+    pub(crate) fn on_screen(&self) -> &[usize] {
+        let rows = self.rows_on_screen.get();
+        let start = (self.cursor_row().unwrap_or_default() + 1).saturating_sub(rows);
+        let end = (start + rows).min(self.order.len());
+        &self.order[start.min(end)..end]
+    }
+
+    /// Forget which items are shown, to place them all afresh. The cursor stays
+    /// on its item.
     pub(crate) fn clear(&mut self) {
         self.order.clear();
         self.matches.clear();

@@ -24,8 +24,7 @@ fn a_tab_in_a_cell_shows_as_a_space() {
 async fn searching_as_the_list_changes(from: &str, on: &str, to: &str) -> (App, tempfile::TempDir) {
     let (mut app, temp) = filtering_app("", from, None);
     open(&mut app).await;
-    app.selected = app.view.index_of(on).unwrap();
-    app.selection_moved = true;
+    app.rows.go_to(app.view.index_of(on).unwrap());
     flag(&temp, "hold");
     filter_by(&mut app, to);
     press(&mut app, KeyCode::Char('/'));
@@ -87,7 +86,7 @@ async fn a_search_opened_before_any_row_returns_to_the_top() {
             press(&mut app, undo);
         }
         assert_eq!(app.current_item().unwrap().id, "ant", "{undo:?}");
-        assert!(!app.selection_moved, "{undo:?}");
+        assert!(!app.rows.is_held(), "{undo:?}");
     }
 }
 
@@ -122,7 +121,7 @@ async fn a_search_returns_to_the_row_selected_after_it_opened() {
                 press(&mut app, key);
                 assert_eq!(app.current_item().unwrap().id, "bat", "{before:?} {key:?}");
             }
-            assert!(app.selection_moved);
+            assert!(app.rows.is_held());
         }
     }
 }
@@ -133,18 +132,22 @@ fn slash_starts_an_empty_incremental_search_without_narrowing_the_list() {
     press(&mut app, KeyCode::Char('/'));
     assert!(app.searching);
     assert_eq!(app.search_textarea.lines()[0], "");
-    assert_eq!(app.selected, 0);
+    assert_eq!(app.list_selected(), 0);
 
     type_keys(&mut app, "th");
 
     assert_eq!(app.search_text(), "th");
-    assert_eq!(app.selected, 2, "the cursor moves to the first match");
+    assert_eq!(
+        app.list_selected(),
+        2,
+        "the cursor moves to the first match"
+    );
     assert_eq!(shown(&app), ["one", "two", "three", "four"]);
 
     press(&mut app, KeyCode::Enter);
     assert!(!app.searching);
     assert_eq!(app.search_text(), "th");
-    assert_eq!(app.selected, 2);
+    assert_eq!(app.list_selected(), 2);
 
     press(&mut app, KeyCode::Char('/'));
     assert!(app.searching);
@@ -156,14 +159,13 @@ fn slash_starts_an_empty_incremental_search_without_narrowing_the_list() {
 #[test]
 fn question_mark_searches_backward_from_the_cursor() {
     let mut app = searchable_app(&["one", "two", "three"]);
-    app.selected = 2;
-    app.selection_moved = true;
+    app.rows.go_to(2);
 
     press(&mut app, KeyCode::Char('?'));
     assert_eq!(app.search_direction, SearchDirection::Backward);
     type_keys(&mut app, "o");
 
-    assert_eq!(app.selected, 1, "found two above three");
+    assert_eq!(app.list_selected(), 1, "found two above three");
 }
 
 #[test]
@@ -171,40 +173,39 @@ fn next_and_previous_move_between_matches_and_wrap() {
     let mut app = searchable_app(&["one", "two", "three", "stone"]);
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Char('N'));
-    assert_eq!(app.selected, 0, "nothing happens before a search");
+    assert_eq!(app.list_selected(), 0, "nothing happens before a search");
 
     press(&mut app, KeyCode::Char('/'));
     type_keys(&mut app, "o");
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.selected, 0);
+    assert_eq!(app.list_selected(), 0);
 
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.selected, 1);
+    assert_eq!(app.list_selected(), 1);
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.selected, 3);
+    assert_eq!(app.list_selected(), 3);
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.selected, 0, "n wraps to the first match");
+    assert_eq!(app.list_selected(), 0, "n wraps to the first match");
     press(&mut app, KeyCode::Char('N'));
-    assert_eq!(app.selected, 3, "N wraps to the last match");
+    assert_eq!(app.list_selected(), 3, "N wraps to the last match");
     press(&mut app, KeyCode::Char('N'));
-    assert_eq!(app.selected, 1);
+    assert_eq!(app.list_selected(), 1);
 }
 
 #[test]
 fn n_and_capital_n_follow_the_active_search_direction() {
     let mut app = searchable_app(&["one", "two", "three", "four"]);
-    app.selected = 2;
-    app.selection_moved = true;
+    app.rows.go_to(2);
 
     press(&mut app, KeyCode::Char('?'));
     type_keys(&mut app, "o");
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.selected, 1, "backward search lands on two");
+    assert_eq!(app.list_selected(), 1, "backward search lands on two");
 
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.selected, 0, "n repeats the backward search");
+    assert_eq!(app.list_selected(), 0, "n repeats the backward search");
     press(&mut app, KeyCode::Char('N'));
-    assert_eq!(app.selected, 1, "N reverses it");
+    assert_eq!(app.list_selected(), 1, "N reverses it");
 }
 
 #[test]
@@ -214,16 +215,16 @@ fn cancelling_a_search_prompt_restores_the_previous_search_direction() {
     type_keys(&mut app, "o");
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.selected, 1);
+    assert_eq!(app.list_selected(), 1);
 
     press(&mut app, KeyCode::Char('?'));
     type_keys(&mut app, "th");
     press(&mut app, KeyCode::Esc);
 
     assert_eq!(app.search_direction, SearchDirection::Forward);
-    assert_eq!((app.search_text(), app.selected), ("o", 1));
+    assert_eq!((app.search_text(), app.list_selected()), ("o", 1));
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.selected, 3, "n still goes forward");
+    assert_eq!(app.list_selected(), 3, "n still goes forward");
 }
 
 #[tokio::test]
@@ -252,20 +253,19 @@ async fn switching_views_keeps_the_search_direction() {
     app.view.status_tx = Some(updates::channel(&app.view.wake).0);
     app.recompute_cache();
 
-    app.selected = 2;
-    app.selection_moved = true;
+    app.rows.go_to(2);
     press(&mut app, KeyCode::Char('?'));
     type_keys(&mut app, "o");
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.selected, 1);
+    assert_eq!(app.list_selected(), 1);
 
     app.open_view("b");
     app.open_view("a");
     assert_eq!(app.view.name, "a");
     assert_eq!(app.search_direction, SearchDirection::Backward);
-    assert_eq!((app.search_text(), app.selected), ("o", 1));
+    assert_eq!((app.search_text(), app.list_selected()), ("o", 1));
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.selected, 0);
+    assert_eq!(app.list_selected(), 0);
 }
 
 #[test]
@@ -274,15 +274,15 @@ fn escape_cancels_the_search_prompt_without_changing_the_active_search() {
     press(&mut app, KeyCode::Char('/'));
     type_keys(&mut app, "t");
     press(&mut app, KeyCode::Enter);
-    assert_eq!((app.search_text(), app.selected), ("t", 1));
+    assert_eq!((app.search_text(), app.list_selected()), ("t", 1));
 
     press(&mut app, KeyCode::Char('/'));
     type_keys(&mut app, "th");
-    assert_eq!((app.search_text(), app.selected), ("th", 2));
+    assert_eq!((app.search_text(), app.list_selected()), ("th", 2));
     press(&mut app, KeyCode::Esc);
 
     assert!(!app.searching);
-    assert_eq!((app.search_text(), app.selected), ("t", 1));
+    assert_eq!((app.search_text(), app.list_selected()), ("t", 1));
 }
 
 #[test]
@@ -291,19 +291,20 @@ fn search_is_a_smart_case_substring_not_a_fuzzy_match() {
     press(&mut app, KeyCode::Char('/'));
     type_keys(&mut app, "alp");
     assert_eq!(app.search_text(), "alp");
-    assert_eq!(app.selected, 0);
+    assert_eq!(app.list_selected(), 0);
 
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('/'));
     type_keys(&mut app, "ALP");
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.selected, 2, "uppercase query is case-sensitive");
+    assert_eq!(app.list_selected(), 2, "uppercase query is case-sensitive");
 
     press(&mut app, KeyCode::Char('/'));
     type_keys(&mut app, "ap");
     assert_eq!(app.search_text(), "ap");
     assert_eq!(
-        app.selected, 2,
+        app.list_selected(),
+        2,
         "substring only: none of these contain ap, so the cursor stays"
     );
 }

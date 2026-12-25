@@ -27,8 +27,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     // The frame, and the header if there is one, take from the rows that fit.
     let inner = block.inner(area);
     let header = u16::from(app.view.table.show_header);
-    app.rows_on_screen
-        .set(usize::from(inner.height.saturating_sub(header)));
+    app.set_rows_on_screen(usize::from(inner.height.saturating_sub(header)));
 
     let indices = app.filtered_indices();
     let columns = &app.view.table.columns;
@@ -36,7 +35,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     // Only the rows that show are prepared. Ratatui, given no offset, scrolls
     // as far as it takes to show the current row at the bottom, so do the same
     // here and hand it just the window.
-    let height = app.rows_on_screen.get();
+    let height = app.rows_on_screen();
     let current_row = app.current_row();
     let start = current_row.map_or(0, |row| (row + 1).saturating_sub(height.max(1)));
     let window = &indices[start.min(indices.len())..(start + height).min(indices.len())];
@@ -367,14 +366,14 @@ width = "auto"
         assert_eq!(app.view.cells_ready(), 4);
 
         // A cursor past the bottom scrolls just far enough to show it there.
-        app.selected = 20;
+        app.put_cursor(20);
         let screen = lines(&app, 6);
         assert!(screen[2].starts_with("item-17"), "got: {screen:?}");
         assert!(screen[5].starts_with("item-20"), "got: {screen:?}");
         assert_eq!(app.view.cells_ready(), 8);
 
         // Moving up inside the window doesn't scroll it.
-        app.selected = 18;
+        app.put_cursor(18);
         let screen = lines(&app, 6);
         assert!(screen[2].starts_with("item-15"), "got: {screen:?}");
         assert!(screen[5].starts_with("item-18"), "got: {screen:?}");
@@ -389,12 +388,12 @@ width = "auto"
         let narrow = lines(&app, 6)[1].clone();
         assert_eq!(narrow.find("Two"), Some(9), "got: {narrow}");
 
-        app.selected = 8;
+        app.put_cursor(8);
         let wide = lines(&app, 6)[1].clone();
         assert_eq!(wide.find("Two"), Some(20), "got: {wide}");
 
         // Scrolling back to short names keeps the width, so nothing shifts.
-        app.selected = 3;
+        app.put_cursor(3);
         let back = lines(&app, 6)[1].clone();
         assert_eq!(back.find("Two"), Some(20), "got: {back}");
 
@@ -430,7 +429,7 @@ width = "auto"
         let lines = (0..height)
             .map(|y| (0..30).map(|x| buffer[(x, y)].symbol()).collect())
             .collect();
-        (lines, app.rows_on_screen.get())
+        (lines, app.rows_on_screen())
     }
 
     #[test]

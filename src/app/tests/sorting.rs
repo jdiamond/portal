@@ -820,7 +820,7 @@ async fn the_cursor_and_selection_follow_a_vars_sort_as_they_do_a_reload() {
     assert_eq!(app.current_item().unwrap().id, "cat", "the new one");
 
     // A cursor that was moved stays on its item,
-    app.move_selection(1);
+    app.rows.step(1);
     app.toggle_select();
     sort_by(&mut app, "up");
     listed(&mut app).await;

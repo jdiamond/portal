@@ -1,7 +1,7 @@
 /// Top-level App struct and event loop.
 ///
 /// Orchestrates: list → details → render → input.
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -74,7 +74,8 @@ struct SearchPromptState {
     query: String,
     /// The ID of the row the cursor was on, which a new list may move.
     origin: Option<String>,
-    selection_moved: bool,
+    /// Whether the cursor was staying with that row.
+    held: bool,
     direction: SearchDirection,
 }
 
@@ -132,7 +133,6 @@ pub struct App {
     /// Where to return to, most recent last, and where `back` returned from.
     back: Vec<Location>,
     forward: Vec<Location>,
-    pub(crate) selected: usize,
     /// What has been typed at the filter prompt, which may not be in effect yet.
     pub filter_textarea: ratatui_textarea::TextArea<'static>,
     /// The filter in effect, which is all that rows and actions follow.
@@ -159,11 +159,6 @@ pub struct App {
     pub errors: VecDeque<(String, String)>,
     pending_spawn: Option<PendingSpawn>,
     keymap: HashMap<Key, Action>,
-    /// Set once the user moves the cursor; until then it stays on the top row
-    /// while listed items stream in.
-    selection_moved: bool,
-    /// How many rows fit, as of the last draw.
-    pub(crate) rows_on_screen: Cell<usize>,
     /// How wide each column's content has been, at the widest, since the rows
     /// last changed, with the name of the view it is for.
     auto_widths: RefCell<(String, Vec<usize>)>,
@@ -188,7 +183,7 @@ pub struct App {
     fuzzy_matcher: FuzzyMatcher,
     /// Scratch buffer for UTF-32 encoding of matched strings.
     fuzzy_buf: Vec<char>,
-    /// The items to show, in order.
+    /// The items to show, in order, and the cursor among them.
     rows: Rows,
     /// The committed or being-previewed incremental search query.
     search_query: String,
@@ -239,7 +234,6 @@ impl App {
             open_files: vec![open_file],
             back: Vec::new(),
             forward: Vec::new(),
-            selected: 0,
             filter_textarea,
             applied_filter,
             startup_filter,
@@ -251,7 +245,6 @@ impl App {
             no_startup_actions: false,
             running: true,
             popups: Popups::default(),
-            rows_on_screen: Cell::new(0),
             auto_widths: RefCell::default(),
             reports: crate::expr::Reports::default(),
             cursor: None,
@@ -267,7 +260,6 @@ impl App {
             errors: VecDeque::new(),
             pending_spawn: None,
             keymap,
-            selection_moved: false,
             fuzzy_matcher: FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths()),
             fuzzy_buf: Vec::new(),
             rows: Rows::default(),
@@ -353,7 +345,7 @@ impl App {
 
     /// The list index of the current item.
     pub fn list_selected(&self) -> usize {
-        self.selected
+        self.rows.cursor()
     }
 
     /// What to press, for the line along the bottom.
@@ -431,7 +423,7 @@ impl App {
         let Some(action) = self.jump_action() else {
             return false;
         };
-        self.selected = self.filtered_indices()[0];
+        self.rows.put(self.filtered_indices()[0]);
         self.run_command(&action);
         !self.running
     }
@@ -667,9 +659,9 @@ impl App {
     /// The items the view's load setting asks for, most urgent first.
     fn wanted_details(&self) -> Vec<usize> {
         match self.view.details_load {
-            DetailsLoad::Visible => self.on_screen().to_vec(),
+            DetailsLoad::Visible => self.rows.on_screen().to_vec(),
             DetailsLoad::All => {
-                let mut indices = self.on_screen().to_vec();
+                let mut indices = self.rows.on_screen().to_vec();
                 indices.extend(0..self.view.items.len());
                 indices
             }
@@ -678,21 +670,11 @@ impl App {
                     since.elapsed() >= CURSOR_REST || self.requested.as_ref() == Some(id)
                 });
                 match self.current_item() {
-                    Some(_) if rested => vec![self.selected],
+                    Some(_) if rested => vec![self.rows.cursor()],
                     _ => Vec::new(),
                 }
             }
         }
-    }
-
-    /// The filtered rows the list is showing, which scrolls only as far as it
-    /// must to keep the cursor in view.
-    fn on_screen(&self) -> &[usize] {
-        let rows = self.rows_on_screen.get();
-        let shown = self.rows.indices();
-        let start = (self.cursor_row() + 1).saturating_sub(rows);
-        let end = (start + rows).min(shown.len());
-        &shown[start.min(end)..end]
     }
 
     /// Which of the rows shown the cursor is on.
@@ -702,15 +684,22 @@ impl App {
 
     /// The row the cursor is on, if its item is among those shown.
     pub(crate) fn current_row(&self) -> Option<usize> {
-        self.rows.position(self.selected)
+        self.rows.cursor_row()
+    }
+
+    /// How many rows fit, as of the last draw.
+    pub(crate) fn rows_on_screen(&self) -> usize {
+        self.rows.rows_on_screen()
+    }
+
+    /// Say how many rows fit, as the list does while it draws.
+    pub(crate) fn set_rows_on_screen(&self, rows: usize) {
+        self.rows.set_rows_on_screen(rows);
     }
 
     /// The item under the cursor, if it is one of those shown.
     fn current_item(&self) -> Option<&Item> {
-        if !self.rows.contains(self.selected) {
-            return None;
-        }
-        self.view.items.get(self.selected)
+        self.view.items.get(self.rows.current()?)
     }
 
     /// An action's command for each of these rows. What can't be worked out
@@ -886,12 +875,11 @@ impl App {
             self.push_error(name, error.to_string());
         }
         if self.view.items.is_empty() {
-            self.selected = 0;
-            self.selection_moved = false;
+            self.rows.forget_cursor();
         }
         self.recompute_cache();
-        if !self.selection_moved {
-            self.jump_top();
+        if !self.rows.is_held() {
+            self.rows.go_to_top();
         }
         self.want_rows();
         self.view.read_on();
@@ -904,14 +892,14 @@ impl App {
     /// cursor. It goes by whole screens, so that not every step reads.
     fn want_rows(&mut self) {
         // Moving the cursor gives up on a row to select, or to go back to.
-        if self.selection_moved {
+        if self.rows.is_held() {
             self.view.sought = None;
         }
         let read_for = self.view.sought.as_ref().is_some_and(|sought| sought.read);
         self.view.wanted = if !self.view.is_lazy() || read_for {
             usize::MAX
         } else {
-            let screen = self.screen();
+            let screen = self.rows.screenful();
             (self.depth() / screen + 1 + SCREENS_AHEAD) * screen
         };
     }
@@ -932,18 +920,14 @@ impl App {
             .fold(self.cursor_row(), usize::max)
     }
 
-    /// How many rows make a screenful, which is one until it has been drawn.
-    fn screen(&self) -> usize {
-        self.rows_on_screen.get().max(1)
-    }
-
     /// Whether the user is waiting for rows: the first screen of them, a new
     /// list, or all of them. Reading ahead of the cursor isn't worth a word.
     /// While they are, `clear` stops the loading.
     pub(crate) fn loading(&self) -> bool {
         let view = &self.view;
-        let waited_for =
-            view.wanted == usize::MAX || view.is_relisting() || view.loaded() < self.screen();
+        let waited_for = view.wanted == usize::MAX
+            || view.is_relisting()
+            || view.loaded() < self.rows.screenful();
         view.is_reading() && waited_for
     }
 
@@ -1054,13 +1038,12 @@ impl App {
             && self.rows.contains(index)
         {
             let id = sought.id.clone();
-            self.selected = index;
-            self.selection_moved = true;
+            self.rows.go_to(index);
             self.view.sought = None;
             // A search opened before the row was listed returns to it.
             if let Some(saved) = &mut self.search_prompt {
                 saved.origin = Some(id);
-                saved.selection_moved = true;
+                saved.held = true;
             }
         }
     }
@@ -1074,7 +1057,7 @@ impl App {
         let Some(id) = self.current_item().map(|item| item.id.clone()) else {
             return;
         };
-        self.view.mark_stale([self.selected]);
+        self.view.mark_stale([self.rows.cursor()]);
         self.requested = Some(id);
     }
 
@@ -1103,12 +1086,12 @@ impl App {
     /// Drain all pending status updates without blocking.
     fn drain_status(&mut self) {
         // Where the cursor is, in case a reload reorders or drops rows.
-        let selected_id = self
+        let cursor_id = self
             .view
             .items
-            .get(self.selected)
+            .get(self.rows.cursor())
             .map(|item| item.id.clone());
-        let selected_row = self.cursor_row();
+        let row_before = self.cursor_row();
         let outdated = self.view.outdated();
         // A key since may have changed how many rows are enough.
         self.want_rows();
@@ -1125,9 +1108,9 @@ impl App {
         } = self.take_updates();
         self.redraw |= received;
         if rows_replaced || reorder || !changed.is_empty() {
-            let kept = selected_id.as_deref().and_then(|id| self.view.index_of(id));
+            let kept = cursor_id.as_deref().and_then(|id| self.view.index_of(id));
             if rows_replaced && let Some(index) = kept {
-                self.selected = index;
+                self.rows.put(index);
             }
             if rows_replaced || reorder {
                 self.recompute_cache();
@@ -1137,20 +1120,18 @@ impl App {
                 self.place_rows(&changed);
             }
             let gone = rows_replaced && kept.is_none();
-            if !self.selection_moved || (gone && outdated) {
+            if !self.rows.is_held() || (gone && outdated) {
                 // Its place among rows listed for other vars means nothing
                 // here, though the row itself may yet be listed.
-                if self.selection_moved {
-                    self.view.sought = selected_id.map(|id| Sought { id, read: false });
+                if self.rows.is_held() {
+                    self.view.sought = cursor_id.map(|id| Sought { id, read: false });
                 }
-                self.jump_top();
+                self.rows.go_to_top();
             } else if gone {
                 // Stay at the same place in the list.
-                let shown = self.rows.indices();
-                let row = selected_row.min(shown.len().saturating_sub(1));
-                self.selected = shown.get(row).copied().unwrap_or(0);
+                self.rows.put_on_row(row_before);
             } else {
-                self.clamp_selection();
+                self.rows.keep_shown();
             }
             self.apply_select();
         }
@@ -1326,8 +1307,8 @@ impl App {
     /// Apply the typed filter, keeping the cursor's row if it still matches.
     fn apply_filter(&mut self) {
         self.set_applied_filter();
-        if !self.rows.contains(self.selected) {
-            self.jump_top();
+        if self.rows.current().is_none() {
+            self.rows.go_to_top();
         }
     }
 
@@ -1349,10 +1330,10 @@ impl App {
         let had_filter = !self.filter_text().is_empty();
         self.filter_textarea = filter_input(&self.theme, String::new());
         self.set_applied_filter();
-        if had_filter && self.rows.contains(self.selected) {
-            self.selection_moved = true;
+        if had_filter && self.rows.current().is_some() {
+            self.rows.hold();
         } else {
-            self.clamp_selection();
+            self.rows.keep_shown();
         }
     }
 
@@ -1379,14 +1360,13 @@ impl App {
             self.view.marked.insert(id.clone());
         }
         self.view.anchor = Some(id);
-        // The cursor was used where it is, so it stays with that row.
-        self.selection_moved = true;
+        self.rows.hold();
     }
 
     /// Select the rows shown from the last one toggled to the cursor, or only
     /// the current one when that row isn't shown.
     fn select_range(&mut self) {
-        let Some(to) = self.rows.position(self.selected) else {
+        let Some(to) = self.current_row() else {
             return;
         };
         let from = self
@@ -1399,7 +1379,7 @@ impl App {
         for &index in &self.rows.indices()[from.min(to)..=from.max(to)] {
             self.view.marked.insert(self.view.items[index].id.clone());
         }
-        self.selection_moved = true;
+        self.rows.hold();
     }
 
     /// How many selected rows aren't shown: the filter hides them, or a new list
@@ -1422,7 +1402,7 @@ impl App {
         self.search_prompt = Some(SearchPromptState {
             query: self.search_query.clone(),
             origin: self.current_item().map(|item| item.id.clone()),
-            selection_moved: self.selection_moved,
+            held: self.rows.is_held(),
             direction: self.search_direction,
         });
         self.search_direction = direction;
@@ -1442,12 +1422,12 @@ impl App {
         let Some(saved) = self.search_prompt.as_ref() else {
             return false;
         };
-        let origin_moved = saved.selection_moved;
+        let origin_held = saved.held;
         let origin = self.shown_row(saved.origin.as_deref());
-        let from = origin.unwrap_or(self.selected);
+        let from = origin.unwrap_or(self.rows.cursor());
         let found = self.look_for(from, true, self.search_direction);
         if !found {
-            self.return_to(origin, origin_moved);
+            self.return_to(origin, origin_held);
         }
         found
     }
@@ -1459,18 +1439,15 @@ impl App {
     }
 
     /// Put the cursor back where a search started. If that row has gone, or
-    /// there was none, a cursor that had been moved stays where it is, on a row
-    /// that shows.
-    fn return_to(&mut self, origin: Option<usize>, moved: bool) {
+    /// there was none, a cursor that was held stays where it is, on a row that
+    /// shows.
+    fn return_to(&mut self, origin: Option<usize>, held: bool) {
         match origin {
-            Some(index) => {
-                self.selected = index;
-                self.selection_moved = moved;
-            }
-            // A cursor never moved belongs at the top, as when no row had been
-            // listed to start from.
-            None if !moved => self.jump_top(),
-            None => self.clamp_selection(),
+            Some(index) => self.rows.restore(index, held),
+            // A cursor that wasn't held belongs at the top, as when no row had
+            // been listed to start from.
+            None if !held => self.rows.go_to_top(),
+            None => self.rows.keep_shown(),
         }
     }
 
@@ -1495,7 +1472,7 @@ impl App {
         self.search_query = saved.query;
         self.search_direction = saved.direction;
         let origin = self.shown_row(saved.origin.as_deref());
-        self.return_to(origin, saved.selection_moved);
+        self.return_to(origin, saved.held);
         self.search_textarea = filter_input(&self.theme, String::new());
     }
 
@@ -1543,8 +1520,7 @@ impl App {
         let Some(found) = self.find_search_match(from, including, direction) else {
             return false;
         };
-        self.selected = found;
-        self.selection_moved = true;
+        self.rows.go_to(found);
         // Whatever was said of an earlier look no longer holds.
         self.notice = None;
         true
@@ -1569,7 +1545,7 @@ impl App {
 
     /// Move to the next or previous match of the active search.
     fn step_search(&mut self, direction: SearchDirection) {
-        if !self.search_query.is_empty() && !self.look_for(self.selected, false, direction) {
+        if !self.search_query.is_empty() && !self.look_for(self.rows.cursor(), false, direction) {
             self.say_no_match(direction);
         }
     }
@@ -1735,11 +1711,11 @@ impl App {
             Action::ClearSearch => self.clear_search(),
             Action::Back => self.go_back(),
             Action::Forward => self.go_forward(),
-            Action::NavigateDown => self.move_selection(1),
-            Action::NavigateUp => self.move_selection(-1),
+            Action::NavigateDown => self.rows.step(1),
+            Action::NavigateUp => self.rows.step(-1),
             Action::JumpTop => {
                 self.view.sought = None;
-                self.jump_top();
+                self.rows.go_to_top();
             }
             Action::JumpBottom => self.jump_bottom(),
 
@@ -1823,8 +1799,7 @@ impl App {
         let Some(item) = self.current_item().cloned() else {
             return;
         };
-        // The cursor was used where it is, so it stays with that row.
-        self.selection_moved = true;
+        self.rows.hold();
         let name = item.display_name().to_string();
         let argument = match Argument::compile(source, "copy") {
             Ok(argument) => argument,
@@ -1862,7 +1837,7 @@ impl App {
                 .collect(),
             RunOn::Current | RunOn::Selected => self
                 .current_item()
-                .map(|_| self.selected)
+                .map(|_| self.rows.cursor())
                 .into_iter()
                 .collect(),
         }
@@ -1899,8 +1874,9 @@ impl App {
         };
         // About the current item if the action runs on it, or else the first
         // row it will run on.
-        let about = if targets.contains(&self.selected) {
-            Some(self.selected)
+        let cursor = self.rows.cursor();
+        let about = if targets.contains(&cursor) {
+            Some(cursor)
         } else {
             targets.first().copied()
         };
@@ -1972,8 +1948,9 @@ impl App {
     fn run_confirmed(&mut self, action: &CommandConfig, targets: &[usize]) {
         // A cursor whose row is acted on stays with it. An action on all that
         // match is about no row in particular.
-        self.selection_moved |=
-            action.run_on != RunOn::Matching && targets.contains(&self.selected);
+        if action.run_on != RunOn::Matching && targets.contains(&self.rows.cursor()) {
+            self.rows.hold();
+        }
         if action.mode == ShellMode::Background {
             self.run_in_background(action, targets);
             return;
@@ -2153,7 +2130,7 @@ impl App {
         // come since.
         if let Some(item) = item {
             if let Some(index) = self.view.index_of(item) {
-                self.selected = index;
+                self.rows.put(index);
             } else if !for_selection {
                 return;
             }
@@ -2569,8 +2546,8 @@ impl App {
             cursor: self
                 .view
                 .items
-                .get(self.selected)
-                .filter(|_| self.selection_moved)
+                .get(self.rows.cursor())
+                .filter(|_| self.rows.is_held())
                 .map(|item| item.id.clone())
                 .or(sought.map(|sought| sought.id)),
         };
@@ -2601,8 +2578,7 @@ impl App {
         self.searching = false;
         self.search_prompt = None;
         self.search_textarea = filter_input(&self.theme, String::new());
-        self.selected = 0;
-        self.selection_moved = false;
+        self.rows.forget_cursor();
         if self.view.status_tx.is_none() {
             self.load_view();
             return;
@@ -2610,16 +2586,15 @@ impl App {
         self.recompute_cache();
         match cursor.as_deref().and_then(|id| self.view.index_of(id)) {
             Some(index) => {
-                self.selected = index;
-                self.selection_moved = true;
-                self.clamp_selection();
+                self.rows.go_to(index);
+                self.rows.keep_shown();
             }
             None => {
                 // A new list may yet come to it.
                 if let Some(id) = cursor {
                     self.view.sought = Some(Sought { id, read: false });
                 }
-                self.jump_top();
+                self.rows.go_to_top();
                 // One read for may have come while the view was away.
                 self.apply_select();
             }
@@ -2664,22 +2639,11 @@ impl App {
         // Listing again has started the score command, if the sort has one.
         self.view.score_active_sort();
         self.recompute_cache();
-        if self.selection_moved {
-            self.clamp_selection();
+        if self.rows.is_held() {
+            self.rows.keep_shown();
         } else {
-            self.jump_top();
+            self.rows.go_to_top();
         }
-    }
-
-    fn move_selection(&mut self, delta: isize) {
-        let shown = self.rows.indices();
-        let last = shown.len().saturating_sub(1);
-        let row = match self.rows.position(self.selected) {
-            Some(row) => row.saturating_add_signed(delta).min(last),
-            None => 0,
-        };
-        self.selected = shown.get(row).copied().unwrap_or(0);
-        self.selection_moved = true;
     }
 
     /// The items matching the current filter, best matches first and otherwise
@@ -2743,19 +2707,6 @@ impl App {
         }
     }
 
-    fn clamp_selection(&mut self) {
-        if !self.rows.contains(self.selected) {
-            self.selected = self.rows.indices().first().copied().unwrap_or(0);
-        }
-    }
-
-    fn jump_top(&mut self) {
-        self.selection_moved = false;
-        if let Some(&first) = self.rows.indices().first() {
-            self.selected = first;
-        }
-    }
-
     /// Put the cursor on the last row loaded. Going there asks for more, so a
     /// list that was stopped goes on being read, and rows that are partial or
     /// outdated with no command to go on from, as after a dropped new list, are
@@ -2763,8 +2714,7 @@ impl App {
     fn jump_bottom(&mut self) {
         self.view.stopped = false;
         if let Some(&last) = self.rows.indices().last() {
-            self.selected = last;
-            self.selection_moved = true;
+            self.rows.go_to(last);
         }
         if self.rows_unsure().is_some() && !self.view.listing && !self.view.list_failed {
             self.load_view();

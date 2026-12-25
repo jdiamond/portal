@@ -28,7 +28,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
 /// List the view, show `rows` rows of it, and run whatever that asks for.
 async fn show(app: &mut App, rows: usize) {
     finish_list(app).await;
-    app.rows_on_screen.set(rows);
+    app.set_rows_on_screen(rows);
     finish_operations(app).await;
 }
 
@@ -44,7 +44,7 @@ async fn only_rows_on_screen_are_fetched_by_default() {
     assert_eq!(fetched(&temp), ["d", "e"]);
 
     // Already fetched, so going back runs nothing.
-    app.jump_top();
+    app.rows.go_to_top();
     finish_operations(&mut app).await;
     assert!(fetched(&temp).is_empty());
 }
@@ -72,7 +72,7 @@ async fn loading_current_waits_for_the_cursor_to_rest() {
     assert_eq!(app.view.items[1].field("seen"), None);
 
     // Refreshing asks now, so it doesn't wait.
-    app.move_selection(1);
+    app.rows.step(1);
     app.schedule_details();
     app.handle_key(KeyEvent::from(KeyCode::Char('r')));
     app.schedule_details();
@@ -90,7 +90,7 @@ async fn a_reload_in_a_current_view_leaves_other_rows_marked_old() {
         app.schedule_details();
         tokio::time::sleep(CURSOR_REST).await;
         finish_operations(&mut app).await;
-        app.move_selection(1);
+        app.rows.step(1);
     }
     assert_eq!(fetched(&temp), ["a", "b"]);
 

@@ -10,7 +10,7 @@ async fn back_and_forward_restore_each_view_as_it_was_left() {
     app.view.status_tx = Some(updates::channel(&app.view.wake).0);
     app.recompute_cache();
     press(&mut app, KeyCode::Char('j'));
-    assert_eq!(app.view.items[app.selected].id, "two");
+    assert_eq!(app.view.items[app.list_selected()].id, "two");
     press_all(
         &mut app,
         &[
@@ -20,7 +20,7 @@ async fn back_and_forward_restore_each_view_as_it_was_left() {
             KeyCode::Char('j'),
         ],
     );
-    assert_eq!(app.view.items[app.selected].id, "three");
+    assert_eq!(app.view.items[app.list_selected()].id, "three");
 
     press_all(&mut app, &[KeyCode::Char('['), KeyCode::Char(']')]);
     assert_eq!(app.view.name, "branches", "there is nowhere to go yet");
@@ -32,7 +32,7 @@ async fn back_and_forward_restore_each_view_as_it_was_left() {
         (app.view.name.as_str(), app.filter_text()),
         ("branches", "t")
     );
-    assert_eq!(app.view.items[app.selected].id, "three");
+    assert_eq!(app.view.items[app.list_selected()].id, "three");
     press(&mut app, KeyCode::Char(']'));
     assert_eq!(app.view.name, "other");
 }
@@ -350,7 +350,7 @@ async fn a_goto_puts_the_cursor_on_the_item_it_selects_once_the_list_has_it() {
     wait_for_lists(&mut app).await;
 
     assert_eq!(selected_id(&app), Some("c"));
-    assert!(app.selection_moved);
+    assert!(app.rows.is_held());
     assert!(app.view.sought.is_none(), "it was asked for once");
 }
 
@@ -378,7 +378,7 @@ async fn a_selection_nothing_matches_leaves_the_cursor_at_the_top() {
 
         assert_eq!(app.view.name, "letters", "{key}: it still went there");
         assert_eq!(selected_id(&app), Some("a"), "{key}");
-        assert!(!app.selection_moved, "{key}");
+        assert!(!app.rows.is_held(), "{key}");
         assert!(app.view.sought.is_none(), "{key}: and let it go");
         assert!(app.errors.is_empty(), "{key}: nothing was wrong");
     }
@@ -388,14 +388,13 @@ async fn a_selection_nothing_matches_leaves_the_cursor_at_the_top() {
 async fn a_cursor_the_user_moved_is_left_where_it_is() {
     let mut app = app_on_letters();
     press(&mut app, KeyCode::Char('c'));
-    app.selection_moved = true;
-    app.selected = 0;
+    app.rows.go_to(0);
     app.view.upsert_item(Item::new("a"));
 
     app.want_rows();
     app.apply_select();
 
-    assert_eq!(app.selected, 0);
+    assert_eq!(app.list_selected(), 0);
     assert!(app.view.sought.is_none());
 }
 
