@@ -1080,6 +1080,10 @@ border = "rounded"          # "full", "rounded", "top" (the default) or "none"
 border = "none"
 ```
 
+A view with no rows to show keeps its title and column headers, and says why
+where the rows would be: it is loading, its listing failed or was stopped,
+`Nothing matches "text"` the filter, or there is nothing to list.
+
 ### The title and status bars
 
 The title bar has the title on the left and the sort on the right. The title

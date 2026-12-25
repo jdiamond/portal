@@ -955,7 +955,7 @@ impl App {
 
     /// Why the rows on screen can't be taken for all that match, if they can't:
     /// they were listed for other vars, or are only part of a list.
-    fn rows_unsure(&self) -> Option<&'static str> {
+    pub(crate) fn rows_unsure(&self) -> Option<&'static str> {
         if self.view.outdated() {
             Some(ROWS_OUTDATED)
         } else if !self.view.whole {
@@ -9825,7 +9825,14 @@ refresh = "list"
         unflag(&temp, "hold");
         listed(&mut app).await;
         let nothing = screen(&mut app);
-        assert!(nothing.contains("No items found"), "{nothing}");
+        assert!(nothing.contains("Nothing matches \"zzz\""), "{nothing}");
+        filter_by(&mut app, "");
+        listed(&mut app).await;
+        flag(&temp, "all");
+        app.view.items.clear();
+        app.recompute_cache();
+        let empty = screen(&mut app);
+        assert!(empty.contains("No items found"), "{empty}");
 
         // A long name carries on to the next line.
         app.view.name = "a-view-with-quite-a-long-name".into();
@@ -9943,6 +9950,32 @@ wait = {{ run = """while [ -e '{dir}/hold' ]; do sleep 0.01; done""", mode = "ba
         assert_eq!(app.back.len(), history);
         assert!(!app.view.listing, "not listed again");
         assert_eq!(filters(&temp), ["[]", "[b]", "[c]"]);
+    }
+
+    #[tokio::test]
+    async fn a_list_that_is_only_part_isnt_said_to_have_no_match() {
+        // Portal does the filtering here.
+        let (mut app, temp) = list_app_with(HELD, "", "");
+        flag(&temp, "hold");
+        app.load_view();
+        loaded(&mut app, 10).await;
+        filter_by(&mut app, "zzz");
+        let loading = screen(&mut app);
+        assert!(loading.contains("Loading v..."), "{loading}");
+        press(&mut app, KeyCode::Esc);
+        app.drain_status();
+        let stopped = screen(&mut app);
+        assert!(stopped.contains("Stopped loading v"), "{stopped}");
+        assert!(!stopped.contains("Nothing matches"), "{stopped}");
+        unflag(&temp, "hold");
+
+        let (mut app, _temp) = list_app_with("seq 5; exit 1", "", "");
+        app.load_view();
+        listed(&mut app).await;
+        app.show_errors = false;
+        filter_by(&mut app, "zzz");
+        let failed = screen(&mut app);
+        assert!(failed.contains("Listing 'v' failed"), "{failed}");
     }
 
     #[tokio::test]

@@ -171,6 +171,15 @@ impl Form {
     }
 }
 
+/// That a filter leaves no rows, with the filter cut short to fit in `width`.
+pub(crate) fn nothing_matches(filter: &str, width: usize) -> String {
+    let form = Form {
+        tail: "\"".into(),
+        ..Form::cut("Nothing matches \"", filter)
+    };
+    form.within(width).unwrap_or_else(|| form.full())
+}
+
 /// How many cells a text takes as it is drawn.
 fn cells(text: &str) -> usize {
     Span::raw(text)
@@ -504,12 +513,6 @@ pub(crate) fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
 
 fn draw_title_bar(frame: &mut Frame, area: Rect, app: &App, bar: &Bar) {
     let (left, right) = (pieces(app, bar.left), pieces(app, bar.right));
-    // With no rows the title and sort have nothing to head, but anything else
-    // on their line still shows.
-    let heading = |piece: &Piece| matches!(piece.slot, Slot::Title | Slot::Sort);
-    if app.view.items.is_empty() && left.iter().chain(&right).all(heading) {
-        return;
-    }
     // A box has corners, and a space between each and the text. Without one the
     // text starts at the edge, like the cells under it.
     let corner = u16::from(matches!(app.border(), Border::Full | Border::Rounded));
@@ -951,8 +954,7 @@ mod tests {
             let buffer = terminal.backend().buffer();
             (0..40).map(|x| buffer[(x, 0)].symbol()).collect::<String>()
         };
-        // Even with no rows to head, which a filter may well leave. The box's
-        // rule doesn't show through the input.
+        // The box's rule doesn't show through the input.
         assert_eq!(top(&app), "  v · 0 / 0   Filter: an                ");
     }
 }

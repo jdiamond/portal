@@ -30,11 +30,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     app.rows_on_screen
         .set(usize::from(inner.height.saturating_sub(header)));
 
-    if ui::draw_empty_state(frame, area, app) {
-        ui::bar::draw_title(frame, area, app);
-        return;
-    }
-
     let indices = app.filtered_indices();
     let columns = &app.view.table.columns;
 
@@ -109,6 +104,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     frame.render_stateful_widget(table, area, &mut table_state);
     ui::bar::draw_title(frame, area, app);
+    if indices.is_empty() {
+        let rows = Rect {
+            y: inner.y + header.min(inner.height),
+            height: inner.height.saturating_sub(header),
+            ..inner
+        };
+        ui::draw_empty_state(frame, rows, app);
+    }
 
     // The marks go in the space left of the cells, which the table leaves be.
     if !selecting || padding.left == 0 {
@@ -310,14 +313,44 @@ width = "auto"
 
     /// The text of each line of a screen `height` lines tall.
     fn lines(app: &App, height: u16) -> Vec<String> {
-        let mut terminal = Terminal::new(TestBackend::new(60, height)).unwrap();
+        lines_of(app, 60, height)
+    }
+
+    fn lines_of(app: &App, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| draw(frame, frame.area(), app))
             .unwrap();
         let buffer = terminal.backend().buffer();
         (0..height)
-            .map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect())
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
             .collect()
+    }
+
+    #[test]
+    fn with_no_rows_the_title_and_headers_stay_and_say_why() {
+        let mut app = named_app(&[]);
+        let screen = lines(&app, 5);
+        assert_eq!(screen[0].trim_end(), "v · 0");
+        assert_eq!(screen[1].trim_end(), "One  Two");
+        assert_eq!(screen[3].trim(), "No items found for view 'v'.");
+
+        app = named_app(&numbered(3));
+        app.set_filter("zzz");
+        app.recompute_cache();
+        let screen = lines(&app, 5);
+        assert_eq!(screen[0].trim_end(), "v · 0 / 3");
+        assert_eq!(screen[1].trim_end(), "One  Two");
+        assert_eq!(screen[3].trim(), "Nothing matches \"zzz\"");
+
+        // A long one is cut to fit.
+        app.set_filter(&"z".repeat(80));
+        app.recompute_cache();
+        let screen = lines_of(&app, 40, 5);
+        assert_eq!(
+            screen[3],
+            format!("Nothing matches \"{}…\"", "z".repeat(21))
+        );
     }
 
     fn numbered(count: usize) -> Vec<String> {

@@ -93,24 +93,24 @@ fn line_width(line: &Line) -> usize {
     line.spans.iter().map(|s| s.width()).sum()
 }
 
-pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) -> bool {
-    if app.view.items.is_empty() {
-        let message = if app.loading() {
-            format!("Loading {}...", app.view.name)
-        } else if app.view.list_failed {
-            // Not the same as a list with nothing in it.
-            format!("Listing '{}' failed", app.view.name)
-        } else if app.view.stopped && !app.view.whole {
-            // Nor is one that wasn't read to where it might have had something.
-            format!("Stopped loading {}", app.view.name)
-        } else {
-            format!("No items found for view '{}'.", app.view.name)
-        };
-        centered_message(frame, area, &message);
-        true
+/// Say why there are no rows, where they would be.
+pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) {
+    let name = &app.view.name;
+    let filter = app.filter_text();
+    let message = if app.loading() {
+        format!("Loading {name}...")
+    } else if app.view.list_failed {
+        // Not the same as a list with nothing in it.
+        format!("Listing '{name}' failed")
+    } else if app.rows_unsure().is_some() {
+        // Nor is one that wasn't read to where it might have had something.
+        format!("Stopped loading {name}")
+    } else if !filter.is_empty() {
+        bar::nothing_matches(filter, area.width.into())
     } else {
-        false
-    }
+        format!("No items found for view '{name}'.")
+    };
+    centered_message(frame, area, &message);
 }
 
 /// The visible text of a rendered line.
