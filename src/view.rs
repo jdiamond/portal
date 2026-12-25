@@ -1353,6 +1353,7 @@ width = "fill"
         let mut beta = named("b", "beta");
         beta.set_value("extra", Value::from(1));
         view.list_item(beta);
+        view.list_item(named("c", "gamma"));
 
         view.set_filter("x");
         view.begin_listing();

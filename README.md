@@ -339,7 +339,8 @@ width = "fill"
 Commands run through `/bin/sh -c`, so roots, exclusions, and other choices stay
 in the command rather than becoming Portal options. Output is read and rendered
 line by line, and a non-zero exit is reported with its stderr. Bytes that aren't
-UTF-8 show as `�`, so an ID that has any won't reach a command as it was.
+UTF-8 show as `�`, so an ID that has any won't reach a command as it was, and two
+IDs that differ only in such bytes become one row.
 
 List, details, and score commands have no terminal, so they can't prompt for
 input. Cancelling one, by reloading, leaving its sort, or quitting, also stops
