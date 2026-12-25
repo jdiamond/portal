@@ -1448,8 +1448,7 @@ impl App {
         let had_filter = !self.filter_text().is_empty();
         self.filter_textarea = filter_input(&self.theme, String::new());
         self.set_applied_filter();
-        // A cursor still to be put somewhere else isn't to stay where it is.
-        if had_filter && self.view.sought.is_none() && self.rows.contains(self.selected) {
+        if had_filter && self.rows.contains(self.selected) {
             self.selection_moved = true;
         } else {
             self.clamp_selection();
@@ -2011,8 +2010,10 @@ impl App {
 
     /// Run a command against these rows.
     fn run_confirmed(&mut self, action: &CommandConfig, targets: &[usize]) {
-        // A cursor whose row is acted on stays with it.
-        self.selection_moved |= targets.contains(&self.selected);
+        // A cursor whose row is acted on stays with it. An action on all that
+        // match is about no row in particular.
+        self.selection_moved |=
+            action.run_on != RunOn::Matching && targets.contains(&self.selected);
         if action.mode == ShellMode::Background {
             self.run_in_background(action, targets);
             return;
@@ -2652,6 +2653,8 @@ impl App {
                 .map(|item| item.id.clone())
                 .or(sought.map(|sought| sought.id)),
         };
+        // What was said of the view being left isn't about this one.
+        self.notice = None;
         let next = self.other_views.remove(other);
         let current = std::mem::replace(&mut self.view, next);
         self.other_views.push(current);
@@ -2696,6 +2699,8 @@ impl App {
                     self.view.sought = Some(Sought { id, read: false });
                 }
                 self.jump_top();
+                // One read for may have come while the view was away.
+                self.apply_select();
             }
         }
         if reload {
@@ -9135,24 +9140,71 @@ while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 2 30; fi"#;
     }
 
     #[tokio::test]
-    async fn escape_at_the_filter_prompt_goes_back_to_the_row() {
-        let list = r#"if [ -z "$q" ]; then seq 30; else
-echo 3; while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
-        let (mut app, temp) = lazy_app_with(list, "");
+    async fn escape_keeps_the_cursor_on_a_match_of_a_list_not_ended() {
+        let list = r#"if [ -z "$q" ]; then seq 100; else seq 11 100; fi"#;
+        for enter in [true, false] {
+            let (mut app, _temp) = lazy_app_with(list, "");
+            app.load_view();
+            read_ahead(&mut app).await;
+            app.move_selection(2);
+            type_keys(&mut app, "=x");
+            if enter {
+                press(&mut app, KeyCode::Enter);
+            } else {
+                // As the end of the debounce does.
+                app.apply_filter();
+            }
+            read_ahead(&mut app).await;
+            assert!(app.view.listing && cursor(&app) == "11", "{enter}");
+            press(&mut app, KeyCode::Esc);
+            read_ahead(&mut app).await;
+            assert_eq!(cursor(&app), "11", "{enter}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_notice_stays_behind_with_its_view() {
+        let (mut app, _temp) = lazy_app(ENDLESS).await;
+        press(&mut app, KeyCode::Char('G'));
+        assert!(said(&app).starts_with(MORE_BELOW));
+        run_named(&mut app, "away");
+        assert_eq!((app.view.name.as_str(), said(&app)), ("w", ""));
+    }
+
+    #[tokio::test]
+    async fn acting_on_all_matching_rows_leaves_the_cursor_at_the_top() {
+        let list = r#"if [ -e "$dir/again" ]; then seq 3 -1 1; else seq 3; fi"#;
+        let (mut app, temp) = list_app_with(list, "", "");
         app.load_view();
-        read_ahead(&mut app).await;
-        app.move_selection(20);
-        read_ahead(&mut app).await;
+        listed(&mut app).await;
+        run_named(&mut app, "each");
+        finish_operations(&mut app).await;
+        flag(&temp, "again");
+        app.dispatch_action(Action::Reload);
+        listed(&mut app).await;
+        assert_eq!(cursor(&app), "3");
+    }
+
+    #[tokio::test]
+    async fn a_row_asked_for_is_found_though_its_list_ended_while_away() {
+        let list = r#"seq 10
+while [ -e "$dir/hold" ]; do sleep 0.01; done
+seq 11 300"#;
+        let (mut app, temp) = list_app_with(list, "", "");
+        app.load_view();
+        listed(&mut app).await;
+        run_named(&mut app, "away");
         flag(&temp, "hold");
-        type_keys(&mut app, "=x");
-        // As the end of the debounce does.
-        app.apply_filter();
-        loaded(&mut app, 1).await;
-        assert!(app.filtering && cursor(&app) == "3");
-        press(&mut app, KeyCode::Esc);
-        read_ahead(&mut app).await;
-        assert_eq!(cursor(&app), "21");
+        run_named(&mut app, "back");
+        loaded(&mut app, 10).await;
+        run_named(&mut app, "away");
         unflag(&temp, "hold");
+        let left = app.other_views.iter().position(|view| view.name == "v");
+        let left = left.unwrap();
+        drain_until(&mut app, |app| !app.other_views[left].listing).await;
+        app.go_back();
+        app.drain_status();
+        assert_eq!((app.view.name.as_str(), cursor(&app)), ("v", "300"));
     }
 
     #[tokio::test]

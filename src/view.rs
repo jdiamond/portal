@@ -890,8 +890,10 @@ impl View {
         let new = incoming.items.into_iter();
         self.items = new.map(|item| self.recall(item)).collect();
         self.item_indices = incoming.indices;
-        // Rows listed for the same vars were read as far as is wanted again,
-        // so what isn't among them by now may be taken to be gone.
+        // Rows listed for the same vars are read about as far again, so what
+        // isn't among them by now is taken to be gone. A selected row deeper
+        // than a lazy list had read when an action on it finished is too,
+        // though it may yet come.
         let current = !self.outdated();
         self.rows_env = self.env();
         self.whole = whole;
