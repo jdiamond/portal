@@ -371,7 +371,7 @@ impl View {
         Self::with_wake(config, Wake::default())
     }
 
-    /// A view that wakes the main loop it's shown by when it has outcome.
+    /// A view that wakes the main loop it's shown by when it has news.
     pub fn with_wake(config: ViewConfig, wake: Wake) -> Self {
         Self::opened(config, wake, Vec::new())
     }
