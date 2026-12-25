@@ -16,6 +16,33 @@ in this file's Git history.
 
 ## Open
 
+### lazy-limits — Only moving through a lazy view loads more
+
+A lazy view reads every row for a local filter, a `field` or `score` sort, a
+search, and `jump_bottom`. Nobody looks at a million rows, and the list command
+does each of these better. One rule instead: only moving through the list loads
+more. Do it before `commits-view`, which can then be written to it.
+
+- **A filter and sorts come from the command.** In a lazy view, no `filter_var`,
+  or a `field` or `score` sort, is a config error. A command that can't filter
+  its own output can't be lazy.
+- **`jump_bottom` goes to the last row loaded**, which loads a few more screens.
+  To see the other end of a list, sort the other way.
+- **A search covers the rows loaded**, and says so when nothing matches: `No
+  match in 200 loaded rows`. `G` loads more, and `n` looks again.
+- **Opening a view on a row (`select`) still reads until it's found.** Moving the
+  cursor gives up on it.
+- **`Esc` stops reading in any view**, not only a lazy one. The rows loaded stay,
+  the title keeps its `+`, and a reload starts again.
+
+Then remove what this leaves without a use, such as looking for a search's match
+in rows still to come. Decide whether `src/rows.rs`, which puts arriving rows in
+place instead of sorting them all again, is still worth it for ordinary views.
+
+The README should show `filter_var` and a `vars` sort working together in one
+example, and say why they look different: you type a filter's value, and the
+view's author writes a sort's.
+
 ### commits-view — A repository's history
 
 A view of `git log`, reached from `repos`, that lists, filters, and sorts
@@ -37,6 +64,36 @@ can look like mouse support. The real conflict is selecting text: capturing the
 mouse takes over dragging to copy, so it needs a setting to turn it off. Many
 terminals keep Shift+click for their own selection, and macOS often treats
 Ctrl+click as a right click, so nothing should depend on either.
+
+### named-filters — More than one filter, by name
+
+Low priority: nothing needs it yet, and `commits-view` will show whether one
+filter is too few. Filters would be declared like sorts, each going to a var or,
+where Portal does the filtering, to fields. `text_filter` names the one that gets
+plain text, and `filter_var` and perhaps `search_fields` would go away:
+
+```toml
+[views.commits]
+text_filter = "message"
+
+[views.commits.filters.message]
+var = "grep"
+
+[views.commits.filters.author]
+var = "author"
+```
+
+Typing `crash author:linus` sets both vars and lists once. Rows match every
+filter given. In an ordinary view, `fields = ["branch"]` in place of `var` would
+match in memory.
+
+- Only names the view declares count, so `fix: typo` stays plain text. Quotes
+  hold a value with spaces, and make anything plain text.
+- Ready-made filters, such as `mine` or `open`, are left out: `author:@me` and
+  `state:open` say the same, and one name holding one value settles which of them
+  exclude each other.
+- Maybe later: `values = ["open", "closed"]` on a filter, and a picker that
+  offers them and types `state:open` into the prompt.
 
 ### select-option — Say whether a view's rows can be selected
 
@@ -265,6 +322,13 @@ hint such as `2 config warnings · e to show` (sharing the indicator from
 (such as `views.repos.table.columns[1].elements[0].empty_vale`), and the
 fallback in effect. Keep them across view switches by carrying them on
 `Config` and per-view load results.
+
+### flaky-ctrl-c-test — A Ctrl+C test that fails on a busy machine
+
+`ctrl_c_stops_the_rest_even_when_the_command_carries_on` fails now and then when
+the machine is overloaded: 5 of 25 full runs with 40 busy loops on 10 cores.
+A guess, not confirmed: the signal reaches another thread after the child has
+been reaped. Find out whether it's the test or Portal.
 
 ### split-tests — Move large test modules out of their source files
 
