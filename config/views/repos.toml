@@ -524,13 +524,14 @@ direction = ""
 # The options override settings of yours that would change what is printed. The
 # filter is plain text found anywhere in the commit message, ignoring case.
 # Fields are split at a NUL, which no commit can hold, so nothing in a subject or
-# a name is taken for the end of it.
+# a name is taken for the end of it. `name` is what a commit is called wherever
+# Portal names one, so it's the short hash, and `id` is the full one.
 [views.commits.list]
 lazy = true
 filter_var = "grep"
 format = "tsv"
 delimiter = "\u0000"
-fields = ["id", "hash", "author", "age", "refs", "subject"]
+fields = ["id", "name", "author", "age", "refs", "subject"]
 key_field = "id"
 command = '''
 git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || {
@@ -565,7 +566,7 @@ column_spacing = 1
 
 [[views.commits.table.columns]]
 header = "Commit"
-selector = "hash"
+selector = "name"
 class = "muted"
 width = "auto"
 

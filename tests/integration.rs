@@ -980,7 +980,8 @@ fn the_commits_view_lists_history_newest_first_and_keeps_awkward_text() {
     assert_eq!(rows[0]["subject"], subject);
     assert_eq!(rows[0]["author"], "O'Brien\t\"Ünï\" Person");
     assert_eq!(rows[0]["id"].len(), 40);
-    assert!(rows[0]["id"].starts_with(&rows[0]["hash"]));
+    assert!(rows[0]["id"].starts_with(&rows[0]["name"]));
+    assert!(rows[0]["name"].len() < 40, "{}", rows[0]["name"]);
     assert!(rows[0]["age"].ends_with("ago"), "{}", rows[0]["age"]);
     // Branches and tags, without `HEAD`.
     assert_eq!(rows[0]["refs"], "main");
@@ -1061,7 +1062,7 @@ fn settings_of_your_own_do_not_change_what_the_commits_view_reads() {
 
     assert_eq!(rows.len(), 2);
     for (row, expected) in rows.iter().zip(&plain) {
-        for field in ["id", "hash", "author", "refs", "subject"] {
+        for field in ["id", "name", "author", "refs", "subject"] {
             assert_eq!(row[field], expected[field], "{field}");
         }
     }
