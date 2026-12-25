@@ -407,7 +407,8 @@ loses the `+` once the list has ended.
 Only moving through the list reads more of it:
 
 - Scrolling down reads on, and `jump_bottom` (`G`) goes to the last row read,
-  which reads a few screens more.
+  which reads a few screens more. That isn't the end of the list, so the status
+  bar says `Loading more below · G again to go on`.
 - A [search](#searching-and-filtering) looks only through the rows read.
 - A reload reads as far as the cursor and any selected rows were, and a few
   screens more.

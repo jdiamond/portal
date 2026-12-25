@@ -45,6 +45,8 @@ const LIST_FILTER_DEBOUNCE_MS: u64 = 250;
 /// Why an action on the matching rows didn't run.
 const ROWS_OUTDATED: &str = "Rows outdated, nothing ran";
 const ROWS_PARTIAL: &str = "List not complete, nothing ran";
+/// What `jump_bottom` says where the bottom is only the last row so far.
+const MORE_BELOW: &str = "Loading more below";
 
 /// How many screens past the cursor's a lazy list is read.
 const SCREENS_AHEAD: usize = 3;
@@ -979,8 +981,21 @@ impl App {
         let (message, since) = self.notice.as_ref()?;
         // Nothing is left to explain once the rows are all there.
         let explains = [ROWS_OUTDATED, ROWS_PARTIAL].contains(&message.as_str());
-        let answered = explains && self.rows_unsure().is_none();
+        let answered = explains && self.rows_unsure().is_none()
+            || message.starts_with(MORE_BELOW) && !self.more_below();
         (since.elapsed() < self.notice_duration() && !answered).then_some(message.as_str())
+    }
+
+    /// Whether the cursor may have further down to go: rows below it in a whole
+    /// list, or else rows of this list still to come.
+    fn more_below(&self) -> bool {
+        if self.view.outdated() {
+            false
+        } else if self.view.whole {
+            self.cursor_row() + 1 < self.rows.indices().len()
+        } else {
+            self.view.listing && !self.view.stopped
+        }
     }
 
     /// How many selected rows a new list dropped, while that's to be said.
@@ -2807,12 +2822,20 @@ impl App {
     /// listed again.
     fn jump_bottom(&mut self) {
         self.view.stopped = false;
-        if let Some(&last) = self.rows.indices().last() {
+        let last = self.rows.indices().last().copied();
+        if let Some(last) = last {
             self.selected = last;
             self.selection_moved = true;
         }
         if self.rows_unsure().is_some() && !self.view.listing && !self.view.list_failed {
             self.load_view();
+        }
+        // The last row so far looks like the end.
+        if last.is_some() && !self.view.whole && self.more_below() {
+            let again = keymap::key_for(&self.keymap, &Action::JumpBottom)
+                .map(|key| format!(" · {key} again to go on"))
+                .unwrap_or_default();
+            self.notice = Some((format!("{MORE_BELOW}{again}"), Instant::now()));
         }
     }
 
@@ -8515,6 +8538,66 @@ back = {{ view = "v", select = "300" }}
             // It stays there as the next screens come.
             assert_eq!((title_of(&app).as_str(), cursor(&app)), (title, on));
         }
+    }
+
+    const MORE: &str = "Loading more below · G again to go on";
+
+    #[tokio::test]
+    async fn the_bottom_of_a_lazy_list_says_it_isnt_the_end() {
+        let (mut app, _temp) = lazy_app(ENDLESS).await;
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(said(&app), MORE);
+        read_ahead(&mut app).await;
+        assert_eq!(said(&app), MORE);
+        assert_eq!(status_line(&mut app).trim_end(), MORE);
+
+        // It names the key bound now.
+        app.keymap.retain(|_, action| *action != Action::JumpBottom);
+        let key = Key::from(KeyEvent::from(KeyCode::Char('B')));
+        app.keymap.insert(key, Action::JumpBottom);
+        press(&mut app, KeyCode::Char('B'));
+        assert_eq!(said(&app), "Loading more below · B again to go on");
+    }
+
+    #[tokio::test]
+    async fn the_notice_at_the_bottom_goes_where_the_list_ended_there() {
+        // The first forty are all that's wanted at first, so the end of either
+        // isn't known until the bottom is asked for.
+        for (list, after) in [("seq 40", ""), ("seq 45", MORE)] {
+            let (mut app, _temp) = lazy_app(list).await;
+            press(&mut app, KeyCode::Char('G'));
+            assert_eq!(said(&app), MORE, "{list}");
+            listed(&mut app).await;
+            assert_eq!(said(&app), after, "{list}");
+            // In a whole list the bottom is the bottom.
+            app.notice = None;
+            press(&mut app, KeyCode::Char('G'));
+            assert_eq!(said(&app), "", "{list}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_bottom_of_a_list_that_isnt_loading_doesnt_say_it_is() {
+        let (mut app, temp) = list_app_with(HELD, "", "");
+        flag(&temp, "hold");
+        app.load_view();
+        loaded(&mut app, 10).await;
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(said(&app), MORE);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(said(&app), "", "stopped");
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(said(&app), MORE, "and going again");
+        unflag(&temp, "hold");
+
+        let (mut app, _temp) = lazy_app("seq 50; exit 1").await;
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(said(&app), MORE);
+        listed(&mut app).await;
+        app.show_errors = false;
+        assert_eq!(said(&app), "", "failed");
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!((cursor(&app), said(&app)), ("50", ""));
     }
 
     #[tokio::test]
