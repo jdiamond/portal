@@ -45,10 +45,9 @@ Esc  close           q    quit
   line whose action has no key is left out. With several, it shows the one the
   hints would: a plain key before one such as `<Down>`, then by character. The
   action picker shows them all, except the keys that open it.
-- The picker leaves out what would do nothing: the view's actions and bound
-  commands with no current item, and refreshing without details. Help lists
-  their keys today. It also leaves out a `view` action with no current item,
-  though its key may still work there.
+- The picker leaves out what would do nothing: with no current item, the bound
+  commands and the view's actions that need one, and, without details,
+  refreshing. Help lists their keys today.
 - The keys work from inside it: `a` closes help and opens the actions. Moving
   does nothing, so scrolling doesn't close it.
 - It has to fit at 40 columns and in a short terminal.

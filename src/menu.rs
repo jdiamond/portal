@@ -102,8 +102,9 @@ pub enum MenuOutcome {
 pub struct ActionMenu {
     /// The item the actions apply to, or what the list is of.
     pub heading: String,
-    /// The item's ID, so a reload can't move the actions onto another one.
-    pub item: String,
+    /// The ID of the item it was opened for, if any, so a reload can't move the
+    /// actions onto another one.
+    pub item: Option<String>,
     /// The IDs of the rows selected when it opened, so nor can a reload change
     /// which rows an action on the selection runs on.
     pub marked: HashSet<String>,
@@ -122,9 +123,9 @@ pub struct ActionMenu {
 }
 
 impl ActionMenu {
-    pub fn new(item: String, heading: String, entries: Vec<MenuEntry>) -> Self {
+    pub fn new(heading: String, entries: Vec<MenuEntry>) -> Self {
         Self {
-            item,
+            item: None,
             marked: HashSet::new(),
             heading,
             entries,

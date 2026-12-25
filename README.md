@@ -613,11 +613,12 @@ previous one, wrapping around. Switching tabs keeps the typed query and resets
 the selection to the top match. Keys shown beside actions come from your keymap,
 and unbound actions such as `unsort` appear with no key hint. Choosing an action
 does what its key does. With no current item, such as in an empty list, the
-**Item** tab is empty. The keys that open the picker aren't listed in it, and
-nor is `default_action`'s `Enter` in a view with no default, where it opens the
-picker too. `Shift+Enter` opens the same picker in terminals that can tell it
-apart from `Enter`, such as Ghostty, kitty, and WezTerm; tmux needs
-`extended-keys` set up for it.
+**Item** tab holds only the [`view` actions](#going-to-another-view) that read
+none, such as the one that goes up from a directory. The keys that open the
+picker aren't listed in it, and nor is `default_action`'s `Enter` in a view with
+no default, where it opens the picker too. `Shift+Enter` opens the same picker
+in terminals that can tell it apart from `Enter`, such as Ghostty, kitty, and
+WezTerm; tmux needs `extended-keys` set up for it.
 
 Actions belong to their view. If several views need the same command, define it
 in each view's `[views.NAME.actions]`, or add it to each view through a

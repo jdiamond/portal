@@ -2006,10 +2006,7 @@ impl App {
     /// item, for the view or session, and app-wide. All of them show first.
     fn open_action_menu(&mut self) {
         let item = self.current_item().cloned();
-        let mut entries: Vec<MenuEntry> = Vec::new();
-        if item.is_some() {
-            entries = self.item_entries();
-        }
+        let mut entries = self.item_entries();
         let has_details = self.view.details.is_some();
         for (_, action, group) in keymap::BUILTINS {
             if !has_details && matches!(action, Action::Refresh | Action::RefreshCurrent) {
@@ -2022,11 +2019,12 @@ impl App {
         let (item_id, heading) = match item {
             Some(item) => {
                 let heading = item.display_name().to_string();
-                (item.id, heading)
+                (Some(item.id), heading)
             }
-            None => (String::new(), self.view.label.clone()),
+            None => (None, self.view.label.clone()),
         };
-        let mut menu = ActionMenu::new(item_id, heading, entries);
+        let mut menu = ActionMenu::new(heading, entries);
+        menu.item = item_id;
         menu.marked = self.view.marked.clone();
         menu.tabs = vec![
             MenuTab {
@@ -2051,7 +2049,8 @@ impl App {
     }
 
     /// The action-picker entries for the current item: the view's actions, the
-    /// default one first, then the commands bound straight to a key.
+    /// default one first, then the commands bound straight to a key. With no
+    /// item, only the `view` actions that read none can do anything.
     fn item_entries(&self) -> Vec<MenuEntry> {
         let entry = |label: String, keys: String, action: Action| MenuEntry {
             label,
@@ -2060,6 +2059,7 @@ impl App {
             group: Some(MenuGroup::Item),
             hidden: false,
         };
+        let has_item = self.current_item().is_some();
         let default = self.view.default_action.as_ref();
         let mut names: Vec<&String> = self.view.actions.keys().collect();
         names.sort_by_key(|name| Some(*name) != default);
@@ -2069,6 +2069,14 @@ impl App {
             let Some(command) = self.command(name) else {
                 continue;
             };
+            let goes_without_item = || match command {
+                ActionConfig::Goto(goto) => goto_arguments(&goto.with, goto.select.as_deref())
+                    .is_ok_and(|(_, needs_item)| !needs_item),
+                ActionConfig::Shell(_) | ActionConfig::Copy(_) => false,
+            };
+            if !has_item && !goes_without_item() {
+                continue;
+            }
             let action = Action::from(command);
             // Two actions may share a script and differ in how it runs.
             let does = action.clone().unlabelled();
@@ -2081,7 +2089,8 @@ impl App {
             entries.push(entry(label, keys, action));
         }
         for (action, _, keys) in keymap::help_rows(&self.keymap) {
-            if matches!(action, Action::Shell { .. })
+            if has_item
+                && matches!(action, Action::Shell { .. })
                 && !named.contains(&action.clone().unlabelled())
             {
                 // A command of several lines is one entry.
@@ -2134,7 +2143,7 @@ impl App {
             }
             MenuOutcome::Run(MenuTarget::Action(action)) => {
                 if let Some(menu) = self.menu.take() {
-                    self.run_picked(action, &menu.item, &menu.marked);
+                    self.run_picked(action, menu.item.as_deref(), &menu.marked);
                 }
             }
             MenuOutcome::Run(MenuTarget::Builtin(action)) => {
@@ -2146,7 +2155,7 @@ impl App {
 
     /// Run an action chosen from the picker on what it was opened for: a reload
     /// since then may have dropped rows, and it must not move onto others.
-    fn run_picked(&mut self, action: Action, item: &str, marked: &HashSet<String>) {
+    fn run_picked(&mut self, action: Action, item: Option<&str>, marked: &HashSet<String>) {
         let for_selection = !marked.is_empty()
             && matches!(
                 action,
@@ -2159,10 +2168,14 @@ impl App {
             self.notice = Some(("The list changed, so nothing ran".into(), Instant::now()));
             return;
         }
-        if let Some(index) = self.view.index_of(item) {
-            self.selected = index;
-        } else if !for_selection {
-            return;
+        // Opened with no item, what it listed reads none, whatever rows have
+        // come since.
+        if let Some(item) = item {
+            if let Some(index) = self.view.index_of(item) {
+                self.selected = index;
+            } else if !for_selection {
+                return;
+            }
         }
         self.dispatch_action(action);
     }
@@ -2204,7 +2217,7 @@ impl App {
             .iter()
             .filter(|entry| !entry.hidden)
             .position(|entry| matches!(&entry.target, MenuTarget::View(name) if name == &current));
-        let mut menu = ActionMenu::new(String::new(), "Views".into(), entries);
+        let mut menu = ActionMenu::new("Views".into(), entries);
         menu.tabs = vec![
             MenuTab {
                 label: "Yours",
@@ -2252,7 +2265,7 @@ impl App {
         let selected = entries.iter().position(
             |entry| matches!(&entry.target, MenuTarget::Theme(name) if name == &self.theme_name),
         );
-        let mut menu = ActionMenu::new(String::new(), "Themes".into(), entries);
+        let mut menu = ActionMenu::new("Themes".into(), entries);
         menu.selected = selected.unwrap_or_default();
         self.menu = Some(menu);
         self.theme_before_picker = Some(self.theme_name.clone());
@@ -2282,7 +2295,7 @@ impl App {
             })
             .collect();
         let selected = self.view.active_sort;
-        let mut menu = ActionMenu::new(String::new(), "Sorts".into(), entries);
+        let mut menu = ActionMenu::new("Sorts".into(), entries);
         menu.selected = selected.unwrap_or_default();
         self.menu = Some(menu);
     }
@@ -2419,25 +2432,12 @@ impl App {
             .filter(|(var, _)| opened_with(var) && target.vars.contains_key(var))
             .cloned()
             .collect();
-        let mut arguments = Vec::new();
-        for (var, source) in with {
-            match Argument::compile(source, &format!("with.{var}")) {
-                Ok(argument) => arguments.push((format!("with.{var}"), Some(var), argument)),
-                Err(error) => return self.report(view.into(), error),
-            }
-        }
-        if let Some(select) = select {
-            match Argument::compile(select, "select") {
-                Ok(argument) => arguments.push(("select".to_string(), None, argument)),
-                Err(error) => return self.report(view.into(), error),
-            }
-        }
+        let (arguments, needs_item) = match goto_arguments(with, select) {
+            Ok(compiled) => compiled,
+            Err(error) => return self.report(view.into(), error),
+        };
         let item = self.current_item().cloned();
-        if item.is_none()
-            && arguments
-                .iter()
-                .any(|(_, _, argument)| argument.needs_item())
-        {
+        if item.is_none() && needs_item {
             return;
         }
         let own = self.own_vars();
@@ -2861,6 +2861,33 @@ impl App {
             self.errors.pop_front();
         }
     }
+}
+
+/// A compiled `with` or `select` value of a `view` action: its path, the var it
+/// sets, if it's a `with` value, and the expression.
+type GotoArgument<'a> = (String, Option<&'a String>, Argument);
+
+/// The `with` and `select` values of a `view` action, compiled. The flag says
+/// whether any reads the current item, so that the action can't go anywhere
+/// without one.
+fn goto_arguments<'a>(
+    with: &'a BTreeMap<String, String>,
+    select: Option<&str>,
+) -> Result<(Vec<GotoArgument<'a>>, bool)> {
+    let mut arguments = Vec::new();
+    for (var, source) in with {
+        let path = format!("with.{var}");
+        let argument = Argument::compile(source, &path)?;
+        arguments.push((path, Some(var), argument));
+    }
+    if let Some(select) = select {
+        let argument = Argument::compile(select, "select")?;
+        arguments.push(("select".to_string(), None, argument));
+    }
+    let needs_item = arguments
+        .iter()
+        .any(|(_, _, argument)| argument.needs_item());
+    Ok((arguments, needs_item))
 }
 
 /// Join what several items of one action make stale: the rows of the same view,
@@ -5525,6 +5552,82 @@ command = "cat '{}'"
         type_keys(&mut app, "bet");
         press(&mut app, KeyCode::Enter);
         assert_eq!(shown(&app), ["beta"]);
+    }
+
+    /// A view of the lines in a file, going to another by actions that do and
+    /// don't read the current item.
+    fn going_app() -> (App, tempfile::TempDir) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("list"), "").unwrap();
+        let config = Config::from_str(&format!(
+            r#"
+[views.v]
+default_action = "up"
+
+[views.v.vars]
+at = "here"
+
+[views.v.list]
+command = """cat '{}'"""
+
+[views.v.actions]
+open = {{ run = "true" }}
+name = {{ copy = "text" }}
+into = {{ view = "w", with = {{ of = "{{item.id}}" }} }}
+find = {{ view = "w", select = "{{item.id}}" }}
+up = {{ view = "w", with = {{ of = "{{vars.at}}" }}, select = "x", help = "Go up" }}
+
+[views.v.keybindings]
+"h" = "up"
+
+[views.w.vars]
+of = ""
+
+[views.w.list]
+command = "true"
+
+[keybindings]
+"<Enter>" = "default_action"
+"#,
+            temp.path().join("list").display()
+        ))
+        .unwrap();
+        (App::new(config, None, None), temp)
+    }
+
+    #[tokio::test]
+    async fn an_empty_list_offers_and_runs_the_view_actions_that_need_no_item() {
+        let (mut app, temp) = going_app();
+        finish_list(&mut app).await;
+
+        app.open_action_menu();
+        cycle_to_tab(&mut app, "Item");
+        assert_eq!(offered(&app), [("Go up".into(), "h / <Enter>".into())]);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.view.name, "w");
+
+        // Rows that have arrived since make no difference to it.
+        app.go_back();
+        app.open_action_menu();
+        reload_with(&mut app, &temp, "a\n").await;
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.view.name, "w");
+    }
+
+    #[tokio::test]
+    async fn a_view_action_chosen_for_a_dropped_item_goes_nowhere() {
+        let (mut app, temp) = going_app();
+        std::fs::write(temp.path().join("list"), "a\nb\n").unwrap();
+        finish_list(&mut app).await;
+        app.move_selection(1);
+        app.open_action_menu();
+        assert_eq!(offered(&app)[0].0, "Go up");
+
+        reload_with(&mut app, &temp, "a\n").await;
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.menu.is_none());
+        assert_eq!(app.view.name, "v");
     }
 
     #[tokio::test]
