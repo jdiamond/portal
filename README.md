@@ -588,7 +588,7 @@ Actions are a view's own commands, or values to copy to the clipboard:
 
 ```toml
 [views.packages.actions]
-upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", refresh = "list" }
+upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", pause = true, refresh = "list" }
 fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", run_on = "matching", refresh = "details" }
 
 [views.packages.keybindings]
@@ -633,6 +633,7 @@ run in the `path` directory when an item has one.
 | Option | Meaning |
 |---|---|
 | `mode` | See [shell modes](#shell-modes) |
+| `pause = true` | Wait for `Enter` before returning, so what a foreground command printed can be read (default `false`; no other mode takes it) |
 | `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](#selecting-rows); or `"matching"`, every row the filter leaves, once [the whole list](#refreshing) is there. A handoff takes only `"current"` |
 | `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on |
 | `refresh = "details"` | Rerun details for the items it ran on |
@@ -1405,6 +1406,8 @@ when there are tabs, and [these move](#popups-that-scroll).
 ### Shell modes
 
 - `"foreground"` — suspend the TUI, run the command (for [each selected row](#selecting-rows), if it says to), then return. `Ctrl+C` stops the command without quitting Portal. Good for `lazygit`, `nvim`, `git log`.
+
+  With `pause = true`, on an action or an inline keybinding, Portal returns only after `Press Enter to go back to Portal` is answered, so the output can be read. It asks once, after the last row, whether the commands succeeded or failed, but not after `Ctrl+C` stopped them. `Ctrl+C` at the question goes back too. Upgrading in `brew` and `npm-global` does this.
 - `"background"` — the TUI stays active; a failure is reported against its item, with what the command printed to stderr, in the status bar, with a hint for the errors log (`e`). Good for `git fetch`, `open .`.
 - `"handoff"` — portal writes a shell script with `ITEM` and `ITEM_NAME` variables plus your command, then quits. The shell wrapper `source`s the script, so the command can change your shell's directory.
 

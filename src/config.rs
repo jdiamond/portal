@@ -1103,10 +1103,11 @@ impl Config {
                     mode,
                     refresh,
                     run_on,
+                    pause,
                     ..
                 } = binding
                 {
-                    validate_action(mode, *refresh, *run_on, &path)?;
+                    validate_action(mode, *refresh, *run_on, *pause, &path)?;
                 }
             }
         }
@@ -1158,7 +1159,14 @@ impl Config {
                         if command.run.trim().is_empty() {
                             anyhow::bail!("{path}: `run` cannot be empty");
                         }
-                        validate_action(&command.mode, command.refresh, command.run_on, &path)?;
+                        let CommandConfig {
+                            mode,
+                            refresh,
+                            run_on,
+                            pause,
+                            ..
+                        } = command;
+                        validate_action(mode, *refresh, *run_on, *pause, &path)?;
                         validate_question(command, &path)?;
                         validate_invalidates(command, views, &path)?;
                         if command.refresh == Refresh::Details && view.details.is_none() {
@@ -1181,10 +1189,12 @@ impl Config {
                 mode,
                 refresh,
                 run_on,
+                pause,
                 ..
             } = binding
             {
-                validate_action(mode, *refresh, *run_on, &format!("keybindings.{key}"))?;
+                let path = format!("keybindings.{key}");
+                validate_action(mode, *refresh, *run_on, *pause, &path)?;
             }
         }
         Ok(())
@@ -1627,7 +1637,16 @@ fn validate_question(command: &CommandConfig, path: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_action(mode: &ShellMode, refresh: Refresh, run_on: RunOn, name: &str) -> Result<()> {
+fn validate_action(
+    mode: &ShellMode,
+    refresh: Refresh,
+    run_on: RunOn,
+    pause: bool,
+    name: &str,
+) -> Result<()> {
+    if pause && *mode != ShellMode::Foreground {
+        anyhow::bail!("{name}: only a command in the foreground can `pause`");
+    }
     if refresh != Refresh::None && *mode == ShellMode::Handoff {
         anyhow::bail!("{name}: a handoff quits Portal, so it cannot refresh");
     }
@@ -3289,6 +3308,50 @@ act = {action}
     }
 
     #[test]
+    fn a_command_in_the_foreground_can_pause_and_no_other_can() {
+        let load = |settings: &str| {
+            Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
+                .map_err(|error| format!("{error:#}"))
+        };
+        let action = |settings: &str| {
+            let toml = format!("[views.v.actions]\nact = {{ run = \"x\"{settings} }}");
+            load(&toml).map(|config| shell(&config.views[0].actions["act"]).pause)
+        };
+        assert_eq!(action(""), Ok(false));
+        assert_eq!(action(", pause = true"), Ok(true));
+        assert_eq!(action(", mode = \"foreground\", pause = true"), Ok(true));
+
+        let inline = "[views.v.keybindings]\nz = { shell = \"x\", pause = true }";
+        let config = load(inline).unwrap();
+        let binding = &config.views[0].keybindings["z"];
+        assert!(matches!(
+            crate::keymap::parse_action(binding, &IndexMap::new()),
+            Some(crate::keymap::Action::Shell { pause: true, .. })
+        ));
+
+        for mode in ["background", "handoff"] {
+            let settings = format!("mode = \"{mode}\", pause = true");
+            for (toml, path) in [
+                (
+                    format!("[views.v.actions]\nact = {{ run = \"x\", {settings} }}"),
+                    "views.v.actions.act",
+                ),
+                (
+                    format!("[views.v.keybindings]\nz = {{ shell = \"x\", {settings} }}"),
+                    "views.v.keybindings.z",
+                ),
+                (
+                    format!("[keybindings]\nz = {{ shell = \"x\", {settings} }}"),
+                    "keybindings.z",
+                ),
+            ] {
+                let error = load(&toml).unwrap_err();
+                assert!(error.contains(path) && error.contains("`pause`"), "{error}");
+            }
+        }
+    }
+
+    #[test]
     fn the_names_view_files_used_to_use_are_refused() {
         let load = |settings: &str| {
             Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
@@ -3432,6 +3495,7 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
             r#"refresh = "list""#,
             r#"run_on = "current""#,
             r#"confirm = "Sure?""#,
+            "pause = false",
             r#"invalidates = { view = "v" }"#,
             r#"with = { x = "y" }"#,
             r#"select = "x""#,

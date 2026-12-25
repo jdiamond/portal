@@ -3,6 +3,8 @@
 /// Orchestrates: list → details → render → input.
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,9 +15,11 @@ use crossterm::event::{
     self, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use futures_util::{Stream, StreamExt};
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::{Frame, Terminal};
+use rustix::termios::{QueueSelector, tcflush};
 
 use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::config::{
@@ -93,6 +97,7 @@ type RowCommand = (workers::ActionTarget, Option<Invalidation>);
 struct PendingSpawn {
     rows: Vec<RowCommand>,
     refresh: Refresh,
+    pause: bool,
 }
 
 /// What running a foreground action left to do once back in the TUI.
@@ -104,6 +109,8 @@ struct Ran {
     invalidation: Option<Invalidation>,
     /// How many rows were left when `Ctrl+C` stopped them.
     interrupted: Option<usize>,
+    /// Whether to wait for `Enter` before going back to the TUI.
+    pause: bool,
 }
 
 /// A view file that has been opened, which any of its views can be shown from.
@@ -461,6 +468,10 @@ impl App {
                 let foreground = Foreground::begin()?;
                 close_terminal(enhanced);
                 let ran = self.run_rows(spawn, &foreground);
+                if ran.pause {
+                    // Carry on if the terminal can't be asked.
+                    let _ = wait_to_go_back();
+                }
                 *terminal = open_terminal(enhanced);
                 drop(foreground);
                 self.redraw = true;
@@ -808,6 +819,7 @@ impl App {
             ids: Vec::new(),
             invalidation: None,
             interrupted: None,
+            pause: false,
         };
         let total = spawn.rows.len();
         for (row, (target, invalidation)) in spawn.rows.into_iter().enumerate() {
@@ -845,6 +857,8 @@ impl App {
                 Ok(_) => {}
             }
         }
+        // Not after `Ctrl+C`: they asked to get out.
+        ran.pause = spawn.pause && ran.interrupted.is_none();
         ran
     }
 
@@ -1855,6 +1869,7 @@ impl App {
                 refresh,
                 run_on,
                 confirm,
+                pause,
                 invalidates,
                 help,
             } => self.run_command(&CommandConfig {
@@ -1863,6 +1878,7 @@ impl App {
                 refresh,
                 run_on,
                 confirm,
+                pause,
                 invalidates,
                 help,
             }),
@@ -2060,6 +2076,7 @@ impl App {
             self.pending_spawn = Some(PendingSpawn {
                 rows,
                 refresh: action.refresh,
+                pause: action.pause,
             });
         }
     }
@@ -3172,6 +3189,32 @@ fn close_terminal(enhanced: bool) {
         let _ = crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
     }
     ratatui::restore();
+}
+
+/// Keep what commands printed on screen until `Enter` or `Ctrl+C`. This reads
+/// the terminal itself, since crossterm reads one that has gone away forever.
+fn wait_to_go_back() -> io::Result<()> {
+    let mut terminal = File::open("/dev/tty")?;
+    enable_raw_mode()?;
+    let waited = (|| {
+        // What was typed while the commands ran is no answer.
+        tcflush(&terminal, QueueSelector::IFlush)?;
+        let mut out = io::stdout();
+        // A blank line first, or just the end of a line the command left open.
+        write!(out, "\r\nPress Enter to go back to Portal")?;
+        out.flush()?;
+        read_until_answered(&mut terminal);
+        // So that what runs next starts on a line of its own.
+        write!(out, "\r\n")
+    })();
+    disable_raw_mode().and(waited)
+}
+
+/// Read keys until `Enter` or `Ctrl+C`, which in raw mode is only a key, or
+/// until there is no more to read.
+fn read_until_answered(input: &mut impl Read) {
+    let mut key = [0];
+    while input.read_exact(&mut key).is_ok() && !matches!(key[0], b'\r' | b'\n' | 3) {}
 }
 
 fn shell_quote(value: &str) -> String {
@@ -11179,6 +11222,7 @@ refresh = "list"
             ids: vec!["dog".into()],
             invalidation: None,
             interrupted: None,
+            pause: false,
         });
         listed(&mut app).await;
         assert!(app.view.index_of("elk").is_some());
@@ -13411,6 +13455,8 @@ ask = {{ run = "echo {{{{name}}}} >> '{log}'", mode = "foreground", run_on = "se
 fails = {{ run = "echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} != bravo ]", mode = "foreground", run_on = "selected", refresh = "list" }}
 dies = {{ run = "echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} != bravo ] || kill -INT $$", mode = "foreground", run_on = "selected", refresh = "list" }}
 signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} != bravo ] || kill -INT $PPID", mode = "foreground", run_on = "selected" }}
+waits = {{ run = "[ {{{{name}}}} != bravo ]", run_on = "selected", pause = true }}
+quits = {{ run = "[ {{{{name}}}} != bravo ] || kill -INT $$", run_on = "selected", pause = true }}
 
 [views.v.keybindings]
 "u" = "up"
@@ -13421,6 +13467,8 @@ signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} !=
 "f" = "fails"
 "i" = "dies"
 "p" = "signals"
+"w" = "waits"
+"z" = "quits"
 "#,
             defaults = include_str!("../config/defaults.toml"),
         ))
@@ -13475,7 +13523,7 @@ signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} !=
 
     /// Run the waiting foreground action as the event loop does, without a
     /// terminal to leave. One at a time, since `SIGINT` is for all of them.
-    fn run_waiting(app: &mut App) {
+    fn run_waiting(app: &mut App) -> bool {
         static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _held = ONE_AT_A_TIME
             .lock()
@@ -13484,7 +13532,9 @@ signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} !=
         let foreground = Foreground::begin().unwrap();
         let ran = app.run_rows(spawn, &foreground);
         drop(foreground);
+        let pause = ran.pause;
         app.after_foreground(ran);
+        pause
     }
 
     fn lines(temp: &tempfile::TempDir, file: &str) -> Vec<String> {
@@ -13493,6 +13543,36 @@ signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} !=
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_pausing_action_asks_once_after_its_rows_unless_interrupted() {
+        // What `run_rows` says, for all of the rows together.
+        let asks = |rows: &[&str], key: char| {
+            let (mut app, _temp) = selecting_app(&FOUR);
+            toggle(&mut app, rows);
+            press(&mut app, KeyCode::Char(key));
+            run_waiting(&mut app)
+        };
+
+        assert!(asks(&["alpha", "charlie"], 'w'));
+        assert!(asks(&["alpha", "bravo", "charlie"], 'w'), "one failed");
+        assert!(!asks(&["alpha", "bravo", "charlie"], 'z'), "stopped");
+        assert!(!asks(&["bravo"], 'z'), "stopped on the last row");
+        assert!(!asks(&["alpha"], 'u'), "not asked for");
+    }
+
+    #[test]
+    fn enter_or_ctrl_c_or_the_end_of_input_ends_the_wait() {
+        let left = |keys: &[u8]| {
+            let mut input = keys;
+            read_until_answered(&mut input);
+            input.len()
+        };
+        assert_eq!(left(b"q y\rmore"), 4);
+        assert_eq!(left(b"\nmore"), 4);
+        assert_eq!(left(b"\x03more"), 4);
+        assert_eq!(left(b"q"), 0);
     }
 
     #[test]

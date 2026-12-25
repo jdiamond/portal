@@ -137,17 +137,6 @@ over the list, for things like `git show` or `npm view`. It isn't a preview pane
 Low priority. `/` in the popup of `view-output` finds text in it, and `n` and `N`
 go on, as in a list.
 
-### foreground-pause — Optionally wait before returning from a foreground action
-
-A foreground action's output is gone the moment Portal redraws, so a failed
-`brew upgrade` can't be read. An option on the action, off by default, would wait
-for `Enter` before returning, for commands whose output the user wants to read.
-It has to be per action: waiting after an editor or Lazygit is jarring, which is
-why Lazygit's own version of this is often turned off. Until then, a view can end
-its own command with `read`. `view-output` is the other way to see the output.
-It matters more for an action on several rows, where it should wait once, after
-the last.
-
 ### view-cookbook — More views to ship
 
 Views for `config/`, built in, where a row has a status to show or something to do to it: SSH hosts
@@ -383,6 +372,13 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `foreground-pause` — `pause = true` on a command in the foreground, off by
+  default, keeps its output on screen until `Enter` or `Ctrl+C`: once, after the
+  last row, whether it succeeded or failed, but not after `Ctrl+C` stopped it.
+  Keys typed while it ran are thrown away. It is per action, since waiting after
+  an editor or Lazygit is jarring. On for upgrading in `brew` and `npm-global`.
+  Portal reads `/dev/tty` itself for it: crossterm reads a terminal that has gone
+  away forever
 - `empty-message` — a view's `empty` says in plain text what an empty list means,
   in place of `No items found for view 'NAME'.` and nothing else: loading, a
   failed or stopped listing, and a filter with no match keep Portal's words.

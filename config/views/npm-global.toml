@@ -61,7 +61,7 @@ selector = "latest"
 width = "auto"
 
 [views.npm-global.actions]
-upgrade = { run = "npm install --global {{name}}@latest", mode = "foreground", run_on = "selected", refresh = "list", help = "Upgrade to latest" }
+upgrade = { run = "npm install --global {{name}}@latest", mode = "foreground", pause = true, run_on = "selected", refresh = "list", help = "Upgrade to latest" }
 
 [views.npm-global.keybindings]
 "u" = "upgrade"

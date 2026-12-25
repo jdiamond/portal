@@ -151,6 +151,8 @@ pub enum Action {
         run_on: RunOn,
         /// The question to ask first, as text or an expression.
         confirm: Option<String>,
+        /// Whether to wait for `Enter` before leaving what it printed.
+        pause: bool,
         /// What it makes stale in another view.
         invalidates: Option<Invalidates>,
         /// Label in the action picker; falls back to `command` if absent.
@@ -189,6 +191,10 @@ pub struct CommandConfig {
     /// is how many items it will run on.
     #[serde(default)]
     pub confirm: Option<String>,
+    /// Whether to wait for `Enter` once it has run, while what it printed is
+    /// still on screen. Only for the foreground.
+    #[serde(default)]
+    pub pause: bool,
     /// What it changes in another view of the file, which is to run its commands
     /// again for those rows the next time they're on screen.
     #[serde(default)]
@@ -282,6 +288,7 @@ struct RawAction {
     refresh: Option<Refresh>,
     run_on: Option<RunOn>,
     confirm: Option<Question>,
+    pause: Option<bool>,
     invalidates: Option<Invalidates>,
     help: Option<String>,
     view: Option<String>,
@@ -300,6 +307,7 @@ impl TryFrom<RawAction> for ActionConfig {
             refresh,
             run_on,
             confirm,
+            pause,
             invalidates,
             help,
             view,
@@ -332,6 +340,7 @@ impl TryFrom<RawAction> for ActionConfig {
                     refresh: refresh.unwrap_or_default(),
                     run_on: run_on.unwrap_or_default(),
                     confirm: confirm.map(Question::text).transpose()?.flatten(),
+                    pause: pause.unwrap_or_default(),
                     invalidates,
                     help,
                 }))
@@ -341,10 +350,11 @@ impl TryFrom<RawAction> for ActionConfig {
                     || refresh.is_some()
                     || run_on.is_some()
                     || confirm.is_some()
+                    || pause.is_some()
                     || invalidates.is_some()
                 {
                     return Err(
-                        "`mode`, `refresh`, `run_on`, `confirm`, and `invalidates` are for an action that runs a command"
+                        "`mode`, `refresh`, `run_on`, `confirm`, `pause`, and `invalidates` are for an action that runs a command"
                             .into(),
                     );
                 }
@@ -360,12 +370,13 @@ impl TryFrom<RawAction> for ActionConfig {
                     || refresh.is_some()
                     || run_on.is_some()
                     || confirm.is_some()
+                    || pause.is_some()
                     || invalidates.is_some()
                     || with.is_some()
                     || select.is_some()
                 {
                     return Err(
-                        "`mode`, `refresh`, `run_on`, `confirm`, `invalidates`, `with`, and `select` are not for an action that copies a value"
+                        "`mode`, `refresh`, `run_on`, `confirm`, `pause`, `invalidates`, `with`, and `select` are not for an action that copies a value"
                             .into(),
                     );
                 }
@@ -385,6 +396,7 @@ impl From<&ActionConfig> for Action {
                 refresh: command.refresh,
                 run_on: command.run_on,
                 confirm: command.confirm.clone(),
+                pause: command.pause,
                 invalidates: command.invalidates.clone(),
                 help: command.help.clone(),
             },
@@ -415,6 +427,8 @@ pub enum KeyBindingConfig {
         refresh: Refresh,
         #[serde(default)]
         run_on: RunOn,
+        #[serde(default)]
+        pause: bool,
     },
 }
 
@@ -589,12 +603,14 @@ pub fn parse_action(
             mode,
             refresh,
             run_on,
+            pause,
         } => Some(Action::Shell {
             command: shell.clone(),
             mode: *mode,
             refresh: *refresh,
             run_on: *run_on,
             confirm: None,
+            pause: *pause,
             invalidates: None,
             help: None,
         }),
@@ -675,6 +691,7 @@ impl Action {
                 refresh: _,
                 run_on: _,
                 confirm: _,
+                pause: _,
                 invalidates: _,
                 help,
             } => {
@@ -934,6 +951,7 @@ mod tests {
             mode: ShellMode::Foreground,
             refresh: Refresh::None,
             run_on: RunOn::Current,
+            pause: false,
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -943,6 +961,7 @@ mod tests {
                 refresh: Refresh::None,
                 run_on: RunOn::Current,
                 confirm: None,
+                pause: false,
                 invalidates: None,
                 help: None,
             })
@@ -956,6 +975,7 @@ mod tests {
             mode: ShellMode::Background,
             refresh: Refresh::None,
             run_on: RunOn::Current,
+            pause: false,
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -965,6 +985,7 @@ mod tests {
                 refresh: Refresh::None,
                 run_on: RunOn::Current,
                 confirm: None,
+                pause: false,
                 invalidates: None,
                 help: None,
             })
@@ -978,6 +999,7 @@ mod tests {
             mode: ShellMode::Handoff,
             refresh: Refresh::None,
             run_on: RunOn::Current,
+            pause: false,
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -987,6 +1009,7 @@ mod tests {
                 refresh: Refresh::None,
                 run_on: RunOn::Current,
                 confirm: None,
+                pause: false,
                 invalidates: None,
                 help: None,
             })
@@ -1004,6 +1027,7 @@ mod tests {
                 refresh: Refresh::None,
                 run_on: RunOn::Current,
                 confirm: None,
+                pause: false,
                 invalidates: None,
                 help: None,
             }),
@@ -1017,6 +1041,7 @@ mod tests {
                 refresh: Refresh::None,
                 run_on: RunOn::Current,
                 confirm: None,
+                pause: false,
                 invalidates: None,
                 help: None,
             })
