@@ -317,4 +317,102 @@ mod tests {
         assert!(!place(&mut rows, &keys, &[4]));
         assert!(!place(&mut rows, &keys, &[0]), "its row may have changed");
     }
+
+    /// Four items in the order 3, 1, 0, with 2 left out.
+    fn four() -> Rows {
+        let mut rows = Rows::default();
+        place(&mut rows, &[3, 2, 10, 1], &[0, 1, 2, 3]);
+        assert_eq!(rows.indices(), [3, 1, 0]);
+        rows
+    }
+
+    /// The cursor's item, its row if it's shown, and whether it's held.
+    fn cursor(rows: &Rows) -> (usize, Option<usize>, bool) {
+        (rows.cursor(), rows.cursor_row(), rows.is_held())
+    }
+
+    #[test]
+    fn going_somewhere_holds_the_cursor_and_going_to_the_top_lets_go() {
+        let mut rows = four();
+        assert_eq!(cursor(&rows), (0, Some(2), false));
+        rows.go_to_top();
+        assert_eq!(cursor(&rows), (3, Some(0), false));
+        rows.go_to(1);
+        assert_eq!(cursor(&rows), (1, Some(1), true));
+        rows.go_to_top();
+        assert_eq!(cursor(&rows), (3, Some(0), false));
+        rows.hold();
+        assert_eq!(cursor(&rows), (3, Some(0), true));
+    }
+
+    #[test]
+    fn stepping_stops_at_either_end_and_holds_even_there() {
+        let mut rows = four();
+        rows.go_to_top();
+        rows.step(-1);
+        assert_eq!(cursor(&rows), (3, Some(0), true));
+        rows.step(1);
+        assert_eq!(cursor(&rows), (1, Some(1), true));
+        rows.step(5);
+        assert_eq!(cursor(&rows), (0, Some(2), true));
+        // From an item that isn't shown, it's to the top row either way.
+        rows.put(2);
+        rows.step(1);
+        assert_eq!(cursor(&rows), (3, Some(0), true));
+    }
+
+    #[test]
+    fn putting_the_cursor_somewhere_neither_holds_it_nor_lets_go() {
+        for held in [false, true] {
+            let mut rows = four();
+            rows.restore(0, held);
+            rows.put(1);
+            assert_eq!(cursor(&rows), (1, Some(1), held));
+            rows.put_on_row(2);
+            assert_eq!(cursor(&rows), (0, Some(2), held));
+            rows.put_on_row(9);
+            assert_eq!(cursor(&rows), (0, Some(2), held), "the last row");
+            rows.keep_shown();
+            assert_eq!(cursor(&rows), (0, Some(2), held), "it shows");
+            rows.put(2);
+            assert_eq!((rows.current(), cursor(&rows)), (None, (2, None, held)));
+            rows.keep_shown();
+            assert_eq!(cursor(&rows), (3, Some(0), held));
+        }
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_item_while_the_rows_are_replaced() {
+        let mut rows = four();
+        rows.go_to(1);
+        assert_eq!(rows.cursor_row(), Some(1));
+        rows.clear();
+        assert_eq!(cursor(&rows), (1, None, true));
+        place(&mut rows, &[1, 2], &[0, 1]);
+        assert_eq!(cursor(&rows), (1, Some(1), true));
+        // With no rows there is none to go to, and then it is on the first.
+        rows.clear();
+        rows.go_to_top();
+        assert_eq!(cursor(&rows), (1, None, false));
+        rows.keep_shown();
+        assert_eq!(rows.cursor(), 0);
+        rows.go_to(1);
+        rows.forget_cursor();
+        assert_eq!(cursor(&rows), (0, None, false));
+    }
+
+    #[test]
+    fn what_is_on_screen_scrolls_only_to_keep_the_cursor_in_view() {
+        let mut rows = four();
+        rows.go_to_top();
+        assert_eq!(rows.on_screen(), [0; 0], "nothing is drawn yet");
+        assert_eq!(rows.screenful(), 1);
+        rows.set_rows_on_screen(2);
+        assert_eq!((rows.rows_on_screen(), rows.screenful()), (2, 2));
+        assert_eq!(rows.on_screen(), [3, 1]);
+        rows.go_to(0);
+        assert_eq!(rows.on_screen(), [1, 0]);
+        rows.set_rows_on_screen(9);
+        assert_eq!(rows.on_screen(), [3, 1, 0]);
+    }
 }

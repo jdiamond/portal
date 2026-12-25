@@ -1,0 +1,223 @@
+//! Whether the cursor follows the top row or stays with its item. That shows
+//! only once rows change, so these list again with a row that sorts first.
+
+use super::*;
+
+/// A view of the lines of a file, sorted by name, with the default keys. Its
+/// list command waits while there is a file named `hold`. `format` goes with the
+/// list command, to say what the lines are.
+fn names_app(lines: &str, format: &str) -> (App, tempfile::TempDir) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().display();
+    std::fs::write(temp.path().join("list"), lines).unwrap();
+    let config = Config::from_str(&format!(
+        r#"{defaults}
+[views.v]
+default_sort = "name"
+
+[views.v.list]
+{format}
+command = """while [ -e '{dir}/hold' ]; do sleep 0.01; done; cat '{dir}/list'"""
+
+[views.v.sorts.name]
+field = "name"
+[views.v.sorts.reversed]
+field = "name"
+order = "desc"
+
+[views.v.actions]
+each = {{ run = "true", mode = "background", run_on = "selected" }}
+away = {{ view = "w" }}
+
+[views.v.keybindings]
+"b" = "each"
+"l" = "away"
+
+[views.w.list]
+command = "echo w"
+"#,
+        defaults = include_str!("../../../config/defaults.toml"),
+    ))
+    .unwrap();
+    (App::new(config, None, None), temp)
+}
+
+async fn listed_names(lines: &str) -> (App, tempfile::TempDir) {
+    let (mut app, temp) = names_app(lines, "");
+    finish_list(&mut app).await;
+    (app, temp)
+}
+
+/// The same with rows whose names a list can change while their IDs stay.
+async fn listed_named() -> (App, tempfile::TempDir) {
+    let (mut app, temp) = names_app(NAMED, "format = \"jsonl\"\nkey_field = \"id\"");
+    finish_list(&mut app).await;
+    (app, temp)
+}
+
+const THREE: &str = "charlie\nalpha\nbravo\n";
+/// The same with one that sorts above them all.
+const FOUR_NOW: &str = "charlie\nalpha\nbravo\naardvark\n";
+
+fn under_cursor(app: &App) -> &str {
+    &app.current_item().expect("the cursor is on a row").id
+}
+
+/// List again with a new top row, and say where that leaves the cursor.
+async fn after_a_new_top_row<'a>(app: &'a mut App, temp: &tempfile::TempDir) -> &'a str {
+    reload_with(app, temp, FOUR_NOW).await;
+    under_cursor(app)
+}
+
+#[tokio::test]
+async fn going_to_the_top_follows_the_top_row_again() {
+    let (mut app, temp) = listed_names(THREE).await;
+    type_keys(&mut app, "jg");
+    assert_eq!(after_a_new_top_row(&mut app, &temp).await, "aardvark");
+}
+
+#[tokio::test]
+async fn selecting_a_range_keeps_the_cursor_on_its_row() {
+    let (mut app, temp) = listed_names(THREE).await;
+    type_keys(&mut app, "j g");
+    // Back at the top, the range runs from the row toggled to here.
+    type_keys(&mut app, "gX");
+    assert_eq!(after_a_new_top_row(&mut app, &temp).await, "alpha");
+}
+
+#[tokio::test]
+async fn an_action_on_rows_elsewhere_leaves_the_cursor_following_the_top() {
+    // With its key, and picked from the action picker.
+    let picked = [KeyCode::Char('a'), KeyCode::Char('e'), KeyCode::Enter];
+    for keys in [&[KeyCode::Char('b')][..], &picked] {
+        let (mut app, temp) = listed_names(THREE).await;
+        type_keys(&mut app, "j g");
+        press_all(&mut app, keys);
+        assert!(app.menu().is_none(), "{keys:?}");
+        finished(&mut app).await;
+        assert_eq!(after_a_new_top_row(&mut app, &temp).await, "aardvark");
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_search_leaves_the_cursor_following_the_top() {
+    let (mut app, temp) = listed_names(THREE).await;
+    type_keys(&mut app, "/char");
+    assert_eq!(under_cursor(&app), "charlie");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(after_a_new_top_row(&mut app, &temp).await, "aardvark");
+}
+
+#[tokio::test]
+async fn a_search_that_loses_its_row_does_not_send_a_held_cursor_to_the_top() {
+    for undo in [KeyCode::Char('z'), KeyCode::Esc] {
+        let (mut app, temp) = listed_names(THREE).await;
+        type_keys(&mut app, "j/");
+        reload_with(&mut app, &temp, "alpha\ncharlie\n").await;
+        assert_eq!(under_cursor(&app), "charlie", "the same row down");
+        press(&mut app, undo);
+        assert_eq!(under_cursor(&app), "charlie", "{undo:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_reload_that_drops_the_cursors_row_keeps_its_place_in_the_list() {
+    let (mut app, temp) = listed_names(THREE).await;
+    type_keys(&mut app, "jj");
+    assert_eq!(under_cursor(&app), "charlie");
+    reload_with(&mut app, &temp, "alpha\nbravo\ndelta\n").await;
+    assert_eq!(under_cursor(&app), "delta");
+}
+
+const NAMED: &str = r#"{"id":"1","name":"ant"}
+{"id":"2","name":"bran"}
+{"id":"3","name":"cat"}
+"#;
+
+#[tokio::test]
+async fn a_reload_that_takes_the_cursors_row_out_of_the_filter_moves_to_the_top() {
+    let (mut app, temp) = listed_named().await;
+    type_keys(&mut app, "=an");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(under_cursor(&app), "2");
+    reload_with(&mut app, &temp, &NAMED.replace("bran", "bee")).await;
+    assert_eq!(under_cursor(&app), "1");
+}
+
+#[tokio::test]
+async fn a_filter_that_drops_the_cursors_row_follows_the_top() {
+    let (mut app, temp) = listed_names(THREE).await;
+    type_keys(&mut app, "j=al");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(under_cursor(&app), "alpha");
+    reload_with(&mut app, &temp, "alpha\nbravo\nalef\n").await;
+    assert_eq!(under_cursor(&app), "alef");
+}
+
+#[tokio::test]
+async fn a_list_that_was_emptied_is_followed_from_the_top_again() {
+    let (mut app, temp) = listed_names(THREE).await;
+    press(&mut app, KeyCode::Char('j'));
+    reload_with(&mut app, &temp, "").await;
+    assert!(app.view.items.is_empty());
+    reload_with(&mut app, &temp, THREE).await;
+    assert_eq!(under_cursor(&app), "alpha");
+}
+
+#[tokio::test]
+async fn a_reload_puts_a_cursor_that_is_not_held_on_the_top_row_at_once() {
+    let (mut app, temp) = listed_names(THREE).await;
+    // A search cancelled after a row arrived above the one it started on
+    // leaves the cursor below the top, though nothing holds it there.
+    press(&mut app, KeyCode::Char('/'));
+    reload_with(&mut app, &temp, FOUR_NOW).await;
+    press(&mut app, KeyCode::Esc);
+    flag(&temp, "hold");
+    app.dispatch_action(Action::Reload);
+    assert_eq!(under_cursor(&app), "aardvark", "before the new list is in");
+    unflag(&temp, "hold");
+    listed(&mut app).await;
+}
+
+#[tokio::test]
+async fn coming_back_to_a_view_keeps_the_cursor_on_its_row_for_good() {
+    let (mut app, temp) = listed_names(THREE).await;
+    type_keys(&mut app, "jl");
+    wait_for_lists(&mut app).await;
+    type_keys(&mut app, "[");
+    assert_eq!(under_cursor(&app), "bravo");
+    assert_eq!(after_a_new_top_row(&mut app, &temp).await, "bravo");
+}
+
+#[tokio::test]
+async fn coming_back_to_a_view_left_at_the_top_shows_the_top_row() {
+    let (mut app, _temp) = listed_names(THREE).await;
+    type_keys(&mut app, "l");
+    wait_for_lists(&mut app).await;
+    type_keys(&mut app, "[");
+    assert_eq!(under_cursor(&app), "alpha", "not the first one listed");
+}
+
+#[tokio::test]
+async fn coming_back_to_a_row_the_filter_now_leaves_out_moves_to_the_top() {
+    let (mut app, _temp) = listed_named().await;
+    type_keys(&mut app, "=an");
+    press(&mut app, KeyCode::Enter);
+    type_keys(&mut app, "jl");
+    wait_for_lists(&mut app).await;
+    // As details arriving while the view is away would.
+    let view = app.other_views.iter_mut().find(|view| view.name == "v");
+    let item = &mut view.unwrap().items[1];
+    item.set_value("name", serde_json::Value::String("bee".into()));
+    type_keys(&mut app, "[");
+    assert_eq!(under_cursor(&app), "1");
+}
+
+#[tokio::test]
+async fn a_new_order_keeps_a_cursor_that_is_not_held_on_the_top_row() {
+    let (mut app, _temp) = listed_names(THREE).await;
+    assert_eq!(under_cursor(&app), "alpha");
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(under_cursor(&app), "charlie");
+}

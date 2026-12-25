@@ -8,6 +8,7 @@ mod action_picker;
 mod actions;
 mod confirming;
 mod copying;
+mod cursor;
 mod details;
 mod errors;
 mod event_loop;
