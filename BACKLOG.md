@@ -281,8 +281,7 @@ The status bar says `168 of 257` at its right end. Open until it has been used:
 
 - Whether the title still needs its count, which also says how many rows a
   filter leaves and how many are selected (see `item-counts`).
-- Whether the end needs more than equal numbers, such as `end` or another style,
-  and whether `G` still needs to say `Loading more below`.
+- Whether the end needs more than equal numbers, such as `end` or another style.
 
 The alternative is a line under the last row, in lists too long for the screen:
 `↓ 89 more`, `loading more…`, or `end`. It is nearer to where you look, but it
