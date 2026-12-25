@@ -1128,6 +1128,21 @@ command = "echo list-failed >&2; exit 1"
     }
 
     #[tokio::test]
+    async fn text_that_isnt_utf8_is_listed_and_scored_with_the_bytes_replaced() {
+        let command = "printf '1 J\\366rg\\n2 next\\n'";
+        let config =
+            Config::from_str(&format!("[views.v.list]\ncommand = '''{command}'''\n")).unwrap();
+        let mut view = View::from_config(config.active_view());
+
+        view.load_items().await.unwrap();
+        let scores = run_scores(command, Vec::new()).await.unwrap();
+
+        assert_eq!(view.items[0].id, "1 J\u{fffd}rg");
+        assert_eq!(view.items[1].id, "2 next");
+        assert!(scores.contains_key("J\u{fffd}rg"), "{scores:?}");
+    }
+
+    #[tokio::test]
     async fn command_view_rejects_a_list_line_over_the_limit() {
         let config = Config::from_str(&format!(
             r#"

@@ -170,7 +170,8 @@ pub(crate) async fn read_capped<R: AsyncRead + Unpin>(
 }
 
 /// Read one line, without a trailing newline, as long as it is at most `limit`
-/// bytes. Returns `None` at end of input.
+/// bytes. Bytes that aren't UTF-8 become `U+FFFD`. Returns `None` at end of
+/// input.
 pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     limit: usize,
@@ -210,12 +211,7 @@ pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     if bytes.last() == Some(&b'\r') {
         bytes.pop();
     }
-    String::from_utf8(bytes).map(Some).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "stream did not contain valid UTF-8",
-        )
-    })
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// Whose a `SIGINT` is. A command in the foreground shares Portal's process
@@ -454,6 +450,19 @@ mod tests {
             Some("beta")
         );
         assert_eq!(read_bounded_line(&mut reader, 4).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn read_bounded_line_replaces_what_isnt_utf8() {
+        let mut reader = tokio::io::BufReader::new(&b"J\xf6rg\nnext\n"[..]);
+        assert_eq!(
+            read_bounded_line(&mut reader, 8).await.unwrap().as_deref(),
+            Some("J\u{fffd}rg")
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 8).await.unwrap().as_deref(),
+            Some("next")
+        );
     }
 
     #[tokio::test]
