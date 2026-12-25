@@ -1324,7 +1324,7 @@ impl App {
         if self.show_help {
             ui::popup::help(frame, area, &self.keymap, &self.theme);
         }
-        if self.show_errors && !self.errors.is_empty() {
+        if self.show_errors {
             ui::popup::errors(frame, area, &self.errors, &self.theme);
         }
         if let Some(menu) = &self.menu {
@@ -1765,11 +1765,7 @@ impl App {
             Action::JumpBottom => self.jump_bottom(),
 
             Action::Help => self.show_help = true,
-            Action::ShowErrors => {
-                if !self.errors.is_empty() {
-                    self.show_errors = true;
-                }
-            }
+            Action::ShowErrors => self.show_errors = true,
             Action::Filter => {
                 self.withdraw_leave_warning();
                 self.filtering = true;
@@ -4313,6 +4309,36 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             app.footer_text().unwrap().contains("⚠ v: broke"),
             "the error is still reported"
         );
+    }
+
+    #[tokio::test]
+    async fn asking_for_an_empty_error_log_says_there_are_none() {
+        let mut app = help_app().await;
+        app.keymap
+            .insert(keymap::parse_key("e").unwrap(), Action::ShowErrors);
+        let cursor = app.selected;
+        for from_help in [false, true] {
+            // Keys that would quit, move, or open something from the list.
+            for code in [KeyCode::Char('q'), KeyCode::Char('j'), KeyCode::Char('a')] {
+                if from_help {
+                    press(&mut app, KeyCode::Char('?'));
+                }
+                press(&mut app, KeyCode::Char('e'));
+                assert!(app.show_errors && !app.show_help);
+                let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+                terminal.draw(|frame| app.draw(frame)).unwrap();
+                let buffer = terminal.backend().buffer();
+                let screen: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+                assert!(screen.contains("┌ Errors ───┐"), "{screen}");
+                assert!(screen.contains("│ No errors │"), "{screen}");
+
+                press(&mut app, code);
+                assert!(!app.show_errors);
+                assert!(app.running);
+                assert!(app.menu.is_none());
+                assert_eq!(app.selected, cursor);
+            }
+        }
     }
 
     #[test]

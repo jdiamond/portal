@@ -162,14 +162,34 @@ fn help_lines(keymap: &HashMap<Key, Action>, room: usize) -> Vec<Vec<Line<'stati
         .collect()
 }
 
-/// Show an error log popup with recent errors.
+/// Show an error log popup with recent errors, or that there are none.
 pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>, theme: &Theme) {
-    if errors.is_empty() {
-        return;
-    }
-
-    let popup_area = centered_rect(60, 70, area);
+    let (popup_area, lines, title) = if errors.is_empty() {
+        let popup_area = centered_rect_with_height(13, 3, area);
+        (popup_area, vec![Line::from("No errors")], " Errors ".into())
+    } else {
+        error_list(area, errors)
+    };
     clear(frame, popup_area, theme);
+
+    let paragraph = Paragraph::new(lines).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .padding(Padding::new(1, 1, 0, 0))
+            .title(title)
+            .border_style(theme.style("error"))
+            .title_style(theme.style("error")),
+    );
+
+    frame.render_widget(paragraph, popup_area);
+}
+
+/// Where the popup of a log with errors goes, what it lists, and its title.
+fn error_list(
+    area: Rect,
+    errors: &VecDeque<(String, String)>,
+) -> (Rect, Vec<Line<'static>>, String) {
+    let popup_area = centered_rect(60, 70, area);
 
     // The room inside the border and padding, for hanging-indent wrapping.
     let inner_width = usize::from(popup_area.width.saturating_sub(4)).max(1);
@@ -191,16 +211,7 @@ pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>
         truncate_text(short_title, room)
     };
 
-    let paragraph = Paragraph::new(lines).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .padding(Padding::new(1, 1, 0, 0))
-            .title(title)
-            .border_style(theme.style("error"))
-            .title_style(theme.style("error")),
-    );
-
-    frame.render_widget(paragraph, popup_area);
+    (popup_area, lines, title)
 }
 
 /// Wrap a message after a prefix, such as an error's number and name,
