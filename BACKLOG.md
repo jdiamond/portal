@@ -114,23 +114,30 @@ The alternative is to work it out from whether any of the view's actions has
 
 ### view-output — Show a command's output
 
-An action mode that captures stdout and shows it in a scrollable popup, for
-things like `git log` or `npm view`. A foreground action piped to a pager does
-much of this today. It isn't a preview pane (see Rejected): it shows what one
-action printed, and goes away.
+Low priority: a foreground action piped to a pager does this well today, with
+search and the pager's own settings. This would only save leaving Portal for a
+moment.
 
-It would also keep Portal from looking like it returned to the shell while
-something like `brew upgrade` runs. That is only cosmetic, and nothing waits on it.
+An action mode, `mode = "output"`, that shows what a command prints in a popup
+over the list, for things like `git show` or `npm view`. It isn't a preview pane
+(see Rejected): it shows what one action printed, and goes away.
 
-Showing a commit from `commits` would be a good first use. The command picks what
-renders it, with paging off: `git show --color=always`, or a pipe to `bat
---color=always --paging=never -l diff` or `delta --paging=never`. Portal turns
-the color codes into its own (there are crates for it, such as `ansi-to-tui`) and
-scrolls, with a limit on how much it keeps. A pager is still better for a very
-long commit. It scrolls as the error log does (see `popup-scroll`): wrap the
-text to the popup's width, keeping the colors, and give `Scroll` the lines. The
-error log wraps again at every draw, which its 100 errors can afford; a long
-output may want its wrapped lines kept until the width changes.
+- It opens at once and fills as the command prints, stderr included, as in a
+  terminal. If the command fails, the popup says so at its end. It runs on the
+  current row only.
+- It reads about 1,000 lines past what's on screen and then the command waits, as
+  with a lazy list, and the border says `30 of 120+`. Of the last 400 commits in
+  `ghostty`, half are up to 35 lines, 99% are under 800, and one is 1.5 million
+  (82 MB), so reading everything first isn't safe.
+- Closing it stops the command. So it's for commands that show something, not
+  ones that change something: `brew upgrade` stays in the foreground.
+- The command picks what colors it, with paging off: `git show --color=always`,
+  or a pipe to `bat --color=always --paging=never -l diff` or `delta
+  --paging=never`. `ansi-to-tui` would turn the color codes into Ratatui's.
+- It scrolls as the error log does (see `popup-scroll`): wrap the text to the
+  popup's width, keeping the colors, and give `Scroll` the lines. Keep the wrapped
+  lines until the width changes, rather than wrapping at every draw.
+- In `commits`, `Enter` would open it, and the pager would move to another key.
 
 ### output-search — Search what a command printed
 
@@ -754,6 +761,10 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 - **Timed refresh and auto-fetch** — both do work nobody asked for.
 - **Filesystem watcher** — the same objection.
 - **Preview panes** — action modes cover the need.
+- **A terminal inside a popup, for interactive commands** — crates do the hard
+  parts (`portable-pty`, `vt100`, `tui-term`), but keys, resizing, and cleaning up
+  would still be ours, and `lazygit`, `yazi`, a pager, or `brew upgrade` work well
+  in the foreground.
 - **`view-spaces`** — a view file as a generic space with a member bar and
   sideways switching. `goto` with history is the preferred navigation between
   views; repo-scoped tabs for worktrees, branches, and commits can be considered
