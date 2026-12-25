@@ -58,6 +58,8 @@ Esc  close           q    quit
   newest 30 errors, cut off where the popup ends, so a long one can't be read to
   its end. It should scroll with the arrow keys, and so with the wheel, and only
   close on `Esc` or `q`.
+- Build scrolling text once, for the error log and `view-output` to share. The
+  pickers already scroll, as lists that keep the highlighted row in view.
 - The pickers scroll with `Up`/`Down`, `Ctrl+N`/`Ctrl+P`, and the wheel, but
   nothing says there is more below. Show where you are, as `12 / 100`, and add
   page keys.
