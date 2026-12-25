@@ -113,6 +113,8 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
         format!("Stopped loading {name}")
     } else if !filter.is_empty() {
         bar::nothing_matches(filter, area.width.into())
+    } else if let Some(empty) = &app.view.empty {
+        empty.clone()
     } else {
         format!("No items found for view '{name}'.")
     };

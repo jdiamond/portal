@@ -352,6 +352,10 @@ pub struct ViewConfig {
     /// name when unset.
     #[serde(default)]
     pub label: Option<String>,
+    /// What to say where the rows would be when there is nothing to list, in
+    /// place of Portal's own words.
+    #[serde(default)]
+    pub empty: Option<String>,
     /// Whether the view is left out of the view picker and normal opening;
     /// `goto` still reaches it. A file whose views are all hidden is hidden too.
     #[serde(default)]
@@ -2892,6 +2896,24 @@ drop = false
 
         let error = format!("{:#}", config.open("broken").unwrap_err());
         assert!(error.contains("broken.toml"), "{error}");
+    }
+
+    #[test]
+    fn what_an_empty_view_says_can_be_overridden_or_blanked_in_the_config() {
+        let said = |tweak: &str| {
+            let (_temp, path) = config_with(tweak, &[]);
+            let (_, views, _) = Config::load(Some(path))
+                .unwrap()
+                .open_with_label("brew")
+                .unwrap();
+            crate::view::View::with_wake(views[0].clone(), Default::default()).empty
+        };
+        assert_eq!(said("").as_deref(), Some("Everything is up to date"));
+        assert_eq!(
+            said("[views.brew]\nempty = \"Nothing to do\"\n").as_deref(),
+            Some("Nothing to do")
+        );
+        assert_eq!(said("[views.brew]\nempty = \"  \"\n"), None);
     }
 
     #[test]

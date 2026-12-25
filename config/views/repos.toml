@@ -5,6 +5,7 @@
 # commits, the third.
 [views.repos]
 label = "Repositories"
+empty = "No Git repositories found"
 search_fields = ["search_name"]
 default_action = "open"
 default_sort = "frecency"
@@ -233,6 +234,7 @@ commits = { view = "commits", with = { repo = '{item.path}' }, help = "List its 
 # learn what has been deleted on the remote.
 [views.worktrees]
 label = "Worktrees"
+empty = "No worktrees"
 default_action = "open"
 default_sort = "oldest"
 search_fields = ["name", "branch"]
@@ -509,6 +511,7 @@ commits = { view = "commits", with = { repo = '{item.path}' }, help = "List its 
 # that it opens at once however long it is. Git does the filtering and sorting.
 [views.commits]
 label = "Commits"
+empty = "No commits yet"
 default_action = "show"
 # `s` never goes back to unsorted, so newest first is a sort too.
 default_sort = "newest"

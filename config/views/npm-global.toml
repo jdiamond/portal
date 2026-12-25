@@ -1,6 +1,7 @@
 # The `npm-global` view: outdated global npm packages. Requires npm and jq.
 [views.npm-global]
 label = "Global npm packages"
+empty = "Everything is up to date"
 search_fields = ["name"]
 
 [views.npm-global.list]
@@ -12,6 +13,10 @@ outdated_status=$?
 if [ "$outdated_status" -gt 1 ]; then
   printf '%s\n' "$out" >&2
   exit "$outdated_status"
+fi
+# 1 says that something is outdated, so with nothing printed, npm failed.
+if [ "$outdated_status" -eq 1 ] && [ -z "$out" ]; then
+  exit 1
 fi
 printf '%s\n' "$out" | jq -c '
   if type != "object" then error("expected npm outdated JSON object")

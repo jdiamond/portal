@@ -2,6 +2,7 @@
 # directories are left out.
 [views.dirs]
 label = "Directories"
+empty = "No directories to list here"
 default_action = "open"
 default_sort = "frecency"
 search_fields = ["name"]

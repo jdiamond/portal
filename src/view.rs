@@ -149,6 +149,8 @@ pub struct View {
     pub name: String,
     /// What a person sees the view called.
     pub label: String,
+    /// What an empty list means here, if the view says.
+    pub(crate) empty: Option<String>,
     pub table: TableConfig,
     pub search_fields: Vec<String>,
     /// When a typed filter applies, if set on the view.
@@ -396,6 +398,7 @@ impl View {
             lost_selected: None,
             label: config.label.unwrap_or_else(|| config.name.clone()),
             name: config.name,
+            empty: config.empty.filter(|empty| !empty.trim().is_empty()),
             table: config.table,
             search_fields,
             filter_on: config.filter_on,

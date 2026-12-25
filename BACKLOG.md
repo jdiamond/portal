@@ -16,13 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### empty-message — Let a view say what an empty list means
-
-An empty view says something general. A view could say what it means there, such
-as `empty = "Everything is up to date"` for `brew` and `npm-global`, whose empty
-list is good news. A filter that matches nothing keeps Portal's own message,
-since it's about the filter.
-
 ### mouse — Basic mouse support
 
 Portal doesn't read the mouse today. Start small: click a row to make it current,
@@ -390,6 +383,10 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `empty-message` — a view's `empty` says in plain text what an empty list means,
+  in place of `No items found for view 'NAME'.` and nothing else: loading, a
+  failed or stopped listing, and a filter with no match keep Portal's words.
+  Blank is unset. Every built-in view sets it
 - `popup-scroll` — no popup is cut off without saying so. The error log scrolls
   and shows every error it keeps, the last 100, and only `Esc`, `Ctrl+C`, `c`,
   and the keys for quitting and for the log close it. A question too long for the

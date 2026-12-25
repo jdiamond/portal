@@ -11351,6 +11351,67 @@ refresh = "list"
     }
 
     #[tokio::test]
+    async fn a_view_says_what_empty_means_only_of_a_whole_unfiltered_list() {
+        const MEANS: &str = "All is well";
+        let empty = format!("empty = \"{MEANS}\"");
+        // The list command does the filtering here.
+        let (mut app, temp) = filtering_app("filter_debounce = 0", "", None);
+        app.view.empty = Some(MEANS.into());
+        app.filtering = true;
+        flag(&temp, "hold");
+        app.load_view();
+        assert!(screen(&mut app).contains("Loading v..."));
+        assert!(!screen(&mut app).contains(MEANS));
+        unflag(&temp, "hold");
+        flag(&temp, "fail");
+        listed(&mut app).await;
+        assert!(screen(&mut app).contains("Listing 'v' failed"));
+        assert!(!screen(&mut app).contains(MEANS));
+        unflag(&temp, "fail");
+        app.error_log = None;
+        filter_by(&mut app, "zzz");
+        listed(&mut app).await;
+        assert!(screen(&mut app).contains("Nothing matches \"zzz\""));
+        assert!(!screen(&mut app).contains(MEANS));
+
+        // Portal does the filtering here.
+        let (mut app, temp) = list_app_with(HELD, &empty, "");
+        flag(&temp, "hold");
+        app.load_view();
+        loaded(&mut app, 10).await;
+        filter_by(&mut app, "zzz");
+        assert!(!screen(&mut app).contains(MEANS));
+        press(&mut app, KeyCode::Esc);
+        app.drain_status();
+        assert!(screen(&mut app).contains("Stopped loading v"));
+        assert!(!screen(&mut app).contains(MEANS));
+        unflag(&temp, "hold");
+
+        let (mut app, _temp) = list_app_with("seq 5", &empty, "");
+        app.load_view();
+        listed(&mut app).await;
+        filter_by(&mut app, "zzz");
+        assert!(screen(&mut app).contains("Nothing matches \"zzz\""));
+        assert!(!screen(&mut app).contains(MEANS));
+
+        let (mut app, _temp) = list_app_with("true", &empty, "");
+        app.load_view();
+        listed(&mut app).await;
+        let shown = screen(&mut app);
+        assert!(shown.contains(MEANS), "{shown}");
+        assert!(!shown.contains("No items found"), "{shown}");
+
+        // A long one carries on to the next line.
+        app.view.empty = Some("Everything here is up to date, so go outside".into());
+        let shown = screen(&mut app);
+        assert!(
+            shown.contains("Everything here is up to date, so go"),
+            "{shown}"
+        );
+        assert!(shown.contains("outside"), "{shown}");
+    }
+
+    #[tokio::test]
     async fn a_list_that_is_only_part_isnt_said_to_have_no_match() {
         // Portal does the filtering here.
         let (mut app, temp) = list_app_with(HELD, "", "");

@@ -1106,7 +1106,17 @@ border = "none"
 
 A view with no rows to show keeps its title and column headers, and says why
 where the rows would be: it is loading, its listing failed or was stopped,
-`Nothing matches "text"` the filter, or there is nothing to list.
+`Nothing matches "text"` the filter, or there is nothing to list. A view says
+what that last one means with `empty`, in plain text:
+
+```toml
+[views.brew]
+empty = "Everything is up to date"
+```
+
+It never stands in for the others, so a list that failed or was filtered isn't
+taken for good news. Without it, or with a blank one, Portal says
+`No items found for view 'brew'.`
 
 ### The title and status bars
 

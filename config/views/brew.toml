@@ -4,6 +4,7 @@
 # that needs current versions, so listing can take a moment.
 [views.brew]
 label = "Outdated Homebrew packages"
+empty = "Everything is up to date"
 search_fields = ["name"]
 default_action = "release_notes"
 
@@ -25,7 +26,8 @@ if [ -n "$casks" ]; then
   cask_info=$(brew info --json=v2 --cask $casks) || exit
 fi
 
-jq -cn \
+# Kept before sorting, so that a failure here isn't taken for an empty list.
+rows=$(jq -cn \
   --argjson outdated "$outdated" \
   --argjson formula_info "$formula_info" \
   --argjson cask_info "$cask_info" '
@@ -55,7 +57,8 @@ jq -cn \
     };
   ($outdated.formulae[] | row("formula"; $formula_info)),
   ($outdated.casks[] | row("cask"; $cask_info))
-' | jq -sc 'sort_by(.name)[]'
+') || exit
+printf '%s\n' "$rows" | jq -sc 'sort_by(.name)[]'
 '''
 
 [views.brew.table]
