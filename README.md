@@ -641,7 +641,7 @@ run in the `path` directory when an item has one.
 | `confirm` | Ask first; see [below](#asking-first) |
 | `view`, `with`, `select` | Go to another view instead of running a command; see [below](#going-to-another-view) |
 | `copy` | Copy a literal or expression to the clipboard instead of running a command; see [below](#copying-a-field) |
-| `help` | Label in the action picker and `?` popup |
+| `help` | Label in the action picker |
 
 See [`config/views/npm-global.toml`](config/views/npm-global.toml) for a complete view.
 
@@ -718,9 +718,9 @@ when there is none, never runs for every item, and doesn't ask for
 confirmation. On success a short `Copied` notice appears in the status bar; a
 value that fails to evaluate, such as one that comes to `null` or a list, or a
 clipboard that can't be opened (for example without a display) is reported in
-the error log. `help` is its label in the action picker and the `?` popup; bind
-it with a key like any view action, use it as `default_action`, or choose it
-from the action picker's **Item** tab. There is no default key.
+the error log. `help` is its label in the action picker; bind it with a key like
+any view action, use it as `default_action`, or choose it from the action
+picker's **Item** tab. There is no default key.
 
 ### Asking first
 
@@ -1304,8 +1304,13 @@ Enter** from the `a` picker's **Global** tab.
 
 ## Keybindings
 
-Press `?` in the TUI to see the keys in effect. A view's own keys are listed
-under `This view`.
+Press `?` in the TUI for a few lines on getting around, with the keys in effect,
+and `a` for [everything there is to do](#actions) and its keys.
+
+Every action shown there works from it, except moving, which does nothing, so
+scrolling leaves it open: a key for one closes it and does that, `Enter` for the
+default action included. `Esc`, `Ctrl+C`, and `?` close it. Keys for anything not
+shown do nothing, even a key bound straight to the default action.
 
 There are two levels, with the same syntax. A view's `[views.NAME.keybindings]` apply
 only while it is on screen and take precedence over the global `[keybindings]`,

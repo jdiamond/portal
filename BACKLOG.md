@@ -16,42 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### short-help — A short introduction in place of the full list of keys
-
-The help popup lists every key. It is cut off without a word when it's taller
-than the terminal, or when long lines wrap. Any key closes it, and a trackpad or
-wheel arrives as arrow keys, so trying to scroll closes it and then moves through
-the view underneath.
-
-With the action picker listing what there is to do (`all-actions`), `?` can
-explain instead, in a few lines written for someone new. A sketch, not the final
-words:
-
-```
-Portal 0.1.0
-
-k    up              g    top
-j    down            G    bottom
-/    search          =    filter
-
-a    everything you can do here, and its keys
-v    other things to look at
-e    what went wrong
-
-Esc  close           q    quit
-```
-
-- The words are fixed, but the keys are the ones bound now, one per action. A
-  line whose action has no key is left out. With several, it shows the one the
-  hints would: a plain key before one such as `<Down>`, then by character. The
-  action picker shows them all, except the keys that open it.
-- The picker leaves out what would do nothing: with no current item, the bound
-  commands and the view's actions that need one, and, without details,
-  refreshing. Help lists their keys today.
-- The keys work from inside it: `a` closes help and opens the actions. Moving
-  does nothing, so scrolling doesn't close it.
-- It has to fit at 40 columns and in a short terminal.
-
 ### popup-scroll — Say when a popup has more, and scroll the error log
 
 - The error log takes `c` to clear it and any other key to close it. It shows the
@@ -416,6 +380,11 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `short-help` — `?` explains a few keys in words written for someone new,
+  instead of listing them all, which the action picker does. The words are one
+  table in `src/ui/popup.rs`, the keys are the live ones, and a cell with no key
+  is left out. `Esc`, `Ctrl+C`, and the help key close it, every action it shows
+  works from it except moving, and nothing else does anything
 - `all-actions` — the action picker holds everything there is to do, with its
   keys: it gained moving, searching, filtering, clearing, back and forward, and
   the commands bound straight to a key, which run on the item it was opened for,

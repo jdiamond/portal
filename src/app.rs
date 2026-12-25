@@ -1322,25 +1322,7 @@ impl App {
         ui::bar::draw_status(frame, status_area, self);
 
         if self.show_help {
-            let (global, own) = keymaps_for_view(&self.config, &self.view);
-            let default = self.default_action().map(|action| {
-                let name = self.view.default_action.clone().unwrap_or_default();
-                match &action {
-                    // Say the action's name where it has no help to give.
-                    ActionConfig::Shell(command) => Action::Shell {
-                        command: name,
-                        mode: command.mode,
-                        refresh: command.refresh,
-                        run_on: command.run_on,
-                        confirm: command.confirm.clone(),
-                        invalidates: command.invalidates.clone(),
-                        help: command.help.clone(),
-                    },
-                    goto => Action::from(goto),
-                }
-                .desc()
-            });
-            ui::popup::help(frame, area, &global, &own, default.as_deref(), &self.theme);
+            ui::popup::help(frame, area, &self.keymap, &self.theme);
         }
         if self.show_errors && !self.errors.is_empty() {
             ui::popup::errors(frame, area, &self.errors, &self.theme);
@@ -1651,7 +1633,7 @@ impl App {
             return;
         }
         if self.show_help {
-            self.show_help = false;
+            self.handle_help_key(key);
             return;
         }
         if self.show_errors {
@@ -1715,6 +1697,32 @@ impl App {
         }
 
         if let Some(action) = self.action_for(key) {
+            self.dispatch_action(action);
+        }
+    }
+
+    /// Take a key while the short help is up. `Esc`, `Ctrl+C`, and the key for
+    /// help close it, and the key for another action it shows closes it and
+    /// does that. Nothing else does anything, so trying keys out changes
+    /// nothing, and nor does scrolling, which arrives as arrow keys.
+    fn handle_help_key(&mut self, key: KeyEvent) {
+        let ctrl_c =
+            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::Esc || ctrl_c {
+            self.show_help = false;
+            return;
+        }
+        let Some(action) = self.action_for(key) else {
+            return;
+        };
+        let moves = matches!(
+            action,
+            Action::NavigateUp | Action::NavigateDown | Action::JumpTop | Action::JumpBottom
+        );
+        if action == Action::Help {
+            self.show_help = false;
+        } else if !moves && ui::popup::in_help(&action) {
+            self.show_help = false;
             self.dispatch_action(action);
         }
     }
@@ -2088,11 +2096,8 @@ impl App {
             let label = command.help().map_or_else(|| name.clone(), str::to_string);
             entries.push(entry(label, keys, action));
         }
-        for (action, _, keys) in keymap::help_rows(&self.keymap) {
-            if has_item
-                && matches!(action, Action::Shell { .. })
-                && !named.contains(&action.clone().unlabelled())
-            {
+        for (action, keys) in keymap::bound_commands(&self.keymap) {
+            if has_item && !named.contains(&action.clone().unlabelled()) {
                 // A command of several lines is one entry.
                 let label = action.desc();
                 let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -4491,6 +4496,262 @@ remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", run_on = "match
         std::fs::read_to_string(temp.path().join("handoff")).unwrap()
     }
 
+    // ── the short help ──────────────────────────────────────────────
+
+    /// The default keys and two rows, the second current, with a default
+    /// action that is on `z` too.
+    async fn help_app() -> App {
+        let defaults = include_str!("../config/defaults.toml");
+        let config = Config::from_str(&format!(
+            r#"{defaults}
+[views.v]
+default_action = "open"
+
+[views.v.list]
+command = "printf 'alpha\\nbeta\\n'"
+
+[views.v.actions]
+open = {{ run = "echo {{{{id}}}}" }}
+
+[views.v.keybindings]
+"z" = "open"
+"#
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_list(&mut app).await;
+        press(&mut app, KeyCode::Char('j'));
+        app
+    }
+
+    /// Bind `action` to `key` alone.
+    fn rebind(app: &mut App, action: Action, key: &str) {
+        app.keymap.retain(|_, bound| *bound != action);
+        app.keymap.insert(keymap::parse_key(key).unwrap(), action);
+    }
+
+    /// The short help's rows as drawn, inside its border and padding, and
+    /// with the border, which shows that it is whole.
+    fn help_popup(app: &App, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<Vec<&str>> = (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let title = concat!("Portal ", env!("CARGO_PKG_VERSION"));
+        let top = rows
+            .iter()
+            .position(|row| row.concat().contains(title))
+            .expect("the popup's title");
+        let left = rows[top].iter().position(|cell| *cell == "┌").unwrap();
+        let right = rows[top].iter().rposition(|cell| *cell == "┐").unwrap();
+        let bottom = (top..rows.len())
+            .find(|&y| rows[y][left] == "└")
+            .expect("the popup's bottom border");
+        assert_eq!(rows[bottom][right], "┘");
+        rows[top + 1..bottom]
+            .iter()
+            .map(|row| {
+                assert_eq!((row[left], row[right]), ("│", "│"));
+                row[left + 2..right - 1].concat().trim_end().to_string()
+            })
+            .collect()
+    }
+
+    const HELP_AS_SHIPPED: [&str; 10] = [
+        "k        up          g        top",
+        "j        down        G        bottom",
+        "/        search      =        filter",
+        "",
+        "<Enter>  act on this row",
+        "a        all actions, and their keys",
+        "v        other things to look at",
+        "e        what went wrong",
+        "",
+        "<Esc>    close       q        quit",
+    ];
+
+    #[tokio::test]
+    async fn the_short_help_fits_at_40_and_80_columns() {
+        let mut app = help_app().await;
+        press(&mut app, KeyCode::Char('?'));
+        assert_eq!(help_popup(&app, 80, 24), HELP_AS_SHIPPED);
+        assert_eq!(help_popup(&app, 40, 24), HELP_AS_SHIPPED);
+
+        // Too short for the blank lines.
+        let tight: Vec<&str> = HELP_AS_SHIPPED
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(help_popup(&app, 40, 11), tight);
+    }
+
+    #[tokio::test]
+    async fn longer_keys_stay_whole_at_40_columns() {
+        let mut app = help_app().await;
+        rebind(&mut app, Action::NavigateUp, "<Up>");
+        rebind(&mut app, Action::NavigateDown, "<Down>");
+        rebind(&mut app, Action::Search, "<C-x>");
+        press(&mut app, KeyCode::Char('?'));
+        assert_eq!(
+            help_popup(&app, 40, 24),
+            [
+                "<Up>     up          g        top",
+                "<Down>   down        G        bottom",
+                "<C-x>    search      =        filter",
+                "",
+                "<Enter>  act on this row",
+                "a        all actions, and their keys",
+                "v        other things to look at",
+                "e        what went wrong",
+                "",
+                "<Esc>    close       q        quit",
+            ]
+        );
+
+        // Too wide for two columns, so one, and words that wrap under
+        // themselves.
+        rebind(&mut app, Action::JumpBottom, "<C-A-S-Backspace>");
+        let lines = help_popup(&app, 40, 24);
+        assert_eq!(
+            lines[..7],
+            [
+                "<Up>               up",
+                "<Down>             down",
+                "<C-x>              search",
+                "g                  top",
+                "<C-A-S-Backspace>  bottom",
+                "=                  filter",
+                "",
+            ]
+        );
+        assert_eq!(
+            lines[7..10],
+            [
+                "<Enter>            act on this row",
+                "a                  all actions, and",
+                "                   their keys",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_short_help_shows_the_keys_bound_now_and_leaves_out_the_rest() {
+        let mut app = help_app().await;
+        rebind(&mut app, Action::Filter, "F");
+        for unbound in [Action::NavigateUp, Action::SelectView, Action::Quit] {
+            app.keymap.retain(|_, bound| *bound != unbound);
+        }
+        press(&mut app, KeyCode::Char('?'));
+        assert_eq!(
+            help_popup(&app, 80, 24),
+            [
+                "g        top",
+                "j        down        G        bottom",
+                "/        search      F        filter",
+                "",
+                "<Enter>  act on this row",
+                "a        all actions, and their keys",
+                "e        what went wrong",
+                "",
+                "<Esc>    close",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_keys_it_shows_do_anything_from_the_short_help() {
+        let mut app = help_app().await;
+        press(&mut app, KeyCode::Char('?'));
+        let cursor = app.selected;
+        for code in [
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Char('j'),
+            KeyCode::Char('k'),
+            KeyCode::Char('g'),
+            KeyCode::Char('G'),
+            // The default action's own key, and others bound but not shown.
+            KeyCode::Char('z'),
+            KeyCode::Char(' '),
+            KeyCode::Char('t'),
+            KeyCode::Char('x'),
+        ] {
+            press(&mut app, code);
+            assert!(app.show_help, "{code:?} closed help");
+            assert_eq!(app.selected, cursor, "{code:?} moved");
+        }
+        assert!(app.pending_spawn.is_none());
+        assert!(app.view.marked.is_empty());
+        assert!(app.menu.is_none());
+
+        press(&mut app, KeyCode::Char('a'));
+        assert!(!app.show_help);
+        assert!(app.menu.is_some());
+        press(&mut app, KeyCode::Esc);
+
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Char('/'));
+        assert!(!app.show_help);
+        assert!(app.searching);
+        press(&mut app, KeyCode::Esc);
+
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.show_help);
+        assert!(!app.running);
+    }
+
+    #[tokio::test]
+    async fn enter_runs_the_default_action_from_the_short_help() {
+        let mut app = help_app().await;
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.show_help);
+        let spawn = app.pending_spawn.expect("the default action runs");
+        let ran: Vec<&str> = spawn
+            .rows
+            .iter()
+            .map(|(target, _)| target.item_id.as_str())
+            .collect();
+        assert_eq!(ran, ["beta"]);
+    }
+
+    #[tokio::test]
+    async fn a_second_key_for_an_action_works_from_the_short_help() {
+        let mut app = help_app().await;
+        app.keymap
+            .insert(keymap::parse_key("<C-f>").unwrap(), Action::Search);
+        press(&mut app, KeyCode::Char('?'));
+        ctrl(&mut app, 'f');
+        assert!(!app.show_help);
+        assert!(app.searching);
+    }
+
+    #[tokio::test]
+    async fn closing_the_short_help_clears_nothing() {
+        let mut app = help_app().await;
+        press(&mut app, KeyCode::Char(' '));
+        app.set_filter("bet");
+        app.recompute_cache();
+        for close in ["<Esc>", "?", "<C-c>"] {
+            press(&mut app, KeyCode::Char('?'));
+            assert!(app.show_help);
+            let key = keymap::parse_key(close).unwrap();
+            app.handle_key(KeyEvent::new(key.code, {
+                if key.ctrl {
+                    KeyModifiers::CONTROL
+                } else {
+                    KeyModifiers::NONE
+                }
+            }));
+            assert!(!app.show_help, "{close}");
+            assert_eq!(app.applied_filter, "bet", "{close}");
+            assert_eq!(app.view.marked.len(), 1, "{close}");
+        }
+    }
+
     // ── copy actions ────────────────────────────────────────────────
 
     struct RecordingClipboard {
@@ -4683,21 +4944,6 @@ copy_list = { copy = '{item.tags}' }
 
         press(&mut app, KeyCode::Enter);
         assert_eq!(*copied.lock().unwrap(), ["refs/heads/feature/x"]);
-    }
-
-    #[tokio::test]
-    async fn copy_help_uses_its_label_and_live_keys() {
-        let (app, _copied) = copy_app();
-
-        let (global, own) = keymaps_for_view(&app.config, &app.view);
-        let entries: Vec<(String, String)> =
-            keymap::help_entries(&global, &own, Some("Copy branch"))
-                .into_iter()
-                .flat_map(|section| section.entries)
-                .collect();
-
-        assert!(entries.contains(&("y".into(), "Copy branch".into())));
-        assert!(entries.contains(&("<Enter>".into(), "Copy branch".into())));
     }
 
     #[tokio::test]
@@ -5255,7 +5501,7 @@ command = "cat '{}'"
         assert!(app.menu.is_none());
         assert!(app.show_help);
 
-        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Esc);
         assert!(!app.show_help);
     }
 
@@ -5436,39 +5682,28 @@ command = "true"
         App::new(config, None, None)
     }
 
-    /// The keys help lists for the view on screen that the action picker
-    /// doesn't.
-    fn keys_only_in_help(app: &mut App) -> std::collections::BTreeSet<String> {
-        let (global, own) = keymaps_for_view(&app.config, &app.view);
-        let each = |keys: &str| -> Vec<String> {
-            keys.split(" / ")
-                .filter(|key| !key.is_empty())
-                .map(str::to_string)
-                .collect()
-        };
+    /// The keys bound for the view on screen that the action picker doesn't
+    /// list.
+    fn keys_not_in_picker(app: &mut App) -> std::collections::BTreeSet<String> {
         let mut missing: std::collections::BTreeSet<String> =
-            keymap::help_entries(&global, &own, app.view.default_action.as_deref())
-                .into_iter()
-                .flat_map(|section| section.entries)
-                .flat_map(|(keys, _)| each(&keys))
-                .collect();
+            app.keymap.keys().map(keymap::key_display).collect();
         app.open_action_menu();
         for (_, keys) in offered(app) {
-            for key in each(&keys) {
-                missing.remove(&key);
+            for key in keys.split(" / ") {
+                missing.remove(key);
             }
         }
         missing
     }
 
     #[tokio::test]
-    async fn every_key_in_help_is_in_the_picker_and_each_thing_is_listed_once() {
+    async fn every_bound_key_is_in_the_picker_and_each_thing_is_listed_once() {
         let mut app = every_kind_of_key(r#"default_action = "open""#);
         finish_list(&mut app).await;
 
         // Only the keys that open the picker.
         assert_eq!(
-            keys_only_in_help(&mut app),
+            keys_not_in_picker(&mut app),
             ["<S-Enter>", "a"].map(String::from).into()
         );
         cycle_to_tab(&mut app, "Item");
@@ -5492,7 +5727,7 @@ command = "true"
         finish_list(&mut app).await;
 
         assert_eq!(
-            keys_only_in_help(&mut app),
+            keys_not_in_picker(&mut app),
             ["<Enter>", "<S-Enter>", "a"].map(String::from).into()
         );
     }

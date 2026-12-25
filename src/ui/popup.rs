@@ -1,8 +1,9 @@
-/// Popup helpers: help screen, progress notifications, confirmations.
+/// Popup helpers: short help, progress notifications, confirmations.
 use std::collections::{HashMap, VecDeque};
 
+use crossterm::event::KeyCode;
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
@@ -12,31 +13,71 @@ use crate::keymap::{self, Action, Key};
 use crate::menu::ActionMenu;
 use crate::ui::theme::Theme;
 
-/// Show a help popup with keybindings from the live keymap.
-pub fn help(
-    frame: &mut Frame,
-    area: Rect,
-    global: &HashMap<Key, Action>,
-    view: &HashMap<Key, Action>,
-    default_action: Option<&str>,
-    theme: &Theme,
-) {
-    let sections = keymap::help_entries(global, view, default_action);
-    let mut lines: Vec<String> = Vec::new();
-    for (i, section) in sections.iter().enumerate() {
-        if i > 0 {
-            lines.push(String::new());
+/// A cell of the short help: an action, shown as the key it is bound to, and a
+/// few words for it. With no action it is `<Esc>`, which always closes help.
+type HelpCell = (Option<Action>, &'static str);
+
+/// The short help: groups of rows, each of one cell or a pair. It shows these
+/// words whatever view is on screen.
+const HELP: &[&[&[HelpCell]]] = &[
+    &[
+        &[
+            (Some(Action::NavigateUp), "up"),
+            (Some(Action::JumpTop), "top"),
+        ],
+        &[
+            (Some(Action::NavigateDown), "down"),
+            (Some(Action::JumpBottom), "bottom"),
+        ],
+        &[
+            (Some(Action::Search), "search"),
+            (Some(Action::Filter), "filter"),
+        ],
+    ],
+    &[
+        &[(Some(Action::DefaultAction), "act on this row")],
+        &[(Some(Action::ActionMenu), "all actions, and their keys")],
+        &[(Some(Action::SelectView), "other things to look at")],
+        &[(Some(Action::ShowErrors), "what went wrong")],
+    ],
+    &[&[(None, "close"), (Some(Action::Quit), "quit")]],
+];
+
+/// Whether the short help shows a key for this action.
+pub fn in_help(action: &Action) -> bool {
+    HELP.iter()
+        .copied()
+        .flatten()
+        .copied()
+        .flatten()
+        .any(|(shown, _)| shown.as_ref() == Some(action))
+}
+
+/// Show the short help, with the keys of the live keymap.
+pub fn help(frame: &mut Frame, area: Rect, keymap: &HashMap<Key, Action>, theme: &Theme) {
+    const TITLE: &str = concat!(" Portal ", env!("CARGO_PKG_VERSION"), " ");
+
+    // The room inside the border and padding.
+    let room = usize::from(area.width.saturating_sub(4)).max(1);
+    let mut groups = help_lines(keymap, room);
+    groups.retain(|group| !group.is_empty());
+    let rows: usize = groups.iter().map(Vec::len).sum();
+    // Too tall with a blank line between groups, so without them.
+    let spaced = rows + groups.len().saturating_sub(1) + 2 <= usize::from(area.height);
+    let mut lines = Vec::new();
+    for group in groups {
+        if spaced && !lines.is_empty() {
+            lines.push(Line::default());
         }
-        lines.push(format!("  {}", section.label));
-        for (key, desc) in &section.entries {
-            lines.push(format!("    {:14}  {}", key, desc));
-        }
+        lines.extend(group);
     }
-    // As tall as the content, within the terminal.
+
+    let content = lines.iter().map(Line::width).max().unwrap_or(0);
+    let width = (content + 4).max(text_width(TITLE) + 2);
+    let width = u16::try_from(width).unwrap_or(u16::MAX).min(area.width);
     let height = u16::try_from(lines.len() + 2)
         .unwrap_or(u16::MAX)
         .min(area.height);
-    let width = (area.width * 60 / 100).max(60).min(area.width);
     let popup_area = Rect::new(
         area.x + (area.width - width) / 2,
         area.y + (area.height - height) / 2,
@@ -44,21 +85,81 @@ pub fn help(
         height,
     );
     clear(frame, popup_area, theme);
-    let body = lines.join("\n");
-
-    let paragraph = Paragraph::new(body)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .padding(Padding::new(1, 1, 0, 0))
-                .title(" Keybindings ")
-                .border_style(theme.style("popup"))
-                .title_style(theme.style("popup")),
-        )
-        .alignment(Alignment::Left)
-        .wrap(Wrap { trim: true });
-
+    let paragraph = Paragraph::new(lines).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .padding(Padding::new(1, 1, 0, 0))
+            .title(TITLE)
+            .border_style(theme.style("popup"))
+            .title_style(theme.style("popup")),
+    );
     frame.render_widget(paragraph, popup_area);
+}
+
+/// The short help's lines, a list for each group, to fit `room` columns. A cell
+/// whose action has no key is left out, and a pair's other cell takes its
+/// place. Pairs are two columns, or one where two don't fit.
+fn help_lines(keymap: &HashMap<Key, Action>, room: usize) -> Vec<Vec<Line<'static>>> {
+    let key_for = |action: &Option<Action>| match action {
+        Some(action) => keymap::key_for(keymap, action),
+        None => Some(keymap::key_display(&KeyCode::Esc.into())),
+    };
+    let groups: Vec<Vec<Vec<(String, &str)>>> = HELP
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .filter_map(|(action, word)| Some((key_for(action)?, *word)))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|row| !row.is_empty())
+                .collect()
+        })
+        .collect();
+
+    // Every key column is as wide as the widest key, so the words line up.
+    let cells = || groups.iter().flatten().flatten();
+    let key_width = cells().map(|(key, _)| text_width(key)).max().unwrap_or(0) + 2;
+    let column_width = |column: usize| {
+        let pairs = groups.iter().flatten().filter(|row| row.len() > 1);
+        let widths = pairs.map(|row| key_width + text_width(row[column].1));
+        widths.max().unwrap_or(0)
+    };
+    let (left, right) = (column_width(0), column_width(1));
+    let two_columns = left + 2 + right <= room;
+    let gap = room.saturating_sub(left + right).min(6);
+
+    let key = |key: &str| format!("{key:key_width$}");
+    groups
+        .iter()
+        .map(|group| {
+            let mut lines = Vec::new();
+            if two_columns {
+                for row in group {
+                    if let [(first, word), (second, other)] = row.as_slice() {
+                        let first = format!("{}{word}", key(first));
+                        let second = format!("{}{other}", key(second));
+                        let width = left + gap;
+                        lines.push(Line::from(format!("{first:width$}{second}")));
+                    } else {
+                        for (name, word) in row {
+                            lines.extend(wrap_hanging(&key(name), word, room));
+                        }
+                    }
+                }
+            } else {
+                // Down the first column and then the second.
+                for column in 0..2 {
+                    for (name, word) in group.iter().filter_map(|row| row.get(column)) {
+                        lines.extend(wrap_hanging(&key(name), word, room));
+                    }
+                }
+            }
+            lines
+        })
+        .collect()
 }
 
 /// Show an error log popup with recent errors.
@@ -76,7 +177,7 @@ pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>
     for (i, (name, msg)) in errors.iter().rev().take(30).enumerate() {
         let num = errors.len() - i;
         let prefix = format!("  {}. {}: ", num, name);
-        lines.extend(wrap_error(&prefix, msg, inner_width));
+        lines.extend(wrap_hanging(&prefix, msg, inner_width));
     }
 
     let full_title = " Errors (c clears, any other key dismisses) ";
@@ -102,10 +203,10 @@ pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>
     frame.render_widget(paragraph, popup_area);
 }
 
-/// Wrap one error under its number/name prefix, indenting every continuation
-/// line to line up with the message after the prefix. Explicit newlines in the
-/// message also start indented lines.
-fn wrap_error(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>> {
+/// Wrap a message after a prefix, such as an error's number and name,
+/// indenting every continuation line to line up with the message. Explicit
+/// newlines in the message also start indented lines.
+fn wrap_hanging(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     let prefix_width = text_width(prefix);
     // Hanging under the prefix is only useful if a reasonable block of message
@@ -685,7 +786,7 @@ mod tests {
         let prefix = "  1. 123456789012: ";
         assert_eq!(text_width(prefix), 19);
         let message = "中文测试中文测试中文测试";
-        let lines: Vec<String> = wrap_error(prefix, message, 20)
+        let lines: Vec<String> = wrap_hanging(prefix, message, 20)
             .into_iter()
             .map(|line| line.to_string())
             .collect();
@@ -707,13 +808,13 @@ mod tests {
 
     #[test]
     fn leading_newline_in_a_message_adds_no_blank_indented_line() {
-        let lines: Vec<String> = wrap_error("  1. 123456789012: ", "\nsecond", 20)
+        let lines: Vec<String> = wrap_hanging("  1. 123456789012: ", "\nsecond", 20)
             .into_iter()
             .map(|line| line.to_string())
             .collect();
         assert_eq!(lines, ["  1. 123456789012:", "  second"]);
 
-        let lines: Vec<String> = wrap_error("  1. v: ", "\nsecond", 20)
+        let lines: Vec<String> = wrap_hanging("  1. v: ", "\nsecond", 20)
             .into_iter()
             .map(|line| line.to_string())
             .collect();

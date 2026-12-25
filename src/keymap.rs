@@ -134,14 +134,14 @@ pub enum Action {
         with: BTreeMap<String, String>,
         /// The ID of the item of the view to put the cursor on.
         select: Option<String>,
-        /// Help text for the popup; falls back to the view's name if absent.
+        /// Label in the action picker; falls back to the view's name if absent.
         help: Option<String>,
     },
     /// Copy a literal or expression for the current item to the clipboard.
     Copy {
         /// The literal text or one expression in curlies.
         value: String,
-        /// Help text for the popup; falls back to `Copy {value}` if absent.
+        /// Label in the action picker; falls back to `Copy {value}` if absent.
         help: Option<String>,
     },
     Shell {
@@ -153,7 +153,7 @@ pub enum Action {
         confirm: Option<String>,
         /// What it makes stale in another view.
         invalidates: Option<Invalidates>,
-        /// Help text for the popup; falls back to `command` if absent.
+        /// Label in the action picker; falls back to `command` if absent.
         help: Option<String>,
     },
 }
@@ -193,7 +193,7 @@ pub struct CommandConfig {
     /// again for those rows the next time they're on screen.
     #[serde(default)]
     pub invalidates: Option<Invalidates>,
-    /// Help text shown in the help popup; falls back to `run` if absent.
+    /// Label in the action picker; falls back to `run` if absent.
     #[serde(default)]
     pub help: Option<String>,
 }
@@ -209,7 +209,7 @@ pub struct GotoConfig {
     /// expression like a `with` value. Nothing happens if the view has no such
     /// item.
     pub select: Option<String>,
-    /// Help text shown in the help popup; falls back to the view's name.
+    /// Label in the action picker; falls back to the view's name.
     pub help: Option<String>,
 }
 
@@ -218,7 +218,7 @@ pub struct GotoConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyConfig {
     pub copy: String,
-    /// Help text shown in the action picker and help popup.
+    /// Label in the action picker.
     pub help: Option<String>,
 }
 
@@ -617,7 +617,7 @@ pub fn key_display(key: &Key) -> String {
 }
 
 impl Action {
-    /// What the action does, without what help calls it.
+    /// What the action does, without what its `help` calls it.
     pub fn unlabelled(mut self) -> Self {
         if let Action::Goto { help, .. } | Action::Copy { help, .. } | Action::Shell { help, .. } =
             &mut self
@@ -627,7 +627,7 @@ impl Action {
         self
     }
 
-    /// Human-readable description for help text.
+    /// What the action picker calls it.
     pub fn desc(&self) -> String {
         match self {
             Action::NavigateDown => "Navigate down".into(),
@@ -690,76 +690,6 @@ impl Action {
     }
 }
 
-/// A labeled group of keybinding entries for the help popup.
-pub struct HelpSection {
-    pub label: String,
-    pub entries: Vec<(String, String)>,
-}
-
-fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
-    match action {
-        Action::NavigateDown => (0, 0, 0, ""),
-        Action::NavigateUp => (0, 1, 0, ""),
-        Action::JumpTop => (0, 2, 0, ""),
-        Action::JumpBottom => (0, 3, 0, ""),
-
-        Action::DefaultAction => (1, 0, 0, ""),
-        Action::ActionMenu => (1, 1, 0, ""),
-        Action::ToggleSelect => (1, 1, 1, ""),
-        Action::SelectRange => (1, 1, 2, ""),
-        Action::Goto { view, .. } => (1, 2, 0, view.as_str()),
-        Action::Copy { value, .. } => (1, 3, 0, value.as_str()),
-        Action::RefreshCurrent => (1, 4, 0, ""),
-        Action::Refresh => (1, 5, 0, ""),
-        Action::Reload => (1, 5, 1, ""),
-        Action::Shell {
-            command,
-            mode,
-            refresh: _,
-            run_on,
-            confirm: _,
-            invalidates: _,
-            help: _,
-        } => {
-            let mode_ord = match mode {
-                ShellMode::Handoff => 0,
-                ShellMode::Foreground => 1,
-                ShellMode::Background => 2,
-            };
-            (
-                1,
-                6,
-                mode_ord * 2 + u8::from(*run_on == RunOn::Matching),
-                command.as_str(),
-            )
-        }
-
-        Action::NextSort => (2, 0, 0, ""),
-        Action::SelectSort => (2, 0, 1, ""),
-        Action::Unsort => (2, 0, 2, ""),
-        Action::Filter => (2, 1, 0, ""),
-        Action::ToggleFilterOn => (2, 1, 3, ""),
-        Action::Clear => (2, 1, 1, ""),
-        Action::ClearFilter => (2, 1, 2, ""),
-        Action::Search => (2, 2, 0, ""),
-        Action::SearchBackward => (2, 2, 1, ""),
-        Action::SearchNext => (2, 2, 2, ""),
-        Action::SearchPrevious => (2, 2, 3, ""),
-        Action::ClearSearch => (2, 2, 4, ""),
-        Action::SelectView => (2, 4, 0, ""),
-        Action::Back => (2, 4, 1, ""),
-        Action::Forward => (2, 4, 2, ""),
-        Action::SelectTheme => (2, 4, 3, ""),
-
-        Action::Help => (3, 0, 0, ""),
-        Action::ShowErrors => (3, 1, 0, ""),
-
-        Action::Quit => (4, 0, 0, ""),
-    }
-}
-
-const SECTION_LABELS: &[&str] = &["Navigation", "Item", "View", "Help", "Quit"];
-
 /// Put keys in the order they're listed, plain characters before those in
 /// angle brackets, and join them.
 fn key_list(keys: &mut [Key]) -> String {
@@ -781,85 +711,45 @@ pub fn keys_for(keymap: &HashMap<Key, Action>, wanted: impl Fn(&Action) -> bool)
     key_list(&mut keys)
 }
 
-/// One line per action, its keys joined, in help order.
-pub fn help_rows(keymap: &HashMap<Key, Action>) -> Vec<(&Action, Vec<Key>, String)> {
+/// The commands bound straight to a key, one of each with its keys joined, in
+/// the order to list them: handoffs, then those in the foreground, then those in
+/// the background.
+pub fn bound_commands(keymap: &HashMap<Key, Action>) -> Vec<(&Action, String)> {
     let mut groups: HashMap<&Action, Vec<Key>> = HashMap::new();
     for (key, action) in keymap {
-        groups.entry(action).or_default().push(*key);
+        if matches!(action, Action::Shell { .. }) {
+            groups.entry(action).or_default().push(*key);
+        }
     }
     let mut rows: Vec<_> = groups
         .into_iter()
-        .map(|(action, mut keys)| {
-            let label = key_list(&mut keys);
-            (action, keys, label)
-        })
+        .map(|(action, mut keys)| (action, key_list(&mut keys)))
         .collect();
     rows.sort_by(|a, b| {
-        action_help_order(a.0)
-            .cmp(&action_help_order(b.0))
-            .then_with(|| a.2.cmp(&b.2))
+        command_order(a.0)
+            .cmp(&command_order(b.0))
+            .then_with(|| a.1.cmp(&b.1))
     });
     rows
 }
 
-/// Build help sections: the view's own keys under "This view", noting any
-/// that replace a global key, followed by the global keys still in effect.
-pub fn help_entries(
-    global: &HashMap<Key, Action>,
-    view: &HashMap<Key, Action>,
-    default_action: Option<&str>,
-) -> Vec<HelpSection> {
-    // Say what the default is here, not merely that there is one.
-    let describe = |action: &Action| match action {
-        Action::DefaultAction => default_action
-            .map(str::to_string)
-            .unwrap_or_else(|| Action::ActionMenu.desc()),
-        _ => action.desc(),
-    };
-    let mut sections: Vec<HelpSection> = Vec::new();
-
-    let own: Vec<(String, String)> = help_rows(view)
-        .into_iter()
-        .map(|(action, keys, label)| {
-            let overridden: Vec<String> = keys
-                .iter()
-                .filter_map(|key| global.get(key))
-                .filter(|replaced| *replaced != action)
-                .map(describe)
-                .collect();
-            let mut desc = describe(action);
-            if !overridden.is_empty() {
-                desc = format!("{desc} (overrides: {})", overridden.join(", "));
-            }
-            (label, desc)
-        })
-        .collect();
-    if !own.is_empty() {
-        sections.push(HelpSection {
-            label: "This view".to_string(),
-            entries: own,
-        });
-    }
-
-    let remaining: HashMap<Key, Action> = global
-        .iter()
-        .filter(|(key, _)| !view.contains_key(key))
-        .map(|(key, action)| (*key, action.clone()))
-        .collect();
-    for (action, _, label) in help_rows(&remaining) {
-        let group = action_help_order(action).0 as usize;
-        let section = SECTION_LABELS.get(group).copied().unwrap_or("");
-        let entry = (label, describe(action));
-        match sections.last_mut() {
-            Some(last) if last.label == section => last.entries.push(entry),
-            _ => sections.push(HelpSection {
-                label: section.to_string(),
-                entries: vec![entry],
-            }),
+fn command_order(action: &Action) -> (u8, bool, &str) {
+    match action {
+        Action::Shell {
+            command,
+            mode,
+            run_on,
+            ..
+        } => {
+            let mode = match mode {
+                ShellMode::Handoff => 0,
+                ShellMode::Foreground => 1,
+                ShellMode::Background => 2,
+            };
+            (mode, *run_on == RunOn::Matching, command)
         }
+        _ => (3, false, ""),
     }
-
-    sections
 }
 
 /// The keys worth showing along the bottom, read from the keymap in effect so a
@@ -1159,15 +1049,6 @@ mod tests {
             help: None,
         };
         assert_eq!(plain.desc(), "Copy {item.sha}");
-
-        let global = HashMap::from([(parse_key("y").unwrap(), action)]);
-        let sections = help_entries(&global, &HashMap::new(), None);
-        assert_eq!(sections[0].label, "Item");
-        assert!(
-            sections[0]
-                .entries
-                .contains(&("y".into(), "Copy branch".into()))
-        );
     }
 
     // ── key_display ──────────────────────────────────────────────────
@@ -1219,68 +1100,6 @@ mod tests {
         for wrong in ["<a>", "<S-a>", "<C->", "<C-pp>", "<>"] {
             assert_eq!(parse_key(wrong), None, "{wrong}");
         }
-    }
-
-    // ── help_entries ─────────────────────────────────────────────────
-
-    #[test]
-    fn help_entries_non_empty() {
-        let map = default_keymap();
-        let sections = help_entries(&map, &HashMap::new(), None);
-        assert!(!sections.is_empty());
-        let total: usize = sections.iter().map(|s| s.entries.len()).sum();
-        assert!(total > 5);
-    }
-
-    #[test]
-    fn help_entries_contains_navigation() {
-        let map = default_keymap();
-        let sections = help_entries(&map, &HashMap::new(), None);
-        let descs: Vec<&str> = sections
-            .iter()
-            .flat_map(|s| s.entries.iter().map(|(_, d)| d.as_str()))
-            .collect();
-        assert!(descs.contains(&"Navigate down"));
-        assert!(descs.contains(&"Navigate up"));
-        assert!(descs.contains(&"Choose view"));
-        assert!(descs.contains(&"Quit"));
-    }
-
-    #[test]
-    fn help_entries_grouped_logically() {
-        let map = default_keymap();
-        let sections = help_entries(&map, &HashMap::new(), None);
-
-        // First section should be Navigation.
-        assert_eq!(sections[0].label, "Navigation");
-        let nav_descs: Vec<&str> = sections[0]
-            .entries
-            .iter()
-            .map(|(_, d)| d.as_str())
-            .collect();
-        assert_eq!(nav_descs[0], "Navigate down");
-        assert_eq!(nav_descs[1], "Navigate up");
-
-        // Quit should be in its own section at the end.
-        let last = sections.last().unwrap();
-        assert_eq!(last.label, "Quit");
-        assert!(last.entries[0].1.contains("Quit"));
-    }
-
-    #[test]
-    fn help_describes_the_sort_actions() {
-        let global = HashMap::from([
-            (parse_key("s").unwrap(), Action::NextSort),
-            (parse_key("S").unwrap(), Action::SelectSort),
-            (parse_key("u").unwrap(), Action::Unsort),
-        ]);
-        let entries: Vec<(String, String)> = help_entries(&global, &HashMap::new(), None)
-            .into_iter()
-            .flat_map(|section| section.entries)
-            .collect();
-        assert!(entries.contains(&("s".into(), "Next sort".into())));
-        assert!(entries.contains(&("S".into(), "Choose sort".into())));
-        assert!(entries.contains(&("u".into(), "Clear the sort".into())));
     }
 
     // ── build_keymap ─────────────────────────────────────────────────
@@ -1357,18 +1176,6 @@ mod tests {
         assert_eq!(Action::RefreshCurrent.desc(), "Refresh this item");
         assert_eq!(Action::Refresh.desc(), "Refresh details");
         assert_eq!(Action::Reload.desc(), "Reload everything");
-
-        let mut map = HashMap::new();
-        map.insert(parse_key("r").unwrap(), Action::RefreshCurrent);
-        map.insert(parse_key("R").unwrap(), Action::Refresh);
-        map.insert(parse_key("L").unwrap(), Action::Reload);
-        let entries: Vec<(String, String)> = help_entries(&map, &HashMap::new(), None)
-            .into_iter()
-            .flat_map(|section| section.entries)
-            .collect();
-        assert!(entries.contains(&("r".into(), "Refresh this item".into())));
-        assert!(entries.contains(&("R".into(), "Refresh details".into())));
-        assert!(entries.contains(&("L".into(), "Reload everything".into())));
     }
 
     #[test]
@@ -1433,48 +1240,6 @@ mod tests {
         // A shifted letter is just the uppercase letter.
         let letter = KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT);
         assert_eq!(Key::from(letter), KeyCode::Char('G').into());
-    }
-
-    #[test]
-    fn help_names_the_default_action() {
-        let global = HashMap::from([(Key::from(KeyCode::Enter), Action::DefaultAction)]);
-        let help = |default| {
-            help_entries(&global, &HashMap::new(), default)[0].entries[0]
-                .1
-                .clone()
-        };
-
-        assert_eq!(help(Some("Go to directory")), "Go to directory");
-        assert_eq!(help(None), "Choose an action");
-    }
-
-    #[test]
-    fn help_lists_view_keys_first_and_marks_overrides() {
-        let bindings = |pairs: &[(KeyCode, Action)]| {
-            pairs
-                .iter()
-                .map(|(code, action)| (Key::from(*code), action.clone()))
-                .collect()
-        };
-        let global: HashMap<Key, Action> = bindings(&[
-            (KeyCode::Char('q'), Action::Quit),
-            (KeyCode::Char('z'), Action::NextSort),
-        ]);
-        let view: HashMap<Key, Action> = bindings(&[(KeyCode::Char('z'), Action::Help)]);
-
-        let sections = help_entries(&global, &view, None);
-
-        assert_eq!(sections[0].label, "This view");
-        assert_eq!(
-            sections[0].entries,
-            [(
-                "z".to_string(),
-                "Toggle help (overrides: Next sort)".to_string()
-            )]
-        );
-        let rest: Vec<_> = sections[1..].iter().flat_map(|s| &s.entries).collect();
-        assert_eq!(rest.len(), 1, "the overridden global key is not repeated");
-        assert_eq!(rest[0].0, "q");
     }
 
     // ── hints ────────────────────────────────────────────────────────
