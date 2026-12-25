@@ -8391,7 +8391,7 @@ vars = {{ order = "down" }}
 
 [views.v.actions]
 each = {{ run = 'true', mode = "background", run_on = "matching" }}
-remove = {{ run = 'echo {{{{name}}}} >> "$dir/gone"', mode = "background", run_on = "selected", refresh = "list" }}
+remove = {{ run = 'while [ -e "$dir/busy" ]; do sleep 0.01; done; echo {{{{name}}}} >> "$dir/gone"', mode = "background", run_on = "selected", refresh = "list" }}
 one = {{ run = 'true', mode = "background" }}
 away = {{ view = "w" }}
 
@@ -9168,6 +9168,57 @@ echo 3; while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
         filter_by(&mut app, "");
         listed(&mut app).await;
         assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 10", "1"));
+    }
+
+    #[tokio::test]
+    async fn selected_rows_being_acted_on_stay_until_a_new_list_reaches_them() {
+        let (mut app, temp) = lazy_app_with(REST_LATER, "");
+        app.load_view();
+        read_ahead(&mut app).await;
+        toggle(&mut app, &["4", "5", "6"]);
+        flag(&temp, "busy");
+        flag(&temp, "hold");
+        run_named(&mut app, "remove");
+        filter_by(&mut app, "x");
+        loaded(&mut app, 1).await;
+        assert_eq!(marked(&app), ["4", "5", "6"]);
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        unflag(&temp, "busy");
+        finish_operations(&mut app).await;
+        listed(&mut app).await;
+        assert_eq!(marked(&app), ["4", "5", "6"]);
+    }
+
+    #[tokio::test]
+    async fn rows_an_action_removed_leave_the_selection_of_a_list_read_in_part() {
+        let list = r#"touch "$dir/gone"; seq 200 | grep -vxF -f "$dir/gone""#;
+        let (mut app, _temp) = lazy_app(list).await;
+        toggle(&mut app, &["4", "5"]);
+        run_named(&mut app, "remove");
+        finish_operations(&mut app).await;
+        read_ahead(&mut app).await;
+        assert_eq!(title_of(&app), "v · 40+");
+        assert!(marked(&app).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reload_read_in_part_keeps_where_a_range_starts() {
+        let (mut app, _temp) = lazy_app("seq 100").await;
+        app.move_selection(39);
+        read_ahead(&mut app).await;
+        app.move_selection(21);
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Char('g'));
+        app.dispatch_action(Action::Reload);
+        read_ahead(&mut app).await;
+        assert_eq!(title_of(&app), "v · 40+", "not as far as the range's start");
+        app.move_selection(39);
+        read_ahead(&mut app).await;
+        app.move_selection(23);
+        app.dispatch_action(Action::SelectRange);
+        assert_eq!(marked(&app), ["61", "62", "63"]);
     }
 
     #[tokio::test]

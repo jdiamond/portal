@@ -889,6 +889,9 @@ impl View {
         let new = incoming.items.into_iter();
         self.items = new.map(|item| self.recall(item)).collect();
         self.item_indices = incoming.indices;
+        // Rows listed for the same vars were read as far as is wanted again,
+        // so what isn't among them by now may be taken to be gone.
+        let current = !self.outdated();
         self.rows_env = self.env();
         self.whole = whole;
         let (listed, replaced) = (&self.item_indices, &self.replaced);
@@ -898,11 +901,9 @@ impl View {
         self.fetched
             .retain(|id| listed.contains_key(id) || replaced.contains_key(id));
         self.mark_stale(0..self.items.len());
-        self.settle_marks();
-        // This list shows what finished actions did, so only a row still being
-        // acted on may yet go by it.
-        self.acted_on
-            .retain(|id| self.actions_running.contains_key(id));
+        if whole || current {
+            self.settle_marks();
+        }
     }
 
     /// Unselect the rows that are no longer listed: those the whole list didn't
@@ -928,6 +929,10 @@ impl View {
             };
             self.lost_selected = Some((unseen + lost, None));
         }
+        // This list shows what finished actions did, so only a row still being
+        // acted on may yet go by it.
+        self.acted_on
+            .retain(|id| self.actions_running.contains_key(id));
     }
 
     /// Mark items' details out of date. Their old values stay until replaced.
