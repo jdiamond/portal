@@ -1,4 +1,5 @@
 /// Which of a view's items the list shows, and in what order.
+use std::cell::Cell;
 use std::cmp::Ordering;
 
 /// The items a filter leaves, by index: the best matches first, then as the
@@ -10,6 +11,9 @@ pub(crate) struct Rows {
     /// How well each item matches the filter, for every item placed so far, or
     /// None where the filter leaves it out.
     matches: Vec<Option<u16>>,
+    /// The item last looked up and its row, since the list and the status bar
+    /// keep asking for the cursor's.
+    found: Cell<Option<(usize, usize)>>,
 }
 
 /// What decides where a row goes. No two rows are equal, so there is one order.
@@ -32,13 +36,21 @@ impl Rows {
 
     /// Which row an item is on, if it's shown.
     pub(crate) fn position(&self, index: usize) -> Option<usize> {
+        if let Some((item, row)) = self.found.get()
+            && item == index
+        {
+            return Some(row);
+        }
         let shown = self.contains(index);
-        shown.then(|| self.order.iter().position(|&item| item == index))?
+        let row = shown.then(|| self.order.iter().position(|&item| item == index))??;
+        self.found.set(Some((index, row)));
+        Some(row)
     }
 
     pub(crate) fn clear(&mut self) {
         self.order.clear();
         self.matches.clear();
+        self.found.set(None);
     }
 
     /// Put new or changed items where they belong, leaving the order of the
@@ -55,6 +67,7 @@ impl Rows {
         let Some(&last) = items.last() else {
             return true;
         };
+        self.found.set(None);
         let moved = items.iter().any(|&index| self.contains(index));
         if moved {
             self.order
@@ -161,10 +174,12 @@ mod tests {
         let mut rows = Rows::default();
         assert!(place(&mut rows, &keys, &[0, 1, 2, 3]));
         assert_eq!(rows.indices(), [0, 1, 2, 3]);
+        assert_eq!(rows.position(0), Some(0));
 
         keys[0] = 9;
         assert!(!place(&mut rows, &keys, &[0]));
         assert_eq!(rows.indices(), [1, 2, 3, 0]);
+        assert_eq!(rows.position(0), Some(3), "looked up again once it moves");
         keys[2] = 10;
         assert!(!place(&mut rows, &keys, &[2]));
         assert_eq!(rows.indices(), [1, 3, 0]);
@@ -173,6 +188,9 @@ mod tests {
         keys[2] = 1;
         place(&mut rows, &keys, &[2]);
         assert_eq!(rows.indices(), [2, 1, 3, 0]);
+        assert_eq!(rows.position(0), Some(3));
+        rows.clear();
+        assert_eq!(rows.position(0), None);
     }
 
     #[test]

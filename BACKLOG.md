@@ -275,20 +275,14 @@ same facts, so define them once. The hints are one piece of a bar (see `bars`).
 
 Read the two lists of each bar from config (see `bars`). Nobody needs it yet.
 
-### list-position — Say where in the list you are
+### position-later — Decide the rest after using the position
 
-`G` goes to the last row loaded, which looks like the end, while more rows load
-below it. The title's number changes, but that is far from where you're looking.
-Show the position at the right of the status bar, as Vim's ruler does: `168 of
-168+`, a moment later `168 of 257`, and `257 of 257` at the end. It is a piece of
-the bar like the others (see `bars`), takes no room from the list, helps in every
-view, and could replace the message `G` shows now.
+The status bar says `168 of 257` at its right end. Open until it has been used:
 
-- When space is short it gives way to all but the hints.
-- To decide: whether the title still needs its count, which also says how many
-  rows a filter leaves and how many are selected (see `item-counts`).
-- To decide: whether the end needs more than equal numbers, such as `end` or
-  another style.
+- Whether the title still needs its count, which also says how many rows a
+  filter leaves and how many are selected (see `item-counts`).
+- Whether the end needs more than equal numbers, such as `end` or another style,
+  and whether `G` still needs to say `Loading more below`.
 
 The alternative is a line under the last row, in lists too long for the screen:
 `↓ 89 more`, `loading more…`, or `end`. It is nearer to where you look, but it
@@ -434,6 +428,10 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `list-position` — the right end of the status bar says where you are, as
+  `168 of 257`, with the title's `+` while more may come. It is a piece of the
+  bar that shows whole or not at all, and only the hints give way before it.
+  What it left open is in `position-later`
 - `filter-feedback` — five things that came up trying `commits` on 1.4 million
   commits. The rows of a new filter or `vars` sort replace outdated ones as soon
   as the first arrives, and the cursor goes back to its row if that turns up

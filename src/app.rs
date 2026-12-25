@@ -711,7 +711,12 @@ impl App {
 
     /// Which of the rows shown the cursor is on.
     fn cursor_row(&self) -> usize {
-        self.rows.position(self.selected).unwrap_or_default()
+        self.current_row().unwrap_or_default()
+    }
+
+    /// The row the cursor is on, if its item is among those shown.
+    pub(crate) fn current_row(&self) -> Option<usize> {
+        self.rows.position(self.selected)
     }
 
     /// The item under the cursor, if it is one of those shown.
@@ -9657,6 +9662,65 @@ seq 3 -1 1; while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
     }
 
     #[tokio::test]
+    async fn the_position_follows_the_cursor_through_the_rows_shown() {
+        let (mut app, temp) = file_app("bee\nant\ncat\n");
+        let by_name = toml::from_str("field = \"name\"").unwrap();
+        app.view.sorts = vec![("name".into(), by_name)];
+        finish_list(&mut app).await;
+        assert!(status_line(&mut app).ends_with(" 1 of 3"));
+        app.move_selection(1);
+        assert!(status_line(&mut app).ends_with(" 2 of 3"));
+        app.dispatch_action(Action::JumpBottom);
+        assert!(status_line(&mut app).ends_with(" 3 of 3"));
+
+        // It stays on its item as the rows are reordered and replaced.
+        sort_by(&mut app, "name");
+        assert_eq!(app.current_item().unwrap().id, "cat");
+        assert!(status_line(&mut app).ends_with(" 3 of 3"));
+        reload_with(&mut app, &temp, "cat\ndog\nemu\nfox\n").await;
+        assert!(status_line(&mut app).ends_with(" 1 of 4"));
+
+        filter_by(&mut app, "o");
+        assert!(status_line(&mut app).ends_with(" 1 of 2"));
+        app.move_selection(1);
+        assert!(status_line(&mut app).ends_with(" 2 of 2"));
+        filter_by(&mut app, "zzz");
+        assert!(!status_line(&mut app).contains(" of "));
+    }
+
+    #[tokio::test]
+    async fn the_position_has_the_titles_plus_as_rows_stream_in() {
+        let (mut app, temp) = filtering_app("", "", None);
+        flag(&temp, "partial");
+        flag(&temp, "hold");
+        app.load_view();
+        assert!(!status_line(&mut app).contains(" of "), "no rows yet");
+        loaded(&mut app, 1).await;
+        assert!(status_line(&mut app).ends_with(" 1 of 1+"));
+        assert!(ui::bar::view_title(&app, 1).ends_with(" · 1+"));
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        assert!(status_line(&mut app).ends_with(" 1 of 3"));
+
+        // What the list command leaves is what's counted.
+        unflag(&temp, "partial");
+        filter_by(&mut app, "a");
+        listed(&mut app).await;
+        assert!(status_line(&mut app).ends_with(" 1 of 2"));
+    }
+
+    #[tokio::test]
+    async fn the_position_shows_at_a_prompt_with_room_for_it() {
+        let (mut app, _temp) = file_app("ant\nbee\n");
+        finish_list(&mut app).await;
+        app.dispatch_action(Action::Search);
+        assert!(status_line(&mut app).ends_with("   1 of 2"));
+        // The prompt keeps its width, and a position is never cut.
+        let line = status_line_at(&mut app, 30);
+        assert!(!line.contains("of") && !line.contains('…'), "{line}");
+    }
+
+    #[tokio::test]
     async fn a_list_failing_at_the_filter_prompt_leaves_the_typing_alone() {
         let (mut app, temp) = filtering_app("filter_debounce = 0", "", None);
         open(&mut app).await;
@@ -9666,7 +9730,7 @@ seq 3 -1 1; while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
         assert!(!app.show_errors, "no popup to take the next key");
         assert_eq!(app.errors.len(), 1);
         let line = status_line(&mut app);
-        assert_eq!(line, "Filter: a                            ⚠ 1");
+        assert_eq!(line, "Filter: a                   ⚠ 1 │ 1 of 3");
 
         unflag(&temp, "fail");
         type_keys(&mut app, "nt");
@@ -9728,7 +9792,7 @@ seq 3 -1 1; while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
         finish_list(&mut app).await;
         app.push_error("v".into(), "broke".into());
         let line = status_line(&mut app);
-        assert!(line.ends_with("  ⚠ v: broke (1 total)"), "{line}");
+        assert!(line.ends_with("  ⚠ v: broke (1 total) │ 1 of 1"), "{line}");
         assert!(!line.contains('…'), "nothing is cut: {line}");
 
         filter_by(&mut app, &"a".repeat(50));

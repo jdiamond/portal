@@ -29,6 +29,8 @@ pub(crate) enum Slot {
     Sorting,
     Title,
     Sort,
+    /// Which of the rows shown the cursor is on, and how many there are.
+    Position,
     Hints,
 }
 
@@ -55,7 +57,7 @@ const STATUS_BAR: Bar = Bar {
         Slot::Sorting,
         Slot::Hints,
     ],
-    right: &[Slot::Errors],
+    right: &[Slot::Errors, Slot::Position],
 };
 
 /// The fewest cells between two pieces, which is what a separator takes.
@@ -368,6 +370,11 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
             Piece::text(slot, USEFUL.max(counts), forms)
         }
         Slot::Sort => all(vec![Form::cut("sort: ", app.view.sort_label()?)]),
+        Slot::Position => {
+            let row = app.current_row()? + 1;
+            let shown = app.filtered_indices().len();
+            all(vec![Form::whole(format!("{row} of {shown}{}", more(app)))])
+        }
         Slot::Hints => {
             // At a prompt the keys are text.
             if app.filtering || app.searching {
@@ -432,6 +439,11 @@ fn errors(app: &App) -> Option<Piece> {
     ))
 }
 
+/// `+` after a count of rows for as long as there may be more to come.
+fn more(app: &App) -> &'static str {
+    if app.view.whole { "" } else { "+" }
+}
+
 /// What the view is called, what it was opened with, and how many items it shows
 /// and has selected. What it was opened with gives way first, from its start,
 /// since the end of a path says the most, then the label, and the counts stay.
@@ -445,9 +457,7 @@ fn title(app: &App, shown: usize) -> Vec<Form> {
     } else {
         format!("{shown} / {total}")
     };
-    if !app.view.whole {
-        count.push('+');
-    }
+    count.push_str(more(app));
     if app.view.outdated() {
         count.push_str(" outdated");
     }
@@ -532,7 +542,7 @@ fn draw_title_bar(frame: &mut Frame, area: Rect, app: &App, bar: &Bar) {
     }
     for placed in fit(&left, &right, line.width.into()) {
         // A space on each side keeps the text off the rule it sits on.
-        let style = style(app, placed.piece.slot);
+        let style = app.theme().style(class(placed.piece.slot));
         let start = line.x + placed.x as u16;
         let end = start + placed.width as u16;
         let buffer = frame.buffer_mut();
@@ -552,9 +562,9 @@ pub(crate) fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
     let (left, right) = (pieces(app, STATUS_BAR.left), pieces(app, STATUS_BAR.right));
-    // Hints alone are quiet, all along the line.
-    let hints_only = left.iter().chain(&right).all(|p| p.slot == Slot::Hints);
-    let class = if hints_only { "muted" } else { "status" };
+    // With nothing but quiet pieces, the whole line is quiet.
+    let quiet = left.iter().chain(&right).all(|p| class(p.slot) == "muted");
+    let class = if quiet { "muted" } else { "status" };
     frame.buffer_mut().set_style(area, app.theme().style(class));
     for placed in fit(&left, &right, area.width.into()) {
         if placed.follows {
@@ -569,18 +579,18 @@ pub(crate) fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 /// The theme class a piece is drawn in.
-fn style(app: &App, slot: Slot) -> Style {
-    app.theme().style(match slot {
+fn class(slot: Slot) -> &'static str {
+    match slot {
         Slot::Title => "title",
-        Slot::Sort | Slot::Hints => "muted",
+        Slot::Sort | Slot::Position | Slot::Hints => "muted",
         _ => "status",
-    })
+    }
 }
 
 /// Draw a piece in its place on `line`.
 fn draw_piece(frame: &mut Frame, line: Rect, app: &App, placed: &Placed) {
     let x = line.x + placed.x as u16;
-    let style = style(app, placed.piece.slot);
+    let style = app.theme().style(class(placed.piece.slot));
     let Shape::Prompt(label) = &placed.piece.shape else {
         frame
             .buffer_mut()
@@ -608,14 +618,19 @@ fn draw_piece(frame: &mut Frame, line: Rect, app: &App, placed: &Placed) {
     }
 }
 
-/// What the status bar says besides the filter, search, and hints: each piece's
-/// preferred words, in the order shown.
+/// What the status bar says besides the filter, search, position, and hints:
+/// each piece's preferred words, in the order shown.
 #[cfg(test)]
 pub(crate) fn messages(app: &App) -> Vec<String> {
     let slots = [STATUS_BAR.left, STATUS_BAR.right].concat();
     pieces(app, &slots)
         .into_iter()
-        .filter(|p| !matches!(p.slot, Slot::Filter | Slot::Search | Slot::Hints))
+        .filter(|p| {
+            !matches!(
+                p.slot,
+                Slot::Filter | Slot::Search | Slot::Position | Slot::Hints
+            )
+        })
         .filter_map(|p| p.within(usize::MAX).map(|(_, text)| text))
         .collect()
 }
@@ -820,6 +835,20 @@ mod tests {
         assert_eq!(line(&below, &[], 14), "busy...one two");
         assert_eq!(line(&below, &[], 13), "busy...one...");
         assert_eq!(line(&below, &[], 9), "busy.....");
+    }
+
+    #[test]
+    fn a_position_is_whole_or_gone_and_only_the_hints_go_before_it() {
+        let position = Piece::text(Slot::Position, usize::MAX, vec![Form::whole("2 of 3+")]);
+        let hints = Piece::text(Slot::Hints, 0, vec![Form::whole("q quit")]);
+        let right = [said(Slot::Errors, "error"), position];
+        let left = [said(Slot::Activity, "loading"), hints];
+        let at = |width| line(&left, &right, width);
+        assert_eq!(at(40), "loading...q quit.........error...2 of 3+");
+        assert_eq!(at(31), "loading.........error...2 of 3+");
+        assert_eq!(at(25), "loading...error...2 of 3+");
+        // What it leaves behind is free for the hints again.
+        assert_eq!(at(24), "loading...q quit...error");
     }
 
     #[test]

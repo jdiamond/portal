@@ -37,7 +37,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     // as far as it takes to show the current row at the bottom, so do the same
     // here and hand it just the window.
     let height = app.rows_on_screen.get();
-    let current_row = indices.iter().position(|&i| i == app.list_selected());
+    let current_row = app.current_row();
     let start = current_row.map_or(0, |row| (row + 1).saturating_sub(height.max(1)));
     let window = &indices[start.min(indices.len())..(start + height).min(indices.len())];
 

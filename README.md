@@ -1108,7 +1108,11 @@ counts the rows, or those the filter leaves, as `12 / 5000`, with a `+` for as
 long as there may be [more of the list](#refreshing) to come. The status
 bar, the bottom line, has on its left the filter, the search, messages, and what
 Portal is doing, and on its right the last error, as
-`⚠ portal: exited with 1 (2 total) · e to show`, where it stays.
+`⚠ portal: exited with 1 (2 total) · e to show`, where it stays. At the right
+end is where you are in the list, as `168 of 257`: the current row's place among
+the rows shown, which with a filter are those it leaves, and how many those are.
+It has the title's `+` for as long as that has one, and there's none without
+rows.
 
 A dim line of hints shows what you can press, in whatever room the status bar
 has left. It reads your keys, so a rebound key shows as rebound. Hints that don't
@@ -1132,7 +1136,8 @@ When not everything fits, what matters least gives way first, shortening with
 6. The title and the sort. The title loses the start of what the view was opened
    with, then the end of its label, and keeps its counts, for which the sort
    shortens or goes.
-7. Hints.
+7. The position, which is never cut: it shows whole or not at all.
+8. Hints.
 
 A message, such as `Copied`, and `✓ Done` show for three seconds.
 `notice_duration` in `config.toml` sets that in milliseconds, and 0 shows none
