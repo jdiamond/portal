@@ -16,13 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### commits-view — A repository's history
-
-A view of `git log`, reached from `repos`, that lists, filters, and sorts
-without loading every commit, even in a repository the size of Linux. It is what
-`list-filter`, `list-sort`, `lazy-list`, and `lazy-limits` are for, and tests
-them together.
-
 ### all-actions — List every action in the action picker
 
 The action picker (`a`) scrolls, has tabs, narrows as you type, shows each
@@ -407,6 +400,12 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `commits-view` — `c` in `repos` and `worktrees` goes to a `commits` view of
+  `git log`, the first built-in view to use `lazy`, `filter_var`, and `vars`
+  sorts. It opens at once in 1.4 million commits. One filter, of the commit
+  message as plain text, and two sorts, newest and oldest first, so that `s`
+  has a way back. `Enter` shows a commit in the pager, `y` copies its hash, and
+  `h` goes up to `repos`
 - `lazy-limits` — only moving through a lazy view loads more, so that nothing
   reads a million rows for someone who won't look at them. It needs `filter_var`,
   and can't have a `field` or `score` sort: loading says so, once every tweak is

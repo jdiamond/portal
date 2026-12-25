@@ -88,7 +88,7 @@ Read a view before you use it: it's a shell script with a few columns around it.
 | View | Lists | Needs |
 |---|---|---|
 | [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one | |
-| [`repos`](config/views/repos.toml) | Directories and their Git status, and `w` goes to a repository's worktrees | `git`, `jq` |
+| [`repos`](config/views/repos.toml) | Directories and their Git status, `w` goes to a repository's worktrees, and `c` to its commits | `git`, `jq` |
 | [`npm-global`](config/views/npm-global.toml) | Outdated global npm packages, upgraded with `u` | `npm`, `jq` |
 | [`brew`](config/views/brew.toml) | Outdated Homebrew formulae and casks: `u` upgrades the selected ones, `U` all, `o` opens release notes | `brew`, `jq` |
 
@@ -109,6 +109,7 @@ folders) for Git repositories. To start on it every time, set
 | `R` | Refresh the status of all repos, or only matching repos while filtering |
 | `l` | Open Lazygit |
 | `w` | Go to the repository's [worktrees](#worktrees) |
+| `c` | Go to the repository's [commits](#commits) |
 | `s` / `S` | Sort by frecency or by name / choose a sort |
 
 The `Trees` column counts a repository's worktrees besides the repository
@@ -137,8 +138,9 @@ the title bar says where you are.
 ### `worktrees`
 
 `w` on a repository in `repos` goes here, to look over its worktrees and remove
-the ones left behind. The same file holds both views. Nothing is fetched, so
-press `f` first to learn which branches were deleted on the remote.
+the ones left behind. The same file holds `repos`, `worktrees`, and
+[`commits`](#commits). Nothing is fetched, so press `f` first to learn which
+branches were deleted on the remote.
 
 | Column | Says |
 |---|---|
@@ -156,8 +158,40 @@ press `f` first to learn which branches were deleted on the remote.
 | `d` | Remove the worktree, after asking. Git refuses one with changes in it, and the branch stays |
 | `D` | Remove the worktree and delete its branch, after asking. A branch whose remote is `gone` is deleted with `-D`, since a squash merge never looks merged to `-d`; any other with `-d`, which refuses an unmerged one |
 | `f` | Fetch, dropping the branches that were deleted on the remote |
+| `c` | Go to the worktree's [commits](#commits), from its own `HEAD` |
 
 The repository is the `repo` var, which `.` makes the one Portal started in.
+
+### `commits`
+
+`c` on a repository in `repos`, or on a worktree in `worktrees`, goes here: the
+history of its `HEAD`, newest first. It is a
+[lazy list](#reading-a-long-list-as-you-scroll), so it opens at once however
+long the history is. Branch and tag names come before the subject. A narrow
+terminal leaves out the author and age.
+
+| Key | Action in `commits` |
+|---|---|
+| `Enter` | Show the commit (`git show`) in your pager |
+| `y` | Copy the commit's full hash |
+| `h` | Go up to the list of repositories, with the cursor on this one. `[` goes back to where you came from |
+| `=` | Filter by commit message |
+| `s` / `S` | Sort newest or oldest first / choose a sort |
+
+The filter is matched by Git against the whole commit message, ignoring case,
+as plain text and not as a pattern, so `[` or `(` is just a character. It
+doesn't look at authors, hashes, or branch names. `/` searches what's on the
+rows read so far.
+
+Oldest first makes Git read the whole history before it prints anything, and
+hold on to it for as long as the view is open or in the history behind `[` and
+`]`. In a very large repository that is seconds, and over a gigabyte. The same
+wait comes with a filter that matches few commits: after `Enter` keeps the
+filter, `Esc` stops waiting and shows what has been found.
+
+`Enter` tells `less` not to quit when a commit fits on one screen. A pager
+command of your own that passes `less` that option, such as `less -F`, still
+does.
 
 ## View files
 
@@ -355,6 +389,8 @@ the view's author writes a sort's: [`filter_var`](#letting-the-list-command-filt
 names the var that gets whatever you type, and a
 [sort's `vars`](#letting-the-list-command-sort) says what each var gets. A lazy
 view without `filter_var`, or with a `field` or `score` sort, is an error.
+
+The built-in [`commits`](#commits) view is one, in full.
 
 Nothing is sent to the command, which needs no paging of its own. When Portal
 stops reading, the pipe between them fills and the command waits, as with

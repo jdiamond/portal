@@ -3641,7 +3641,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
                 .iter()
                 .map(|view| view.name.as_str())
                 .collect::<Vec<_>>(),
-            ["repos", "worktrees"]
+            ["repos", "worktrees", "commits"]
         );
         let ActionConfig::Goto(goto) = &views[0].actions["worktrees"] else {
             panic!("`worktrees` goes to a view");
@@ -3685,6 +3685,54 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             assert_eq!(command.mode, ShellMode::Background, "{name}");
             assert_eq!(command.refresh, Refresh::List, "{name}");
         }
+    }
+
+    #[test]
+    fn the_commits_view_reads_history_lazily_and_changes_nothing() {
+        use serde_json::Value;
+        let (_temp, path) = config_dir("");
+        let config = Config::load(Some(path)).unwrap();
+        let (_, views) = config.open("repos").unwrap();
+        let named = |name: &str| views.iter().find(|view| view.name == name).unwrap();
+        let view = named("commits");
+
+        assert!(view.list.lazy);
+        assert_eq!(view.list.filter_var.as_deref(), Some("grep"));
+        // `s` can't go back to unsorted, so both ends of the history are sorts.
+        assert_eq!(view.default_sort.as_deref(), Some("newest"));
+        assert_eq!(view.sorts.keys().collect::<Vec<_>>(), ["newest", "oldest"]);
+        for from in ["repos", "worktrees"] {
+            let ActionConfig::Goto(goto) = &named(from).actions["commits"] else {
+                panic!("`commits` goes to a view");
+            };
+            assert_eq!(goto.view, "commits", "{from}");
+            assert_eq!(goto.with["repo"], "{item.path}", "{from}");
+            assert!(matches!(
+                named(from).keybindings.get("c"),
+                Some(KeyBindingConfig::Action(name)) if name == "commits"
+            ));
+        }
+        let ActionConfig::Goto(up) = &view.actions["up"] else {
+            panic!("`up` goes to a view");
+        };
+        assert_eq!(up.view, "repos");
+        assert!(up.select.is_some(), "it lands on the repository it left");
+        assert_eq!(view.default_action.as_deref(), Some("show"));
+        assert_eq!(shell(&view.actions["show"]).mode, ShellMode::Foreground);
+        assert_eq!(shell(&view.actions["show"]).refresh, Refresh::None);
+        assert_eq!(
+            view.actions.keys().collect::<Vec<_>>(),
+            ["up", "show", "copy"]
+        );
+
+        // Refs go before the subject, and take no room where there are none.
+        let subject = &view.table.columns[1];
+        let mut item = crate::item::Item::new("c");
+        item.set_value("subject", Value::from("Fix it"));
+        item.set_empty("refs");
+        assert_eq!(cell(subject, &item), ["", "Fix it"]);
+        item.set_value("refs", Value::from("main, tag: v1.0"));
+        assert_eq!(cell(subject, &item), ["(main, tag: v1.0)", "Fix it"]);
     }
 
     #[test]
