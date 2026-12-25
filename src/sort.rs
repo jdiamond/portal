@@ -11,29 +11,32 @@ use crate::item::{FieldValue, Item};
 
 /// What an item is ordered by. Numbers sort before text.
 #[derive(PartialEq, PartialOrd)]
-enum SortKey<'a> {
+pub enum SortKey<'a> {
     Number(f64),
     /// Ignoring case first, so capitals don't form a group of their own.
     Text(String, &'a str),
 }
 
-/// Compare two items under a sort. Items with nothing to sort by go last,
-/// whichever the order.
-pub fn compare(
+/// What an item is ordered by under a sort, if it has anything to go by.
+pub fn key<'a>(
     sort: &SortConfig,
     scores: Option<&HashMap<String, f64>>,
-    a: &Item,
-    b: &Item,
-) -> Ordering {
-    let key = |item| match &sort.field {
+    item: &'a Item,
+) -> Option<SortKey<'a>> {
+    match &sort.field {
         Some(field) => field_key(item, field),
         None => scores
             .and_then(|scores| scores.get(&item.id))
             .map(|score| SortKey::Number(*score)),
-    };
-    match (key(a), key(b)) {
+    }
+}
+
+/// Compare two items under a sort by their keys. Items with nothing to sort by
+/// go last, whichever the order.
+pub fn compare(sort: &SortConfig, a: &Option<SortKey>, b: &Option<SortKey>) -> Ordering {
+    match (a, b) {
         (Some(a), Some(b)) => {
-            let order = a.partial_cmp(&b).unwrap_or(Ordering::Equal);
+            let order = a.partial_cmp(b).unwrap_or(Ordering::Equal);
             match sort.order.unwrap_or_default() {
                 SortOrder::Asc => order,
                 SortOrder::Desc => order.reverse(),
@@ -101,7 +104,10 @@ mod tests {
     fn ordered(sort: &SortConfig, scores: &str, items: &[Item]) -> Vec<String> {
         let scores = parse_scores(scores).unwrap();
         let mut items = items.to_vec();
-        items.sort_by(|a, b| compare(sort, Some(&scores), a, b));
+        items.sort_by(|a, b| {
+            let (a, b) = (key(sort, Some(&scores), a), key(sort, Some(&scores), b));
+            compare(sort, &a, &b)
+        });
         items.into_iter().map(|item| item.id).collect()
     }
 

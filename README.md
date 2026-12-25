@@ -327,6 +327,53 @@ A view can set `search_fields` to choose which fields fuzzy filtering searches;
 otherwise it searches `name`. Incremental search (`/` and `?`) instead matches
 the text shown in the row as a substring with smart case.
 
+### Reading a long list as you scroll
+
+`lazy = true` reads a few screens past the cursor and then stops, for a list too
+long to read when its view opens:
+
+```toml
+[views.log.list]
+lazy = true
+command = 'git log --format=%h%x09%s'
+format = "tsv"
+fields = ["id", "subject"]
+key_field = "id"
+```
+
+Nothing is sent to the command, which needs no paging of its own. When Portal
+stops reading, the pipe between them fills and the command waits, as with
+`git log | less`. Scrolling down reads on. A script that pages through an API
+works the same way: print a page, then get the next.
+
+The title counts the rows read so far, as `200+`, and loses the `+` once the
+list has ended.
+
+These go by every row, so Portal reads the rest of the list for them:
+
+- The filter, unless the
+  [list command does it](#letting-the-list-command-filter) with `filter_var`.
+- A `field` or `score` sort, but not one that
+  [sets `vars`](#letting-the-list-command-sort).
+- A search with `/` or `?`, for as long as it is in effect. The cursor moves to a
+  match as soon as one is read, and wraps around only once the list has ended.
+- `jump_bottom` (`G`), which moves the cursor when the list ends, unless you move
+  it first.
+- A reload with rows selected, until it comes to each of them.
+
+`Esc` (`clear`) stops that, and does nothing else until pressed again. The filter
+or sort then applies to the rows read so far, and the `+` says there are more.
+Scrolling down still reads on a little at a time. A new filter, sort, or search,
+`G`, or a reload reads the whole list again.
+
+An action with `run_on = "matching"` needs the whole list, so go to the end with
+`G` first.
+
+A lazy list has its costs. The command stays, waiting, for as long as its view is
+open or in the history behind `[` and `]`. It also runs ahead of what is shown by
+what fits in the pipe, often 64 KB, so a script may get several pages before you
+scroll to any. And the whole list is kept in memory once read.
+
 ### Letting the list command filter
 
 For a list too big to filter in memory, or a source that searches better than a
@@ -356,7 +403,8 @@ filter the view opens with, as is a value given by `with`; a
 [startup filter](#default-action) wins over both, and `Esc` empties it. In an
 expression, `vars.grep` reads the filter in effect.
 
-Rows stay until the new list is complete, so meanwhile, or for good if the
+Rows stay until the new list is complete, or as much of a
+[lazy one](#reading-a-long-list-as-you-scroll) as is wanted, so meanwhile, or for good if the
 command fails, they may be another filter's. The title then says `outdated`, and
 an action with `run_on = "matching"` doesn't run. The current row and selected
 rows can still be acted on. Applying the filter those rows were listed for makes
@@ -438,11 +486,15 @@ scores. Choose "Reload everything" in the `a` picker's **View** tab (and **All**
 bind a key to `reload` (it has no default key).
 
 A reload keeps the rows and cursor in place until the new list is complete, and
-keeps the old list if the list command fails. Running actions carry on.
+keeps the old list if the list command fails. Running actions carry on. A
+[lazy list](#reading-a-long-list-as-you-scroll) takes the old one's place once
+it has been read as far as the cursor and a few screens more, or to its end if
+something needs every row.
 
-A reload while a view is first being listed leaves only part of the list on
-screen, so the title says `outdated`, and an action with `run_on = "matching"`
-doesn't run, until a listing completes.
+Until a list has ended without failing, its rows may be only part of it. The
+title says so with a `+`, as `12+`, and an action with `run_on = "matching"`
+doesn't run. This is so while a view is first being listed, and after a first
+listing that failed or that a reload cut short.
 
 A failed list command opens the error log, except while you're typing a filter
 or search, where the popup would take your next key. The error is logged all the
@@ -497,7 +549,7 @@ run in the `path` directory when an item has one.
 | Option | Meaning |
 |---|---|
 | `mode` | See [shell modes](#shell-modes) |
-| `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](#selecting-rows); or `"matching"`, every row the filter leaves. A handoff takes only `"current"` |
+| `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](#selecting-rows); or `"matching"`, every row the filter leaves, once [the whole list](#refreshing) is there. A handoff takes only `"current"` |
 | `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on |
 | `refresh = "details"` | Rerun details for the items it ran on |
 | `refresh = false` | Refresh nothing (default) |
@@ -536,7 +588,9 @@ use the current row.
   `refresh = "list"` ran on aren't counted: removing them may be what it's for.
 - An action runs only on the selected rows the filter shows. The title counts
   the others, as `5 selected, 2 hidden`, and clearing the filter brings them
-  back. With all of them hidden, the action does nothing.
+  back. If you stop the reload of a
+  [lazy list](#reading-a-long-list-as-you-scroll), selected rows it hasn't come
+  to count as hidden too. With all of them hidden, the action does nothing.
 - If a reload drops a selected row while the action picker is open, choosing an
   action on the selection runs nothing and says the list changed.
 - `clear` (`Esc` or `Ctrl+C`) clears the selection once there is no filter or
@@ -960,7 +1014,9 @@ border = "none"
 
 ### The title and status bars
 
-The title bar has the title on the left and the sort on the right. The status
+The title bar has the title on the left and the sort on the right. The title
+counts the rows, or those the filter leaves, as `12 / 5000`, with a `+` for as
+long as there may be [more of the list](#refreshing) to come. The status
 bar, the bottom line, has on its left the filter, the search, messages, and what
 Portal is doing, and on its right the last error, as
 `⚠ portal: exited with 1 (2 total) · e to show`, where it stays.

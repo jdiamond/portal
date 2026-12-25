@@ -14,6 +14,7 @@ use serde_json::Value;
 use tokio::io::BufReader;
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
 use crate::config::{
@@ -24,8 +25,13 @@ use crate::expr::{Element, Rendered, Reports, Row};
 use crate::item::Item;
 use crate::keymap::{ActionConfig, KeyBindingConfig};
 use crate::process;
-use crate::sort;
+use crate::search::SearchDirection;
+use crate::sort::{self, SortKey};
 use crate::updates::{self, UpdateSender, Wake};
+
+/// The fewest rows the list command may be read ahead of the main loop, which
+/// has the screen and the keys to see to between one batch and the next.
+const BATCH: usize = 4096;
 
 /// Something a view's background work reports.
 #[derive(Debug, Clone)]
@@ -68,6 +74,35 @@ struct Listing {
     indices: HashMap<String, usize>,
 }
 
+impl Listing {
+    fn upsert(&mut self, item: Item) -> usize {
+        upsert(&mut self.items, &mut self.indices, item)
+    }
+}
+
+/// Where the cursor is to go once enough of the list has been read.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Seek {
+    /// To the last row, once the list has ended.
+    Bottom,
+    /// To a match of the search.
+    Match(Look),
+}
+
+/// A look through the rows for a match of the search.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Look {
+    /// The ID of the row it starts from, or the end of the list it comes to
+    /// first.
+    pub from: Option<String>,
+    /// Whether that row itself will do.
+    pub including: bool,
+    pub direction: SearchDirection,
+    /// How many of the items have been looked at already, for those past that
+    /// row.
+    pub seen: usize,
+}
+
 /// What an action made stale in another view of its file, worked out when it
 /// started, since the item it ran on may not be listed when it ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +119,7 @@ pub(crate) struct Place {
     /// The active incremental search query, if any.
     pub search: String,
     /// Which way that search ran, for repeating it with `n`/`N`.
-    pub search_direction: crate::search::SearchDirection,
+    pub search_direction: SearchDirection,
     /// The item the cursor was moved to, if it was.
     pub cursor: Option<String>,
 }
@@ -108,14 +143,18 @@ pub struct View {
     /// The values it was opened with, which stand in for its vars' defaults.
     pub(crate) args: Vec<(String, String)>,
     /// The ID of the item to put the cursor on once the list has it, asked for
-    /// by whatever opened the view. Dropped when the list is complete.
+    /// by whatever opened the view. Dropped when the list has ended.
     pub(crate) select: Option<String>,
+    /// Where else the cursor is to go, asked for by a key. Dropped when the
+    /// cursor is moved first.
+    pub(crate) seeking: Option<Seek>,
     /// Something done in another view changed what it lists, so the list command is to
     /// run again when it's next on screen.
     pub(crate) reload_on_return: bool,
     /// Where the user was when they last left.
     pub(crate) place: Place,
-    /// The IDs of the rows the user has selected, all of them listed.
+    /// The IDs of the rows the user has selected. All of them are listed, but
+    /// for any a new list hasn't come to yet.
     pub(crate) marked: HashSet<String>,
     /// The ID of the row toggled last, where a range selection starts.
     pub(crate) anchor: Option<String>,
@@ -176,16 +215,26 @@ pub struct View {
     pub(crate) details_running: HashSet<String>,
     /// Running actions per item ID.
     pub(crate) actions_running: HashMap<String, usize>,
-    /// A reload's list, held until complete so the rows on screen stay put.
+    /// A reload's list, held until there's enough of it to take the place of the
+    /// rows on screen.
     incoming: Option<Listing>,
-    /// The environment the list command was given for the rows in `items`. None
-    /// when they're only part of what it would list.
-    rows_env: Option<Vec<(String, String)>>,
-    pub loading: bool,
+    /// The environment the list command was given for the rows in `items`.
+    rows_env: Vec<(String, String)>,
+    /// Whether those are all the rows it lists, having ended without failing.
+    pub(crate) whole: bool,
+    /// The list command is running, or waiting to be read.
+    pub(crate) listing: bool,
     /// The last listing ended in failure, and none has started since.
     pub(crate) list_failed: bool,
-    pub loaded_count: usize,
-    pub list_complete: bool,
+    /// How many rows are wanted of the list, which is read no further.
+    pub(crate) wanted: usize,
+    /// The user stopped the reading of every row, and this many are wanted
+    /// instead, until something asks for them all anew.
+    pub(crate) stopped: Option<usize>,
+    /// How many items this listing has sent that have been taken in, and how
+    /// many it may send.
+    received: usize,
+    allowed: watch::Sender<usize>,
     pub(crate) operations_done_at: Option<SystemTime>,
     list: ViewListConfig,
 }
@@ -231,12 +280,13 @@ async fn run_scores(command: &str, env: Vec<(String, String)>) -> Result<HashMap
     Ok(scores)
 }
 
-/// Send each item the list command prints, returning what went wrong, if
-/// anything. Returning early kills the command.
+/// Send each item the list command prints, for as many as are allowed, returning
+/// what went wrong, if anything. Returning early kills the command.
 async fn read_list(
     mut child: Box<dyn ChildWrapper>,
     group: process::Group,
     list: &ViewListConfig,
+    mut allowed: watch::Receiver<usize>,
     tx: &UpdateSender,
 ) -> Option<String> {
     let stdout = child.stdout().take().expect("piped list stdout");
@@ -245,7 +295,10 @@ async fn read_list(
         tokio::spawn(async move { process::read_tail(stderr, process::STDERR_LIMIT).await });
     let mut reader = BufReader::new(stdout);
     let mut line_number = 0;
+    let mut sent = 0;
     loop {
+        // With nothing read, the pipe fills and the command waits.
+        allowed.wait_for(|&allowed| sent < allowed).await.ok()?;
         let line = match process::read_bounded_line(&mut reader, process::LINE_LIMIT).await {
             Ok(Some(line)) => line,
             Ok(None) => break,
@@ -260,6 +313,7 @@ async fn read_list(
         };
         for item in items {
             tx.send(StatusUpdate::ListItem { item }).ok()?;
+            sent += 1;
         }
     }
 
@@ -282,18 +336,18 @@ async fn read_list(
     }
 }
 
-/// Add an item, or merge a patch into the one with its ID.
-fn upsert(items: &mut Vec<Item>, indices: &mut HashMap<String, usize>, mut patch: Item) -> bool {
+/// Add an item, or merge a patch into the one with its ID. Returns where it is.
+fn upsert(items: &mut Vec<Item>, indices: &mut HashMap<String, usize>, mut patch: Item) -> usize {
     if let Some(&index) = indices.get(&patch.id) {
         items[index].merge_fields_from(patch);
-        return false;
+        return index;
     }
     if patch.field("name").is_none() {
         patch.set_value("name", Value::String(patch.id.clone()));
     }
     indices.insert(patch.id.clone(), items.len());
     items.push(patch);
-    true
+    items.len() - 1
 }
 
 impl View {
@@ -328,7 +382,10 @@ impl View {
             details_running: HashSet::new(),
             actions_running: HashMap::new(),
             incoming: None,
-            rows_env: None,
+            // Until it is first listed, its rows are taken to be all of those
+            // for its vars.
+            rows_env: Vec::new(),
+            whole: true,
             active_sort,
             sorts: config.sorts.into_iter().collect(),
             scores: HashMap::new(),
@@ -338,6 +395,7 @@ impl View {
             file: String::new(),
             args,
             select: None,
+            seeking: None,
             reload_on_return: false,
             place: Place::default(),
             marked: HashSet::new(),
@@ -367,15 +425,16 @@ impl View {
             cell_cache: RefCell::default(),
             status_tx: None,
             status_rx: None,
-            loading: false,
+            listing: false,
             list_failed: false,
-            loaded_count: 0,
-            list_complete: false,
+            wanted: usize::MAX,
+            stopped: None,
+            received: 0,
+            allowed: watch::Sender::new(0),
             operations_done_at: None,
             list: config.list,
         };
-        // Until it is first listed, its rows are taken to be for these vars.
-        view.rows_env = Some(view.env());
+        view.rows_env = view.env();
         view
     }
 
@@ -472,9 +531,9 @@ impl View {
         args
     }
 
-    /// Whether the rows are what the list command lists for the vars in effect.
-    pub(crate) fn rows_current(&self) -> bool {
-        self.items.is_empty() || self.rows_env.as_ref() == Some(&self.env())
+    /// Whether the rows were listed for other vars than those in effect.
+    pub(crate) fn outdated(&self) -> bool {
+        self.rows_env != self.env()
     }
 
     /// The name of the sort in effect.
@@ -489,15 +548,23 @@ impl View {
         Some(sort.display_label(name))
     }
 
+    /// Whether Portal orders the rows itself, for which it needs them all.
+    pub(crate) fn sorts_locally(&self) -> bool {
+        let active = self.active_sort.map(|active| &self.sorts[active].1);
+        active.is_some_and(SortConfig::is_local)
+    }
+
+    /// What the sort in effect orders an item by.
+    pub(crate) fn sort_key(&self, index: usize) -> Option<SortKey<'_>> {
+        let active = self.active_sort?;
+        let (_, sort) = &self.sorts[active];
+        sort::key(sort, self.scores.get(&active), &self.items[index])
+    }
+
     /// Order two items under the sort in effect, if there is one.
-    pub(crate) fn compare(&self, a: usize, b: usize) -> std::cmp::Ordering {
+    pub(crate) fn compare(&self, a: &Option<SortKey>, b: &Option<SortKey>) -> std::cmp::Ordering {
         match self.active_sort {
-            Some(active) => sort::compare(
-                &self.sorts[active].1,
-                self.scores.get(&active),
-                &self.items[a],
-                &self.items[b],
-            ),
+            Some(active) => sort::compare(&self.sorts[active].1, a, b),
             None => std::cmp::Ordering::Equal,
         }
     }
@@ -551,7 +618,8 @@ impl View {
         Some(&self.sorts[*sort].0)
     }
 
-    pub fn start_list(&self, tx: UpdateSender) -> Result<()> {
+    /// Start the list command. Nothing is read of it until that's allowed.
+    fn start_list(&mut self, tx: UpdateSender) -> Result<()> {
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
@@ -562,12 +630,15 @@ impl View {
             .stderr(Stdio::piped());
         let (child, group) = process::spawn(command).context("starting the view list command")?;
         let list = self.list.clone();
+        self.received = 0;
+        self.allowed = watch::Sender::new(0);
+        let allowed = self.allowed.subscribe();
 
         tokio::spawn(async move {
             // Once the view stops listening, dropping the reader kills the command.
             tokio::select! {
                 _ = tx.closed() => {}
-                error = read_list(child, group, &list, &tx) => {
+                error = read_list(child, group, &list, allowed, &tx) => {
                     let _ = tx.send(StatusUpdate::ListFinished { error });
                 }
             }
@@ -579,6 +650,7 @@ impl View {
     pub async fn load_items(&mut self) -> Result<()> {
         let (tx, mut rx) = updates::channel(&self.wake);
         self.start_list(tx)?;
+        self.allowed.send_replace(usize::MAX);
         while let Some(update) = rx.recv().await {
             match update {
                 StatusUpdate::ListItem { item } => {
@@ -592,9 +664,8 @@ impl View {
         bail!("list command stopped before finishing")
     }
 
-    /// Merge a list update into its item, returning whether this introduced
-    /// a new item.
-    pub fn upsert_item(&mut self, patch: Item) -> bool {
+    /// Merge a list update into its item, or add it. Returns the item's index.
+    pub fn upsert_item(&mut self, patch: Item) -> usize {
         upsert(&mut self.items, &mut self.item_indices, patch)
     }
 
@@ -652,74 +723,181 @@ impl View {
         self.item_indices.get(id).copied()
     }
 
+    /// Whether the list command is read only as far as it's needed.
+    pub(crate) fn is_lazy(&self) -> bool {
+        self.list.lazy
+    }
+
+    /// How many rows the listing in progress has come to.
+    pub(crate) fn loaded(&self) -> usize {
+        match &self.incoming {
+            Some(incoming) => incoming.items.len(),
+            None => self.items.len(),
+        }
+    }
+
+    /// Run the list command, stopping it if it's running already, along with
+    /// the details commands of the last list. Actions carry on.
+    pub(crate) fn start_listing(&mut self) -> Result<()> {
+        self.details_running.clear();
+        self.begin_listing();
+        self.operations_done_at = None;
+        self.stopped = None;
+        self.stale.clear();
+        self.expire_scores();
+
+        let (tx, rx) = updates::channel(&self.wake);
+        self.status_tx = Some(tx.clone());
+        self.status_rx = Some(rx);
+        if let Err(error) = self.start_list(tx) {
+            self.listing = false;
+            self.list_failed = true;
+            return Err(error);
+        }
+        self.score_active_sort();
+        Ok(())
+    }
+
     /// Prepare for the list command to run again. An empty view fills as items
-    /// arrive; otherwise the rows stay until the new list is complete.
+    /// arrive; otherwise the rows stay until there are enough new ones.
     pub(crate) fn begin_listing(&mut self) {
-        // Cutting off a list that was filling the view leaves part of it.
-        let cut_short = !self.list_complete && self.incoming.is_none();
         self.incoming = (!self.items.is_empty()).then(Listing::default);
         if self.incoming.is_none() {
             // The rows to come are for these vars.
-            self.rows_env = Some(self.env());
-        } else if cut_short {
-            self.rows_env = None;
+            self.rows_env = self.env();
+            self.whole = false;
         }
-        self.loaded_count = 0;
+        self.listing = true;
         self.list_failed = false;
     }
 
-    /// Take an item from the list command. Returns whether the rows changed.
-    pub(crate) fn list_item(&mut self, item: Item) -> bool {
-        match &mut self.incoming {
-            Some(incoming) => {
-                upsert(&mut incoming.items, &mut incoming.indices, item);
-                self.loaded_count = incoming.items.len();
-                false
-            }
-            None => {
-                self.upsert_item(item);
-                self.loaded_count = self.items.len();
-                true
-            }
-        }
+    /// Whether the list is being read, and not waiting until more is wanted.
+    pub(crate) fn is_reading(&self) -> bool {
+        self.listing && self.loaded() < self.wanted
     }
 
-    /// Swap in a completed reload, keeping what is already known about each item
-    /// that is still listed. A failed one leaves the rows alone. Returns whether
-    /// the rows changed.
+    /// Whether it's a new list that is being read, with the old rows on screen.
+    pub(crate) fn is_relisting(&self) -> bool {
+        self.incoming.is_some()
+    }
+
+    /// Let the list command be read as far as the rows wanted, a batch at a
+    /// time. What it has sent is no measure of the rows, since those with the
+    /// same ID are one, so each time it is allowed as many more as are missing.
+    /// The batches grow with the list, since what each costs does too.
+    pub(crate) fn read_on(&self) {
+        let missing = self.wanted.saturating_sub(self.loaded());
+        let batch = BATCH.max(self.loaded() / 64);
+        let allowed = self.received + missing.min(batch);
+        self.allowed.send_if_modified(|current| {
+            let changed = *current != allowed;
+            *current = allowed;
+            changed
+        });
+    }
+
+    /// Whether the list command can send nothing more until it's allowed to.
+    #[cfg(test)]
+    pub(crate) fn is_held_back(&self) -> bool {
+        *self.allowed.borrow() <= self.received
+    }
+
+    /// Take an item from the list command. Returns its index if that changed
+    /// the rows.
+    pub(crate) fn list_item(&mut self, item: Item) -> Option<usize> {
+        self.received += 1;
+        if let Some(incoming) = &mut self.incoming {
+            incoming.upsert(item);
+            return None;
+        }
+        let index = self.upsert_item(item);
+        self.mark_stale([index]);
+        Some(index)
+    }
+
+    /// The selected rows that a new list hasn't come to yet.
+    pub(crate) fn awaited_marks(&self) -> impl Iterator<Item = &String> {
+        let listed = self.incoming.as_ref().map(|incoming| &incoming.indices);
+        listed.into_iter().flat_map(|listed| {
+            let awaited = |id: &&String| !listed.contains_key(*id);
+            self.marked.iter().filter(awaited)
+        })
+    }
+
+    /// Put a new list in place of the rows once there's enough of it, for the
+    /// rest to be added to. Returns whether it did.
+    pub(crate) fn swap_if_ready(&mut self) -> bool {
+        let ready = self.is_relisting() && !self.is_reading();
+        if ready {
+            self.swap(false);
+        }
+        ready
+    }
+
+    /// The list command has ended. Swap in a reload, unless it failed, which
+    /// leaves the rows alone. Returns whether the rows changed.
     pub(crate) fn finish_listing(&mut self, succeeded: bool) -> bool {
-        let Some(mut incoming) = self.incoming.take() else {
-            return false;
-        };
+        self.listing = false;
+        self.list_failed = !succeeded;
+        let relisted = self.is_relisting();
         if !succeeded {
-            self.loaded_count = self.items.len();
+            if relisted {
+                self.incoming = None;
+                self.mark_stale(0..self.items.len());
+            }
             return false;
         }
+        if relisted {
+            self.swap(true);
+        } else {
+            self.whole = true;
+            self.settle_marks();
+        }
+        relisted
+    }
+
+    /// Put the new list, or as much as there is of it, in place of the rows,
+    /// keeping what is already known about each item that is still listed.
+    fn swap(&mut self, whole: bool) {
+        let Some(mut incoming) = self.incoming.take() else {
+            return;
+        };
         for item in &mut incoming.items {
             if let Some(&index) = self.item_indices.get(&item.id) {
-                let mut known = self.items[index].clone();
-                known.merge_fields_from(item.clone());
-                *item = known;
+                // It has one ID, so nothing else will ask for the old one.
+                let known = std::mem::replace(&mut self.items[index], Item::new(""));
+                let new = std::mem::replace(item, known);
+                item.merge_fields_from(new);
             }
         }
         self.items = incoming.items;
         self.item_indices = incoming.indices;
-        self.rows_env = Some(self.env());
+        self.rows_env = self.env();
+        self.whole = whole;
         let listed = &self.item_indices;
         self.cell_cache
             .get_mut()
             .retain(|id, _| listed.contains_key(id));
-        let lost = self
-            .marked
-            .iter()
-            .filter(|&id| !listed.contains_key(id) && !self.acted_on.contains(id))
-            .count();
-        self.marked.retain(|id| listed.contains_key(id));
+        self.fetched.retain(|id| listed.contains_key(id));
         self.anchor.take_if(|id| !listed.contains_key(id));
+        self.mark_stale(0..self.items.len());
+        self.settle_marks();
         // This list shows what finished actions did, so only a row still being
         // acted on may yet go by it.
         self.acted_on
             .retain(|id| self.actions_running.contains_key(id));
+    }
+
+    /// Unselect the rows that are no longer listed: those the whole list didn't
+    /// have, and those gone by an action's doing. Any others may yet come.
+    fn settle_marks(&mut self) {
+        let (listed, acted_on) = (&self.item_indices, &self.acted_on);
+        let mut lost = 0;
+        self.marked.retain(|id| {
+            let gone = !listed.contains_key(id) && (self.whole || acted_on.contains(id));
+            lost += usize::from(gone && !acted_on.contains(id));
+            !gone
+        });
         if lost > 0 {
             // Added to what has yet to be seen.
             let unseen = match self.lost_selected {
@@ -728,7 +906,6 @@ impl View {
             };
             self.lost_selected = Some((unseen + lost, None));
         }
-        true
     }
 
     /// Mark items' details out of date. Their old values stay until replaced.

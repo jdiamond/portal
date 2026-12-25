@@ -95,7 +95,7 @@ fn line_width(line: &Line) -> usize {
 
 pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) -> bool {
     if app.view.items.is_empty() {
-        let message = if app.view.loading {
+        let message = if app.loading() {
             format!("Loading {}...", app.view.name)
         } else if app.view.list_failed {
             // Not the same as a list with nothing in it.

@@ -14,13 +14,6 @@ const MARK: &str = "✓";
 
 /// Draw the item list.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    if ui::draw_empty_state(frame, area, app) {
-        ui::bar::draw_title(frame, area, app);
-        return;
-    }
-
-    let indices = app.filtered_indices();
-
     let theme = app.theme();
     let border = app.border();
     let selecting = !app.view.marked.is_empty();
@@ -37,6 +30,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     app.rows_on_screen
         .set(usize::from(inner.height.saturating_sub(header)));
 
+    if ui::draw_empty_state(frame, area, app) {
+        ui::bar::draw_title(frame, area, app);
+        return;
+    }
+
+    let indices = app.filtered_indices();
     let columns = &app.view.table.columns;
 
     // Only the rows that show are prepared. Ratatui, given no offset, scrolls
@@ -587,7 +586,7 @@ width = "auto"
         for i in 0..23456 {
             let mut item = crate::item::Item::new(i.to_string());
             item.set_value("name", serde_json::Value::String(i.to_string()));
-            app.view.items.push(item);
+            app.view.upsert_item(item);
         }
         // These rows were listed without the sort, so they're outdated.
         app.view.active_sort = Some(0);

@@ -101,9 +101,15 @@ fn draw(app: &App, terminal: &mut Terminal<TestBackend>) -> Duration {
     time(|| terminal.draw(|frame| app.draw(frame)).unwrap()).0
 }
 
-fn search(app: &App) -> Duration {
-    let (elapsed, found) =
-        time(|| app.find_search_match("zzz-no-match", None, SearchDirection::Forward, true));
+fn search(app: &mut App) -> Duration {
+    app.search_query = "zzz-no-match".into();
+    let look = Look {
+        from: None,
+        including: true,
+        direction: SearchDirection::Forward,
+        seen: 0,
+    };
+    let (elapsed, found) = time(|| app.find_search_match(&look));
     assert!(found.is_none());
     elapsed
 }
@@ -156,10 +162,10 @@ fn rows() {
         for item in &app.view.items {
             app.view.cells(item, &app.reports);
         }
-        results.push(median((0..REPEATS).map(|_| search(&app)).collect()));
+        results.push(median((0..REPEATS).map(|_| search(&mut app)).collect()));
 
         app.view.forget_cells();
-        results.push(search(&app));
+        results.push(search(&mut app));
 
         app.view.forget_cells();
         let (fill, _) = time(|| {
@@ -178,5 +184,68 @@ fn rows() {
             "{name:<26}{}",
             times.into_iter().map(|t| ms(t) + " ").collect::<String>()
         );
+    }
+}
+
+/// How long all of a lazy list takes to read, in milliseconds, by what needs it.
+///
+/// - `total`: until the list has ended.
+/// - `longest pause`: the most the main loop was kept from the keys at once.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "timing: run with `just perf`"]
+async fn reading() {
+    const ROWS: usize = 1_000_000;
+    let config = format!(
+        r#"
+[views.perf.list]
+lazy = true
+command = '''awk "BEGIN {{ for (i = 0; i < {ROWS}; i++) printf \"%07x\tPerson %d\tfix the thing in part %d\n\", i, (i * 7919) % 20011, i }}"'''
+format = "tsv"
+fields = ["id", "author", "name"]
+key_field = "id"
+
+[views.perf.sorts.author]
+field = "author"
+"#
+    );
+    let asks: [(&str, fn(&mut App)); 4] = [
+        ("jump to the bottom", |app| app.jump_bottom()),
+        ("filter", |app| {
+            app.filter_textarea = filter_input(&app.theme, "part9".into());
+            app.apply_filter();
+        }),
+        ("field sort", |app| app.apply_sort(Some(0))),
+        ("search", |app| {
+            app.start_search(SearchDirection::Forward);
+            app.search_textarea.insert_str("zzz-no-match");
+            app.update_search_preview();
+        }),
+    ];
+    println!();
+    println!(
+        "{:<26}{:>10}{:>16}",
+        format!("{ROWS} rows"),
+        "total",
+        "longest pause"
+    );
+    for (name, ask) in asks {
+        let mut app = App::new(Config::from_str(&config).unwrap(), None, None);
+        let mut terminal = Terminal::new(TestBackend::new(120, 50)).unwrap();
+        app.load_view();
+        let start = Instant::now();
+        ask(&mut app);
+        let mut longest = Duration::ZERO;
+        while app.view.listing {
+            app.view.wake.clone().woken().await;
+            let (pause, ()) = time(|| {
+                app.drain_status();
+                app.schedule_details();
+                app.take_redraw();
+                draw(&app, &mut terminal);
+            });
+            longest = longest.max(pause);
+        }
+        assert_eq!(app.view.items.len(), ROWS, "{:?}", app.errors);
+        println!("{name:<26}{} {:>15}", ms(start.elapsed()), ms(longest));
     }
 }

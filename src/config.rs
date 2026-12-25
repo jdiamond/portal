@@ -430,6 +430,11 @@ impl SortConfig {
             .filter(|label| !label.trim().is_empty())
             .unwrap_or(name)
     }
+
+    /// Whether Portal puts the rows in order, and not the list command.
+    pub fn is_local(&self) -> bool {
+        self.field.is_some() || self.score.is_some()
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -478,6 +483,10 @@ pub struct ViewListConfig {
     /// filtering itself.
     #[serde(default)]
     pub filter_var: Option<String>,
+    /// Read only as far as the rows wanted, leaving the command waiting for the
+    /// rest to be read.
+    #[serde(default)]
+    pub lazy: bool,
     #[serde(default = "default_delimiter")]
     pub delimiter: String,
 }
@@ -490,6 +499,7 @@ impl Default for ViewListConfig {
             fields: Vec::new(),
             key_field: None,
             filter_var: None,
+            lazy: false,
             delimiter: default_delimiter(),
         }
     }
@@ -1998,6 +2008,16 @@ value = "x""#,
             format!("{error:#}").contains("no variable `value`"),
             "got: {error:#}"
         );
+    }
+
+    #[test]
+    fn a_list_is_lazy_only_if_it_says_so() {
+        let lazy = |list: &str| {
+            let config = Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{list}"));
+            config.unwrap().views[0].list.lazy
+        };
+        assert!(!lazy(""));
+        assert!(lazy("lazy = true"));
     }
 
     #[test]

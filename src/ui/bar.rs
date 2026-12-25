@@ -436,7 +436,10 @@ fn title(app: &App, shown: usize) -> Vec<Form> {
     } else {
         format!("{shown} / {total}")
     };
-    if !app.view.rows_current() {
+    if !app.view.whole {
+        count.push('+');
+    }
+    if app.view.outdated() {
         count.push_str(" outdated");
     }
     let selected = app.view.marked.len();

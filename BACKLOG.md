@@ -16,31 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### lazy-list — Read a long list as you scroll
-
-`lazy = true` in `[views.X.list]` reads a few screens past the cursor and then
-stops reading. The pipe fills, and the command waits until more is read, as with
-`git log | less`. A script that pages through an API works the same way and keeps
-its cursor in its own variables, so there is no paging protocol (see Rejected).
-The title counts what is loaded, as `200+`, until the list ends.
-
-- **Never quietly wrong**: whatever needs every row reads the rest. That is a
-  local filter, a `field` or `score` sort, and `jump_bottom`. `Esc` stops the
-  reading. A view avoids it with `list-filter` and `list-sort`.
-- A reload reads through the current page and then swaps the rows in, or reads
-  everything when the sort or filter needs it. Today rows are swapped only when
-  the command ends, which a waiting command doesn't.
-- `run_on = "matching"` is refused at load in a lazy view, until one needs it.
-- Updates go through an unbounded channel today, so reading has to be held back
-  before it.
-
-The costs: a waiting process for as long as its view is open or in the history,
-and reading ahead by about a pipe buffer. In a test with pages of 100 rows of
-about 100 bytes, 7 pages were fetched before any row was read.
-
-Portal never sends the process anything, so this isn't the long-lived source
-under Rejected.
-
 ### commits-view — A repository's history
 
 A view of `git log`, reached from `repos`, that lists, filters, and sorts
@@ -310,6 +285,16 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `lazy-list` — `lazy = true` in `[views.X.list]` reads a few screens past the
+  cursor and then stops, so the pipe fills and the command waits, as with
+  `git log | less`. Portal sends it nothing. How many rows are wanted is worked
+  out in one place, from the cursor or from whatever needs them all: a local
+  filter, a `field` or `score` sort, a search, `jump_bottom`, and on a reload,
+  selected rows it hasn't come to. The reader is allowed that many, in batches,
+  in every view, so a long list doesn't freeze the screen. `Esc` stops the
+  reading of everything, and only then clears. A reload swaps in once it has the
+  rows wanted. In every view, a `+` in the title says the rows are not yet a
+  whole list, and `run_on = "matching"` won't run on them
 - `list-sort` — a third kind of sort, beside `field` and `score`: `vars` sets
   vars of the view and the list command runs again, and rows keep the order
   printed. It takes no `order`, and can't name `filter_var`. The sort's values
@@ -641,7 +626,7 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   enough.
 - **A paging protocol** (page numbers, cursors, or a JSON envelope from the list
   command) — a command that waits while Portal isn't reading pages by itself;
-  see `lazy-list`. Reconsider if reading ahead costs an API too many requests.
+  see `lazy-list` under Done. Reconsider if reading ahead costs an API too many requests.
 - **Row-level class rules (`class-rules`)** — whole-row tinting was too narrow;
   `class` expressions on elements cover coloring by value, and composing
   elements still covers styled pieces. See `element-expressions`.

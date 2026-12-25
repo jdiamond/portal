@@ -6,10 +6,10 @@ pub mod item;
 pub mod keymap;
 pub mod menu;
 pub mod process;
+mod rows;
 pub mod search;
 pub mod sort;
 pub mod ui;
 pub mod updates;
-
 pub mod view;
 pub mod workers;
