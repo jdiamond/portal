@@ -69,6 +69,28 @@ match in memory.
 - Maybe later: `values = ["open", "closed"]` on a filter, and a picker that
   offers them and types `state:open` into the prompt.
 
+### simpler-selection — Keep only what a reload still shows
+
+An idea to try only after using `lazy-limits` for a while. After a reload, keep
+the selected rows that are among the rows loaded, and drop the rest. That would
+remove reading further down for selected rows, rows that are selected but hidden
+because they haven't been read, and telling rows an action removed from rows that
+went away by themselves (`acted_on`). The worst case is an action on fewer rows
+than were selected, and the title counts them.
+
+Clearing the whole selection and going to the top, as a web page does, would be
+simpler still. But Portal also reloads by itself, after an action with `refresh =
+"list"`: an upgrade that finishes while you select packages would clear them, and
+deleting one row would lose your place.
+
+### load-more — A key that loads more without moving
+
+In a lazy view, `G` loads more only because it moves the cursor to the last row
+loaded. A search that finds nothing then continues from there, and pressing `G`
+twice passes over rows `n` hasn't looked at. An action that loads more and leaves
+the cursor alone would let you press `n`, load more, and press `n` again. Add it
+if `G` turns out to be awkward in `commits-view`.
+
 ### select-option — Say whether a view's rows can be selected
 
 `Space` selects rows in every view, even one where no action uses the
