@@ -854,6 +854,7 @@ impl View {
         }
         // Not `clear`, which would hold on to the room for every row.
         self.replaced = HashMap::new();
+        self.fetched.retain(|id| self.item_indices.contains_key(id));
         relisted
     }
 
@@ -1367,6 +1368,28 @@ width = "fill"
         );
         view.finish_listing(true);
         assert!(view.replaced.is_empty());
+    }
+
+    #[test]
+    fn a_row_that_left_the_list_comes_back_without_details_to_call_old() {
+        let config = Config::from_str(
+            "[views.v.list]\ncommand = \"true\"\n[views.v.details]\ncommand = \"true\"\nload = \"current\"\n",
+        )
+        .unwrap();
+        let mut view = View::from_config(config.active_view());
+        let list = |view: &mut View, ids: &[&str]| {
+            view.begin_listing();
+            for id in ids {
+                view.list_item(named(id, id));
+            }
+            view.finish_listing(true);
+        };
+        list(&mut view, &["a", "b"]);
+        view.fetched.extend(["a".to_string(), "b".to_string()]);
+        list(&mut view, &["a"]);
+        list(&mut view, &["a", "b"]);
+        assert!(view.shows_old_details("a"));
+        assert!(!view.shows_old_details("b"));
     }
 
     #[test]
