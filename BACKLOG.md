@@ -145,6 +145,10 @@ simpler still. But Portal also reloads by itself, after an action with `refresh 
 "list"`: an upgrade that finishes while you select packages would clear them, and
 deleting one row would lose your place.
 
+It would also settle a rare case that's left as it is: in a lazy view, selected
+rows deeper than a new filter's list has been read are unselected when an action
+with `refresh = "list"` on them finishes.
+
 ### select-option — Say whether a view's rows can be selected
 
 `Space` selects rows in every view, even one where no action uses the
@@ -163,6 +167,18 @@ action printed, and goes away.
 
 It would also keep Portal from looking like it returned to the shell while
 something like `brew upgrade` runs. That is only cosmetic, and nothing waits on it.
+
+Showing a commit from `commits` would be a good first use. The command picks what
+renders it, with paging off: `git show --color=always`, or a pipe to `bat
+--color=always --paging=never -l diff` or `delta --paging=never`. Portal turns
+the color codes into its own (there are crates for it, such as `ansi-to-tui`) and
+scrolls, with a limit on how much it keeps. A pager is still better for a very
+long commit. Do `popup-scroll` first, so that they scroll the same way.
+
+### output-search — Search what a command printed
+
+Low priority. `/` in the popup of `view-output` finds text in it, and `n` and `N`
+go on, as in a list.
 
 ### foreground-pause — Optionally wait before returning from a foreground action
 
@@ -258,6 +274,25 @@ same facts, so define them once. The hints are one piece of a bar (see `bars`).
 ### bar-config — Say what goes where in the bars
 
 Read the two lists of each bar from config (see `bars`). Nobody needs it yet.
+
+### list-position — Say where in the list you are
+
+`G` goes to the last row loaded, which looks like the end, while more rows load
+below it. The title's number changes, but that is far from where you're looking.
+Show the position at the right of the status bar, as Vim's ruler does: `168 of
+168+`, a moment later `168 of 257`, and `257 of 257` at the end. It is a piece of
+the bar like the others (see `bars`), takes no room from the list, helps in every
+view, and could replace the message `G` shows now.
+
+- When space is short it gives way to all but the hints.
+- To decide: whether the title still needs its count, which also says how many
+  rows a filter leaves and how many are selected (see `item-counts`).
+- To decide: whether the end needs more than equal numbers, such as `end` or
+  another style.
+
+The alternative is a line under the last row, in lists too long for the screen:
+`↓ 89 more`, `loading more…`, or `end`. It is nearer to where you look, but it
+costs a row.
 
 ### item-counts — Count items in a bar
 
