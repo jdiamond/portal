@@ -882,7 +882,8 @@ impl View {
     }
 
     /// Unselect the rows that are no longer listed: those the whole list didn't
-    /// have, and those gone by an action's doing. Any others may yet come.
+    /// have, and those taken to be gone by an action's doing. Any others may
+    /// yet come.
     fn settle_marks(&mut self) {
         let (listed, acted_on) = (&self.item_indices, &self.acted_on);
         let mut lost = 0;

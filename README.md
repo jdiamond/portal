@@ -397,8 +397,8 @@ A stopped list stays stopped, however far you scroll, until you ask for more
 with `G`, a reload, or a new filter or `vars` sort. Its command isn't killed, so
 it may keep working until it next has something to print, and that row still
 turns up. After that it waits, as a lazy one does, once it has filled the pipe
-to Portal. A dropped reload's command is killed, so rows that were only part of
-a list stay that way until the next reload.
+to Portal. A dropped reload's command is killed, so where the rows were only
+part of a list, `G` runs the list command again to read on.
 
 ### Letting the list command filter
 
@@ -1193,12 +1193,14 @@ direction it ran (up after a backward search), and `N` reverses it. `Enter` keep
 cancels the prompt without changing the active search. The status bar shows the
 active search with `↓` for forward or `↑` for backward.
 
-A search looks through the rows there are, and never waits for more. While a
-list command hasn't ended, as with a [lazy list](#reading-a-long-list-as-you-scroll)
-or one still loading, a search doesn't wrap around: with no match in its
-direction the cursor stays, and after `Enter`, `n`, or `N` the status bar says
-where it looked, as `No match below in 200 loaded rows`. So to look further,
-press `G`, then `n` again. Once the list has ended, a search wraps around.
+A search looks through the rows there are, and never waits for more. While the
+title has a `+`, as with a [lazy list](#reading-a-long-list-as-you-scroll) or
+one still loading, a search doesn't wrap around: with no match in its direction
+the cursor stays, and after `Enter`, `n`, or `N` the status bar says where it
+looked, as `No match below in 200 loaded rows`. So to look further, press `G`,
+then `n` again. `n` looks below the cursor, so after `G` loads more rows, press
+`n` before pressing `G` again, or use `N` for the rows passed over. Without a
+`+`, a search wraps around.
 
 Press `=` to filter the active view's search fields, and `Enter` to keep the
 filter. `Esc` or `Ctrl+C` clears the filter and any active search, and with

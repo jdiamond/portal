@@ -1577,7 +1577,7 @@ impl App {
 
     /// The first of the rows shown that matches the active search, looking from
     /// the item `from`, or from an end of the list if that isn't shown. It goes
-    /// around the end only once no more rows can come.
+    /// around the end only where the rows are a whole list.
     fn find_search_match(
         &self,
         from: usize,
@@ -1601,7 +1601,7 @@ impl App {
                 indices.split_at(end)
             }
         };
-        let behind = if self.view.listing { &[] } else { behind };
+        let behind = if self.view.whole { behind } else { &[] };
         let matches = |&index: &&usize| {
             let cells = self.view.cells(&self.view.items[*index], &self.reports);
             ui::item_matches_search(&self.view.table.columns, &cells, &self.search_query)
@@ -1626,11 +1626,11 @@ impl App {
         true
     }
 
-    /// Say that a search found nothing, where that isn't the last word: more
-    /// rows may come, so say how many it had to look in. Once the list has
-    /// ended it has been around them all, and there is nothing to add.
+    /// Say that a search found nothing, where that isn't the last word: the
+    /// rows may be only part of a list, so say how many it had to look in. In a
+    /// whole list it has been around them all, and there is nothing to add.
     fn say_no_match(&mut self, direction: SearchDirection) {
-        if !self.view.listing {
+        if self.view.whole {
             return;
         }
         let side = match direction {
@@ -2791,12 +2791,16 @@ impl App {
     }
 
     /// Put the cursor on the last row loaded. Going there asks for more, so a
-    /// list that was stopped goes on being read.
+    /// list that was stopped goes on being read, and one left partly read with
+    /// no command to go on from, as by a dropped reload, is listed again.
     fn jump_bottom(&mut self) {
         self.view.stopped = false;
         if let Some(&last) = self.rows.indices().last() {
             self.selected = last;
             self.selection_moved = true;
+        }
+        if !self.view.whole && !self.view.listing && !self.view.list_failed {
+            self.load_view();
         }
     }
 
@@ -8546,6 +8550,110 @@ back = {{ view = "v", select = "300" }}
         type_keys(&mut app, "/zzz");
         press(&mut app, KeyCode::Enter);
         assert_eq!((cursor(&app), app.live_notice()), ("5", None));
+    }
+
+    #[tokio::test]
+    async fn a_search_goes_around_a_whole_list_while_it_reloads() {
+        let list = r#"while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 40"#;
+        let (mut app, temp) = list_app_with(list, "", "");
+        app.load_view();
+        listed(&mut app).await;
+        press(&mut app, KeyCode::Char('G'));
+        flag(&temp, "hold");
+        app.dispatch_action(Action::Reload);
+        type_keys(&mut app, "/7");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.view.listing);
+        assert_eq!((cursor(&app), app.live_notice()), ("7", None));
+        unflag(&temp, "hold");
+    }
+
+    #[tokio::test]
+    async fn a_list_that_failed_is_searched_no_further_than_it_got() {
+        let (mut app, _temp) = list_app_with("seq 5; exit 1", "", "");
+        app.load_view();
+        listed(&mut app).await;
+        // The error log would take the keys.
+        app.show_errors = false;
+        app.move_selection(2);
+        type_keys(&mut app, "/1");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(cursor(&app), "3");
+        assert_eq!(said(&app), "No match below in 5 loaded rows");
+
+        // Nor does going to the bottom run it again.
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(cursor(&app), "5");
+        assert!(!app.view.listing);
+    }
+
+    #[tokio::test]
+    async fn the_bottom_of_a_list_a_dropped_reload_left_partly_read_lists_it_again() {
+        let list = r#"while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 1000"#;
+        let (mut app, temp) = lazy_app(list).await;
+        flag(&temp, "hold");
+        app.dispatch_action(Action::Reload);
+        press(&mut app, KeyCode::Esc);
+        app.drain_status();
+        assert_eq!(title_of(&app), "v · 40+");
+        assert!(!app.view.listing);
+        // There may be more, so a search says where it looked.
+        type_keys(&mut app, "/555");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(said(&app), "No match below in 40 loaded rows");
+
+        unflag(&temp, "hold");
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(cursor(&app), "40");
+        read_ahead(&mut app).await;
+        assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 70+", "40"));
+    }
+
+    #[tokio::test]
+    async fn details_are_fetched_again_after_a_reload_that_brought_no_rows() {
+        let details = r#"details = { command = 'echo {{name}} >> "$dir/log"; echo "{}"' }"#;
+        let list = r#"while [ -e "$dir/hold" ]; do sleep 0.01; done
+[ ! -e "$dir/fail" ] || exit 1; seq 2"#;
+        let (mut app, temp) = list_app_with(list, details, "");
+        let settled =
+            |app: &App| !app.view.listing && app.view.stale.is_empty() && !app.view.is_busy();
+        app.load_view();
+        drain_until(&mut app, settled).await;
+        assert_eq!(fetched(&temp), ["1", "2"]);
+
+        // One that fails.
+        flag(&temp, "fail");
+        app.dispatch_action(Action::Reload);
+        drain_until(&mut app, settled).await;
+        assert_eq!(fetched(&temp), ["1", "2"]);
+
+        // And one that is dropped.
+        app.show_errors = false;
+        flag(&temp, "hold");
+        app.dispatch_action(Action::Reload);
+        press(&mut app, KeyCode::Esc);
+        drain_until(&mut app, settled).await;
+        assert_eq!(fetched(&temp), ["1", "2"]);
+        unflag(&temp, "hold");
+    }
+
+    #[tokio::test]
+    async fn enter_at_a_search_prompt_looks_again_from_where_it_was_opened() {
+        let (mut app, temp) = list_app_with(r#"cat "$dir/list""#, "", "");
+        let list = temp.path().join("list");
+        std::fs::write(&list, "ant\nbee\ncat\nox\n").unwrap();
+        app.load_view();
+        listed(&mut app).await;
+        type_keys(&mut app, "/x");
+        assert_eq!(cursor(&app), "ox");
+
+        // A nearer match is listed while the prompt is open.
+        std::fs::write(&list, "ant\nfox\ncat\nox\n").unwrap();
+        app.load_view();
+        listed(&mut app).await;
+        assert_eq!(cursor(&app), "ox");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(cursor(&app), "fox");
     }
 
     #[tokio::test]

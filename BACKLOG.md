@@ -327,13 +327,14 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   reads a million rows for someone who won't look at them. It needs `filter_var`,
   and can't have a `field` or `score` sort: loading says so, once every tweak is
   in. `jump_bottom` goes to the last row loaded, in any view. A search covers the
-  rows loaded, waits for none, and until the list has ended doesn't go around but
-  says where it looked. A reload reads as far as the cursor and the selected rows
-  were. Opening a view on a row (`select`) still reads until it's found. While
-  the status bar says Portal is loading, `Esc` stops it, in any view, until
-  `jump_bottom`, a reload, or a new listing: rows of a new filter or `vars` sort
-  take over however few, and a reload of the same rows is dropped. `src/rows.rs`
-  stays: ordinary views would otherwise sort everything for every batch
+  rows loaded, waits for none, and until the rows are a whole list doesn't go
+  around but says where it looked. A reload reads as far as the cursor and the
+  selected rows were. Opening a view on a row (`select`) still reads until it's
+  found. While the status bar says Portal is loading, `Esc` stops it, in any
+  view, until `jump_bottom`, a reload, or a new listing: rows of a new filter or
+  `vars` sort take over however few, and a reload of the same rows is dropped.
+  `src/rows.rs` stays: ordinary views would otherwise sort everything for every
+  batch
 - `lazy-list` — `lazy = true` in `[views.X.list]` reads a few screens past the
   cursor and then stops, so the pipe fills and the command waits, as with
   `git log | less`. Portal sends it nothing. How many rows are wanted is worked
