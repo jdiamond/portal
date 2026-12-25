@@ -1,5 +1,6 @@
 use super::*;
 use crate::updates;
+use crate::view::StatusUpdate;
 use futures_util::stream;
 use ratatui::backend::TestBackend;
 

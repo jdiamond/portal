@@ -360,18 +360,15 @@ An `app(toml)` helper for the 63 places that end in
 
 ### decompose-modules — Take what belongs together out of App
 
-`App` has 44 fields and 134 methods, and any method can
+`App` has 44 fields and 135 methods, and any method can
 change any field. Spreading `impl App` over files would hide that, not fix it.
 Take out types that own their fields and rules and say what happened, as `Rows`
 and `ActionMenu` do; none is given `&mut App`. Each step stands alone:
 
-1. **`View` takes in its own updates**: `drain_status` is half a view's own
-   bookkeeping. A view returns what its commands sent, and `App` decides what that
-   does to the cursor and the screen.
-2. **The cursor in `Rows`**: `rows`, `selected`, `selection_moved`, and
+1. **The cursor in `Rows`**: `rows`, `selected`, `selection_moved`, and
    `rows_on_screen` are one thing. `selection_moved` is set in 13 methods; verbs
    such as "the user went there" and "it moved under them" would say why. The
-   riskiest step: a wrong one shows only while rows stream in. After step 1.
+   riskiest step: a wrong one shows only while rows stream in.
 
 Then stop and see. These may follow:
 
@@ -389,6 +386,11 @@ list and four popups.
 
 ## Done
 
+- `view-updates` — a step of `decompose-modules`: a view takes in what its
+  commands sent, in `View::take_updates`, and says what happened in a `News`,
+  without being told whether it is on screen. `App` asks every view, takes the
+  changes to rows from the one on screen, and decides about the cursor, the
+  errors, and what to run again
 - `popups` — a step of `decompose-modules`: help, the error log, a picker, and a
   question are one list in `src/popups.rs`, back to front. Drawing goes through
   it and keys go to its last, so the two orders can't disagree. A kind has its

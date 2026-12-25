@@ -149,3 +149,84 @@ fn the_error_hint_follows_the_key_for_the_log() {
     let footer = app.footer_text().unwrap();
     assert!(footer.ends_with("(1 total)"), "got: {footer}");
 }
+
+/// An action that failed and wants the list run again.
+fn failed_and_reloading(reload: bool) -> StatusUpdate {
+    StatusUpdate::ActionFinished {
+        id: "a".into(),
+        name: "action".into(),
+        error: Some("no".into()),
+        refresh_details: false,
+        reload,
+        invalidates: None,
+    }
+}
+
+/// A view whose list command can't be started, its filter holding what no
+/// environment can.
+fn unstartable(app: &App, name: &str) -> View {
+    let config = Config::from_str(&format!(
+        "[views.{name}.vars]\nq = \"\"\n[views.{name}.list]\nfilter_var = \"q\"\ncommand = \"true\"\n"
+    ))
+    .unwrap();
+    let mut view = View::with_wake(config.active_view(), app.view.wake.clone());
+    view.set_filter("\0");
+    view
+}
+
+fn names(app: &App) -> Vec<(&str, &str)> {
+    app.errors
+        .iter()
+        .map(|(name, message)| (name.as_str(), message.as_str()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_reload_that_cant_start_is_told_after_the_action_that_asked_for_it() {
+    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let mut app = App::new(config, None, None);
+    app.view = unstartable(&app, "v");
+    app.view.action_tx.send(failed_and_reloading(true)).unwrap();
+
+    app.drain_status();
+
+    let start = "starting the view list command";
+    assert_eq!(names(&app), [("action", "no"), ("v", start)]);
+    assert!(app.popups.error_log().is_some(), "as for any failed list");
+}
+
+#[tokio::test]
+async fn another_views_reload_is_told_with_the_rest_of_what_it_says() {
+    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let mut app = App::new(config, None, None);
+    for (name, reload) in [("first", true), ("second", false)] {
+        let view = unstartable(&app, name);
+        view.action_tx.send(failed_and_reloading(reload)).unwrap();
+        app.other_views.push(view);
+    }
+
+    app.drain_status();
+
+    let start = "starting the view list command";
+    assert_eq!(
+        names(&app),
+        [("action", "no"), ("first", start), ("action", "no")]
+    );
+}
+
+#[tokio::test]
+async fn a_list_that_fails_off_screen_opens_the_log() {
+    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let mut app = App::new(config, None, None);
+    let mut other = unstartable(&app, "other");
+    let (tx, rx) = updates::channel(&app.view.wake);
+    other.list_rx = Some(rx);
+    app.other_views.push(other);
+    let error = Some("broke".into());
+    tx.send(StatusUpdate::ListFinished { error }).unwrap();
+
+    app.drain_status();
+
+    assert_eq!(names(&app), [("other", "broke")]);
+    assert!(app.popups.error_log().is_some());
+}

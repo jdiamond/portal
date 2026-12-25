@@ -38,7 +38,7 @@ use crate::ui::scroll::{Move, Scroll};
 use crate::ui::sync::SyncWriter;
 use crate::ui::theme::Theme;
 use crate::updates::Wake;
-use crate::view::{Invalidation, Location, Place, Sought, StatusUpdate, View};
+use crate::view::{Invalidation, Location, News, Place, Sought, View};
 use crate::workers;
 
 use nucleo_matcher::Matcher as FuzzyMatcher;
@@ -1113,130 +1113,30 @@ impl App {
         // A key since may have changed how many rows are enough.
         self.want_rows();
 
-        let mut errors = Vec::new();
-        // The active view's items that are new or changed, and whether its rows
-        // are to be worked out from scratch.
-        let mut changed = Vec::new();
-        let mut reorder = false;
-        let mut active_rows_replaced = false;
-        let mut list_failed = false;
-        let mut received = false;
-        let mut reload_active = false;
-        let mut invalidations = Vec::new();
-        for (view_index, view) in std::iter::once(&mut self.view)
-            .chain(&mut self.other_views)
-            .enumerate()
-        {
-            let active = view_index == 0;
-            let mut stale = Vec::new();
-            let mut reload = false;
-            loop {
-                let update = view
-                    .list_rx
-                    .as_mut()
-                    .and_then(|rx| rx.try_recv().ok())
-                    .or_else(|| view.status_rx.as_mut()?.try_recv().ok())
-                    .or_else(|| view.action_rx.try_recv().ok());
-                let Some(update) = update else {
-                    break;
-                };
-                received = true;
-                match update {
-                    StatusUpdate::Scores { sort, result } => {
-                        if view.scoring.as_ref().is_some_and(|(run, _)| *run == sort) {
-                            view.scoring = None;
-                        }
-                        match result {
-                            Ok(scores) => {
-                                view.scores.insert(sort, scores);
-                                view.scored.insert(sort);
-                                reorder |= active;
-                            }
-                            Err(message) => {
-                                let name = &view.sorts[sort].0;
-                                errors
-                                    .push((view.name.clone(), format!("sort `{name}`: {message}")));
-                            }
-                        }
-                    }
-                    StatusUpdate::DetailsFinished { id, result } => {
-                        view.details_running.remove(&id);
-                        view.fetched.insert(id.clone());
-                        let index = view.index_of(&id);
-                        match result {
-                            Ok(Some(patch)) => {
-                                if let Some(index) = index {
-                                    view.items[index].merge_fields_from(patch);
-                                    changed.extend(Some(index).filter(|_| active));
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(message) => {
-                                view.operation_failed();
-                                let name = index
-                                    .map(|index| view.items[index].display_name().to_string())
-                                    .unwrap_or_else(|| id.clone());
-                                errors.push((name, message));
-                            }
-                        }
-                    }
-                    StatusUpdate::ActionFinished {
-                        id,
-                        name,
-                        error,
-                        refresh_details,
-                        reload: reload_list,
-                        invalidates,
-                    } => {
-                        reload |= reload_list;
-                        if let Some(invalidation) = invalidates {
-                            invalidations.push((view.file.clone(), *invalidation));
-                        }
-                        finish(&mut view.actions_running, &id);
-                        if let Some(message) = error {
-                            view.operation_failed();
-                            errors.push((name, message));
-                        }
-                        if refresh_details {
-                            stale.push(id);
-                        }
-                    }
-                    StatusUpdate::ListItem { item } => {
-                        let index = view.list_item(item);
-                        changed.extend(index.filter(|_| active));
-                    }
-                    StatusUpdate::ListFinished { error } => {
-                        active_rows_replaced |= view.finish_listing(error.is_none()) && active;
-                        if let Some(error) = error {
-                            errors.push((view.name.clone(), error));
-                            list_failed = true;
-                        }
-                    }
-                }
-            }
-            active_rows_replaced |= view.swap_if_ready() && active;
-            let stale: Vec<usize> = stale.iter().filter_map(|id| view.index_of(id)).collect();
-            view.mark_stale(stale);
-            if reload && active {
-                reload_active = true;
-            } else if reload && let Err(error) = view.start_listing() {
-                errors.push((view.name.clone(), error.to_string()));
-            }
-        }
+        let News {
+            received,
+            mut changed,
+            reorder,
+            rows_replaced,
+            list_failed,
+            reload,
+            errors,
+            invalidations,
+        } = self.take_news();
         self.redraw |= received;
-        if active_rows_replaced || reorder || !changed.is_empty() {
+        if rows_replaced || reorder || !changed.is_empty() {
             let kept = selected_id.as_deref().and_then(|id| self.view.index_of(id));
-            if active_rows_replaced && let Some(index) = kept {
+            if rows_replaced && let Some(index) = kept {
                 self.selected = index;
             }
-            if active_rows_replaced || reorder {
+            if rows_replaced || reorder {
                 self.recompute_cache();
             } else {
                 changed.sort_unstable();
                 changed.dedup();
                 self.place_rows(&changed);
             }
-            let gone = active_rows_replaced && kept.is_none();
+            let gone = rows_replaced && kept.is_none();
             if !self.selection_moved || (gone && outdated) {
                 // Its place among rows listed for other vars means nothing
                 // here, though the row itself may yet be listed.
@@ -1263,7 +1163,7 @@ impl App {
         for (name, message) in errors {
             self.push_error(name, message);
         }
-        if reload_active {
+        if reload {
             self.load_view();
         }
         for (file, invalidation) in invalidations {
@@ -1274,6 +1174,33 @@ impl App {
         for view in std::iter::once(&self.view).chain(&self.other_views) {
             view.read_on();
         }
+    }
+
+    /// Ask every view what its commands sent. Changes to rows, and asking to be
+    /// listed again, matter here only from the view on screen. From the others
+    /// comes what counts wherever it happened, and they list again at once.
+    fn take_news(&mut self) -> News {
+        let mut news = self.view.take_updates();
+        for view in &mut self.other_views {
+            let News {
+                received,
+                changed: _,
+                reorder: _,
+                rows_replaced: _,
+                list_failed,
+                reload,
+                errors,
+                invalidations,
+            } = view.take_updates();
+            news.received |= received;
+            news.list_failed |= list_failed;
+            news.errors.extend(errors);
+            news.invalidations.extend(invalidations);
+            if reload && let Err(error) = view.start_listing() {
+                news.errors.push((view.name.clone(), error.to_string()));
+            }
+        }
+        news
     }
 
     /// What an action on `item` makes stale in another view, if it says so.
@@ -3017,19 +2944,6 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
     }
     workers::spawn_details_workers(targets, tx, workers::DETAILS_CONCURRENCY);
     errors
-}
-
-/// Drop one running command for an item. Returns whether others remain.
-fn finish(running: &mut HashMap<String, usize>, id: &str) -> bool {
-    let Some(count) = running.get_mut(id) else {
-        return false;
-    };
-    *count -= 1;
-    if *count == 0 {
-        running.remove(id);
-        return false;
-    }
-    true
 }
 
 fn item_path(item: &Item) -> Option<PathBuf> {

@@ -252,3 +252,29 @@ async fn a_failed_action_still_lists_again_and_says_what_went_wrong() {
     assert_eq!(app.view.items.len(), 3, "nothing was removed");
     assert!(app.errors.iter().all(|(_, message)| message == "no"));
 }
+
+#[tokio::test]
+async fn rows_made_stale_stay_so_when_the_same_news_lists_the_view_again() {
+    let mut app = App::new(Config::from_str(INVALIDATING).unwrap(), None, None);
+    app.view.upsert_item(Item::new("one"));
+    app.view
+        .action_tx
+        .send(StatusUpdate::ActionFinished {
+            id: "one".into(),
+            name: "one".into(),
+            error: None,
+            refresh_details: false,
+            reload: true,
+            invalidates: Some(Box::new(Invalidation {
+                view: "repos".into(),
+                items: Some(vec!["one".into()]),
+            })),
+        })
+        .unwrap();
+
+    app.drain_status();
+
+    assert!(app.view.listing);
+    // Listing again forgets what was stale, so this came after it.
+    assert!(app.view.stale.contains("one"));
+}

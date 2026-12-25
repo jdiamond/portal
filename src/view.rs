@@ -89,6 +89,28 @@ pub struct Invalidation {
     pub items: Option<Vec<String>>,
 }
 
+/// What a view's commands sent since it was last asked, beyond what the view
+/// keeps of it itself.
+#[derive(Default)]
+pub(crate) struct News {
+    /// Whether they sent anything at all.
+    pub received: bool,
+    /// The items that are new or changed, by index.
+    pub changed: Vec<usize>,
+    /// Scores came, so the order may have changed.
+    pub reorder: bool,
+    /// A new list took the rows' place, so they are to be worked out again.
+    pub rows_replaced: bool,
+    /// The list command ended in failure.
+    pub list_failed: bool,
+    /// An action asks for the list command to run again.
+    pub reload: bool,
+    /// What went wrong: the name of the item, view, or action, and the message.
+    pub errors: Vec<(String, String)>,
+    /// What actions made stale in other views, and of which file.
+    pub invalidations: Vec<(String, Invalidation)>,
+}
+
 /// What to restore on returning to a view.
 #[derive(Debug, Default)]
 pub(crate) struct Place {
@@ -170,7 +192,7 @@ pub struct View {
     /// What each sort's command last reported, by item ID.
     pub(crate) scores: HashMap<usize, HashMap<String, f64>>,
     /// Sorts whose scores are from the current load.
-    pub(crate) scored: HashSet<usize>,
+    scored: HashSet<usize>,
     /// The score command running, which is only ever the sort in effect's.
     pub(crate) scoring: Option<(usize, AbortHandle)>,
     /// Keys that apply only while this view is on screen.
@@ -181,7 +203,7 @@ pub struct View {
     /// Items whose details are out of date, or were never fetched.
     pub(crate) stale: HashSet<String>,
     /// Items that have had details, so a stale one is showing old values.
-    pub(crate) fetched: HashSet<String>,
+    fetched: HashSet<String>,
     pub items: Vec<Item>,
     item_indices: HashMap<String, usize>,
     /// What each item's elements showed, by item ID, with the revision of the
@@ -190,7 +212,7 @@ pub struct View {
     /// What the current load's details and score commands report on. Replacing
     /// it cancels them.
     pub(crate) status_tx: Option<UpdateSender>,
-    pub(crate) status_rx: Option<UnboundedReceiver<StatusUpdate>>,
+    status_rx: Option<UnboundedReceiver<StatusUpdate>>,
     /// What the list command reports on, apart from the rest so that it can be
     /// dropped alone, which cancels it.
     pub(crate) list_rx: Option<UnboundedReceiver<StatusUpdate>>,
@@ -198,7 +220,7 @@ pub struct View {
     pub(crate) wake: Wake,
     /// What actions report on, which lasts as long as the view.
     pub(crate) action_tx: UpdateSender,
-    pub(crate) action_rx: UnboundedReceiver<StatusUpdate>,
+    action_rx: UnboundedReceiver<StatusUpdate>,
     /// Items with a details command running.
     pub(crate) details_running: HashSet<String>,
     /// Running actions per item ID.
@@ -842,7 +864,7 @@ impl View {
 
     /// Put a new list in place of the rows once it's time, for the rest to be
     /// added to. Returns whether it did.
-    pub(crate) fn swap_if_ready(&mut self) -> bool {
+    fn swap_if_ready(&mut self) -> bool {
         let ready = self.is_relisting() && (!self.is_reading() || self.replaces_at_once());
         if ready {
             self.swap(false);
@@ -951,6 +973,101 @@ impl View {
             .retain(|id| self.actions_running.contains_key(id));
     }
 
+    /// Take in everything the view's commands have sent, without waiting, and
+    /// say what happened.
+    pub(crate) fn take_updates(&mut self) -> News {
+        let mut news = News::default();
+        let mut stale = Vec::new();
+        loop {
+            let update = self
+                .list_rx
+                .as_mut()
+                .and_then(|rx| rx.try_recv().ok())
+                .or_else(|| self.status_rx.as_mut()?.try_recv().ok())
+                .or_else(|| self.action_rx.try_recv().ok());
+            let Some(update) = update else {
+                break;
+            };
+            news.received = true;
+            match update {
+                StatusUpdate::Scores { sort, result } => {
+                    if self.scoring.as_ref().is_some_and(|(run, _)| *run == sort) {
+                        self.scoring = None;
+                    }
+                    match result {
+                        Ok(scores) => {
+                            self.scores.insert(sort, scores);
+                            self.scored.insert(sort);
+                            news.reorder = true;
+                        }
+                        Err(message) => {
+                            let name = &self.sorts[sort].0;
+                            news.errors
+                                .push((self.name.clone(), format!("sort `{name}`: {message}")));
+                        }
+                    }
+                }
+                StatusUpdate::DetailsFinished { id, result } => {
+                    self.details_running.remove(&id);
+                    self.fetched.insert(id.clone());
+                    let index = self.index_of(&id);
+                    match result {
+                        Ok(Some(patch)) => {
+                            if let Some(index) = index {
+                                self.items[index].merge_fields_from(patch);
+                                news.changed.push(index);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(message) => {
+                            self.operation_failed();
+                            let name = index
+                                .map(|index| self.items[index].display_name().to_string())
+                                .unwrap_or_else(|| id.clone());
+                            news.errors.push((name, message));
+                        }
+                    }
+                }
+                StatusUpdate::ActionFinished {
+                    id,
+                    name,
+                    error,
+                    refresh_details,
+                    reload,
+                    invalidates,
+                } => {
+                    news.reload |= reload;
+                    if let Some(invalidation) = invalidates {
+                        news.invalidations.push((self.file.clone(), *invalidation));
+                    }
+                    finish(&mut self.actions_running, &id);
+                    if let Some(message) = error {
+                        self.operation_failed();
+                        news.errors.push((name, message));
+                    }
+                    if refresh_details {
+                        stale.push(id);
+                    }
+                }
+                StatusUpdate::ListItem { item } => {
+                    news.changed.extend(self.list_item(item));
+                }
+                StatusUpdate::ListFinished { error } => {
+                    news.rows_replaced |= self.finish_listing(error.is_none());
+                    if let Some(error) = error {
+                        news.errors.push((self.name.clone(), error));
+                        news.list_failed = true;
+                    }
+                }
+            }
+        }
+        news.rows_replaced |= self.swap_if_ready();
+        // Looked up only now, since a new list moves rows.
+        let stale: Vec<usize> = stale.iter().filter_map(|id| self.index_of(id)).collect();
+        self.mark_stale(stale);
+        news
+    }
+
     /// Mark items' details out of date. Their old values stay until replaced.
     pub(crate) fn mark_stale(&mut self, indices: impl IntoIterator<Item = usize>) {
         if self.details.is_none() {
@@ -1002,6 +1119,16 @@ impl View {
         let details = self.details_running.iter();
         let actions = self.actions_running.keys();
         details.chain(actions).collect::<HashSet<_>>().len()
+    }
+}
+
+/// Drop one running command for an item.
+fn finish(running: &mut HashMap<String, usize>, id: &str) {
+    if let Some(count) = running.get_mut(id) {
+        *count -= 1;
+        if *count == 0 {
+            running.remove(id);
+        }
     }
 }
 
@@ -1463,5 +1590,217 @@ width = "fill"
             assert_eq!(cells[0][0].text, crate::expr::ERROR_MARKER);
         }
         assert_eq!(reports.take().len(), 1);
+    }
+
+    /// A view with details and a sort by score, and the sending ends of the
+    /// channels its listing and its details and scores report on. Nothing runs.
+    fn reporting_view() -> (View, UpdateSender, UpdateSender) {
+        let config = Config::from_str(
+            "[views.v.list]\ncommand = \"true\"\n[views.v.details]\ncommand = \"true\"\n\
+             [views.v.sorts.used]\nscore = \"true\"\n",
+        )
+        .unwrap();
+        let mut view = View::from_config(config.active_view());
+        view.file = "file.toml".into();
+        let (list, rx) = updates::channel(&view.wake);
+        view.list_rx = Some(rx);
+        let (status, rx) = updates::channel(&view.wake);
+        view.status_rx = Some(rx);
+        view.listing = true;
+        (view, list, status)
+    }
+
+    fn listed(tx: &UpdateSender, id: &str) {
+        let item = named(id, id);
+        tx.send(StatusUpdate::ListItem { item }).unwrap();
+    }
+
+    fn acted(id: &str, error: Option<&str>) -> StatusUpdate {
+        StatusUpdate::ActionFinished {
+            id: id.into(),
+            name: format!("{id}'s name"),
+            error: error.map(Into::into),
+            refresh_details: false,
+            reload: false,
+            invalidates: None,
+        }
+    }
+
+    fn error(name: &str, message: &str) -> (String, String) {
+        (name.into(), message.into())
+    }
+
+    #[test]
+    fn a_view_with_nothing_waiting_has_no_news() {
+        let (mut view, _list, _status) = reporting_view();
+
+        let news = view.take_updates();
+
+        assert!(!news.received && !news.reorder && !news.rows_replaced);
+        assert!(!news.list_failed && !news.reload);
+        assert!(news.changed.is_empty() && news.errors.is_empty());
+        assert!(news.invalidations.is_empty());
+    }
+
+    #[test]
+    fn listed_rows_and_a_failed_end_are_reported_and_kept() {
+        let (mut view, list, _status) = reporting_view();
+        listed(&list, "a");
+        listed(&list, "b");
+        list.send(StatusUpdate::ListFinished {
+            error: Some("broke".into()),
+        })
+        .unwrap();
+
+        let news = view.take_updates();
+
+        assert!(news.received && news.list_failed);
+        assert_eq!(news.changed, [0, 1]);
+        assert_eq!(news.errors, [error("v", "broke")]);
+        assert_eq!(view.items.len(), 2);
+        assert!(!view.listing && view.list_failed);
+    }
+
+    #[test]
+    fn a_new_list_replaces_the_rows_before_the_stale_ones_are_looked_up() {
+        let (mut view, list, _status) = reporting_view();
+        view.upsert_item(named("a", "a"));
+        view.upsert_item(named("b", "b"));
+        view.begin_listing();
+        // Enough to take the rows' place once it has come, short of the end.
+        view.wanted = 1;
+        listed(&list, "b");
+        view.action_tx
+            .send(StatusUpdate::ActionFinished {
+                id: "a".into(),
+                name: "a".into(),
+                error: None,
+                refresh_details: true,
+                reload: false,
+                invalidates: None,
+            })
+            .unwrap();
+
+        let news = view.take_updates();
+
+        assert!(news.rows_replaced && !news.list_failed);
+        assert_eq!(view.items.len(), 1);
+        // `a` isn't among the rows now, so there is nothing of it to mark.
+        assert_eq!(view.stale, HashSet::from(["b".to_string()]));
+    }
+
+    #[test]
+    fn details_are_reported_and_kept() {
+        let (mut view, _list, status) = reporting_view();
+        view.upsert_item(named("a", "alpha"));
+        view.upsert_item(named("b", "beta"));
+        view.details_running.extend(["a".into(), "b".into()]);
+        view.operation_started();
+        let patch = parse_details("a", r#"{"size": "3"}"#).unwrap();
+        for (id, result) in [("a", Ok(patch)), ("b", Err("no".to_string()))] {
+            status
+                .send(StatusUpdate::DetailsFinished {
+                    id: id.into(),
+                    result,
+                })
+                .unwrap();
+        }
+
+        let news = view.take_updates();
+
+        assert_eq!(news.changed, [0]);
+        assert_eq!(news.errors, [error("beta", "no")]);
+        assert_eq!(view.items[0].text("size"), Some("3"));
+        assert!(view.details_running.is_empty());
+        assert_eq!(view.fetched.len(), 2);
+        assert_eq!(view.run_failed, Some(true));
+    }
+
+    #[test]
+    fn scores_are_reported_and_kept() {
+        let (mut view, _list, status) = reporting_view();
+        let scores = HashMap::from([("a".to_string(), 1.0)]);
+        status
+            .send(StatusUpdate::Scores {
+                sort: 0,
+                result: Ok(scores.clone()),
+            })
+            .unwrap();
+
+        let news = view.take_updates();
+
+        assert!(news.reorder && news.errors.is_empty());
+        assert_eq!(view.scores.get(&0), Some(&scores));
+        assert!(view.scored.contains(&0));
+
+        status
+            .send(StatusUpdate::Scores {
+                sort: 0,
+                result: Err("no".into()),
+            })
+            .unwrap();
+
+        let news = view.take_updates();
+
+        assert!(!news.reorder);
+        assert_eq!(news.errors, [error("v", "sort `used`: no")]);
+    }
+
+    #[test]
+    fn a_finished_action_is_reported_and_counted_off() {
+        let (mut view, _list, _status) = reporting_view();
+        view.upsert_item(named("a", "a"));
+        view.actions_running.insert("a".into(), 2);
+        let invalidation = Invalidation {
+            view: "other".into(),
+            items: None,
+        };
+        view.action_tx
+            .send(StatusUpdate::ActionFinished {
+                id: "a".into(),
+                name: "a's name".into(),
+                error: Some("no".into()),
+                refresh_details: true,
+                reload: true,
+                invalidates: Some(Box::new(invalidation.clone())),
+            })
+            .unwrap();
+
+        let news = view.take_updates();
+
+        assert!(news.received && news.reload);
+        assert_eq!(news.errors, [error("a's name", "no")]);
+        assert_eq!(news.invalidations, [("file.toml".into(), invalidation)]);
+        assert!(view.stale.contains("a"));
+        assert_eq!(view.actions_running.get("a"), Some(&1));
+
+        view.action_tx.send(acted("a", None)).unwrap();
+        assert!(!view.take_updates().reload);
+        assert!(view.actions_running.is_empty());
+    }
+
+    #[test]
+    fn updates_are_taken_from_the_list_then_details_then_actions() {
+        let (mut view, list, status) = reporting_view();
+        // Sent in the other order.
+        view.action_tx.send(acted("x", Some("third"))).unwrap();
+        status
+            .send(StatusUpdate::DetailsFinished {
+                id: "a".into(),
+                result: Err("second".into()),
+            })
+            .unwrap();
+        listed(&list, "a");
+        list.send(StatusUpdate::ListFinished {
+            error: Some("first".into()),
+        })
+        .unwrap();
+
+        let news = view.take_updates();
+
+        let messages: Vec<&str> = news.errors.iter().map(|(_, m)| m.as_str()).collect();
+        assert_eq!(messages, ["first", "second", "third"]);
+        // The row was in by the time its details were taken.
+        assert_eq!(news.errors[1].0, "a");
     }
 }

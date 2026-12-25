@@ -1482,3 +1482,73 @@ esac
         assert_eq!(app.view.items[0].text("hit"), hit, "{filter}");
     }
 }
+
+#[tokio::test]
+async fn what_another_view_sends_leaves_the_rows_on_screen_alone() {
+    let source = "[views.v.list]\ncommand = \"true\"\n[views.v.sorts.used]\nscore = \"true\"\n";
+    let config = Config::from_str(source).unwrap();
+    let mut app = App::new(Config::from_str(source).unwrap(), None, None);
+    let mut other = View::with_wake(config.active_view(), app.view.wake.clone());
+    other.upsert_item(Item::new("old"));
+    other.begin_listing();
+    let (tx, rx) = updates::channel(&app.view.wake);
+    other.list_rx = Some(rx);
+    let item = Item::new("new");
+    tx.send(StatusUpdate::ListItem { item }).unwrap();
+    tx.send(StatusUpdate::ListFinished { error: None }).unwrap();
+    other
+        .action_tx
+        .send(StatusUpdate::Scores {
+            sort: 0,
+            result: Ok(HashMap::new()),
+        })
+        .unwrap();
+    // A new row, rather than one of a list taking the rows' place.
+    let mut filling = View::with_wake(config.active_view(), app.view.wake.clone());
+    let (tx, rx) = updates::channel(&app.view.wake);
+    filling.list_rx = Some(rx);
+    let item = Item::new("first");
+    tx.send(StatusUpdate::ListItem { item }).unwrap();
+    app.other_views = vec![other, filling];
+
+    let news = app.take_news();
+
+    assert!(news.received);
+    assert!(news.changed.is_empty() && !news.reorder && !news.rows_replaced);
+    assert_eq!(app.other_views[0].items[0].id, "new", "kept all the same");
+    assert_eq!(app.other_views[1].items.len(), 1);
+
+    app.redraw = false;
+    tx.send(StatusUpdate::ListFinished { error: None }).unwrap();
+    app.drain_status();
+    assert!(app.redraw, "the bars may tell of it");
+}
+
+#[tokio::test]
+async fn a_move_since_counts_before_a_new_list_is_judged_long_enough() {
+    let config = Config::from_str(
+        "[views.v.vars]\nq = \"\"\n[views.v.list]\nfilter_var = \"q\"\ncommand = \"true\"\nlazy = true\n",
+    )
+    .unwrap();
+    let mut app = App::new(config, None, None);
+    app.rows_on_screen.set(10);
+    for index in 0..100 {
+        app.view.upsert_item(Item::new(index.to_string()));
+    }
+    app.recompute_cache();
+    app.view.begin_listing();
+    let (tx, rx) = updates::channel(&app.view.wake);
+    app.view.list_rx = Some(rx);
+    app.want_rows();
+    for index in 0..app.view.wanted {
+        let item = Item::new(index.to_string());
+        tx.send(StatusUpdate::ListItem { item }).unwrap();
+    }
+
+    // Far enough down that what has come is no longer enough.
+    app.move_selection(90);
+    app.drain_status();
+
+    assert!(app.view.is_relisting(), "the old rows are still there");
+    assert_eq!(app.view.items.len(), 100);
+}
