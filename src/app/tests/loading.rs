@@ -1511,10 +1511,10 @@ async fn what_another_view_sends_leaves_the_rows_on_screen_alone() {
     tx.send(StatusUpdate::ListItem { item }).unwrap();
     app.other_views = vec![other, filling];
 
-    let news = app.take_news();
+    let outcome = app.take_updates();
 
-    assert!(news.received);
-    assert!(news.changed.is_empty() && !news.reorder && !news.rows_replaced);
+    assert!(outcome.received);
+    assert!(outcome.changed.is_empty() && !outcome.reorder && !outcome.rows_replaced);
     assert_eq!(app.other_views[0].items[0].id, "new", "kept all the same");
     assert_eq!(app.other_views[1].items.len(), 1);
 

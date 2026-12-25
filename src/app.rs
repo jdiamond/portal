@@ -38,7 +38,7 @@ use crate::ui::scroll::{Move, Scroll};
 use crate::ui::sync::SyncWriter;
 use crate::ui::theme::Theme;
 use crate::updates::Wake;
-use crate::view::{Invalidation, Location, News, Place, Sought, View};
+use crate::view::{Invalidation, Location, Place, Sought, UpdateOutcome, View};
 use crate::workers;
 
 use nucleo_matcher::Matcher as FuzzyMatcher;
@@ -1113,7 +1113,7 @@ impl App {
         // A key since may have changed how many rows are enough.
         self.want_rows();
 
-        let News {
+        let UpdateOutcome {
             received,
             mut changed,
             reorder,
@@ -1122,7 +1122,7 @@ impl App {
             reload,
             errors,
             invalidations,
-        } = self.take_news();
+        } = self.take_updates();
         self.redraw |= received;
         if rows_replaced || reorder || !changed.is_empty() {
             let kept = selected_id.as_deref().and_then(|id| self.view.index_of(id));
@@ -1179,10 +1179,10 @@ impl App {
     /// Ask every view what its commands sent. Changes to rows, and asking to be
     /// listed again, matter here only from the view on screen. From the others
     /// comes what counts wherever it happened, and they list again at once.
-    fn take_news(&mut self) -> News {
-        let mut news = self.view.take_updates();
+    fn take_updates(&mut self) -> UpdateOutcome {
+        let mut outcome = self.view.take_updates();
         for view in &mut self.other_views {
-            let News {
+            let UpdateOutcome {
                 received,
                 changed: _,
                 reorder: _,
@@ -1192,15 +1192,15 @@ impl App {
                 errors,
                 invalidations,
             } = view.take_updates();
-            news.received |= received;
-            news.list_failed |= list_failed;
-            news.errors.extend(errors);
-            news.invalidations.extend(invalidations);
+            outcome.received |= received;
+            outcome.list_failed |= list_failed;
+            outcome.errors.extend(errors);
+            outcome.invalidations.extend(invalidations);
             if reload && let Err(error) = view.start_listing() {
-                news.errors.push((view.name.clone(), error.to_string()));
+                outcome.errors.push((view.name.clone(), error.to_string()));
             }
         }
-        news
+        outcome
     }
 
     /// What an action on `item` makes stale in another view, if it says so.

@@ -387,7 +387,7 @@ list and four popups.
 ## Done
 
 - `view-updates` — a step of `decompose-modules`: a view takes in what its
-  commands sent, in `View::take_updates`, and says what happened in a `News`,
+  commands sent, in `View::take_updates`, and returns an `UpdateOutcome`,
   without being told whether it is on screen. `App` asks every view, takes the
   changes to rows from the one on screen, and decides about the cursor, the
   errors, and what to run again

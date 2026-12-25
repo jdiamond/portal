@@ -92,7 +92,7 @@ pub struct Invalidation {
 /// What a view's commands sent since it was last asked, beyond what the view
 /// keeps of it itself.
 #[derive(Default)]
-pub(crate) struct News {
+pub(crate) struct UpdateOutcome {
     /// Whether they sent anything at all.
     pub received: bool,
     /// The items that are new or changed, by index.
@@ -371,7 +371,7 @@ impl View {
         Self::with_wake(config, Wake::default())
     }
 
-    /// A view that wakes the main loop it's shown by when it has news.
+    /// A view that wakes the main loop it's shown by when it has outcome.
     pub fn with_wake(config: ViewConfig, wake: Wake) -> Self {
         Self::opened(config, wake, Vec::new())
     }
@@ -975,8 +975,8 @@ impl View {
 
     /// Take in everything the view's commands have sent, without waiting, and
     /// say what happened.
-    pub(crate) fn take_updates(&mut self) -> News {
-        let mut news = News::default();
+    pub(crate) fn take_updates(&mut self) -> UpdateOutcome {
+        let mut outcome = UpdateOutcome::default();
         let mut stale = Vec::new();
         loop {
             let update = self
@@ -988,7 +988,7 @@ impl View {
             let Some(update) = update else {
                 break;
             };
-            news.received = true;
+            outcome.received = true;
             match update {
                 StatusUpdate::Scores { sort, result } => {
                     if self.scoring.as_ref().is_some_and(|(run, _)| *run == sort) {
@@ -998,11 +998,12 @@ impl View {
                         Ok(scores) => {
                             self.scores.insert(sort, scores);
                             self.scored.insert(sort);
-                            news.reorder = true;
+                            outcome.reorder = true;
                         }
                         Err(message) => {
                             let name = &self.sorts[sort].0;
-                            news.errors
+                            outcome
+                                .errors
                                 .push((self.name.clone(), format!("sort `{name}`: {message}")));
                         }
                     }
@@ -1015,7 +1016,7 @@ impl View {
                         Ok(Some(patch)) => {
                             if let Some(index) = index {
                                 self.items[index].merge_fields_from(patch);
-                                news.changed.push(index);
+                                outcome.changed.push(index);
                             }
                         }
                         Ok(None) => {}
@@ -1024,7 +1025,7 @@ impl View {
                             let name = index
                                 .map(|index| self.items[index].display_name().to_string())
                                 .unwrap_or_else(|| id.clone());
-                            news.errors.push((name, message));
+                            outcome.errors.push((name, message));
                         }
                     }
                 }
@@ -1036,36 +1037,38 @@ impl View {
                     reload,
                     invalidates,
                 } => {
-                    news.reload |= reload;
+                    outcome.reload |= reload;
                     if let Some(invalidation) = invalidates {
-                        news.invalidations.push((self.file.clone(), *invalidation));
+                        outcome
+                            .invalidations
+                            .push((self.file.clone(), *invalidation));
                     }
                     finish(&mut self.actions_running, &id);
                     if let Some(message) = error {
                         self.operation_failed();
-                        news.errors.push((name, message));
+                        outcome.errors.push((name, message));
                     }
                     if refresh_details {
                         stale.push(id);
                     }
                 }
                 StatusUpdate::ListItem { item } => {
-                    news.changed.extend(self.list_item(item));
+                    outcome.changed.extend(self.list_item(item));
                 }
                 StatusUpdate::ListFinished { error } => {
-                    news.rows_replaced |= self.finish_listing(error.is_none());
+                    outcome.rows_replaced |= self.finish_listing(error.is_none());
                     if let Some(error) = error {
-                        news.errors.push((self.name.clone(), error));
-                        news.list_failed = true;
+                        outcome.errors.push((self.name.clone(), error));
+                        outcome.list_failed = true;
                     }
                 }
             }
         }
-        news.rows_replaced |= self.swap_if_ready();
+        outcome.rows_replaced |= self.swap_if_ready();
         // Looked up only now, since a new list moves rows.
         let stale: Vec<usize> = stale.iter().filter_map(|id| self.index_of(id)).collect();
         self.mark_stale(stale);
-        news
+        outcome
     }
 
     /// Mark items' details out of date. Their old values stay until replaced.
@@ -1634,12 +1637,12 @@ width = "fill"
     fn a_view_with_nothing_waiting_has_no_news() {
         let (mut view, _list, _status) = reporting_view();
 
-        let news = view.take_updates();
+        let outcome = view.take_updates();
 
-        assert!(!news.received && !news.reorder && !news.rows_replaced);
-        assert!(!news.list_failed && !news.reload);
-        assert!(news.changed.is_empty() && news.errors.is_empty());
-        assert!(news.invalidations.is_empty());
+        assert!(!outcome.received && !outcome.reorder && !outcome.rows_replaced);
+        assert!(!outcome.list_failed && !outcome.reload);
+        assert!(outcome.changed.is_empty() && outcome.errors.is_empty());
+        assert!(outcome.invalidations.is_empty());
     }
 
     #[test]
@@ -1652,11 +1655,11 @@ width = "fill"
         })
         .unwrap();
 
-        let news = view.take_updates();
+        let outcome = view.take_updates();
 
-        assert!(news.received && news.list_failed);
-        assert_eq!(news.changed, [0, 1]);
-        assert_eq!(news.errors, [error("v", "broke")]);
+        assert!(outcome.received && outcome.list_failed);
+        assert_eq!(outcome.changed, [0, 1]);
+        assert_eq!(outcome.errors, [error("v", "broke")]);
         assert_eq!(view.items.len(), 2);
         assert!(!view.listing && view.list_failed);
     }
@@ -1681,9 +1684,9 @@ width = "fill"
             })
             .unwrap();
 
-        let news = view.take_updates();
+        let outcome = view.take_updates();
 
-        assert!(news.rows_replaced && !news.list_failed);
+        assert!(outcome.rows_replaced && !outcome.list_failed);
         assert_eq!(view.items.len(), 1);
         // `a` isn't among the rows now, so there is nothing of it to mark.
         assert_eq!(view.stale, HashSet::from(["b".to_string()]));
@@ -1706,10 +1709,10 @@ width = "fill"
                 .unwrap();
         }
 
-        let news = view.take_updates();
+        let outcome = view.take_updates();
 
-        assert_eq!(news.changed, [0]);
-        assert_eq!(news.errors, [error("beta", "no")]);
+        assert_eq!(outcome.changed, [0]);
+        assert_eq!(outcome.errors, [error("beta", "no")]);
         assert_eq!(view.items[0].text("size"), Some("3"));
         assert!(view.details_running.is_empty());
         assert_eq!(view.fetched.len(), 2);
@@ -1727,9 +1730,9 @@ width = "fill"
             })
             .unwrap();
 
-        let news = view.take_updates();
+        let outcome = view.take_updates();
 
-        assert!(news.reorder && news.errors.is_empty());
+        assert!(outcome.reorder && outcome.errors.is_empty());
         assert_eq!(view.scores.get(&0), Some(&scores));
         assert!(view.scored.contains(&0));
 
@@ -1740,10 +1743,10 @@ width = "fill"
             })
             .unwrap();
 
-        let news = view.take_updates();
+        let outcome = view.take_updates();
 
-        assert!(!news.reorder);
-        assert_eq!(news.errors, [error("v", "sort `used`: no")]);
+        assert!(!outcome.reorder);
+        assert_eq!(outcome.errors, [error("v", "sort `used`: no")]);
     }
 
     #[test]
@@ -1766,11 +1769,11 @@ width = "fill"
             })
             .unwrap();
 
-        let news = view.take_updates();
+        let outcome = view.take_updates();
 
-        assert!(news.received && news.reload);
-        assert_eq!(news.errors, [error("a's name", "no")]);
-        assert_eq!(news.invalidations, [("file.toml".into(), invalidation)]);
+        assert!(outcome.received && outcome.reload);
+        assert_eq!(outcome.errors, [error("a's name", "no")]);
+        assert_eq!(outcome.invalidations, [("file.toml".into(), invalidation)]);
         assert!(view.stale.contains("a"));
         assert_eq!(view.actions_running.get("a"), Some(&1));
 
@@ -1796,11 +1799,11 @@ width = "fill"
         })
         .unwrap();
 
-        let news = view.take_updates();
+        let outcome = view.take_updates();
 
-        let messages: Vec<&str> = news.errors.iter().map(|(_, m)| m.as_str()).collect();
+        let messages: Vec<&str> = outcome.errors.iter().map(|(_, m)| m.as_str()).collect();
         assert_eq!(messages, ["first", "second", "third"]);
         // The row was in by the time its details were taken.
-        assert_eq!(news.errors[1].0, "a");
+        assert_eq!(outcome.errors[1].0, "a");
     }
 }
