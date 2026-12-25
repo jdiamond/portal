@@ -5,12 +5,12 @@ use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
-};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph};
 
 use crate::keymap::{self, Action, Key};
 use crate::menu::ActionMenu;
+use crate::ui;
+use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
 
 /// A cell of the short help: an action, shown as the key it is bound to, and a
@@ -54,7 +54,13 @@ pub fn in_help(action: &Action) -> bool {
 }
 
 /// Show the short help, with the keys of the live keymap.
-pub fn help(frame: &mut Frame, area: Rect, keymap: &HashMap<Key, Action>, theme: &Theme) {
+pub fn help(
+    frame: &mut Frame,
+    area: Rect,
+    keymap: &HashMap<Key, Action>,
+    scroll: &Scroll,
+    theme: &Theme,
+) {
     const TITLE: &str = concat!(" Portal ", env!("CARGO_PKG_VERSION"), " ");
 
     // The room inside the border and padding.
@@ -85,15 +91,42 @@ pub fn help(frame: &mut Frame, area: Rect, keymap: &HashMap<Key, Action>, theme:
         height,
     );
     clear(frame, popup_area, theme);
-    let paragraph = Paragraph::new(lines).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .padding(Padding::new(1, 1, 0, 0))
-            .title(TITLE)
-            .border_style(theme.style("popup"))
-            .title_style(theme.style("popup")),
-    );
-    frame.render_widget(paragraph, popup_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .padding(Padding::new(1, 1, 0, 0))
+        .title(TITLE)
+        .border_style(theme.style("popup"))
+        .title_style(theme.style("popup"));
+    let height = block.inner(popup_area).height.into();
+    let (lines, block) = scrolled(lines, height, scroll, block);
+    frame.render_widget(Paragraph::new(lines).block(block), popup_area);
+}
+
+/// The lines of a popup's text to draw in `height` rows, with its block, which
+/// says in the bottom border how far down that is if they aren't all of them.
+/// The lines are already wrapped to the popup's width.
+fn scrolled<'a>(
+    mut lines: Vec<Line<'static>>,
+    height: usize,
+    scroll: &Scroll,
+    block: Block<'a>,
+) -> (Vec<Line<'static>>, Block<'a>) {
+    let all = lines.len();
+    let window = scroll.window(all, height);
+    let block = if all > height {
+        with_place(block, window.end, all)
+    } else {
+        block
+    };
+    lines.truncate(window.end);
+    lines.drain(..window.start);
+    (lines, block)
+}
+
+/// Say at the right of a popup's bottom border that it's at `at` of `of`.
+fn with_place(block: Block<'_>, at: usize, of: usize) -> Block<'_> {
+    let place = format!(" {} ", ui::place(at, of));
+    block.title_bottom(Line::from(place).right_aligned())
 }
 
 /// The short help's lines, a list for each group, to fit `room` columns. A cell
@@ -162,8 +195,14 @@ fn help_lines(keymap: &HashMap<Key, Action>, room: usize) -> Vec<Vec<Line<'stati
         .collect()
 }
 
-/// Show an error log popup with recent errors, or that there are none.
-pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>, theme: &Theme) {
+/// Show an error log popup with the errors, or that there are none.
+pub fn errors(
+    frame: &mut Frame,
+    area: Rect,
+    errors: &VecDeque<(String, String)>,
+    scroll: &Scroll,
+    theme: &Theme,
+) {
     let (popup_area, lines, title) = if errors.is_empty() {
         let popup_area = centered_rect_with_height(13, 3, area);
         (popup_area, vec![Line::from("No errors")], " Errors ".into())
@@ -172,16 +211,16 @@ pub fn errors(frame: &mut Frame, area: Rect, errors: &VecDeque<(String, String)>
     };
     clear(frame, popup_area, theme);
 
-    let paragraph = Paragraph::new(lines).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .padding(Padding::new(1, 1, 0, 0))
-            .title(title)
-            .border_style(theme.style("error"))
-            .title_style(theme.style("error")),
-    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .padding(Padding::new(1, 1, 0, 0))
+        .title(title)
+        .border_style(theme.style("error"))
+        .title_style(theme.style("error"));
+    let height = block.inner(popup_area).height.into();
+    let (lines, block) = scrolled(lines, height, scroll, block);
 
-    frame.render_widget(paragraph, popup_area);
+    frame.render_widget(Paragraph::new(lines).block(block), popup_area);
 }
 
 /// Where the popup of a log with errors goes, what it lists, and its title.
@@ -194,13 +233,13 @@ fn error_list(
     // The room inside the border and padding, for hanging-indent wrapping.
     let inner_width = usize::from(popup_area.width.saturating_sub(4)).max(1);
     let mut lines = Vec::new();
-    for (i, (name, msg)) in errors.iter().rev().take(30).enumerate() {
+    for (i, (name, msg)) in errors.iter().rev().enumerate() {
         let num = errors.len() - i;
         let prefix = format!("  {}. {}: ", num, name);
         lines.extend(wrap_hanging(&prefix, msg, inner_width));
     }
 
-    let full_title = " Errors (c clears, any other key dismisses) ";
+    let full_title = " Errors (c clears, Esc closes) ";
     let short_title = " Errors (c clears) ";
     let room = usize::from(popup_area.width.saturating_sub(2)).max(1);
     let title = if text_width(full_title) <= room {
@@ -216,7 +255,8 @@ fn error_list(
 
 /// Wrap a message after a prefix, such as an error's number and name,
 /// indenting every continuation line to line up with the message. Explicit
-/// newlines in the message also start indented lines.
+/// newlines in the message also start indented lines. With no prefix it is
+/// plain wrapping.
 fn wrap_hanging(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     let prefix_width = text_width(prefix);
@@ -233,7 +273,14 @@ fn wrap_hanging(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>>
     let (indent, mut current, mut current_width, mut base_width, mut has_content) =
         if prefix_width + min_message <= width {
             let indent = " ".repeat(prefix_width);
-            (indent, prefix.to_string(), prefix_width, prefix_width, true)
+            let started = !prefix.is_empty();
+            (
+                indent,
+                prefix.to_string(),
+                prefix_width,
+                prefix_width,
+                started,
+            )
         } else {
             out.push(if prefix_width > width {
                 truncate_text(prefix, width)
@@ -344,17 +391,16 @@ fn char_width(ch: char) -> usize {
     Span::raw(ch.to_string()).width()
 }
 
-/// Ask a question that `Enter` or `y` answers and any other key declines.
-pub fn confirm(frame: &mut Frame, area: Rect, question: &str, theme: &Theme) {
+/// Ask a question that `Enter` or `y` answers and any other key declines,
+/// except those that scroll it.
+pub fn confirm(frame: &mut Frame, area: Rect, question: &str, scroll: &Scroll, theme: &Theme) {
     let width = (area.width * 50 / 100).max(40).min(area.width);
-    // The question wrapped to the room inside the border and padding, with a
-    // line for the answers after a blank one.
+    // The room inside the border and padding.
     let room = usize::from(width.saturating_sub(4)).max(1);
-    let lines = question
-        .lines()
-        .map(|line| line.chars().count().div_ceil(room).max(1))
-        .sum::<usize>();
-    let height = u16::try_from(lines + 4)
+    let text = wrap_hanging("", question, room);
+    let answers = wrap_hanging("", "Enter or y: yes    any other key: no", room);
+    // The question, a blank line, the answers, and the border.
+    let height = u16::try_from(text.len() + 1 + answers.len() + 2)
         .unwrap_or(u16::MAX)
         .min(area.height);
     let popup_area = Rect::new(
@@ -364,22 +410,34 @@ pub fn confirm(frame: &mut Frame, area: Rect, question: &str, theme: &Theme) {
         height,
     );
     clear(frame, popup_area, theme);
-    let body = vec![
-        Line::from(question.to_string()),
-        Line::default(),
-        Line::styled("Enter or y: yes    any other key: no", theme.style("muted")),
-    ];
-    let paragraph = Paragraph::new(body)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .padding(Padding::new(1, 1, 0, 0))
-                .title(" Confirm ")
-                .border_style(theme.style("popup"))
-                .title_style(theme.style("popup")),
-        )
-        .wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, popup_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .padding(Padding::new(1, 1, 0, 0))
+        .title(" Confirm ")
+        .border_style(theme.style("popup"))
+        .title_style(theme.style("popup"));
+    let inner = block.inner(popup_area);
+    // The answers always show. The question has the rows above them, less the
+    // blank one where that leaves it any.
+    let answers_height = u16::try_from(answers.len())
+        .unwrap_or(u16::MAX)
+        .min(inner.height);
+    let above = inner.height - answers_height;
+    let text_height = if above > 1 { above - 1 } else { above };
+    let (text, block) = scrolled(text, text_height.into(), scroll, block);
+    frame.render_widget(block, popup_area);
+    let text_area = Rect {
+        height: text_height,
+        ..inner
+    };
+    frame.render_widget(Paragraph::new(text), text_area);
+    let answers_area = Rect {
+        y: inner.bottom() - answers_height,
+        height: answers_height,
+        ..inner
+    };
+    let answers = Paragraph::new(answers).style(theme.style("muted"));
+    frame.render_widget(answers, answers_area);
 }
 
 /// Show a menu, with its tabs if it has any and a line for what's been typed.
@@ -452,12 +510,20 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
     let height = u16::try_from(entries.len().max(1) + 3 + tab_rows).unwrap_or(u16::MAX);
     let popup_area = centered_rect_with_height(popup_width, height, area);
     clear(frame, popup_area, theme);
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::ALL)
         .padding(Padding::new(1, 1, 0, 0))
         .title(format!(" {} ", menu.heading))
         .border_style(theme.style("border"));
     let inner = block.inner(popup_area);
+    // The list has what the tabs and the query leave.
+    let above = u16::try_from(tab_rows + 1).unwrap_or(u16::MAX);
+    let shown = usize::from(inner.height.saturating_sub(above));
+    menu.shown.set(shown);
+    let selected = menu.selected.min(entries.len().saturating_sub(1));
+    if entries.len() > shown {
+        block = with_place(block, selected + 1, entries.len());
+    }
     frame.render_widget(block, popup_area);
     let mut rows = Vec::with_capacity(3);
     if tab_rows > 0 {
@@ -481,7 +547,7 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
         .collect();
     let mut state = ListState::default();
     if !items.is_empty() {
-        state.select(Some(menu.selected.min(items.len() - 1)));
+        state.select(Some(selected));
     }
     let list = List::new(items)
         .highlight_style(theme.style("current"))
@@ -648,7 +714,7 @@ mod tests {
         }
         let theme = Theme::default();
         terminal
-            .draw(|frame| errors(frame, frame.area(), &error_log, &theme))
+            .draw(|frame| errors(frame, frame.area(), &error_log, &Scroll::default(), &theme))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let cells: Vec<Vec<String>> = (0..height)
@@ -833,7 +899,18 @@ mod tests {
     }
 
     #[test]
-    fn errors_stay_newest_first_and_show_at_most_thirty() {
+    fn plain_wrapping_keeps_blank_lines_and_adds_none() {
+        let wrapped = |text: &str| -> Vec<String> {
+            let lines = wrap_hanging("", text, 8);
+            lines.into_iter().map(|line| line.to_string()).collect()
+        };
+        assert_eq!(wrapped("abcdefghij k"), ["abcdefgh", "ij k"]);
+        assert_eq!(wrapped("one\n\ntwo"), ["one", "", "two"]);
+        assert_eq!(wrapped("\ntwo\n"), ["", "two"]);
+    }
+
+    #[test]
+    fn every_error_is_listed_newest_first() {
         let log: Vec<(String, String)> = (1..=35)
             .map(|i| ("v".to_string(), format!("m{i}")))
             .collect();
@@ -844,26 +921,23 @@ mod tests {
             .filter(|line| !line.is_empty())
             .collect();
 
-        assert_eq!(shown.len(), 30);
+        assert_eq!(shown.len(), 35);
         assert!(shown[0].starts_with("  35. v: m35"), "got: {:?}", shown[0]);
-        assert!(shown[29].starts_with("  6. v: m6"), "got: {:?}", shown[29]);
+        assert!(shown[34].starts_with("  1. v: m1"), "got: {:?}", shown[34]);
     }
 
     #[test]
-    fn the_title_says_c_clears_and_other_keys_dismiss() {
+    fn the_title_says_how_to_clear_and_close() {
         let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
         let mut log = VecDeque::new();
         log.push_back(("v".to_string(), "broke".to_string()));
         let theme = Theme::default();
         terminal
-            .draw(|frame| errors(frame, frame.area(), &log, &theme))
+            .draw(|frame| errors(frame, frame.area(), &log, &Scroll::default(), &theme))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let top: String = (0..80).map(|x| buffer[(x, 3)].symbol()).collect();
-        assert!(
-            top.contains("Errors (c clears, any other key dismisses)"),
-            "got: {top}"
-        );
+        assert!(top.contains("Errors (c clears, Esc closes)"), "got: {top}");
     }
 
     #[test]
@@ -873,12 +947,12 @@ mod tests {
         log.push_back(("v".to_string(), "broke".to_string()));
         let theme = Theme::default();
         terminal
-            .draw(|frame| errors(frame, frame.area(), &log, &theme))
+            .draw(|frame| errors(frame, frame.area(), &log, &Scroll::default(), &theme))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let top: String = (0..40).map(|x| buffer[(x, 3)].symbol()).collect();
         assert!(top.contains("Errors (c clears)"), "got: {top}");
-        assert!(!top.contains("dismisses"), "got: {top}");
+        assert!(!top.contains("closes"), "got: {top}");
         assert!(!top.contains('…'), "title was clipped: {top}");
     }
 }

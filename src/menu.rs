@@ -1,5 +1,6 @@
 /// A list to choose from, narrowed by typing: the actions for the current item,
 /// the views to open, or the themes to use.
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -8,6 +9,7 @@ use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 
 use crate::config::ViewOrigin;
 use crate::keymap::Action;
+use crate::ui::scroll::Move;
 
 /// Which tab a menu entry belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +122,8 @@ pub struct ActionMenu {
     pub query: String,
     /// Position among the visible entries.
     pub selected: usize,
+    /// How many entries fit, as of the last draw, which says how far a page is.
+    pub shown: Cell<usize>,
 }
 
 impl ActionMenu {
@@ -135,6 +139,7 @@ impl ActionMenu {
             show_hidden: false,
             query: String::new(),
             selected: 0,
+            shown: Cell::new(0),
         }
     }
 
@@ -194,6 +199,10 @@ impl ActionMenu {
 
     pub fn handle_key(&mut self, key: KeyEvent) -> MenuOutcome {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(movement) = Move::of(key.code) {
+            self.go(movement);
+            return MenuOutcome::Stay;
+        }
         match key.code {
             KeyCode::Esc => return MenuOutcome::Close,
             KeyCode::Char('c') if control => return MenuOutcome::Close,
@@ -203,10 +212,8 @@ impl ActionMenu {
                     None => MenuOutcome::Stay,
                 };
             }
-            KeyCode::Up => self.move_by(-1),
-            KeyCode::Down => self.move_by(1),
-            KeyCode::Char('p' | 'k') if control => self.move_by(-1),
-            KeyCode::Char('n' | 'j') if control => self.move_by(1),
+            KeyCode::Char('p' | 'k') if control => self.go(Move::Up),
+            KeyCode::Char('n' | 'j') if control => self.go(Move::Down),
             KeyCode::Tab => {
                 self.cycle_tab(!key.modifiers.contains(KeyModifiers::SHIFT));
             }
@@ -243,8 +250,9 @@ impl ActionMenu {
         self.selected = 0;
     }
 
-    fn move_by(&mut self, delta: isize) {
+    /// Move the highlight through the visible entries.
+    fn go(&mut self, movement: Move) {
         let last = self.visible().len().saturating_sub(1);
-        self.selected = self.selected.saturating_add_signed(delta).min(last);
+        self.selected = movement.apply(self.selected, self.shown.get(), last);
     }
 }

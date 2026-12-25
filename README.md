@@ -727,7 +727,8 @@ picker's **Item** tab. There is no default key.
 An action with `confirm` puts a question over the list before it runs, and runs
 only if you press `Enter` or `y`. Any other key, `Esc` included, declines, so
 the question is the last thing between a keystroke and something you can't
-undo:
+undo. The exception is the keys that [scroll](#popups-that-scroll): they never
+answer, and do nothing where the whole question fits.
 
 ```toml
 remove = { run = 'git worktree remove {{path}}', confirm = '{"Remove worktree " + item.name + "?"}' }
@@ -1153,6 +1154,27 @@ of them:
 notice_duration = 5000
 ```
 
+### The error log
+
+`e` opens the errors, newest first, as far back as the last 100. It
+[scrolls](#popups-that-scroll), and opens at the top, to which a new error
+brings it back. `c` clears it and closes it. `Esc`, `Ctrl+C`, `e`, and `q` close
+it and keep the errors. Other keys do nothing.
+
+### Popups that scroll
+
+The error log, a [question](#asking-first), and the `?` help scroll when they
+don't fit: with the keys that move through the list (`j`, `k`, `g`, and `G` as
+shipped), and always with `Up`, `Down`, `PageUp`, `PageDown`, `Home`, and `End`.
+The wheel works too in terminals that send it as arrow keys. The bottom border
+then says at its right end how far you've read, as `30 of 80`: the last line
+showing, of all of them.
+
+A picker with more entries than fit says there where the highlighted one is, as
+`12 of 100`, among those the typed text leaves. Letters are text in a picker, so
+it moves with `Up`, `Down`, `PageUp`, `PageDown`, `Home`, and `End` (and
+`Ctrl+P` or `Ctrl+K` up, `Ctrl+N` or `Ctrl+J` down).
+
 ## Theme
 
 A theme says how Portal looks: a style for each *class*. A view doesn't pick
@@ -1307,9 +1329,10 @@ Enter** from the `a` picker's **Global** tab.
 Press `?` in the TUI for a few lines on getting around, with the keys in effect,
 and `a` for [everything there is to do](#actions) and its keys.
 
-Every action shown there works from it, except moving, which does nothing, so
-scrolling leaves it open: a key for one closes it and does that, `Enter` for the
-default action included. `Esc`, `Ctrl+C`, and `?` close it. Keys for anything not
+Every action shown there works from it, except moving, which only
+[scrolls](#popups-that-scroll) the help where it doesn't fit, so scrolling
+leaves it open: a key for one closes it and does that, `Enter` for the default
+action included. `Esc`, `Ctrl+C`, and `?` close it. Keys for anything not
 shown do nothing, even a key bound straight to the default action.
 
 There are two levels, with the same syntax. A view's `[views.NAME.keybindings]` apply
@@ -1361,8 +1384,9 @@ only some can tell `<S-Enter>` from `<Enter>`, or `<S-Space>` from `<Space>`.
 While you're typing a filter or search query, characters are text. In the
 filter prompt, a key bound to `clear` or `clear_filter` still works if it isn't a
 character, such as `<Esc>` or `<C-u>`. In the search prompt, `Esc` cancels the
-prompt and restores the active search, while `Enter` commits it. The pickers have fixed keys: `Esc` or `Ctrl+C` closes them, and `Tab`/`Shift+Tab`
-cycles tabs when there are tabs.
+prompt and restores the active search, while `Enter` commits it. The pickers
+have fixed keys: `Esc` or `Ctrl+C` closes them, `Tab`/`Shift+Tab` cycles tabs
+when there are tabs, and [these move](#popups-that-scroll).
 
 ### Shell modes
 

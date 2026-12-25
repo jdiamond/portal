@@ -3,6 +3,7 @@ pub mod bar;
 pub mod elements;
 pub mod list;
 pub mod popup;
+pub mod scroll;
 pub mod sync;
 pub mod theme;
 
@@ -87,6 +88,11 @@ pub(crate) fn resolve_widths(columns: &[ColumnDef], widest: &[usize]) -> Vec<Con
             }
         })
         .collect()
+}
+
+/// Say where `at` is among `of`, as in the status bar and a popup's border.
+pub(crate) fn place(at: usize, of: usize) -> String {
+    format!("{at} of {of}")
 }
 
 fn line_width(line: &Line) -> usize {

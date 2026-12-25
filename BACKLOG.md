@@ -16,21 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### popup-scroll — Say when a popup has more, and scroll the error log
-
-- The error log takes `c` to clear it and any other key to close it. It shows the
-  newest 30 errors, cut off where the popup ends, so a long one can't be read to
-  its end. It should scroll with the arrow keys, and so with the wheel, and only
-  close on `Esc` or `q`.
-- Build scrolling text once, for the error log and `view-output` to share. The
-  pickers already scroll, as lists that keep the highlighted row in view.
-- The pickers scroll with `Up`/`Down`, `Ctrl+N`/`Ctrl+P`, and the wheel, but
-  nothing says there is more below. Show where you are, as `12 / 100`, and add
-  page keys.
-- A question (`confirm`) too long for the terminal is cut off as well. Anything
-  but `Enter` or `y` declines it, so scrolling does too. Decide whether that
-  needs more than a sign that it was cut.
-
 ### empty-message — Let a view say what an empty list means
 
 An empty view says something general. A view could say what it means there, such
@@ -142,7 +127,10 @@ renders it, with paging off: `git show --color=always`, or a pipe to `bat
 --color=always --paging=never -l diff` or `delta --paging=never`. Portal turns
 the color codes into its own (there are crates for it, such as `ansi-to-tui`) and
 scrolls, with a limit on how much it keeps. A pager is still better for a very
-long commit. Do `popup-scroll` first, so that they scroll the same way.
+long commit. It scrolls as the error log does (see `popup-scroll`): wrap the
+text to the popup's width, keeping the colors, and give `Scroll` the lines. The
+error log wraps again at every draw, which its 100 errors can afford; a long
+output may want its wrapped lines kept until the width changes.
 
 ### output-search — Search what a command printed
 
@@ -323,7 +311,6 @@ opens, which is when a prompt can be answered.
 - The `repos` key table omits `y` (Yazi).
 - Don't present lazygit, zoxide, yazi, jq, or npm as Portal requirements; state
   each view's needs where the view is described.
-- Document `e` (`show_errors`).
 - Move shell integration into Quick start; keep the detail section below.
 - Replace "startup query" with "startup filter"; document `startup_action` and
   the single-match rule, including what multiple matches show.
@@ -396,6 +383,15 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `popup-scroll` — no popup is cut off without saying so. The error log scrolls
+  and shows every error it keeps, the last 100, and only `Esc`, `Ctrl+C`, `c`,
+  and the keys for quitting and for the log close it. A question too long for the
+  screen scrolls above its answers, which always show, and moving never declines
+  it. The help scrolls too. The bottom border says the last line showing, as
+  `30 of 80`, and a picker the highlighted entry's place. The keys for moving
+  through the list scroll, and `Up`, `Down`, the page keys, `Home`, and `End`
+  always do. Pickers gained those last four. Scrolling text is `Scroll` in
+  `src/ui/scroll.rs`, which takes lines already wrapped to the popup's width
 - `short-help` — `?` explains a few keys in words written for someone new,
   instead of listing them all, which the action picker does. The words are one
   table in `src/ui/popup.rs`, the keys are the live ones, and a cell with no key

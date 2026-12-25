@@ -373,7 +373,8 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
         Slot::Position => {
             let row = app.current_row()? + 1;
             let shown = app.filtered_indices().len();
-            all(vec![Form::whole(format!("{row} of {shown}{}", more(app)))])
+            let place = crate::ui::place(row, shown);
+            all(vec![Form::whole(format!("{place}{}", more(app)))])
         }
         Slot::Hints => {
             // At a prompt the keys are text.
