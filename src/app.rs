@@ -931,23 +931,23 @@ impl App {
         } else if let Some(stopped) = view.stopped.filter(|_| self.needs_every_row()) {
             stopped
         } else {
-            self.rows_by_cursor()
+            let marks = view.awaited_marks().filter_map(|id| view.index_of(id));
+            let row = marks.max().unwrap_or(0).max(self.cursor_depth());
+            self.rows_past(row)
         };
     }
 
-    /// How many rows are enough for where the cursor is, and for any selected
-    /// rows that are being looked for. Where the cursor is among rows listed for
-    /// other vars says nothing about the ones to come, so they count from the
-    /// top.
-    fn rows_by_cursor(&self) -> usize {
-        let view = &self.view;
-        let cursor = if view.outdated() {
-            0
-        } else {
-            self.cursor_row()
-        };
-        let marks = view.awaited_marks().filter_map(|id| view.index_of(id));
-        let row = marks.max().unwrap_or(0).max(cursor);
+    /// How many rows down the cursor is. Where it is among rows listed for other
+    /// vars says nothing about the ones to come, so then it counts as the top.
+    fn cursor_depth(&self) -> usize {
+        match self.view.outdated() {
+            true => 0,
+            false => self.cursor_row(),
+        }
+    }
+
+    /// How many rows to read for one of them: its screen, and a few more.
+    fn rows_past(&self, row: usize) -> usize {
         let screen = self.screen();
         (row / screen + 1 + SCREENS_AHEAD) * screen
     }
@@ -970,7 +970,8 @@ impl App {
     /// the cursor needs if that's more. That is worked out only now: under a
     /// sort, rows read later can push the cursor down, and it would never end.
     fn stop_reading(&mut self) {
-        self.view.stopped = Some(self.view.loaded().max(self.rows_by_cursor()));
+        let by_cursor = self.rows_past(self.cursor_depth());
+        self.view.stopped = Some(self.view.loaded().max(by_cursor));
         self.view.seeking = None;
         self.view.select = None;
     }
@@ -8333,9 +8334,18 @@ each = {{ run = 'true', mode = "background", run_on = "matching" }}
     /// The numbers from 1 on, which never end.
     const ENDLESS: &str = r#"awk 'BEGIN { while (1) print ++i }'"#;
 
+    /// The same, from a command that also starts a child, and says what processes
+    /// the two are. The child ends with the command, however that ends: when it's
+    /// killed, its group is, and otherwise it kills the child.
+    const ENDLESS_WITH_CHILD: &str = r#"
+sleep 30 >/dev/null 2>&1 &
+trap 'kill $!' EXIT
+echo $$ $! > "$dir/processes"
+awk 'BEGIN { while (1) print ++i }'"#;
+
     /// An app on view `v`, whose list command is lazy. It starts by logging the
-    /// run, its process, and that of a child it leaves running. `list` prints the
-    /// rows, `view` goes in the view's table, and `keys` in the list command's.
+    /// run. `list` prints the rows, `view` goes in the view's table, and `keys`
+    /// in the list command's.
     fn lazy_app_with(list: &str, view: &str, keys: &str) -> (App, tempfile::TempDir) {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().display();
@@ -8354,8 +8364,6 @@ lazy = true
 {keys}
 command = """
 echo "[$q$order]" >> "$dir/runs"
-sleep 1000 >/dev/null 2>&1 &
-echo $$ $! > "$dir/processes"
 {list}
 """
 
@@ -8417,7 +8425,7 @@ back = {{ view = "v", select = "300" }}
         assert!(!app.view.listing || app.view.is_held_back());
     }
 
-    /// The processes the list command last started: its own, and its child.
+    /// The processes of the last `ENDLESS_WITH_CHILD`: its own, and its child.
     fn list_processes(temp: &tempfile::TempDir) -> Vec<i32> {
         let processes = std::fs::read_to_string(temp.path().join("processes")).unwrap();
         processes
@@ -8436,7 +8444,7 @@ back = {{ view = "v", select = "300" }}
 
     #[tokio::test]
     async fn a_lazy_list_is_read_a_few_screens_past_the_cursor() {
-        let (mut app, temp) = lazy_app(ENDLESS).await;
+        let (mut app, temp) = lazy_app(ENDLESS_WITH_CHILD).await;
         assert_eq!(title_of(&app), "v · 40+");
         assert!(list_processes(&temp).iter().all(|&process| alive(process)));
 
@@ -8683,6 +8691,24 @@ back = {{ view = "v", select = "300" }}
     }
 
     #[tokio::test]
+    async fn escape_during_a_reload_reads_no_further_for_selected_rows() {
+        let (mut app, temp) =
+            lazy_app(r#"seq 60; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 61 1000"#).await;
+        press(&mut app, KeyCode::Char('G'));
+        listed(&mut app).await;
+        toggle(&mut app, &["1000"]);
+        press(&mut app, KeyCode::Char('g'));
+
+        flag(&temp, "hold");
+        app.dispatch_action(Action::Reload);
+        drain_until(&mut app, |app| app.view.loaded() == 60).await;
+        press(&mut app, KeyCode::Esc);
+        app.drain_status();
+        assert!(!app.view.is_relisting() && !app.loading());
+        assert_eq!(title_of(&app), "v · 60+ · 1 selected, 1 hidden");
+    }
+
+    #[tokio::test]
     async fn escape_before_there_is_a_screenful_reads_the_first_few() {
         let (mut app, temp) = lazy_app_with(
             r#"seq 5; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 6 1000"#,
@@ -8731,7 +8757,7 @@ back = {{ view = "v", select = "300" }}
     #[tokio::test]
     async fn rows_for_another_filter_count_from_the_top() {
         // What matches comes at once, and then it looks for more.
-        let list = r#"if [ -z "$q" ]; then seq 3000; else seq 200; sleep 1000; fi"#;
+        let list = r#"if [ -z "$q" ]; then seq 3000; else seq 200; sleep 30; fi"#;
         for (row, stays) in [(None, "1"), (Some(25), "26")] {
             let (mut app, _temp) = lazy_app_with(list, "", "filter_var = \"q\"");
             app.load_view();
@@ -8764,7 +8790,7 @@ back = {{ view = "v", select = "300" }}
 
     #[tokio::test]
     async fn a_reload_of_a_lazy_list_swaps_in_as_much_as_is_wanted() {
-        let (mut app, temp) = lazy_app(ENDLESS).await;
+        let (mut app, temp) = lazy_app(ENDLESS_WITH_CHILD).await;
         app.move_selection(25);
         read_ahead(&mut app).await;
         assert_eq!(title_of(&app), "v · 60+");
@@ -8887,7 +8913,7 @@ back = {{ view = "v", select = "300" }}
 
     #[tokio::test]
     async fn history_keeps_a_waiting_list_and_goes_on_with_it() {
-        let (mut app, temp) = lazy_app(ENDLESS).await;
+        let (mut app, temp) = lazy_app(ENDLESS_WITH_CHILD).await;
         app.move_selection(25);
         read_ahead(&mut app).await;
         run_named(&mut app, "away");
@@ -8936,6 +8962,20 @@ back = {{ view = "v", select = "300" }}
             let index = app.view.upsert_item(Item::new(name));
             app.place_rows(&[index]);
             assert_eq!(app.widest_content(vec![1]), [widest], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_taller_terminal_reads_on_once_it_is_drawn() {
+        let (mut app, _temp) = lazy_app(ENDLESS).await;
+        // What woke it for those rows is over, and nothing else is to come.
+        app.view.wake.clone().woken().await;
+        let mut terminal = Terminal::new(TestBackend::new(60, 52)).unwrap();
+        let mut events = no_events();
+        while app.view.loaded() == 40 {
+            let turn = app.turn(&mut terminal, &mut events);
+            let turned = tokio::time::timeout(PROMPTLY, turn).await;
+            assert!(turned.expect("drawing wakes it").unwrap());
         }
     }
 
