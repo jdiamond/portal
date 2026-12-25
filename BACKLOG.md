@@ -84,6 +84,22 @@ match in memory.
 - Maybe later: `values = ["open", "closed"]` on a filter, and a picker that
   offers them and types `state:open` into the prompt.
 
+### type-to-filter — Start by typing, as fzf does
+
+Low priority: an option for those who'd rather type first and use keys second,
+as in fzf and television. Portal is of two minds about it now. Letters in a list are
+keys, and `=` opens the filter prompt; letters in a picker are always text.
+
+- A setting for all of Portal, not for a view: it's the user's taste, and it
+  shouldn't take changing every view. It would cover lists and pickers alike, so
+  that either can be made to act like the other.
+- The filter prompt has to do more first. In a picker, `Up` and `Down` move while
+  you type and `Enter` runs what is highlighted. In a list's prompt neither
+  moves, and `Enter` only leaves the prompt. Making the prompt act like a picker
+  may be worth it without the setting.
+- To decide: how to reach the keys for actions while typing. fzf uses `Ctrl` and
+  `Alt` keys only; `Esc` could leave the prompt with the filter kept, as in Vim.
+
 ### simpler-selection — Keep only what a reload still shows
 
 An idea to try only after using `lazy-limits` for a while. After a reload, keep
