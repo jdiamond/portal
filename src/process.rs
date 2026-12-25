@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, ProcessSession};
-use signal_hook::consts::SIGINT;
+use signal_hook::consts::{SIGINT, SIGPIPE};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
@@ -302,6 +302,13 @@ pub(crate) fn ended_by_interrupt(status: ExitStatus) -> bool {
     status.signal() == Some(SIGINT) || status.code() == Some(128 + SIGINT)
 }
 
+/// Whether a command ended because what was reading its output had quit, as a
+/// pager does when left before the end: killed by `SIGPIPE`, or a shell saying
+/// so with status 141.
+pub(crate) fn ended_by_broken_pipe(status: ExitStatus) -> bool {
+    status.signal() == Some(SIGPIPE) || status.code() == Some(128 + SIGPIPE)
+}
+
 /// A signal that ends Portal doesn't reach other sessions, so kill them first
 /// and then let the signal take its usual effect. A `SIGINT` meant for a
 /// command in the [`Foreground`] is left to it. Call from within a runtime.
@@ -412,6 +419,21 @@ mod tests {
         assert!(!ended_by_interrupt(status("exit 1")));
         assert!(!ended_by_interrupt(status("kill -TERM $$")));
         assert!(!ended_by_interrupt(status("true")));
+    }
+
+    #[test]
+    fn a_command_whose_reader_quit_is_told_from_a_failed_one() {
+        let status = |script: &str| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .status()
+                .unwrap()
+        };
+        assert!(ended_by_broken_pipe(status("kill -PIPE $$")));
+        assert!(ended_by_broken_pipe(status("exit 141")));
+        assert!(!ended_by_broken_pipe(status("exit 1")));
+        assert!(!ended_by_broken_pipe(status("kill -TERM $$")));
+        assert!(!ended_by_broken_pipe(status("true")));
     }
 
     #[tokio::test]

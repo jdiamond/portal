@@ -406,7 +406,8 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
   the rows yet, and otherwise stops reading and keeps what has come. A view with
   no rows keeps its title and headers, and says why, such as
   `Nothing matches "text"`. Bytes that aren't UTF-8 are replaced, so they no
-  longer end a list. A tab in a cell shows as a space
+  longer end a list. A tab in a cell shows as a space. Then, a foreground
+  command ended by `SIGPIPE`, as when a pager is left early, isn't a failure
 - `commits-view` — `c` in `repos` and `worktrees` goes to a `commits` view of
   `git log`, the first built-in view to use `lazy`, `filter_var`, and `vars`
   sorts. It opens at once in 1.4 million commits. One filter, of the commit

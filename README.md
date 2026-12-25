@@ -681,6 +681,10 @@ command running and the rows after it; Portal stays open. This is so for any
 foreground action, on one row or many. A command that ends with status 130, as
 programs that read `Ctrl+C` themselves do, stops the rest too.
 
+A command ended by `SIGPIPE`, or with status 141, hasn't failed: what was reading
+its output quit first, as a pager does when you leave it before the end. Nothing
+is reported, the rest still run, and what the action refreshes is refreshed.
+
 ### Copying a field
 
 An action with `copy` copies a value for the current item to the system

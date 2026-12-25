@@ -836,7 +836,8 @@ impl App {
                 break;
             }
             match status {
-                Ok(status) if !status.success() => {
+                // Leaving a pager early is no failure of what fed it.
+                Ok(status) if !status.success() && !process::ended_by_broken_pipe(status) => {
                     self.push_error(target.item_name, format!("exited with {status}"));
                 }
                 Err(error) => self.push_error(target.item_name, error.to_string()),
@@ -12403,6 +12404,53 @@ up = {{ run = "[ {{{{name}}}} != b ] || kill -INT $$", run_on = "selected", refr
         let mut stale: Vec<&String> = app.view.stale.iter().collect();
         stale.sort();
         assert_eq!(stale, ["a", "b"]);
+    }
+
+    #[test]
+    fn a_command_whose_reader_quit_counts_as_a_success() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = temp.path().join("log").display().to_string();
+        let config = Config::from_str(&format!(
+            r#"{defaults}
+[views.v]
+[views.v.list]
+command = "true"
+[views.v.details]
+command = "true"
+[views.v.actions]
+up = {{ run = "echo {{{{name}}}} >> '{log}'; case {{{{name}}}} in a) kill -PIPE $$ ;; b) exit 141 ;; c) exit 1 ;; esac", run_on = "selected", refresh = "details" }}
+mark = {{ run = "kill -PIPE $$", invalidates = {{ view = "v", item = '{{item.name}}' }} }}
+[views.v.keybindings]
+"u" = "up"
+"m" = "mark"
+"#,
+            defaults = include_str!("../config/defaults.toml"),
+        ))
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        for id in ["a", "b", "c", "d"] {
+            let mut item = Item::new(id);
+            item.set_value("name", serde_json::Value::String(id.into()));
+            app.view.upsert_item(item);
+        }
+        app.recompute_cache();
+        toggle(&mut app, &["a", "b", "c", "d"]);
+
+        press(&mut app, KeyCode::Char('u'));
+        run_waiting(&mut app);
+
+        assert_eq!(lines(&temp, "log"), ["a", "b", "c", "d"]);
+        let failed: Vec<&String> = app.errors.iter().map(|(name, _)| name).collect();
+        assert_eq!(failed, ["c"], "any other failure is still one");
+        assert_eq!(app.notice, None);
+        assert_eq!(app.view.stale.len(), 4);
+
+        app.view.stale.clear();
+        cursor_on(&mut app, "b");
+        press(&mut app, KeyCode::Char('m'));
+        run_waiting(&mut app);
+        assert_eq!(app.view.stale.iter().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(app.errors.len(), 1);
     }
 
     #[tokio::test]
