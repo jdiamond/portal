@@ -353,22 +353,56 @@ the machine is overloaded: 5 of 25 full runs with 40 busy loops on 10 cores.
 A guess, not confirmed: the signal reaches another thread after the child has
 been reaped. Find out whether it's the test or Portal.
 
-### split-tests — Move large test modules out of their source files
+### split-tests — Move tests out of their source files
 
-Put the tests of `app.rs`, `config.rs`, and `keymap.rs` in child `tests.rs`
-files (`#[cfg(test)] mod tests;`, e.g. `src/app/tests.rs`), leaving small test
-modules inline unless a uniform rule is wanted. Keep integration tests in
-`tests/`. Child modules keep private access; share helpers in a test-only
-module rather than widening production visibility.
+One rule for every file: `#[cfg(test)] mod tests;`, with the tests in
+`src/NAME/tests.rs`, which is where Rust looks. A size limit would be the
+arbitrary rule to avoid. `tests/` keeps the integration tests.
 
-### decompose-modules — Split the big orchestrators by seam
+1. The code of `main.rs` that isn't starting Portal (`Args`, `--list`, `--init`)
+   goes to `cli.rs` in the library, and the zsh script to a file of its own.
+   Otherwise the tests of `main.rs` would be `src/tests.rs`.
+2. Move every `mod tests`. Let `cargo fmt` dedent: doing it any other way changes
+   what is inside raw strings.
+3. Divide the tests of `app` by what the user does, in `src/app/tests/`. They
+   press keys on a whole `App`, so they stay its tests whatever is taken out of
+   it. `perf.rs` goes there too.
 
-After tests move out, `app.rs` and `config.rs` are still large. Don't split by line count or scatter `impl App` across arbitrary files.
-Extract cohesive pieces when touched: from `app.rs`, shell command
-templating/quoting/execution and view history (`OpenFile`, back/forward,
-`Place`), plus narrower accessors or a screen view-model instead of many
-`pub(crate)` fields; from `config.rs`, validation and glob/file discovery, with
-re-exports to avoid churn. Accept the rest until a feature needs the seam.
+Maybe after: one `app(toml)` helper for the 63 places that end in
+`App::new(config, None, None)`, and one name for each helper written twice.
+
+### decompose-modules — Take what belongs together out of App
+
+After `split-tests`. `App` has 47 fields and 134 methods, and any method can
+change any field. Spreading `impl App` over files would hide that, not fix it.
+Take out types that own their fields and rules and say what happened, as `Rows`
+and `ActionMenu` do; none is given `&mut App`. Each step stands alone:
+
+1. **`Popups`**: help, the error log, a picker, and a question in one list, back to
+   front. Drawing goes through it and keys go to its last, so they can't disagree.
+   It isn't one `Option`, since the error log opens by itself and can lie under a
+   picker.
+2. **`View` takes in its own updates**: `drain_status` is half a view's own
+   bookkeeping. A view returns what its commands sent, and `App` decides what that
+   does to the cursor and the screen.
+3. **The cursor in `Rows`**: `rows`, `selected`, `selection_moved`, and
+   `rows_on_screen` are one thing. `selection_moved` is set in 13 methods; verbs
+   such as "the user went there" and "it moved under them" would say why. The
+   riskiest step: a wrong one shows only while rows stream in. After step 2.
+
+Then stop and see. These may follow:
+
+- **`Prompt`**: what is being typed, for a filter or a search, in place of six
+  fields that must agree. What is in effect stays in `App`. Reopening the filter
+  prompt would put the text cursor at the end.
+- The terminal, command text, and `run_rows` to files of their own; `run_rows`
+  needs only a way to report errors.
+- What the pickers offer: about 200 lines that only read.
+
+Looked at and left alone: `config.rs` and `keymap.rs`, long but read in order;
+`back` and `forward`, about 40 lines; components, a strict message and update
+loop, and a state machine for modes, which are for apps with more screens than one
+list and four popups.
 
 ## Done
 
