@@ -1129,6 +1129,7 @@ impl Config {
             }
             validate_list(&view.list, &view.name)?;
             validate_filter_var(view)?;
+            validate_lazy(view)?;
             if let Some(details) = &view.details
                 && details.command.trim().is_empty()
             {
@@ -1688,6 +1689,26 @@ fn validate_filter_var(view: &ViewConfig) -> Result<()> {
     }
 }
 
+/// A lazy view reads only as far as the cursor has gone, so what goes by every
+/// row has to come from its list command.
+fn validate_lazy(view: &ViewConfig) -> Result<()> {
+    if !view.list.lazy {
+        return Ok(());
+    }
+    let name = &view.name;
+    if view.list.filter_var.is_none() {
+        anyhow::bail!(
+            "views.{name}.list.lazy: a lazy view's list command has to do the filtering; set `filter_var`, or turn `lazy` off"
+        );
+    }
+    if let Some((sort, _)) = view.sorts.iter().find(|(_, sort)| sort.is_local()) {
+        anyhow::bail!(
+            "views.{name}.sorts.{sort}: a lazy view can't sort by `field` or `score`, which take every row; use `vars`, remove the sort, or turn `lazy` off"
+        );
+    }
+    Ok(())
+}
+
 /// A sort orders by one thing. Where that is vars, they must be the view's to
 /// set.
 fn validate_sort(sort: &SortConfig, view: &ViewConfig, path: &str) -> Result<()> {
@@ -2013,11 +2034,64 @@ value = "x""#,
     #[test]
     fn a_list_is_lazy_only_if_it_says_so() {
         let lazy = |list: &str| {
-            let config = Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{list}"));
+            let config = Config::from_str(&format!(
+                "[views.v.vars]\nq = \"\"\n[views.v.list]\ncommand = \"true\"\nfilter_var = \"q\"\n{list}"
+            ));
             config.unwrap().views[0].list.lazy
         };
         assert!(!lazy(""));
         assert!(lazy("lazy = true"));
+    }
+
+    #[test]
+    fn a_lazy_view_leaves_filtering_and_sorting_to_its_list_command() {
+        // The file as written is checked only with the config's tweaks on it.
+        let load = |view: &str, tweak: &str| {
+            let base = format!(
+                "[views.v]\n[views.v.vars]\nq = \"\"\n[views.v.list]\ncommand = \"true\"\n{view}"
+            );
+            let (_temp, path) = config_with(
+                &format!("view_files = [\"v.toml\"]\ndefault_view = \"v\"\n{tweak}"),
+                &[("v.toml", base)],
+            );
+            Config::load(Some(path)).map(|_| ())
+        };
+        let error = |view: &str, tweak: &str| format!("{:#}", load(view, tweak).unwrap_err());
+        let lazy = "lazy = true\nfilter_var = \"q\"\n";
+
+        assert!(load(lazy, "").is_ok());
+        assert!(
+            load(
+                lazy,
+                "[views.v.vars]\no = \"\"\n[views.v.sorts.s]\nvars = { o = \"x\" }\n"
+            )
+            .is_ok()
+        );
+
+        // No filter of its own, written so or made lazy by a tweak.
+        for (view, tweak) in [("lazy = true\n", ""), ("", "[views.v.list]\nlazy = true\n")] {
+            let error = error(view, tweak);
+            assert!(error.contains("views.v.list.lazy: "), "{error}");
+            assert!(
+                error.contains("set `filter_var`, or turn `lazy` off"),
+                "{error}"
+            );
+        }
+        assert!(load("lazy = true\n", "[views.v.list]\nfilter_var = \"q\"\n").is_ok());
+        assert!(load("lazy = true\n", "[views.v.list]\nlazy = false\n").is_ok());
+
+        // A sort that takes every row.
+        for source in ["field = \"name\"", "score = \"true\""] {
+            let sort = format!("[views.v.sorts.big]\n{source}\n");
+            for (view, tweak) in [(format!("{lazy}{sort}"), ""), (lazy.to_string(), &sort)] {
+                let error = error(&view, tweak);
+                assert!(error.contains("views.v.sorts.big: "), "{error}");
+                assert!(error.contains("use `vars`, remove the sort"), "{error}");
+            }
+            let view = format!("{lazy}{sort}");
+            assert!(load(&view, "[views.v.sorts]\nbig = false\n").is_ok());
+            assert!(load(&view, "[views.v.list]\nlazy = false\n").is_ok());
+        }
     }
 
     #[test]

@@ -32,7 +32,7 @@ use crate::ui;
 use crate::ui::sync::SyncWriter;
 use crate::ui::theme::Theme;
 use crate::updates::Wake;
-use crate::view::{Invalidation, Location, Look, Place, Seek, StatusUpdate, View};
+use crate::view::{Invalidation, Location, Place, StatusUpdate, View};
 use crate::workers;
 
 use nucleo_matcher::Matcher as FuzzyMatcher;
@@ -900,56 +900,36 @@ impl App {
 
     // ── how much of the list to read ──
 
-    /// Whether something in effect goes by every row of the list, and so would
-    /// go wrong with only some of them.
-    fn needs_every_row(&self) -> bool {
-        let view = &self.view;
-        let filtering = view.filter_var().is_none() && !self.filter_text().is_empty();
-        filtering
-            || view.sorts_locally()
-            || !self.search_query.is_empty()
-            || view.select.is_some()
-            || view.seeking.is_some()
-            // One an action was run on may be gone, so it's looked for only as
-            // far as where it was.
-            || view.awaited_marks().any(|id| !view.acted_on.contains(id))
-    }
-
-    /// Whether all of a lazy list is being read, for something that needs it.
-    fn reading_everything(&self) -> bool {
-        let view = &self.view;
-        view.is_lazy() && view.listing && view.stopped.is_none() && self.needs_every_row()
-    }
-
     /// Work out how many rows the view on screen wants: all of them if it isn't
-    /// lazy or something needs them, or else a few screens past the cursor. It
-    /// goes by whole screens, so that not every step reads.
+    /// lazy or is looking for a row to select, or else a few screens past the
+    /// cursor. It goes by whole screens, so that not every step reads.
     fn want_rows(&mut self) {
-        let view = &self.view;
-        self.view.wanted = if !view.is_lazy() || self.reading_everything() {
+        // Moving the cursor gives up on a row to select.
+        if self.selection_moved {
+            self.view.select = None;
+        }
+        self.view.wanted = if !self.view.is_lazy() || self.view.select.is_some() {
             usize::MAX
-        } else if let Some(stopped) = view.stopped.filter(|_| self.needs_every_row()) {
-            stopped
         } else {
-            let marks = view.awaited_marks().filter_map(|id| view.index_of(id));
-            let row = marks.max().unwrap_or(0).max(self.cursor_depth());
-            self.rows_past(row)
+            let screen = self.screen();
+            (self.depth() / screen + 1 + SCREENS_AHEAD) * screen
         };
     }
 
-    /// How many rows down the cursor is. Where it is among rows listed for other
-    /// vars says nothing about the ones to come, so then it counts as the top.
-    fn cursor_depth(&self) -> usize {
-        match self.view.outdated() {
-            true => 0,
-            false => self.cursor_row(),
+    /// How many rows down the cursor is, or in a reload the furthest down of it
+    /// and the selected rows. Places among rows listed for other vars say
+    /// nothing about the ones to come, so then it's the top.
+    fn depth(&self) -> usize {
+        let view = &self.view;
+        if view.outdated() {
+            return 0;
         }
-    }
-
-    /// How many rows to read for one of them: its screen, and a few more.
-    fn rows_past(&self, row: usize) -> usize {
-        let screen = self.screen();
-        (row / screen + 1 + SCREENS_AHEAD) * screen
+        // Only rows that stay on screen through a reload have an old place.
+        let selected = view.is_relisting().then_some(&view.marked);
+        let places = selected.into_iter().flatten();
+        places
+            .filter_map(|id| view.index_of(id))
+            .fold(self.cursor_row(), usize::max)
     }
 
     /// How many rows make a screenful, which is one until it has been drawn.
@@ -959,6 +939,7 @@ impl App {
 
     /// Whether the user is waiting for rows: the first screen of them, a new
     /// list, or all of them. Reading ahead of the cursor isn't worth a word.
+    /// While they are, `clear` stops the loading.
     pub(crate) fn loading(&self) -> bool {
         let view = &self.view;
         let waited_for =
@@ -966,21 +947,10 @@ impl App {
         view.is_reading() && waited_for
     }
 
-    /// Stop reading everything, and settle for the rows there are, or as many as
-    /// the cursor needs if that's more. That is worked out only now: under a
-    /// sort, rows read later can push the cursor down, and it would never end.
-    fn stop_reading(&mut self) {
-        let by_cursor = self.rows_past(self.cursor_depth());
-        self.view.stopped = Some(self.view.loaded().max(by_cursor));
-        self.view.seeking = None;
+    /// Stop the loading the status bar reports, and give up on a row to select.
+    fn stop_loading(&mut self) {
         self.view.select = None;
-    }
-
-    /// Something new goes by the rows, so wanting them all starts again, and
-    /// what the cursor was to go to no longer holds.
-    fn ask_anew(&mut self) {
-        self.view.stopped = None;
-        self.view.seeking = None;
+        self.view.stop_loading();
     }
 
     /// Why the rows on screen can't be taken for all that match, if they can't:
@@ -1071,9 +1041,7 @@ impl App {
         let Some(id) = self.view.select.clone() else {
             return;
         };
-        if self.selection_moved {
-            self.view.select = None;
-        } else if let Some(index) = self.view.index_of(&id)
+        if let Some(index) = self.view.index_of(&id)
             && self.rows.contains(index)
         {
             self.selected = index;
@@ -1154,9 +1122,10 @@ impl App {
             let mut reload = false;
             loop {
                 let update = view
-                    .status_rx
+                    .list_rx
                     .as_mut()
                     .and_then(|rx| rx.try_recv().ok())
+                    .or_else(|| view.status_rx.as_mut()?.try_recv().ok())
                     .or_else(|| view.action_rx.try_recv().ok());
                 let Some(update) = update else {
                     break;
@@ -1275,7 +1244,6 @@ impl App {
                 self.clamp_selection();
             }
         }
-        self.follow_seek();
         if !self.view.listing {
             self.view.select = None;
         }
@@ -1409,7 +1377,6 @@ impl App {
         self.filter_typed_at = None;
         if self.filter_unapplied() {
             self.applied_filter = self.typed_filter().to_string();
-            self.ask_anew();
         }
         // Where the list command filters, a new filter is a new list.
         if self.view.filter_var().is_some() {
@@ -1490,7 +1457,6 @@ impl App {
         self.view.anchor = Some(id);
         // The cursor was used where it is, so it stays with that row.
         self.selection_moved = true;
-        self.view.seeking = None;
     }
 
     /// Select the rows shown from the last one toggled to the cursor, or only
@@ -1510,7 +1476,6 @@ impl App {
             self.view.marked.insert(self.view.items[index].id.clone());
         }
         self.selection_moved = true;
-        self.view.seeking = None;
     }
 
     /// How many selected rows aren't shown: the filter hides them, or a new list
@@ -1525,8 +1490,6 @@ impl App {
     fn clear_search(&mut self) {
         self.search_query.clear();
         self.search_direction = SearchDirection::Forward;
-        let looking = |seek: &mut Seek| matches!(seek, Seek::Match(_));
-        self.view.seeking.take_if(looking);
     }
 
     fn start_search(&mut self, direction: SearchDirection) {
@@ -1545,30 +1508,24 @@ impl App {
     /// Preview the typed search from where the prompt opened, without narrowing
     /// the list.
     fn update_search_preview(&mut self) {
-        let input = self.search_textarea.lines()[0].to_string();
-        if input != self.search_query {
-            self.search_query = input;
-            self.ask_anew();
-        }
+        self.search_query = self.search_textarea.lines()[0].to_string();
+        self.search_from_origin();
+    }
+
+    /// Look for the search from where its prompt opened, and go back there if
+    /// nothing matches. Returns whether something did.
+    fn search_from_origin(&mut self) -> bool {
         let Some(saved) = self.search_prompt.as_ref() else {
-            return;
+            return false;
         };
         let origin_moved = saved.selection_moved;
         let origin = self.shown_row(saved.origin.as_deref());
-        let found = self.look_for(Look {
-            from: self.id_of(origin.unwrap_or(self.selected)),
-            including: true,
-            direction: self.search_direction,
-            seen: 0,
-        });
+        let from = origin.unwrap_or(self.selected);
+        let found = self.look_for(from, true, self.search_direction);
         if !found {
             self.return_to(origin, origin_moved);
         }
-    }
-
-    /// The ID of the item with this list index.
-    fn id_of(&self, index: usize) -> Option<String> {
-        self.view.items.get(index).map(|item| item.id.clone())
+        found
     }
 
     /// The list index of the row with this ID, if it's one of those shown.
@@ -1594,15 +1551,16 @@ impl App {
     }
 
     fn finish_search_prompt(&mut self) {
+        self.search_query = self.search_textarea.lines()[0].to_string();
+        // Rows may have come since the last key, and only now is it time to say
+        // that there is no match.
+        let missed = !self.search_query.is_empty() && !self.search_from_origin();
         self.searching = false;
         self.search_prompt = None;
-        let input = self.search_textarea.lines()[0].to_string();
-        if input.is_empty() {
-            self.search_query.clear();
-        } else {
-            self.search_query = input;
-        }
         self.search_textarea = filter_input(&self.theme, String::new());
+        if missed {
+            self.say_no_match(self.search_direction);
+        }
     }
 
     fn cancel_search_prompt(&mut self) {
@@ -1612,85 +1570,84 @@ impl App {
         };
         self.search_query = saved.query;
         self.search_direction = saved.direction;
-        self.view.seeking = None;
         let origin = self.shown_row(saved.origin.as_deref());
         self.return_to(origin, saved.selection_moved);
         self.search_textarea = filter_input(&self.theme, String::new());
     }
 
     /// The first of the rows shown that matches the active search, looking from
-    /// a row on and around the end of the list. While all of a list is being
-    /// read, what is past the end isn't known, so that is as far as it goes.
-    fn find_search_match(&self, look: &Look) -> Option<usize> {
+    /// the item `from`, or from an end of the list if that isn't shown. It goes
+    /// around the end only once no more rows can come.
+    fn find_search_match(
+        &self,
+        from: usize,
+        including: bool,
+        direction: SearchDirection,
+    ) -> Option<usize> {
         let indices = self.rows.indices();
-        if indices.is_empty() || self.search_query.is_empty() {
+        if self.search_query.is_empty() {
             return None;
         }
-        let partial = self.reading_everything();
-        let from = self
-            .shown_row(look.from.as_deref())
-            .and_then(|index| self.rows.position(index));
+        let from = self.rows.position(from);
         // The rows from the start of the look on, and those before it.
-        let (ahead, behind) = match look.direction {
+        let (ahead, behind) = match direction {
             SearchDirection::Forward => {
-                let start = from.map_or(0, |row| row + usize::from(!look.including));
+                let start = from.map_or(0, |row| row + usize::from(!including));
                 let (behind, ahead) = indices.split_at(start);
                 (ahead, behind)
             }
             SearchDirection::Backward => {
-                let end = from.map_or(indices.len(), |row| row + usize::from(look.including));
+                let end = from.map_or(indices.len(), |row| row + usize::from(including));
                 indices.split_at(end)
             }
         };
-        let behind = if partial { &[] } else { behind };
-        let ahead = ahead.iter().filter(|&&index| index >= look.seen);
+        let behind = if self.view.listing { &[] } else { behind };
         let matches = |&index: &&usize| {
             let cells = self.view.cells(&self.view.items[*index], &self.reports);
             ui::item_matches_search(&self.view.table.columns, &cells, &self.search_query)
         };
-        let found = match look.direction {
-            SearchDirection::Forward => ahead.chain(behind).find(matches),
+        let found = match direction {
+            SearchDirection::Forward => ahead.iter().chain(behind).find(matches),
             SearchDirection::Backward => behind.iter().chain(ahead).rfind(matches),
         };
         found.copied()
     }
 
-    /// Move to a match of the active search. If there is none yet but more rows
-    /// are being read, keep looking as they arrive. Returns whether it moved.
-    fn look_for(&mut self, look: Look) -> bool {
-        let found = self.find_search_match(&look);
-        if let Some(index) = found {
-            self.selected = index;
-            self.selection_moved = true;
-        }
-        let keep_looking =
-            found.is_none() && !self.search_query.is_empty() && self.reading_everything();
-        self.view.seeking = keep_looking.then_some(Seek::Match(Look {
-            seen: self.view.items.len(),
-            ..look
-        }));
-        found.is_some()
+    /// Move to a match of the active search among the rows there are. Returns
+    /// whether there was one.
+    fn look_for(&mut self, from: usize, including: bool, direction: SearchDirection) -> bool {
+        let Some(found) = self.find_search_match(from, including, direction) else {
+            return false;
+        };
+        self.selected = found;
+        self.selection_moved = true;
+        // Whatever was said of an earlier look no longer holds.
+        self.notice = None;
+        true
     }
 
-    /// Move the cursor to where it was asked to go, if the list has come to that.
-    fn follow_seek(&mut self) {
-        match self.view.seeking.clone() {
-            Some(Seek::Bottom) if !self.view.listing => self.jump_bottom(),
-            Some(Seek::Match(look)) => {
-                self.look_for(look);
-            }
-            _ => {}
+    /// Say that a search found nothing, where that isn't the last word: more
+    /// rows may come, so say how many it had to look in. Once the list has
+    /// ended it has been around them all, and there is nothing to add.
+    fn say_no_match(&mut self, direction: SearchDirection) {
+        if !self.view.listing {
+            return;
         }
+        let side = match direction {
+            SearchDirection::Forward => "below",
+            SearchDirection::Backward => "above",
+        };
+        let count = self.rows.indices().len();
+        let rows = if count == 1 { "row" } else { "rows" };
+        let message = format!("No match {side} in {count} loaded {rows}");
+        self.notice = Some((message, Instant::now()));
     }
 
-    /// Move to the next or previous match of the active search, wrapping around.
+    /// Move to the next or previous match of the active search.
     fn step_search(&mut self, direction: SearchDirection) {
-        self.look_for(Look {
-            from: self.id_of(self.selected),
-            including: false,
-            direction,
-            seen: 0,
-        });
+        if !self.search_query.is_empty() && !self.look_for(self.selected, false, direction) {
+            self.say_no_match(direction);
+        }
     }
 
     fn handle_key(&mut self, key: KeyEvent) {
@@ -1781,7 +1738,7 @@ impl App {
                     self.running = false;
                 }
             }
-            Action::Clear if self.reading_everything() => self.stop_reading(),
+            Action::Clear if self.loading() => self.stop_loading(),
             // The selection goes only once there is nothing else to clear.
             Action::Clear => {
                 if self.filter_text().is_empty() && self.search_query.is_empty() {
@@ -1804,7 +1761,7 @@ impl App {
             Action::NavigateDown => self.move_selection(1),
             Action::NavigateUp => self.move_selection(-1),
             Action::JumpTop => {
-                self.view.seeking = None;
+                self.view.select = None;
                 self.jump_top();
             }
             Action::JumpBottom => self.jump_bottom(),
@@ -2736,7 +2693,6 @@ impl App {
         if self.view.active_sort == sort {
             return;
         }
-        self.ask_anew();
         // A sort that sets vars, or the one left behind, lists again.
         self.relist_with(|view| view.active_sort = sort);
         // Listing again has started the score command, if the sort has one.
@@ -2758,16 +2714,6 @@ impl App {
         };
         self.selected = shown.get(row).copied().unwrap_or(0);
         self.selection_moved = true;
-        self.view.seeking = None;
-
-        // Scrolling on reads on, even if few of the rows it reads are shown.
-        let ahead = SCREENS_AHEAD * self.screen();
-        let loaded = self.view.loaded();
-        if delta > 0
-            && let Some(wanted) = &mut self.view.stopped
-        {
-            *wanted = (*wanted).max((loaded + ahead).saturating_sub(last - row));
-        }
     }
 
     /// The items matching the current filter, best matches first and otherwise
@@ -2829,10 +2775,6 @@ impl App {
         if !stayed {
             self.auto_widths.get_mut().1.clear();
         }
-        // A search under way has yet to look at these as they are now.
-        if let (Some(Seek::Match(look)), Some(&first)) = (&mut self.view.seeking, items.first()) {
-            look.seen = look.seen.min(first);
-        }
     }
 
     fn clamp_selection(&mut self) {
@@ -2848,13 +2790,11 @@ impl App {
         }
     }
 
-    /// Put the cursor on the last row, which in a lazy list takes reading to its
-    /// end first.
+    /// Put the cursor on the last row loaded. Going there asks for more, so a
+    /// list that was stopped goes on being read.
     fn jump_bottom(&mut self) {
-        self.ask_anew();
-        if self.view.is_lazy() && self.view.listing {
-            self.view.seeking = Some(Seek::Bottom);
-        } else if let Some(&last) = self.rows.indices().last() {
+        self.view.stopped = false;
+        if let Some(&last) = self.rows.indices().last() {
             self.selected = last;
             self.selection_moved = true;
         }
@@ -4104,7 +4044,7 @@ command = "cat '{}'"
             HashMap::from([("/c".into(), 1.0), ("/b".into(), 2.0), ("/a".into(), 0.5)]),
         );
         let (tx, rx) = updates::channel(&app.view.wake);
-        app.view.status_rx = Some(rx);
+        app.view.list_rx = Some(rx);
         let arrive = |app: &mut App, path: &str| {
             let mut item = Item::new(path);
             item.set_value("path", serde_json::Value::String(path.into()));
@@ -6890,6 +6830,7 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
         app.selected = 0;
         app.view.upsert_item(Item::new("a"));
 
+        app.want_rows();
         app.apply_select();
 
         assert_eq!(app.selected, 0);
@@ -7100,8 +7041,8 @@ command = "true"
         };
         let (active_tx, active_rx) = tokio::sync::mpsc::unbounded_channel();
         let (other_tx, other_rx) = tokio::sync::mpsc::unbounded_channel();
-        app.view.status_rx = Some(active_rx);
-        app.other_views[0].status_rx = Some(other_rx);
+        app.view.list_rx = Some(active_rx);
+        app.other_views[0].list_rx = Some(other_rx);
         active_tx.send(patch("main")).unwrap();
         other_tx.send(patch("work")).unwrap();
         app.drain_status();
@@ -7436,7 +7377,7 @@ narrow = {{ view = "v", with = {{ q = "b" }} }}
     /// Wait for the listing to send this many updates, without reading them.
     async fn queued(app: &App, count: usize) {
         for _ in 0..600 {
-            if app.view.status_rx.as_ref().unwrap().len() >= count {
+            if app.view.list_rx.as_ref().unwrap().len() >= count {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -8343,10 +8284,17 @@ trap 'kill $!' EXIT
 echo $$ $! > "$dir/processes"
 awk 'BEGIN { while (1) print ++i }'"#;
 
-    /// An app on view `v`, whose list command is lazy. It starts by logging the
-    /// run. `list` prints the rows, `view` goes in the view's table, and `keys`
-    /// in the list command's.
-    fn lazy_app_with(list: &str, view: &str, keys: &str) -> (App, tempfile::TempDir) {
+    /// Ten rows, then nothing until `hold` is gone, and then up to a thousand.
+    /// They all fit in the pipe, so `printed` appears whether they are read or
+    /// not.
+    const HELD: &str = r#"seq 10
+while [ -e "$dir/hold" ]; do sleep 0.01; done
+seq 11 1000; touch "$dir/printed""#;
+
+    /// An app on view `v`, whose list command starts by logging the run. `list`
+    /// prints the rows, `view` goes in the view's table, and `keys` in the list
+    /// command's.
+    fn list_app_with(list: &str, view: &str, keys: &str) -> (App, tempfile::TempDir) {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().display();
         let config = Config::from_str(&format!(
@@ -8360,20 +8308,11 @@ q = ""
 order = ""
 
 [views.v.list]
-lazy = true
 {keys}
 command = """
 echo "[$q$order]" >> "$dir/runs"
 {list}
 """
-
-[views.v.sorts.field]
-field = "name"
-order = "desc"
-
-[views.v.sorts.score]
-score = "echo 5 7"
-order = "desc"
 
 [views.v.sorts.vars]
 vars = {{ order = "down" }}
@@ -8392,6 +8331,7 @@ back = {{ view = "v", select = "300" }}
 [keybindings]
 "=" = "filter"
 "/" = "search"
+"?" = "search_backward"
 "n" = "search_next"
 "N" = "search_previous"
 "j" = "navigate_down"
@@ -8403,13 +8343,18 @@ back = {{ view = "v", select = "300" }}
         ))
         .unwrap();
         let app = App::new(config, None, None);
-        // Ten rows fit, so forty are wanted at first.
+        // Ten rows fit, so a lazy view wants forty at first.
         app.rows_on_screen.set(10);
         (app, temp)
     }
 
+    /// A lazy view, whose list command does the filtering.
+    fn lazy_app_with(list: &str, view: &str) -> (App, tempfile::TempDir) {
+        list_app_with(list, view, "lazy = true\nfilter_var = \"q\"")
+    }
+
     async fn lazy_app(list: &str) -> (App, tempfile::TempDir) {
-        let (mut app, temp) = lazy_app_with(list, "", "");
+        let (mut app, temp) = lazy_app_with(list, "");
         app.load_view();
         read_ahead(&mut app).await;
         (app, temp)
@@ -8423,6 +8368,11 @@ back = {{ view = "v", select = "300" }}
         })
         .await;
         assert!(!app.view.listing || app.view.is_held_back());
+    }
+
+    /// Wait until this many rows have come of the listing under way.
+    async fn loaded(app: &mut App, rows: usize) {
+        drain_until(app, |app| app.view.loaded() == rows).await;
     }
 
     /// The processes of the last `ENDLESS_WITH_CHILD`: its own, and its child.
@@ -8440,6 +8390,10 @@ back = {{ view = "v", select = "300" }}
 
     fn cursor(app: &App) -> &str {
         &app.current_item().expect("a row under the cursor").id
+    }
+
+    fn said(app: &App) -> &str {
+        app.live_notice().unwrap_or_default()
     }
 
     #[tokio::test]
@@ -8488,123 +8442,126 @@ back = {{ view = "v", select = "300" }}
         app.drain_status();
         assert!(!app.take_redraw());
 
-        // Reading ahead isn't waited for, but a first screen or every row is.
+        // Reading ahead isn't waited for, but a first screen is.
         app.move_selection(10);
         app.drain_status();
         assert!(app.view.is_reading() && !app.loading());
-        press(&mut app, KeyCode::Char('G'));
-        app.drain_status();
+        let (mut app, _temp) = lazy_app_with(ENDLESS, "");
+        app.load_view();
         assert!(app.activity().unwrap().contains("Loading v..."));
-        let (mut app, _temp) = lazy_app_with(ENDLESS, "", "");
-        app.load_view();
-        assert!(app.loading());
     }
 
     #[tokio::test]
-    async fn what_goes_by_every_row_reads_them_all() {
-        let asks: [(&str, fn(&mut App), &str, &str); 5] = [
-            (
-                "a filter",
-                |app| filter_by(app, "999"),
-                "v · 1 / 1000",
-                "999",
-            ),
-            ("a field", |app| sort_by(app, "field"), "v · 1000", "999"),
-            ("scores", |app| sort_by(app, "score"), "v · 1000", "7"),
-            (
-                "the bottom",
-                |app| press(app, KeyCode::Char('G')),
-                "v · 1000",
-                "1000",
-            ),
-            ("a search", |app| type_keys(app, "/999"), "v · 1000", "999"),
+    async fn only_moving_through_a_lazy_list_reads_more_of_it() {
+        let (mut app, temp) = lazy_app(ENDLESS).await;
+        let asks: [fn(&mut App); 3] = [
+            |app| {
+                type_keys(app, "/999");
+                press(app, KeyCode::Enter);
+            },
+            |app| filter_by(app, "9"),
+            |app| sort_by(app, "vars"),
         ];
-        for (name, ask, title, on) in asks {
-            let (mut app, temp) = lazy_app("seq 1000").await;
-            assert_eq!(title_of(&app), "v · 40+", "{name}");
+        for ask in asks {
             ask(&mut app);
-            drain_until(&mut app, |app| {
-                !app.view.listing && app.view.scoring.is_none()
-            })
-            .await;
-            assert_eq!(
-                (title_of(&app).as_str(), cursor(&app)),
-                (title, on),
-                "{name}"
-            );
-            assert_eq!(filters(&temp), ["[]"], "{name} runs nothing again");
+            read_ahead(&mut app).await;
+            assert_eq!(title_of(&app), "v · 40+");
         }
-    }
-
-    #[tokio::test]
-    async fn a_list_command_that_filters_and_sorts_needs_no_more_than_the_screen() {
-        let (mut app, temp) = lazy_app_with(ENDLESS, "", "filter_var = \"q\"");
-        app.load_view();
-        read_ahead(&mut app).await;
-        filter_by(&mut app, "9");
-        read_ahead(&mut app).await;
-        sort_by(&mut app, "vars");
-        read_ahead(&mut app).await;
-        assert_eq!(title_of(&app), "v · 40+");
         assert_eq!(filters(&temp), ["[]", "[9]", "[9down]"]);
     }
 
     #[tokio::test]
-    async fn moving_the_cursor_drops_the_jump_to_the_bottom() {
-        let (mut app, temp) = lazy_app_with(
-            r#"seq 100; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 101 200"#,
-            "",
-            "",
-        );
-        flag(&temp, "hold");
-        app.load_view();
-        read_ahead(&mut app).await;
-        press(&mut app, KeyCode::Char('G'));
-        drain_until(&mut app, |app| app.view.loaded() == 100).await;
-        assert_eq!(cursor(&app), "1", "it stays until the list ends");
-        press(&mut app, KeyCode::Char('j'));
-        unflag(&temp, "hold");
-        read_ahead(&mut app).await;
-        assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 100+", "2"));
-
-        press(&mut app, KeyCode::Char('G'));
-        listed(&mut app).await;
-        assert_eq!(cursor(&app), "200");
+    async fn the_bottom_of_a_lazy_list_is_the_last_row_loaded() {
+        let (mut app, _temp) = lazy_app(ENDLESS).await;
+        for (on, title) in [("40", "v · 70+"), ("70", "v · 100+")] {
+            press(&mut app, KeyCode::Char('G'));
+            assert_eq!(cursor(&app), on);
+            read_ahead(&mut app).await;
+            // It stays there as the next screens come.
+            assert_eq!((title_of(&app).as_str(), cursor(&app)), (title, on));
+        }
     }
 
     #[tokio::test]
-    async fn a_search_waits_for_rows_it_has_yet_to_see() {
+    async fn the_bottom_of_a_list_still_loading_is_the_last_row_so_far() {
+        let (mut app, temp) = list_app_with(HELD, "", "");
+        flag(&temp, "hold");
+        app.load_view();
+        loaded(&mut app, 10).await;
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(cursor(&app), "10");
+        unflag(&temp, "hold");
+        listed(&mut app).await;
+        assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 1000", "10"));
+    }
+
+    #[tokio::test]
+    async fn a_search_covers_the_rows_loaded_and_says_how_many() {
         let (mut app, _temp) = lazy_app("seq 1000").await;
         type_keys(&mut app, "/5");
         assert_eq!(cursor(&app), "5");
-        // Nothing listed so far has it, so the cursor is where it was.
+        // Nothing loaded has it, so the cursor is where it was, and while it is
+        // being typed there is nothing to say.
         type_keys(&mut app, "55");
+        assert_eq!((cursor(&app), app.live_notice()), ("1", None));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(said(&app), "No match below in 40 loaded rows");
+        read_ahead(&mut app).await;
+        assert_eq!(title_of(&app), "v · 40+", "it reads nothing more");
+
+        // So moving to the end and looking again misses nothing.
+        press(&mut app, KeyCode::Char('n'));
+        for _ in 0..30 {
+            if cursor(&app) == "555" {
+                break;
+            }
+            press(&mut app, KeyCode::Char('G'));
+            read_ahead(&mut app).await;
+            press(&mut app, KeyCode::Char('n'));
+        }
+        assert_eq!(cursor(&app), "555");
+        assert_eq!(app.live_notice(), None, "a match takes the notice down");
+
+        // Nor does it go around to the end it can't know.
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Char('N'));
+        assert_eq!(cursor(&app), "1");
+        assert!(said(&app).starts_with("No match above in "));
+        type_keys(&mut app, "?7");
         assert_eq!(cursor(&app), "1");
         press(&mut app, KeyCode::Enter);
-        listed(&mut app).await;
-        assert_eq!(cursor(&app), "555");
+        assert!(said(&app).starts_with("No match above in "));
+    }
 
-        // It goes around only once the end is known.
-        for (key, on) in [('n', "39"), ('N', "939")] {
-            let (mut app, _temp) = lazy_app("seq 1000").await;
-            app.move_selection(38);
-            type_keys(&mut app, "/39");
-            press(&mut app, KeyCode::Enter);
-            press(&mut app, KeyCode::Char('n'));
-            assert_eq!(cursor(&app), "39", "there may be more");
-            press(&mut app, KeyCode::Char('g'));
-            press(&mut app, KeyCode::Char(key));
-            listed(&mut app).await;
-            assert_eq!(cursor(&app), on);
-        }
+    #[tokio::test]
+    async fn a_search_of_a_list_that_has_ended_goes_around_it() {
+        let (mut app, _temp) = lazy_app("seq 30").await;
+        assert!(!app.view.listing);
+        app.move_selection(20);
+        type_keys(&mut app, "/5");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(cursor(&app), "25");
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(cursor(&app), "5", "around to the top");
+        type_keys(&mut app, "/zzz");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((cursor(&app), app.live_notice()), ("5", None));
+    }
 
-        // Moving the cursor calls it off.
-        let (mut app, _temp) = lazy_app("seq 1000").await;
+    #[tokio::test]
+    async fn a_search_of_an_ordinary_list_waits_for_no_rows_either() {
+        let (mut app, temp) = list_app_with(HELD, "", "");
+        flag(&temp, "hold");
+        app.load_view();
+        loaded(&mut app, 10).await;
         type_keys(&mut app, "/555");
         press(&mut app, KeyCode::Enter);
-        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(said(&app), "No match below in 10 loaded rows");
+        unflag(&temp, "hold");
         listed(&mut app).await;
-        assert_eq!(cursor(&app), "2");
+        assert_eq!(cursor(&app), "1", "it stays until asked again");
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(cursor(&app), "555");
     }
 
     #[tokio::test]
@@ -8620,164 +8577,208 @@ back = {{ view = "v", select = "300" }}
     }
 
     #[tokio::test]
-    async fn escape_stops_the_reading_and_only_then_clears() {
-        let (mut app, _temp) = lazy_app(ENDLESS).await;
-        press(&mut app, KeyCode::Char(' '));
-        filter_by(&mut app, "999");
-        drain_until(&mut app, |app| !app.rows.indices().is_empty()).await;
-        press(&mut app, KeyCode::Esc);
-        read_ahead(&mut app).await;
-        assert_eq!((app.filter_text(), app.loading()), ("999", false));
-        assert!(
-            title_of(&app).contains("+ · 1 selected"),
-            "{app}",
-            app = title_of(&app)
-        );
-
-        // Scrolling reads on, though none of it may match.
-        let loaded = app.view.loaded();
-        press(&mut app, KeyCode::Char('j'));
-        read_ahead(&mut app).await;
-        let more = app.view.loaded() - loaded;
-        assert!(0 < more && more <= 30, "{more}");
-
-        // Asking anew starts it again, and the same filter doesn't.
-        filter_by(&mut app, "999");
-        assert!(!app.reading_everything());
-        for ask in [
-            |app: &mut App| filter_by(app, "99"),
-            |app: &mut App| sort_by(app, "field"),
-            |app: &mut App| press(app, KeyCode::Char('G')),
-            |app: &mut App| {
-                type_keys(app, "/x");
-                press(app, KeyCode::Enter);
-            },
-            |app: &mut App| app.load_view(),
-        ] {
-            ask(&mut app);
-            assert!(app.reading_everything());
-            press(&mut app, KeyCode::Esc);
-            assert!(!app.reading_everything());
+    async fn moving_the_cursor_or_escape_gives_up_on_a_row_to_select() {
+        // One that waits for good after the rows the screen wants.
+        let list = r#"seq 200; while [ -e "$dir/runs" ]; do sleep 0.01; done"#;
+        for key in [KeyCode::Char('j'), KeyCode::Char('g'), KeyCode::Esc] {
+            let (mut app, _temp) = lazy_app(list).await;
+            run_named(&mut app, "away");
+            listed(&mut app).await;
+            run_named(&mut app, "back");
+            loaded(&mut app, 200).await;
+            assert!(app.loading(), "{key:?}");
+            press(&mut app, key);
+            app.drain_status();
+            assert!(app.view.select.is_none() && !app.loading(), "{key:?}");
         }
+    }
 
-        // With nothing to stop it clears, first the filter and search.
+    #[tokio::test]
+    async fn escape_stops_a_list_before_its_first_screen_and_does_no_more() {
+        let (mut app, temp) = lazy_app_with(
+            r#"seq 5; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 6 1000; touch "$dir/printed""#,
+            "",
+        );
+        flag(&temp, "hold");
+        app.load_view();
+        loaded(&mut app, 5).await;
+        press(&mut app, KeyCode::Char(' '));
+        type_keys(&mut app, "/3");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.loading());
+
         press(&mut app, KeyCode::Esc);
-        assert_eq!((app.filter_text(), app.search_text()), ("", ""));
-        assert_eq!(app.view.marked.len(), 1);
-        sort_by(&mut app, "vars");
+        app.drain_status();
+        assert!(!app.loading() && app.activity().is_none());
+        assert_eq!(title_of(&app), "v · 5+ · 1 selected");
+        assert_eq!(app.search_text(), "3", "nothing else is cleared");
+
+        // Moving down doesn't take it up again, though one line it was waiting
+        // for comes.
+        press(&mut app, KeyCode::Char('j'));
+        unflag(&temp, "hold");
+        drain_until(&mut app, |_| temp.path().join("printed").exists()).await;
         read_ahead(&mut app).await;
+        assert!(app.view.loaded() <= 6, "{}", app.view.loaded());
+        assert!(app.view.listing);
+
+        // Asking for the bottom does.
+        press(&mut app, KeyCode::Char('G'));
+        read_ahead(&mut app).await;
+        assert_eq!(title_of(&app), "v · 40+ · 1 selected");
+
+        // With nothing loading, it clears as it did.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.search_text(), "");
         press(&mut app, KeyCode::Esc);
         assert!(app.view.marked.is_empty());
     }
 
     #[tokio::test]
-    async fn escape_during_a_reload_still_reads_as_far_as_the_cursor() {
-        let (mut app, temp) =
-            lazy_app(r#"seq 60; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 61 1000"#).await;
-        type_keys(&mut app, "/900");
-        press(&mut app, KeyCode::Enter);
-        listed(&mut app).await;
-        assert_eq!(cursor(&app), "900");
-
-        flag(&temp, "hold");
-        app.dispatch_action(Action::Reload);
-        drain_until(&mut app, |app| app.view.loaded() == 60).await;
-        press(&mut app, KeyCode::Esc);
-        app.drain_status();
-        assert_eq!(title_of(&app), "v · 1000", "the old rows stay");
-        unflag(&temp, "hold");
-        read_ahead(&mut app).await;
-        assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 930+", "900"));
-    }
-
-    #[tokio::test]
-    async fn escape_during_a_reload_reads_no_further_for_selected_rows() {
-        let (mut app, temp) =
-            lazy_app(r#"seq 60; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 61 1000"#).await;
-        press(&mut app, KeyCode::Char('G'));
-        listed(&mut app).await;
-        toggle(&mut app, &["1000"]);
-        press(&mut app, KeyCode::Char('g'));
-
-        flag(&temp, "hold");
-        app.dispatch_action(Action::Reload);
-        drain_until(&mut app, |app| app.view.loaded() == 60).await;
-        press(&mut app, KeyCode::Esc);
-        app.drain_status();
-        assert!(!app.view.is_relisting() && !app.loading());
-        assert_eq!(title_of(&app), "v · 60+ · 1 selected, 1 hidden");
-    }
-
-    #[tokio::test]
-    async fn escape_before_there_is_a_screenful_reads_the_first_few() {
-        let (mut app, temp) = lazy_app_with(
-            r#"seq 5; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 6 1000"#,
-            "",
-            "",
-        );
+    async fn escape_stops_an_ordinary_list_until_more_is_asked_for() {
+        let (mut app, temp) = list_app_with(HELD, "", "");
         flag(&temp, "hold");
         app.load_view();
-        press(&mut app, KeyCode::Char('G'));
-        drain_until(&mut app, |app| app.view.loaded() == 5).await;
+        loaded(&mut app, 10).await;
+        filter_by(&mut app, "1");
         press(&mut app, KeyCode::Esc);
+        app.drain_status();
+        assert_eq!((app.filter_text(), app.loading()), ("1", false));
+        assert_eq!(title_of(&app), "v · 2 / 10+");
+
+        // Neither a move nor what Portal filters itself asks for more.
+        press(&mut app, KeyCode::Char('j'));
+        filter_by(&mut app, "");
         unflag(&temp, "hold");
+        drain_until(&mut app, |_| temp.path().join("printed").exists()).await;
         read_ahead(&mut app).await;
-        assert_eq!(title_of(&app), "v · 40+");
+        assert!(app.view.loaded() <= 11, "{}", app.view.loaded());
+        assert!(!app.loading());
+
+        press(&mut app, KeyCode::Char('G'));
+        app.drain_status();
+        assert!(app.loading());
+        listed(&mut app).await;
+        assert_eq!(title_of(&app), "v · 1000");
     }
 
     #[tokio::test]
-    async fn after_escape_rows_sorted_above_the_cursor_dont_read_on_for_ever() {
-        let (mut app, _temp) = lazy_app(ENDLESS).await;
-        sort_by(&mut app, "field");
-        press(&mut app, KeyCode::Esc);
+    async fn escape_on_a_slow_filter_keeps_the_few_matches_it_found() {
+        // Three come at once, and then it goes on looking.
+        let list = r#"if [ -z "$q" ]; then seq 1000; else
+seq $q $((q + 2)); while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
+        let (mut app, temp) = lazy_app_with(list, "");
+        flag(&temp, "hold");
+        app.load_view();
         read_ahead(&mut app).await;
-        for _ in 0..3 {
-            app.move_selection(1_000_000);
-            assert_eq!(cursor(&app), "1", "the last, whatever comes");
+        filter_by(&mut app, "7");
+        loaded(&mut app, 3).await;
+        assert_eq!(title_of(&app), "v · 40+ outdated");
+
+        press(&mut app, KeyCode::Esc);
+        app.drain_status();
+        assert_eq!(app.filter_text(), "7");
+        assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 3+", "7"));
+        assert!(app.view.listing && !app.loading());
+
+        // A new filter is a new list, which loads.
+        filter_by(&mut app, "8");
+        app.drain_status();
+        assert!(app.loading());
+    }
+
+    #[tokio::test]
+    async fn escape_before_the_first_match_shows_that_it_stopped() {
+        let list =
+            r#"if [ -n "$q" ]; then while [ -e "$dir/hold" ]; do sleep 0.01; done; fi; seq 9"#;
+        let (mut app, temp) = lazy_app_with(list, "");
+        flag(&temp, "hold");
+        app.load_view();
+        read_ahead(&mut app).await;
+        filter_by(&mut app, "7");
+        press(&mut app, KeyCode::Esc);
+        app.drain_status();
+        assert_eq!(title_of(&app), "v · 0+");
+        let shown = screen(&mut app);
+        assert!(shown.contains("Stopped loading v"), "{shown}");
+        assert!(!shown.contains("No items found"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn escape_drops_a_reload_and_leaves_the_rows_as_they_were() {
+        // Each run after the first waits for good, with a child.
+        let list = r#"if [ -e "$dir/again" ]; then
+sleep 10 >/dev/null 2>&1 & trap 'kill $!' EXIT
+echo $$ $! > "$dir/processes"; seq 5; wait; fi
+seq 30"#;
+        for keys in ["", "lazy = true\nfilter_var = \"q\""] {
+            let (mut app, temp) = list_app_with(list, "", keys);
+            app.load_view();
             read_ahead(&mut app).await;
+            app.move_selection(3);
+            let title = title_of(&app);
+
+            flag(&temp, "again");
+            app.dispatch_action(Action::Reload);
+            loaded(&mut app, 5).await;
+            drain_until(&mut app, |_| temp.path().join("processes").exists()).await;
+            press(&mut app, KeyCode::Esc);
+            app.drain_status();
+            assert!(!app.view.is_relisting() && !app.view.listing);
+            assert_eq!((title_of(&app), cursor(&app)), (title, "4"), "{keys}");
+            assert!(app.errors.is_empty() && !app.view.list_failed);
+            ended(&mut app, list_processes(&temp)).await;
         }
     }
 
     #[tokio::test]
-    async fn escape_gives_up_on_a_row_to_select() {
-        let (mut app, _temp) = lazy_app(ENDLESS).await;
-        run_named(&mut app, "away");
+    async fn escape_takes_what_a_new_sort_has_listed() {
+        let list = r#"if [ -z "$order" ]; then seq 30; else
+seq 3 -1 1; while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
+        let (mut app, temp) = list_app_with(list, "", "");
+        flag(&temp, "hold");
+        app.load_view();
         listed(&mut app).await;
-        run_named(&mut app, "back");
-        assert!(app.reading_everything());
+        app.move_selection(1);
+        sort_by(&mut app, "vars");
+        loaded(&mut app, 3).await;
         press(&mut app, KeyCode::Esc);
-        read_ahead(&mut app).await;
+        app.drain_status();
+        assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 3+", "2"));
+        assert_eq!(shown(&app), ["3", "2", "1"]);
+    }
 
-        // Nothing asked for later goes looking for it again.
-        filter_by(&mut app, "no such row");
-        filter_by(&mut app, "");
-        assert!(!app.reading_everything());
+    #[tokio::test]
+    async fn escape_at_a_prompt_leaves_the_loading_alone() {
+        let (mut app, temp) = list_app_with(HELD, "", "");
+        flag(&temp, "hold");
+        app.load_view();
+        loaded(&mut app, 10).await;
+        type_keys(&mut app, "/5");
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.searching && app.loading());
     }
 
     #[tokio::test]
     async fn rows_for_another_filter_count_from_the_top() {
         // What matches comes at once, and then it looks for more.
-        let list = r#"if [ -z "$q" ]; then seq 3000; else seq 200; sleep 30; fi"#;
-        for (row, stays) in [(None, "1"), (Some(25), "26")] {
-            let (mut app, _temp) = lazy_app_with(list, "", "filter_var = \"q\"");
+        let list = r#"if [ -z "$q" ]; then seq 3000; else seq 20 220; sleep 10; fi"#;
+        for (row, stays, title) in [(10, "20", "v · 40+"), (35, "36", "v · 50+")] {
+            let (mut app, _temp) = lazy_app_with(list, "");
             app.load_view();
             read_ahead(&mut app).await;
-            match row {
-                Some(row) => app.move_selection(row),
-                None => press(&mut app, KeyCode::Char('G')),
-            }
+            app.move_selection(row);
             read_ahead(&mut app).await;
             filter_by(&mut app, "x");
             assert!(title_of(&app).contains("outdated"));
             read_ahead(&mut app).await;
-            assert_eq!(cursor(&app), stays);
-            assert!(!title_of(&app).contains("outdated"));
+            assert_eq!((title_of(&app).as_str(), cursor(&app)), (title, stays));
         }
     }
 
     #[tokio::test]
     async fn an_action_on_matching_rows_needs_all_of_a_lazy_list() {
-        let (mut app, _temp) = lazy_app("seq 1000").await;
+        let (mut app, _temp) = lazy_app("seq 50").await;
         run_named(&mut app, "each");
         assert_eq!(app.live_notice(), Some(ROWS_PARTIAL));
         assert!(app.view.actions_running.is_empty());
@@ -8785,7 +8786,7 @@ back = {{ view = "v", select = "300" }}
         press(&mut app, KeyCode::Char('G'));
         listed(&mut app).await;
         run_named(&mut app, "each");
-        assert_eq!(app.view.actions_running.len(), 1000);
+        assert_eq!(app.view.actions_running.len(), 50);
     }
 
     #[tokio::test]
@@ -8810,18 +8811,7 @@ back = {{ view = "v", select = "300" }}
     }
 
     #[tokio::test]
-    async fn a_reload_of_a_lazy_list_that_needs_every_row_swaps_in_all_of_it() {
-        let (mut app, _temp) = lazy_app("seq 1000").await;
-        sort_by(&mut app, "field");
-        listed(&mut app).await;
-        app.dispatch_action(Action::Reload);
-        drain_until(&mut app, |app| !app.view.is_relisting()).await;
-        assert_eq!(title_of(&app), "v · 1000");
-        assert!(!app.view.listing);
-    }
-
-    #[tokio::test]
-    async fn a_reload_looks_for_selected_rows_before_it_lets_go_of_any() {
+    async fn a_reload_reads_as_far_as_the_selected_rows_were() {
         let (mut app, _temp) = lazy_app(ENDLESS).await;
         app.move_selection(400);
         app.move_selection(400);
@@ -8831,34 +8821,39 @@ back = {{ view = "v", select = "300" }}
         press(&mut app, KeyCode::Char('g'));
         app.dispatch_action(Action::Reload);
         read_ahead(&mut app).await;
-        assert!(app.view.loaded() >= 70);
-        assert_eq!(app.view.marked.len(), 1);
+        // Row 70's screen and three more.
+        assert!(app.view.loaded() >= 100, "{}", app.view.loaded());
+        assert_eq!(app.hidden_selected(), 0);
         assert!(app.lost_selected().is_none());
+    }
 
-        // Stopped short of one, it isn't known to be gone.
+    #[tokio::test]
+    async fn selected_rows_a_reload_hasnt_reached_stay_selected_and_hidden() {
+        // From the second run on, the first rows come after a thousand others.
+        let list = r#"if [ -e "$dir/again" ]; then seq 1001 2000; fi; seq 1000"#;
+        let (mut app, temp) = lazy_app(list).await;
         app.view.marked.insert("no such row".into());
+        toggle(&mut app, &["5"]);
+        flag(&temp, "again");
         app.dispatch_action(Action::Reload);
-        assert!(app.reading_everything());
-        press(&mut app, KeyCode::Esc);
         read_ahead(&mut app).await;
-        assert!(app.view.marked.contains("no such row"));
-        assert!(title_of(&app).contains("+ · 2 selected, "));
+        assert!(app.view.loaded() < 100, "{}", app.view.loaded());
+        assert!(title_of(&app).ends_with("+ · 2 selected, 2 hidden"));
         assert!(app.lost_selected().is_none());
 
-        // The whole list settles it.
-        let (mut app, _temp) = lazy_app("seq 1000").await;
-        app.view.marked.insert("no such row".into());
-        app.dispatch_action(Action::Reload);
-        listed(&mut app).await;
-        assert!(app.view.marked.is_empty());
+        // They turn up, or the whole list says they are gone.
+        while app.view.listing {
+            press(&mut app, KeyCode::Char('G'));
+            read_ahead(&mut app).await;
+        }
+        assert_eq!(title_of(&app), "v · 2000 · 1 selected");
         assert_eq!(app.lost_selected(), Some(1));
     }
 
     #[tokio::test]
-    async fn rows_an_action_removed_are_looked_for_no_further_than_they_were() {
+    async fn rows_an_action_removed_leave_the_selection_without_a_word() {
         let (mut app, temp) = lazy_app_with(
             r#"touch "$dir/gone"; awk 'BEGIN { while (1) print ++i }' | grep --line-buffered -vxFf "$dir/gone""#,
-            "",
             "",
         );
         app.load_view();
@@ -8877,7 +8872,7 @@ back = {{ view = "v", select = "300" }}
     #[tokio::test]
     async fn details_are_fetched_for_the_rows_on_screen_while_a_list_waits() {
         let details = r#"details = { command = 'echo "{\"seen\":true}"' }"#;
-        let (mut app, _temp) = lazy_app_with(ENDLESS, details, "");
+        let (mut app, _temp) = lazy_app_with(ENDLESS, details);
         app.load_view();
         let seen = |app: &App| {
             let items = app.view.items.iter();
@@ -8895,9 +8890,9 @@ back = {{ view = "v", select = "300" }}
         drain_until(&mut app, |app| seen(app).contains(&45)).await;
         assert!(!seen(&app).contains(&46) && app.view.listing);
 
-        // While every row is being read, the ones on screen may yet change.
+        // While rows are being waited for, those on screen may yet change.
         press(&mut app, KeyCode::Char('g'));
-        press(&mut app, KeyCode::Char('G'));
+        app.dispatch_action(Action::Reload);
         app.view.mark_stale([0]);
         app.drain_status();
         app.schedule_details();
@@ -8929,33 +8924,55 @@ back = {{ view = "v", select = "300" }}
         let processes = list_processes(&temp);
         run_named(&mut app, "away");
         drop(app);
-        let (mut other, _temp) = lazy_app_with("true", "", "");
+        let (mut other, _temp) = lazy_app_with("true", "");
         ended(&mut other, processes).await;
     }
 
     #[tokio::test]
     async fn views_in_the_history_read_on_and_take_in_a_reload() {
         // More than one batch, so it has to be allowed the next.
-        let (mut app, _temp) = lazy_app("seq 10000").await;
-        press(&mut app, KeyCode::Char('G'));
+        let (mut app, _temp) = list_app_with("seq 10000", "", "");
+        app.load_view();
         app.drain_status();
         run_named(&mut app, "away");
         drain_until(&mut app, |app| !app.other_views[0].listing).await;
         app.go_back();
         assert_eq!(title_of(&app), "v · 10000");
 
-        press(&mut app, KeyCode::Char('g'));
         app.dispatch_action(Action::Reload);
         run_named(&mut app, "away");
         assert!(app.other_views[0].is_relisting());
         drain_until(&mut app, |app| !app.other_views[0].is_relisting()).await;
         app.go_back();
-        assert_eq!(title_of(&app), "v · 40+");
+        assert_eq!(title_of(&app), "v · 10000");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_list_in_the_history_stays_stopped_until_reloaded() {
+        let (mut app, temp) = list_app_with(HELD, "", "");
+        flag(&temp, "hold");
+        app.load_view();
+        loaded(&mut app, 10).await;
+        press(&mut app, KeyCode::Esc);
+        run_named(&mut app, "away");
+        unflag(&temp, "hold");
+        drain_until(&mut app, |_| temp.path().join("printed").exists()).await;
+        listed(&mut app).await;
+        app.go_back();
+        app.drain_status();
+        assert!(!app.loading() && app.view.loaded() <= 11);
+
+        app.dispatch_action(Action::Reload);
+        listed(&mut app).await;
+        assert_eq!(title_of(&app), "v · 1000");
     }
 
     #[tokio::test]
     async fn widths_are_kept_until_a_row_moves() {
-        let (mut app, _temp) = lazy_app("seq 3").await;
+        let sort = "sorts.field = { field = \"name\", order = \"desc\" }";
+        let (mut app, _temp) = list_app_with("seq 3", sort, "");
+        app.load_view();
+        listed(&mut app).await;
         sort_by(&mut app, "field");
         assert_eq!(app.widest_content(vec![9]), [9]);
         for (name, widest) in [("0", 9), ("4", 1)] {
@@ -8982,9 +8999,9 @@ back = {{ view = "v", select = "300" }}
     /// An app reading a list that never ends, once updates are streaming in,
     /// and a terminal for it.
     async fn streaming_app() -> (App, tempfile::TempDir, Terminal<TestBackend>) {
-        let (mut app, temp) = lazy_app(ENDLESS).await;
+        let (mut app, temp) = list_app_with(ENDLESS, "", "");
+        app.load_view();
         let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
-        press(&mut app, KeyCode::Char('G'));
         let mut events = no_events();
         while app.view.loaded() < 10_000 {
             let turn = app.turn(&mut terminal, &mut events);
@@ -8998,9 +9015,9 @@ back = {{ view = "v", select = "300" }}
     async fn a_key_is_taken_at_the_next_turn_while_rows_stream_in() {
         let (mut app, _temp, mut terminal) = streaming_app().await;
         let mut events = stream::iter([Ok(Event::Key(KeyEvent::from(KeyCode::Esc)))]);
-        assert!(app.reading_everything());
+        assert!(app.loading());
         app.turn(&mut terminal, &mut events).await.unwrap();
-        assert!(!app.reading_everything());
+        assert!(!app.loading());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -9017,11 +9034,11 @@ back = {{ view = "v", select = "300" }}
 
     #[tokio::test]
     async fn a_lazy_list_that_fails_later_on_keeps_its_rows_and_says_so() {
-        let (mut app, _temp) = lazy_app("seq 100; echo broke >&2; exit 1").await;
+        let (mut app, _temp) = lazy_app("seq 50; echo broke >&2; exit 1").await;
         assert!(app.errors.is_empty());
         press(&mut app, KeyCode::Char('G'));
         listed(&mut app).await;
-        assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 100+", "100"));
+        assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 50+", "40"));
         assert!(app.errors[0].1.contains("broke"));
 
         // The same once a reload has put its first rows in place.
@@ -9032,16 +9049,17 @@ back = {{ view = "v", select = "300" }}
         assert_eq!(title_of(&app), "v · 40+");
         press(&mut app, KeyCode::Char('G'));
         listed(&mut app).await;
-        assert_eq!(title_of(&app), "v · 100+");
+        assert_eq!(title_of(&app), "v · 50+");
     }
 
     #[tokio::test]
-    async fn a_startup_filter_never_acts_on_part_of_a_lazy_list() {
-        for (list, jumps) in [("seq 1000", true), ("seq 1000; echo 500 again", false)] {
+    async fn a_startup_filter_acts_on_a_lazy_list_with_one_match() {
+        for (list, jumps) in [(r#"echo "$q""#, true), (r#"echo "$q"; echo again"#, false)] {
             let temp = tempfile::tempdir().unwrap();
             let config = Config::from_str(&format!(
                 "[views.v]\ndefault_action = \"go\"\n\
-                 [views.v.list]\nlazy = true\ncommand = \"{list}\"\n\
+                 [views.v.vars]\nq = \"\"\n\
+                 [views.v.list]\nlazy = true\nfilter_var = \"q\"\ncommand = '{list}'\n\
                  [views.v.actions]\ngo = {{ run = \"true\", mode = \"handoff\" }}\n"
             ))
             .unwrap();

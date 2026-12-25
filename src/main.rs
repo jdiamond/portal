@@ -250,7 +250,9 @@ mod tests {
 
     #[test]
     fn listing_a_lazy_view_reads_all_of_it() {
-        let config = listing("seq 1000\"\nlazy = true #\"");
+        let config = listing(
+            "seq 1000 | grep \\\"$q\\\"\"\nlazy = true\nfilter_var = \"q\"\n[views.mine.vars]\nq = \"\" #\"",
+        );
         assert_eq!(run_list(&config, "").unwrap().len(), 1000);
         assert_eq!(run_list(&config, "1000").unwrap(), ["1000"]);
     }

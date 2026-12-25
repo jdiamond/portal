@@ -100,6 +100,9 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
         } else if app.view.list_failed {
             // Not the same as a list with nothing in it.
             format!("Listing '{}' failed", app.view.name)
+        } else if app.view.stopped && !app.view.whole {
+            // Nor is one that wasn't read to where it might have had something.
+            format!("Stopped loading {}", app.view.name)
         } else {
             format!("No items found for view '{}'.", app.view.name)
         };

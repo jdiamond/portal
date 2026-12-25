@@ -106,13 +106,8 @@ fn draw(app: &App, terminal: &mut Terminal<TestBackend>) -> Duration {
 
 fn search(app: &mut App) -> Duration {
     app.search_query = "zzz-no-match".into();
-    let look = Look {
-        from: None,
-        including: true,
-        direction: SearchDirection::Forward,
-        seen: 0,
-    };
-    let (elapsed, found) = time(|| app.find_search_match(&look));
+    let from = app.selected;
+    let (elapsed, found) = time(|| app.find_search_match(from, true, SearchDirection::Forward));
     assert!(found.is_none());
     elapsed
 }
@@ -190,7 +185,8 @@ fn rows() {
     }
 }
 
-/// How long all of a lazy list takes to read, in milliseconds, by what needs it.
+/// How long all of a long list takes to read, in milliseconds, by what is in
+/// effect meanwhile.
 ///
 /// - `total`: until the list has ended.
 /// - `longest pause`: the most a key would have had to wait. It is the longest
@@ -202,7 +198,6 @@ async fn reading() {
     let config = format!(
         r#"
 [views.perf.list]
-lazy = true
 command = '''awk "BEGIN {{ for (i = 0; i < {ROWS}; i++) printf \"%07x\tPerson %d\tfix the thing in part %d\n\", i, (i * 7919) % 20011, i }}"'''
 format = "tsv"
 fields = ["id", "author", "name"]
@@ -213,7 +208,7 @@ field = "author"
 "#
     );
     let asks: [(&str, fn(&mut App)); 4] = [
-        ("jump to the bottom", |app| app.jump_bottom()),
+        ("as listed", |_| {}),
         ("filter", |app| {
             app.filter_textarea = filter_input(&app.theme, "part9".into());
             app.apply_filter();

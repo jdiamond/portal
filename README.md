@@ -330,52 +330,75 @@ the text shown in the row as a substring with smart case.
 ### Reading a long list as you scroll
 
 `lazy = true` reads a few screens past the cursor and then stops, for a list too
-long to read when its view opens:
+long to read when its view opens. Portal can't filter or sort what it hasn't
+read, so the list command does both:
 
 ```toml
+[views.log.vars]
+grep = ""
+direction = ""
+
 [views.log.list]
 lazy = true
-command = 'git log --format=%h%x09%s'
+filter_var = "grep"
+command = 'git log $direction ${grep:+--grep="$grep"} --format=%h%x09%s'
 format = "tsv"
 fields = ["id", "subject"]
 key_field = "id"
+
+[views.log.sorts.oldest]
+vars = { direction = "--reverse" }
 ```
+
+The filter and the sort look different because you type a filter's value, while
+the view's author writes a sort's: [`filter_var`](#letting-the-list-command-filter)
+names the var that gets whatever you type, and a
+[sort's `vars`](#letting-the-list-command-sort) says what each var gets. A lazy
+view without `filter_var`, or with a `field` or `score` sort, is an error.
 
 Nothing is sent to the command, which needs no paging of its own. When Portal
 stops reading, the pipe between them fills and the command waits, as with
-`git log | less`. Scrolling down reads on. A script that pages through an API
-works the same way: print a page, then get the next.
+`git log | less`. A script that pages through an API works the same way: print a
+page, then get the next. The title counts the rows read so far, as `200+`, and
+loses the `+` once the list has ended.
 
-The title counts the rows read so far, as `200+`, and loses the `+` once the
-list has ended.
+Only moving through the list reads more of it:
 
-These go by every row, so Portal reads the rest of the list for them:
+- Scrolling down reads on, and `jump_bottom` (`G`) goes to the last row read,
+  which reads a few screens more.
+- A [search](#searching-and-filtering) looks only through the rows read.
+- A reload reads as far as the cursor and any selected rows were, and a few
+  screens more.
 
-- The filter, unless the
-  [list command does it](#letting-the-list-command-filter) with `filter_var`.
-- A `field` or `score` sort, but not one that
-  [sets `vars`](#letting-the-list-command-sort).
-- A search with `/` or `?`, for as long as it is in effect. The cursor moves to a
-  match as soon as one is read, and wraps around only once the list has ended.
-- `jump_bottom` (`G`), which moves the cursor when the list ends, unless you move
-  it first.
-- A row to put the cursor on, from the [`select`](#going-to-another-view) of an
-  action that opened the view, until it is read.
-- A reload with rows selected, until it comes to each of them.
+The one exception is the [`select`](#going-to-another-view) of an action that
+opened the view, which reads until its row turns up. Moving the cursor or `Esc`
+gives up on it.
 
-`Esc` (`clear`) stops that, and does nothing else until pressed again. The filter
-or sort then applies to the rows read so far, and the `+` says there are more.
-Scrolling down still reads on a little at a time. A new filter, sort, or search,
-`G`, or a reload reads the whole list again. If it's a reload you stop, the new
-rows still come in as far as the cursor before they replace the old ones.
-
-An action with `run_on = "matching"` needs the whole list, so go to the end with
-`G` first.
+An action with `run_on = "matching"` needs the whole list, so it runs only on
+one short enough to have been read to its end.
 
 A lazy list has its costs. The command stays, waiting, for as long as its view is
 open or in the history behind `[` and `]`. It also runs ahead of what is shown by
 what fits in the pipe, often 64 KB, so a script may get several pages before you
 scroll to any. And the whole list is kept in memory once read.
+
+### Stopping a list that's loading
+
+While the status bar says Portal is loading, `Esc` (`clear`) stops it, and does
+nothing else. This is so in any view, lazy or not: think of a `git log --grep`
+that has found three matches and keeps looking.
+
+- With no older rows on screen, the rows read stay, and the title keeps its `+`.
+- After a new filter, or a sort that sets vars, the new rows take the old ones'
+  place, however few.
+- A reload of the same rows is dropped, and the old rows stay as they were.
+
+A stopped list stays stopped, however far you scroll, until you ask for more
+with `G`, a reload, or a new filter or `vars` sort. Its command isn't killed, so
+it may keep working until it next has something to print, and that row still
+turns up. After that it waits, as a lazy one does, once it has filled the pipe
+to Portal. A dropped reload's command is killed, so rows that were only part of
+a list stay that way until the next reload.
 
 ### Letting the list command filter
 
@@ -492,13 +515,14 @@ bind a key to `reload` (it has no default key).
 A reload keeps the rows and cursor in place until the new list is complete, and
 keeps the old list if the list command fails. Running actions carry on. A
 [lazy list](#reading-a-long-list-as-you-scroll) takes the old one's place once
-it has been read as far as the cursor and a few screens more, or to its end if
-something needs every row.
+it has been read as far as the cursor and any selected rows were, and a few
+screens more.
 
 Until a list has ended without failing, its rows may be only part of it. The
 title says so with a `+`, as `12+`, and an action with `run_on = "matching"`
-doesn't run. This is so while a view is first being listed, and after a first
-listing that failed or that a reload cut short.
+doesn't run. This is so while a view is first being listed, after a first
+listing that failed or that a reload cut short, and for a list you
+[stopped](#stopping-a-list-thats-loading).
 
 A failed list command opens the error log, except while you're typing a filter
 or search, where the popup would take your next key. The error is logged all the
@@ -592,13 +616,15 @@ use the current row.
   `refresh = "list"` ran on aren't counted: removing them may be what it's for.
 - An action runs only on the selected rows the filter shows. The title counts
   the others, as `5 selected, 2 hidden`, and clearing the filter brings them
-  back. If you stop the reload of a
-  [lazy list](#reading-a-long-list-as-you-scroll), selected rows it hasn't come
-  to count as hidden too. With all of them hidden, the action does nothing.
+  back. Selected rows that a [lazy](#reading-a-long-list-as-you-scroll) or
+  [stopped](#stopping-a-list-thats-loading) list hasn't come to count as hidden
+  too, until they turn up or the list ends without them. With all of them
+  hidden, the action does nothing.
 - If a reload drops a selected row while the action picker is open, choosing an
   action on the selection runs nothing and says the list changed.
 - `clear` (`Esc` or `Ctrl+C`) clears the selection once there is no filter or
-  search left to clear.
+  search left to clear, and nothing [loading](#stopping-a-list-thats-loading) to
+  stop.
 - Each view has its own selection, which `[` and `]` bring back with it.
 
 In the foreground, Portal leaves the screen once, runs the command for one row
@@ -1155,6 +1181,8 @@ your filter, search, and cursor until you return to it. A view that was opened
 with values is let go once going somewhere else drops it from `]`, and Portal
 remembers the last hundred places.
 
+## Searching and filtering
+
 Press `/` to search forward incrementally. Backward search is the `search_backward`
 action, with no key until you bind one, such as `"?" = "search_backward"`. Search
 matches substrings with smart case (case-insensitive unless the query contains
@@ -1163,13 +1191,19 @@ as you type, and highlights matched characters. `n` repeats the search in the
 direction it ran (up after a backward search), and `N` reverses it. `Enter` keeps the search;
 `Enter` on an empty prompt clears the search and its highlights, and `Esc`
 cancels the prompt without changing the active search. The status bar shows the
-active search with `↓` for forward or `↑` for backward. In a
-[lazy list](#reading-a-long-list-as-you-scroll), a search reads the rows still to
-come, and `Esc` stops that.
+active search with `↓` for forward or `↑` for backward.
+
+A search looks through the rows there are, and never waits for more. While a
+list command hasn't ended, as with a [lazy list](#reading-a-long-list-as-you-scroll)
+or one still loading, a search doesn't wrap around: with no match in its
+direction the cursor stays, and after `Enter`, `n`, or `N` the status bar says
+where it looked, as `No match below in 200 loaded rows`. So to look further,
+press `G`, then `n` again. Once the list has ended, a search wraps around.
 
 Press `=` to filter the active view's search fields, and `Enter` to keep the
 filter. `Esc` or `Ctrl+C` clears the filter and any active search, and with
-neither left, the [selection](#selecting-rows). `clear_filter` and
+neither left, the [selection](#selecting-rows), but while a list is
+[loading](#stopping-a-list-thats-loading), it stops that instead. `clear_filter` and
 `clear_search` are also bindable if you want them cleared separately. `q`
 quits.
 

@@ -80,29 +80,6 @@ impl Listing {
     }
 }
 
-/// Where the cursor is to go once enough of the list has been read.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Seek {
-    /// To the last row, once the list has ended.
-    Bottom,
-    /// To a match of the search.
-    Match(Look),
-}
-
-/// A look through the rows for a match of the search.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Look {
-    /// The ID of the row it starts from, or the end of the list it comes to
-    /// first.
-    pub from: Option<String>,
-    /// Whether that row itself will do.
-    pub including: bool,
-    pub direction: SearchDirection,
-    /// How many of the items have been looked at already, for those past that
-    /// row.
-    pub seen: usize,
-}
-
 /// What an action made stale in another view of its file, worked out when it
 /// started, since the item it ran on may not be listed when it ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,9 +122,6 @@ pub struct View {
     /// The ID of the item to put the cursor on once the list has it, asked for
     /// by whatever opened the view. Dropped when the list has ended.
     pub(crate) select: Option<String>,
-    /// Where else the cursor is to go, asked for by a key. Dropped when the
-    /// cursor is moved first.
-    pub(crate) seeking: Option<Seek>,
     /// Something done in another view changed what it lists, so the list command is to
     /// run again when it's next on screen.
     pub(crate) reload_on_return: bool,
@@ -203,9 +177,13 @@ pub struct View {
     /// What each item's elements showed, by item ID, with the revision of the
     /// item it was worked out from. Out of date once the item has changed.
     cell_cache: RefCell<HashMap<String, (u64, Cells)>>,
-    /// What the current load reports on. Replacing it cancels the old load.
+    /// What the current load's details and score commands report on. Replacing
+    /// it cancels them.
     pub(crate) status_tx: Option<UpdateSender>,
     pub(crate) status_rx: Option<UnboundedReceiver<StatusUpdate>>,
+    /// What the list command reports on, apart from the rest so that it can be
+    /// dropped alone, which cancels it.
+    pub(crate) list_rx: Option<UnboundedReceiver<StatusUpdate>>,
     /// What wakes the main loop, which every view of an app shares.
     pub(crate) wake: Wake,
     /// What actions report on, which lasts as long as the view.
@@ -228,9 +206,9 @@ pub struct View {
     pub(crate) list_failed: bool,
     /// How many rows are wanted of the list, which is read no further.
     pub(crate) wanted: usize,
-    /// The user stopped the reading of every row, and this many are wanted
-    /// instead, until something asks for them all anew.
-    pub(crate) stopped: Option<usize>,
+    /// The user stopped the loading, so nothing more is read until they ask
+    /// for it.
+    pub(crate) stopped: bool,
     /// How many items this listing has sent that have been taken in, and how
     /// many it may send.
     received: usize,
@@ -395,7 +373,6 @@ impl View {
             file: String::new(),
             args,
             select: None,
-            seeking: None,
             reload_on_return: false,
             place: Place::default(),
             marked: HashSet::new(),
@@ -425,10 +402,11 @@ impl View {
             cell_cache: RefCell::default(),
             status_tx: None,
             status_rx: None,
+            list_rx: None,
             listing: false,
             list_failed: false,
             wanted: usize::MAX,
-            stopped: None,
+            stopped: false,
             received: 0,
             allowed: watch::Sender::new(0),
             operations_done_at: None,
@@ -546,12 +524,6 @@ impl View {
     pub fn sort_label(&self) -> Option<&str> {
         let (name, sort) = self.sorts.get(self.active_sort?)?;
         Some(sort.display_label(name))
-    }
-
-    /// Whether Portal orders the rows itself, for which it needs them all.
-    pub(crate) fn sorts_locally(&self) -> bool {
-        let active = self.active_sort.map(|active| &self.sorts[active].1);
-        active.is_some_and(SortConfig::is_local)
     }
 
     /// What the sort in effect orders an item by.
@@ -742,13 +714,15 @@ impl View {
         self.details_running.clear();
         self.begin_listing();
         self.operations_done_at = None;
-        self.stopped = None;
+        self.stopped = false;
         self.stale.clear();
         self.expire_scores();
 
         let (tx, rx) = updates::channel(&self.wake);
-        self.status_tx = Some(tx.clone());
+        self.status_tx = Some(tx);
         self.status_rx = Some(rx);
+        let (tx, rx) = updates::channel(&self.wake);
+        self.list_rx = Some(rx);
         if let Err(error) = self.start_list(tx) {
             self.finish_listing(false);
             return Err(error);
@@ -770,9 +744,18 @@ impl View {
         self.list_failed = false;
     }
 
+    /// How many rows are still to be read before the list command is left to
+    /// wait.
+    fn missing(&self) -> usize {
+        match self.stopped {
+            true => 0,
+            false => self.wanted.saturating_sub(self.loaded()),
+        }
+    }
+
     /// Whether the list is being read, and not waiting until more is wanted.
     pub(crate) fn is_reading(&self) -> bool {
-        self.listing && self.loaded() < self.wanted
+        self.listing && self.missing() > 0
     }
 
     /// Whether it's a new list that is being read, with the old rows on screen.
@@ -785,9 +768,8 @@ impl View {
     /// same ID are one, so each time it is allowed as many more as are missing.
     /// The batches grow with the list, since what each costs does too.
     pub(crate) fn read_on(&self) {
-        let missing = self.wanted.saturating_sub(self.loaded());
         let batch = BATCH.max(self.loaded() / 64);
-        let allowed = self.received + missing.min(batch);
+        let allowed = self.received + self.missing().min(batch);
         self.allowed.send_if_modified(|current| {
             let changed = *current != allowed;
             *current = allowed;
@@ -814,15 +796,6 @@ impl View {
         Some(index)
     }
 
-    /// The selected rows that a new list hasn't come to yet.
-    pub(crate) fn awaited_marks(&self) -> impl Iterator<Item = &String> {
-        let listed = self.incoming.as_ref().map(|incoming| &incoming.indices);
-        listed.into_iter().flat_map(|listed| {
-            let awaited = |id: &&String| !listed.contains_key(*id);
-            self.marked.iter().filter(awaited)
-        })
-    }
-
     /// Put a new list in place of the rows once there's enough of it, for the
     /// rest to be added to. Returns whether it did.
     pub(crate) fn swap_if_ready(&mut self) -> bool {
@@ -841,8 +814,7 @@ impl View {
         let relisted = self.is_relisting();
         if !succeeded {
             if relisted {
-                self.incoming = None;
-                self.mark_stale(0..self.items.len());
+                self.keep_rows();
             }
             return false;
         }
@@ -853,6 +825,28 @@ impl View {
             self.settle_marks();
         }
         relisted
+    }
+
+    /// Give up on a new list and keep the rows there are, whose details were
+    /// dropped when it started.
+    fn keep_rows(&mut self) {
+        self.incoming = None;
+        self.mark_stale(0..self.items.len());
+    }
+
+    /// Read no further until more is asked for. A new list for another filter
+    /// or sort holds what is now in effect, so what has come of it takes the
+    /// old rows' place at the next look for updates. A reload of rows that are
+    /// still current is dropped, its command with it, rather than leave only
+    /// the start of them.
+    pub(crate) fn stop_loading(&mut self) {
+        if self.is_relisting() && !self.outdated() {
+            self.listing = false;
+            self.list_rx = None;
+            self.keep_rows();
+        } else {
+            self.stopped = true;
+        }
     }
 
     /// Put the new list, or as much as there is of it, in place of the rows,

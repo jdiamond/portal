@@ -16,38 +16,12 @@ in this file's Git history.
 
 ## Open
 
-### lazy-limits — Only moving through a lazy view loads more
-
-A lazy view reads every row for a local filter, a `field` or `score` sort, a
-search, and `jump_bottom`. Nobody looks at a million rows, and the list command
-does each of these better. One rule instead: only moving through the list loads
-more. Do it before `commits-view`, which can then be written to it.
-
-- **A filter and sorts come from the command.** In a lazy view, no `filter_var`,
-  or a `field` or `score` sort, is a config error. A command that can't filter
-  its own output can't be lazy.
-- **`jump_bottom` goes to the last row loaded**, which loads a few more screens.
-  To see the other end of a list, sort the other way.
-- **A search covers the rows loaded**, and says so when nothing matches: `No
-  match in 200 loaded rows`. `G` loads more, and `n` looks again.
-- **Opening a view on a row (`select`) still reads until it's found.** Moving the
-  cursor gives up on it.
-- **`Esc` stops reading in any view**, not only a lazy one. The rows loaded stay,
-  the title keeps its `+`, and a reload starts again.
-
-Then remove what this leaves without a use, such as looking for a search's match
-in rows still to come. Decide whether `src/rows.rs`, which puts arriving rows in
-place instead of sorting them all again, is still worth it for ordinary views.
-
-The README should show `filter_var` and a `vars` sort working together in one
-example, and say why they look different: you type a filter's value, and the
-view's author writes a sort's.
-
 ### commits-view — A repository's history
 
 A view of `git log`, reached from `repos`, that lists, filters, and sorts
 without loading every commit, even in a repository the size of Linux. It is what
-`list-filter`, `list-sort`, and `lazy-list` are for, and tests them together.
+`list-filter`, `list-sort`, `lazy-list`, and `lazy-limits` are for, and tests
+them together.
 
 ### mouse — Basic mouse support
 
@@ -349,16 +323,25 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `lazy-limits` — only moving through a lazy view loads more, so that nothing
+  reads a million rows for someone who won't look at them. It needs `filter_var`,
+  and can't have a `field` or `score` sort: loading says so, once every tweak is
+  in. `jump_bottom` goes to the last row loaded, in any view. A search covers the
+  rows loaded, waits for none, and until the list has ended doesn't go around but
+  says where it looked. A reload reads as far as the cursor and the selected rows
+  were. Opening a view on a row (`select`) still reads until it's found. While
+  the status bar says Portal is loading, `Esc` stops it, in any view, until
+  `jump_bottom`, a reload, or a new listing: rows of a new filter or `vars` sort
+  take over however few, and a reload of the same rows is dropped. `src/rows.rs`
+  stays: ordinary views would otherwise sort everything for every batch
 - `lazy-list` — `lazy = true` in `[views.X.list]` reads a few screens past the
   cursor and then stops, so the pipe fills and the command waits, as with
   `git log | less`. Portal sends it nothing. How many rows are wanted is worked
-  out in one place, from the cursor or from whatever needs them all: a local
-  filter, a `field` or `score` sort, a search, `jump_bottom`, and on a reload,
-  selected rows it hasn't come to. The reader is allowed that many, in batches,
-  in every view, so a long list doesn't freeze the screen. `Esc` stops the
-  reading of everything, and only then clears. A reload swaps in once it has the
-  rows wanted. In every view, a `+` in the title says the rows are not yet a
-  whole list, and `run_on = "matching"` won't run on them
+  out in one place, and `lazy-limits` says from what. The reader is allowed that
+  many, in batches, in every view, so a long list doesn't freeze the screen. A
+  reload swaps in once it has the rows wanted. In every view, a `+` in the title
+  says the rows are not yet a whole list, and `run_on = "matching"` won't run on
+  them
 - `list-sort` — a third kind of sort, beside `field` and `score`: `vars` sets
   vars of the view and the list command runs again, and rows keep the order
   printed. It takes no `order`, and can't name `filter_var`. The sort's values
