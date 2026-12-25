@@ -223,7 +223,11 @@ pub struct View {
     /// many it may send.
     received: usize,
     allowed: watch::Sender<usize>,
+    /// When the last run of commands finished, if all of it succeeded.
     pub(crate) operations_done_at: Option<SystemTime>,
+    /// The run going on, from a command starting, or failing to, until none
+    /// is running: whether any of it has failed.
+    run_failed: Option<bool>,
     list: ViewListConfig,
 }
 
@@ -421,6 +425,7 @@ impl View {
             received: 0,
             allowed: watch::Sender::new(0),
             operations_done_at: None,
+            run_failed: None,
             list: config.list,
         };
         view.rows_env = view.env();
@@ -725,6 +730,11 @@ impl View {
         self.details_running.clear();
         self.begin_listing();
         self.operations_done_at = None;
+        // A run cut short has nothing to say, but a failure still counts
+        // against what follows, as when the action that failed asked for this.
+        if !self.is_busy() {
+            self.run_failed.take_if(|failed| !*failed);
+        }
         self.stopped = false;
         self.stale.clear();
         self.expire_scores();
@@ -960,6 +970,28 @@ impl View {
     /// Whether any command is running for the view's items.
     pub(crate) fn is_busy(&self) -> bool {
         !self.details_running.is_empty() || !self.actions_running.is_empty()
+    }
+
+    /// A command has been started for one of the view's items.
+    pub(crate) fn operation_started(&mut self) {
+        self.run_failed.get_or_insert(false);
+        self.operations_done_at = None;
+    }
+
+    /// A command for one of the view's items failed, or couldn't be started.
+    pub(crate) fn operation_failed(&mut self) {
+        self.run_failed = Some(true);
+        self.operations_done_at = None;
+    }
+
+    /// End the run if nothing is left running, which is done only if all of
+    /// it succeeded.
+    pub(crate) fn settle_operations(&mut self) {
+        if !self.is_busy()
+            && let Some(failed) = self.run_failed.take()
+        {
+            self.operations_done_at = (!failed).then(SystemTime::now);
+        }
     }
 
     /// How many items have a command running.

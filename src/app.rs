@@ -625,15 +625,27 @@ impl App {
     }
 
     /// Start details commands for the items the view wants that are out of
-    /// date, a few at a time, so rows scrolled past are never fetched.
+    /// date, a few at a time, so rows scrolled past are never fetched. With
+    /// none left to start, a run of commands may be over.
     fn schedule_details(&mut self) {
+        // Not while loading, after which there may be more to run.
+        if self.start_details() || self.loading() {
+            return;
+        }
+        for view in std::iter::once(&mut self.view).chain(&mut self.other_views) {
+            view.settle_operations();
+        }
+    }
+
+    /// Start the next details commands, returning whether there were any to.
+    fn start_details(&mut self) -> bool {
         let current = self.current_item().map(|item| item.id.clone());
         if self.cursor.as_ref().map(|(id, _)| id) != current.as_ref() {
             self.cursor = current.clone().map(|id| (id, Instant::now()));
         }
         // While rows are being waited for, those on screen may yet change.
         if self.view.details.is_none() || self.view.stale.is_empty() || self.loading() {
-            return;
+            return false;
         }
         let free = workers::DETAILS_CONCURRENCY.saturating_sub(self.view.details_running.len());
         let mut chosen = HashSet::new();
@@ -649,13 +661,14 @@ impl App {
             .take(free)
             .collect();
         if wanted.is_empty() {
-            return;
+            return false;
         }
         // Rows show a placeholder while their details are fetched.
         self.redraw = true;
         for (name, message) in spawn_details(&mut self.view, wanted) {
             self.push_error(name, message);
         }
+        true
     }
 
     /// The items the view's load setting asks for, most urgent first.
@@ -746,6 +759,7 @@ impl App {
             }
         }
         for (name, message) in errors {
+            self.view.operation_failed();
             self.push_error(name, message);
         }
         (rows, left_out)
@@ -772,7 +786,7 @@ impl App {
                 .actions_running
                 .entry(target.id.clone())
                 .or_default() += 1;
-            self.view.operations_done_at = None;
+            self.view.operation_started();
         }
         workers::spawn_action_workers(
             targets,
@@ -1160,14 +1174,12 @@ impl App {
                             }
                             Ok(None) => {}
                             Err(message) => {
+                                view.operation_failed();
                                 let name = index
                                     .map(|index| view.items[index].display_name().to_string())
                                     .unwrap_or_else(|| id.clone());
                                 errors.push((name, message));
                             }
-                        }
-                        if !view.is_busy() {
-                            view.operations_done_at = Some(SystemTime::now());
                         }
                     }
                     StatusUpdate::ActionFinished {
@@ -1184,13 +1196,11 @@ impl App {
                         }
                         finish(&mut view.actions_running, &id);
                         if let Some(message) = error {
+                            view.operation_failed();
                             errors.push((name, message));
                         }
                         if refresh_details {
                             stale.push(id);
-                        }
-                        if !view.is_busy() {
-                            view.operations_done_at = Some(SystemTime::now());
                         }
                     }
                     StatusUpdate::ListItem { item } => {
@@ -2997,7 +3007,6 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
             Ok(command) => {
                 view.stale.remove(&item.id);
                 view.details_running.insert(item.id.clone());
-                view.operations_done_at = None;
                 targets.push(workers::DetailsTarget {
                     env: env.clone(),
                     item_id: item.id.clone(),
@@ -3008,8 +3017,12 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
             Err(error) => {
                 view.stale.remove(&item.id);
                 errors.push((item.display_name().to_string(), error.to_string()));
+                view.operation_failed();
             }
         }
+    }
+    if !targets.is_empty() {
+        view.operation_started();
     }
     workers::spawn_details_workers(targets, tx, workers::DETAILS_CONCURRENCY);
     errors
@@ -4263,6 +4276,82 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("timed out waiting for updates");
+    }
+
+    fn says_done(app: &App) -> bool {
+        app.activity().as_deref() == Some("✓ Done")
+    }
+
+    #[tokio::test]
+    async fn done_is_said_only_when_every_command_of_a_run_succeeded() {
+        // Whichever finishes last.
+        for slow in ["alpha", "beta"] {
+            let marks = tempfile::tempdir().unwrap();
+            let fixed = marks.path().join("fixed");
+            let run = format!(
+                "[ {{{{id}}}} != {slow} ] || sleep 0.2; [ {{{{id}}}} != beta ] || [ -e {} ]",
+                fixed.display()
+            );
+            let (mut app, _temp) = details_app_with(
+                "printf 'alpha\\nbeta\\ngamma\\n'",
+                "echo '{}'",
+                None,
+                &format!(
+                    "[views.listed.keybindings]\n\"m\" = \"mark\"\n\n[views.listed.actions.mark]\nrun = '{run}'\nmode = \"background\"\nrun_on = \"matching\"\nrefresh = false"
+                ),
+            );
+            finish_list(&mut app).await;
+            finish_operations(&mut app).await;
+            assert!(says_done(&app), "the details all loaded");
+
+            app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+            finish_operations(&mut app).await;
+            assert_eq!(app.errors.len(), 1);
+            assert!(!says_done(&app), "{slow} finished last");
+
+            // The next run says it, with the old error still in the log.
+            std::fs::write(&fixed, "").unwrap();
+            app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+            finish_operations(&mut app).await;
+            assert_eq!(app.errors.len(), 1);
+            assert!(says_done(&app));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_details_command_leaves_done_unsaid() {
+        // One that fails as it runs, and one that can't be built.
+        for details in ["[ {{id}} != beta ] && echo '{}'", "echo {{branch}}"] {
+            let (mut app, _temp) = details_app("printf 'alpha\\nbeta\\n'", details, None);
+            finish_list(&mut app).await;
+            app.view.items[0].set_value("branch", "{}".into());
+            app.schedule_details();
+            finish_operations(&mut app).await;
+            app.schedule_details();
+
+            assert_eq!(app.errors.len(), 1, "{details}: {:?}", app.errors);
+            assert!(!says_done(&app), "{details}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failure_still_counts_once_its_action_has_reloaded_the_list() {
+        let (mut app, _temp) = details_app_with(
+            "echo alpha",
+            "echo '{}'",
+            None,
+            "[views.listed.keybindings]\n\"m\" = \"mark\"\n\n[views.listed.actions.mark]\nrun = 'false'\nmode = \"background\"\nrefresh = \"list\"",
+        );
+        finish_list(&mut app).await;
+        finish_operations(&mut app).await;
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+        drain_until(&mut app, |app| {
+            !app.errors.is_empty() && !app.view.listing && !app.view.is_busy()
+        })
+        .await;
+        app.schedule_details();
+        assert!(!says_done(&app));
     }
 
     #[tokio::test]

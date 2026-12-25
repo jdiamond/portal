@@ -1146,6 +1146,10 @@ When not everything fits, what matters least gives way first, shortening with
 7. The position, which is never cut: it shows whole or not at all.
 8. Hints.
 
+`✓ Done` follows the background actions and details commands that ran together,
+from when the view had none running until it has none again, and only if all of
+them succeeded. After a failure, only the error shows.
+
 A message, such as `Copied`, and `✓ Done` show for three seconds.
 `notice_duration` in `config.toml` sets that in milliseconds, and 0 shows none
 of them:
