@@ -16,23 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### all-actions — List every action in the action picker
-
-The action picker (`a`) scrolls, has tabs, narrows as you type, shows each
-action's keys, lists actions with no key, and runs one on `Enter`. It leaves out
-what only help shows: moving, filtering, searching, back and forward, and any key
-bound straight to a command instead of a named action. With those in, it is the
-one place to find anything you can do. Do it before `short-help`, so that no key
-goes missing.
-
-- Running "move down" from a list is pointless but harmless, and its key has to
-  be findable somewhere.
-- It always opens on All. The current item's actions come first there, the
-  default one on top, so acting on a row is as quick as now.
-- To decide: the tabs. They are Item, View, Global, and All now; help's sections
-  are This view, Navigation, Item, View, Help, and Quit. Headings within a tab
-  might do instead.
-
 ### short-help — A short introduction in place of the full list of keys
 
 The help popup lists every key. It is cut off without a word when it's taller
@@ -40,8 +23,9 @@ than the terminal, or when long lines wrap. Any key closes it, and a trackpad or
 wheel arrives as arrow keys, so trying to scroll closes it and then moves through
 the view underneath.
 
-With `all-actions` listing everything, `?` can explain instead, in a few lines
-written for someone new. A sketch, not the final words:
+With the action picker listing what there is to do (`all-actions`), `?` can
+explain instead, in a few lines written for someone new. A sketch, not the final
+words:
 
 ```
 Portal 0.1.0
@@ -60,7 +44,11 @@ Esc  close           q    quit
 - The words are fixed, but the keys are the ones bound now, one per action. A
   line whose action has no key is left out. With several, it shows the one the
   hints would: a plain key before one such as `<Down>`, then by character. The
-  action picker shows them all.
+  action picker shows them all, except the keys that open it.
+- The picker leaves out what would do nothing: the view's actions and bound
+  commands with no current item, and refreshing without details. Help lists
+  their keys today. It also leaves out a `view` action with no current item,
+  though its key may still work there.
 - The keys work from inside it: `a` closes help and opens the actions. Moving
   does nothing, so scrolling doesn't close it.
 - It has to fit at 40 columns and in a short terminal.
@@ -427,6 +415,13 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Done
 
+- `all-actions` — the action picker holds everything there is to do, with its
+  keys: it gained moving, searching, filtering, clearing, back and forward, and
+  the commands bound straight to a key, which run on the item it was opened for,
+  as the view's actions do. It always opens on All. It leaves out the keys that
+  open it, and `default_action`'s where a view has no default, since that opens
+  it too. Tabs stayed, with no headings. The built-ins' names, tabs, and order
+  are one table in `keymap.rs`
 - `list-position` — the right end of the status bar says where you are, as
   `168 of 257`, with the title's `+` while more may come. It is a piece of the
   bar that shows whole or not at all, and only the hints give way before it.

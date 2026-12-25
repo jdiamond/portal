@@ -596,23 +596,28 @@ fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", run_on
 "F" = "fetch_all"
 ```
 
-A key binding is optional. Press `a` to open the action picker: type to narrow
-the list, and press `Enter` to run one. The picker has tabs by scope:
+A key binding is optional. Press `a` to open the action picker, which holds
+everything you can do here, with the keys for each: type to narrow the list, and
+press `Enter` to run one. The picker has tabs by scope:
 
 | Tab | Shows |
 |---|---|
-| **Item** | The view's actions for the current item, with the view's default action first |
-| **View** | Actions for the current view or session: reload, refresh details, refresh the current item's details, next sort, choose sort, clear the sort, toggle the current row's selection, and select a range. Refresh entries are hidden when the view has no details |
-| **Global** | App-wide actions: choose view, choose theme, toggle help, show error log, and quit |
+| **Item** | The view's actions for the current item, with the view's default action first, then the commands [bound straight to a key](#keybindings) |
+| **View** | Actions for the current view or session: reload, refresh details, refresh the current item's details, next sort, choose sort, clear the sort, toggle the current row's selection, and select a range; then searching, filtering, clearing, and moving. Refresh entries are hidden when the view has no details |
+| **Global** | App-wide actions: choose view, back, forward, choose theme, toggle filtering on Enter, toggle help, show error log, and quit |
 | **All** | Item, then View, then Global |
 
-`Tab` goes to the next tab and `Shift+Tab` to the previous one, wrapping around.
-Switching tabs keeps the typed query and resets the selection to the top match.
-The picker opens on **Item** when there is an action for the current item;
-otherwise it opens on **All**. Keys shown beside actions come from your keymap,
-and unbound actions such as `unsort` appear with no key hint. `Shift+Enter`
-opens the same picker in terminals that can tell it apart from `Enter`, such as
-Ghostty, kitty, and WezTerm; tmux needs `extended-keys` set up for it.
+The picker always opens on **All**, so with a `default_action`, `a` then `Enter`
+runs it on the current item. `Tab` goes to the next tab and `Shift+Tab` to the
+previous one, wrapping around. Switching tabs keeps the typed query and resets
+the selection to the top match. Keys shown beside actions come from your keymap,
+and unbound actions such as `unsort` appear with no key hint. Choosing an action
+does what its key does. With no current item, such as in an empty list, the
+**Item** tab is empty. The keys that open the picker aren't listed in it, and
+nor is `default_action`'s `Enter` in a view with no default, where it opens the
+picker too. `Shift+Enter` opens the same picker in terminals that can tell it
+apart from `Enter`, such as Ghostty, kitty, and WezTerm; tmux needs
+`extended-keys` set up for it.
 
 Actions belong to their view. If several views need the same command, define it
 in each view's `[views.NAME.actions]`, or add it to each view through a

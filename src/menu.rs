@@ -7,7 +7,7 @@ use nucleo_matcher::Matcher;
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 
 use crate::config::ViewOrigin;
-use crate::keymap::{Action, ActionConfig};
+use crate::keymap::Action;
 
 /// Which tab a menu entry belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +78,9 @@ pub struct MenuTab {
 /// What an entry does.
 #[derive(Debug, Clone)]
 pub enum MenuTarget {
-    Action(ActionConfig),
+    /// A view's action or a command bound to a key, to run on what the picker
+    /// was opened for.
+    Action(Action),
     /// A built-in action, dispatched the same way as its keybinding.
     Builtin(Action),
     /// Open a view file.

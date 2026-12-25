@@ -5,6 +5,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indexmap::IndexMap;
 use serde::Deserialize;
 
+use crate::menu::MenuGroup;
+
 /// How portal handles a shell command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -521,6 +523,47 @@ pub fn parse_key(raw: &str) -> Option<Key> {
     })
 }
 
+const VIEW: Option<MenuGroup> = Some(MenuGroup::View);
+const GLOBAL: Option<MenuGroup> = Some(MenuGroup::Global);
+
+/// Every built-in action: the name a keybinding gives it, and the action
+/// picker's tab that lists it, in the order listed there. A name is the only
+/// way to bind one, so a new built-in goes here.
+pub const BUILTINS: &[(&str, Action, Option<MenuGroup>)] = &[
+    ("reload", Action::Reload, VIEW),
+    ("refresh", Action::Refresh, VIEW),
+    ("refresh_current", Action::RefreshCurrent, VIEW),
+    ("next_sort", Action::NextSort, VIEW),
+    ("select_sort", Action::SelectSort, VIEW),
+    ("unsort", Action::Unsort, VIEW),
+    ("toggle_select", Action::ToggleSelect, VIEW),
+    ("select_range", Action::SelectRange, VIEW),
+    ("search", Action::Search, VIEW),
+    ("search_backward", Action::SearchBackward, VIEW),
+    ("search_next", Action::SearchNext, VIEW),
+    ("search_previous", Action::SearchPrevious, VIEW),
+    ("clear_search", Action::ClearSearch, VIEW),
+    ("filter", Action::Filter, VIEW),
+    ("clear_filter", Action::ClearFilter, VIEW),
+    ("clear", Action::Clear, VIEW),
+    ("navigate_down", Action::NavigateDown, VIEW),
+    ("navigate_up", Action::NavigateUp, VIEW),
+    ("jump_top", Action::JumpTop, VIEW),
+    ("jump_bottom", Action::JumpBottom, VIEW),
+    ("select_view", Action::SelectView, GLOBAL),
+    ("back", Action::Back, GLOBAL),
+    ("forward", Action::Forward, GLOBAL),
+    ("select_theme", Action::SelectTheme, GLOBAL),
+    ("toggle_filter_on", Action::ToggleFilterOn, GLOBAL),
+    ("help", Action::Help, GLOBAL),
+    ("show_errors", Action::ShowErrors, GLOBAL),
+    ("quit", Action::Quit, GLOBAL),
+    // The default action's keys show on the view's own action, and the picker
+    // is what `action_menu` opens.
+    ("default_action", Action::DefaultAction, None),
+    ("action_menu", Action::ActionMenu, None),
+];
+
 /// Convert a config keybinding value into an `Action`. A named action is a
 /// built-in one, or one of the view's actions in `actions`.
 pub fn parse_action(
@@ -528,40 +571,19 @@ pub fn parse_action(
     actions: &IndexMap<String, ActionConfig>,
 ) -> Option<Action> {
     match raw {
-        KeyBindingConfig::Action(name) => match name.as_str() {
-            "navigate_down" => Some(Action::NavigateDown),
-            "navigate_up" => Some(Action::NavigateUp),
-            "jump_top" => Some(Action::JumpTop),
-            "jump_bottom" => Some(Action::JumpBottom),
-
-            "quit" => Some(Action::Quit),
-            "clear" => Some(Action::Clear),
-            "clear_filter" => Some(Action::ClearFilter),
-            "clear_search" => Some(Action::ClearSearch),
-            "back" => Some(Action::Back),
-            "forward" => Some(Action::Forward),
-            "help" => Some(Action::Help),
-            "filter" => Some(Action::Filter),
-            "search" | "search_forward" => Some(Action::Search),
-            "search_backward" => Some(Action::SearchBackward),
-            "search_next" | "next_match" => Some(Action::SearchNext),
-            "search_previous" | "previous_match" => Some(Action::SearchPrevious),
-            "toggle_select" => Some(Action::ToggleSelect),
-            "select_range" => Some(Action::SelectRange),
-            "refresh_current" => Some(Action::RefreshCurrent),
-            "refresh" => Some(Action::Refresh),
-            "reload" => Some(Action::Reload),
-            "show_errors" => Some(Action::ShowErrors),
-            "next_sort" => Some(Action::NextSort),
-            "select_sort" => Some(Action::SelectSort),
-            "unsort" => Some(Action::Unsort),
-            "toggle_filter_on" => Some(Action::ToggleFilterOn),
-            "select_view" => Some(Action::SelectView),
-            "select_theme" => Some(Action::SelectTheme),
-            "default_action" => Some(Action::DefaultAction),
-            "action_menu" => Some(Action::ActionMenu),
-            _ => actions.get(name).map(Action::from),
-        },
+        KeyBindingConfig::Action(name) => {
+            let name = match name.as_str() {
+                "search_forward" => "search",
+                "next_match" => "search_next",
+                "previous_match" => "search_previous",
+                name => name,
+            };
+            BUILTINS
+                .iter()
+                .find(|(builtin, ..)| *builtin == name)
+                .map(|(_, action, _)| action.clone())
+                .or_else(|| actions.get(name).map(Action::from))
+        }
         KeyBindingConfig::Shell {
             shell,
             mode,
@@ -595,6 +617,16 @@ pub fn key_display(key: &Key) -> String {
 }
 
 impl Action {
+    /// What the action does, without what help calls it.
+    pub fn unlabelled(mut self) -> Self {
+        if let Action::Goto { help, .. } | Action::Copy { help, .. } | Action::Shell { help, .. } =
+            &mut self
+        {
+            *help = None;
+        }
+        self
+    }
+
     /// Human-readable description for help text.
     pub fn desc(&self) -> String {
         match self {
@@ -728,8 +760,29 @@ fn action_help_order(action: &Action) -> (u8, u8, u8, &str) {
 
 const SECTION_LABELS: &[&str] = &["Navigation", "Item", "View", "Help", "Quit"];
 
+/// Put keys in the order they're listed, plain characters before those in
+/// angle brackets, and join them.
+fn key_list(keys: &mut [Key]) -> String {
+    keys.sort_by_cached_key(|key| {
+        let display = key_display(key);
+        (display.starts_with('<'), display)
+    });
+    keys.iter().map(key_display).collect::<Vec<_>>().join(" / ")
+}
+
+/// The keys bound to the actions `wanted` picks, listed as one label, which is
+/// empty when there are none.
+pub fn keys_for(keymap: &HashMap<Key, Action>, wanted: impl Fn(&Action) -> bool) -> String {
+    let mut keys: Vec<Key> = keymap
+        .iter()
+        .filter(|(_, action)| wanted(action))
+        .map(|(key, _)| *key)
+        .collect();
+    key_list(&mut keys)
+}
+
 /// One line per action, its keys joined, in help order.
-fn help_rows(keymap: &HashMap<Key, Action>) -> Vec<(&Action, Vec<Key>, String)> {
+pub fn help_rows(keymap: &HashMap<Key, Action>) -> Vec<(&Action, Vec<Key>, String)> {
     let mut groups: HashMap<&Action, Vec<Key>> = HashMap::new();
     for (key, action) in keymap {
         groups.entry(action).or_default().push(*key);
@@ -737,12 +790,7 @@ fn help_rows(keymap: &HashMap<Key, Action>) -> Vec<(&Action, Vec<Key>, String)> 
     let mut rows: Vec<_> = groups
         .into_iter()
         .map(|(action, mut keys)| {
-            // Simple chars first, then angle-bracket keys.
-            keys.sort_by_key(|key| {
-                let display = key_display(key);
-                (display.starts_with('<'), display)
-            });
-            let label = keys.iter().map(key_display).collect::<Vec<_>>().join(" / ");
+            let label = key_list(&mut keys);
             (action, keys, label)
         })
         .collect();

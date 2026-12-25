@@ -63,29 +63,6 @@ const NOTICE_DURATION_MS: u64 = 3000;
 /// How long each step of the spinner lasts.
 const SPINNER_STEP_MS: u64 = 120;
 
-/// Built-in actions the action picker offers for the current view or session.
-const VIEW_SCOPE_ACTIONS: &[Action] = &[
-    Action::Reload,
-    Action::Refresh,
-    Action::RefreshCurrent,
-    Action::NextSort,
-    Action::SelectSort,
-    Action::Unsort,
-    Action::ToggleSelect,
-    Action::SelectRange,
-];
-
-/// App-wide built-in actions the action picker offers, leaving out basic
-/// navigation, search, and filter keys that have their own bindings.
-const GLOBAL_SCOPE_ACTIONS: &[Action] = &[
-    Action::SelectView,
-    Action::SelectTheme,
-    Action::ToggleFilterOn,
-    Action::Help,
-    Action::ShowErrors,
-    Action::Quit,
-];
-
 /// The active search before a prompt opened, restored when it is cancelled.
 struct SearchPromptState {
     query: String,
@@ -2025,84 +2002,22 @@ impl App {
         }
     }
 
-    /// Offer actions in tabs: on the current item, for the view or session,
-    /// and app-wide. Item opens first when there is an item to act on;
-    /// otherwise All opens so the picker isn't blank.
+    /// Offer everything there is to do, with its keys, in tabs: on the current
+    /// item, for the view or session, and app-wide. All of them show first.
     fn open_action_menu(&mut self) {
         let item = self.current_item().cloned();
         let mut entries: Vec<MenuEntry> = Vec::new();
         if item.is_some() {
-            let mut names: Vec<&String> = self.view.actions.keys().collect();
-            let default = self.view.default_action.as_ref();
-            names.sort_by_key(|name| Some(*name) != default);
-            for name in names {
-                let Some(command) = self.command(name).cloned() else {
-                    continue;
-                };
-                let mut keys: Vec<String> = self
-                    .keymap
-                    .iter()
-                    .filter(|(_, action)| match (action, &command) {
-                        (Action::DefaultAction, _) => Some(name) == default,
-                        // Two actions may share a script and differ in how it runs.
-                        (
-                            Action::Shell {
-                                command: run,
-                                mode,
-                                refresh,
-                                run_on,
-                                confirm,
-                                invalidates,
-                                help: _,
-                            },
-                            ActionConfig::Shell(command),
-                        ) => {
-                            (run, *mode, *refresh, *run_on, confirm, invalidates)
-                                == (
-                                    &command.run,
-                                    command.mode,
-                                    command.refresh,
-                                    command.run_on,
-                                    &command.confirm,
-                                    &command.invalidates,
-                                )
-                        }
-                        (
-                            Action::Goto {
-                                view,
-                                with,
-                                select,
-                                help: _,
-                            },
-                            ActionConfig::Goto(goto),
-                        ) => (view, with, select) == (&goto.view, &goto.with, &goto.select),
-                        (Action::Copy { value, help: _ }, ActionConfig::Copy(copy)) => {
-                            value == &copy.copy
-                        }
-                        _ => false,
-                    })
-                    .map(|(key, _)| keymap::key_display(key))
-                    .collect();
-                keys.sort_by_key(|key| (key.starts_with('<'), key.clone()));
-                entries.push(MenuEntry {
-                    label: command.help().map_or_else(|| name.clone(), str::to_string),
-                    keys: keys.join(" / "),
-                    target: MenuTarget::Action(command),
-                    group: Some(MenuGroup::Item),
-                    hidden: false,
-                });
-            }
+            entries = self.item_entries();
         }
-        let has_item_entries = !entries.is_empty();
         let has_details = self.view.details.is_some();
-        for action in VIEW_SCOPE_ACTIONS {
+        for (_, action, group) in keymap::BUILTINS {
             if !has_details && matches!(action, Action::Refresh | Action::RefreshCurrent) {
                 continue;
             }
-            entries.push(self.builtin_entry(action.clone(), MenuGroup::View));
-        }
-        for action in GLOBAL_SCOPE_ACTIONS {
-            entries.push(self.builtin_entry(action.clone(), MenuGroup::Global));
+            if let Some(group) = *group {
+                entries.push(self.builtin_entry(action.clone(), group));
+            }
         }
         let (item_id, heading) = match item {
             Some(item) => {
@@ -2131,26 +2046,59 @@ impl App {
                 group: None,
             },
         ];
-        if !has_item_entries {
-            menu.active_tab = 3;
-        }
+        menu.active_tab = 3;
         self.menu = Some(menu);
+    }
+
+    /// The action-picker entries for the current item: the view's actions, the
+    /// default one first, then the commands bound straight to a key.
+    fn item_entries(&self) -> Vec<MenuEntry> {
+        let entry = |label: String, keys: String, action: Action| MenuEntry {
+            label,
+            keys,
+            target: MenuTarget::Action(action),
+            group: Some(MenuGroup::Item),
+            hidden: false,
+        };
+        let default = self.view.default_action.as_ref();
+        let mut names: Vec<&String> = self.view.actions.keys().collect();
+        names.sort_by_key(|name| Some(*name) != default);
+        let mut entries = Vec::new();
+        let mut named = HashSet::new();
+        for name in names {
+            let Some(command) = self.command(name) else {
+                continue;
+            };
+            let action = Action::from(command);
+            // Two actions may share a script and differ in how it runs.
+            let does = action.clone().unlabelled();
+            let keys = keymap::keys_for(&self.keymap, |bound| match bound {
+                Action::DefaultAction => Some(name) == default,
+                bound => bound.clone().unlabelled() == does,
+            });
+            named.insert(does);
+            let label = command.help().map_or_else(|| name.clone(), str::to_string);
+            entries.push(entry(label, keys, action));
+        }
+        for (action, _, keys) in keymap::help_rows(&self.keymap) {
+            if matches!(action, Action::Shell { .. })
+                && !named.contains(&action.clone().unlabelled())
+            {
+                // A command of several lines is one entry.
+                let label = action.desc();
+                let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+                entries.push(entry(label, keys, action.clone()));
+            }
+        }
+        entries
     }
 
     /// A built-in action as an action-picker entry, with the keys the live
     /// keymap binds to it.
     fn builtin_entry(&self, action: Action, group: MenuGroup) -> MenuEntry {
-        let mut keys: Vec<String> = self
-            .keymap
-            .iter()
-            .filter(|(_, bound)| **bound == action)
-            .map(|(key, _)| keymap::key_display(key))
-            .collect();
-        keys.sort_by_key(|key| (key.starts_with('<'), key.clone()));
-        let label = action.desc();
         MenuEntry {
-            label,
-            keys: keys.join(" / "),
+            label: action.desc(),
+            keys: keymap::keys_for(&self.keymap, |bound| *bound == action),
             target: MenuTarget::Builtin(action),
             group: Some(group),
             hidden: false,
@@ -2186,7 +2134,7 @@ impl App {
             }
             MenuOutcome::Run(MenuTarget::Action(action)) => {
                 if let Some(menu) = self.menu.take() {
-                    self.run_picked(&action, &menu.item, &menu.marked);
+                    self.run_picked(action, &menu.item, &menu.marked);
                 }
             }
             MenuOutcome::Run(MenuTarget::Builtin(action)) => {
@@ -2198,9 +2146,15 @@ impl App {
 
     /// Run an action chosen from the picker on what it was opened for: a reload
     /// since then may have dropped rows, and it must not move onto others.
-    fn run_picked(&mut self, action: &ActionConfig, item: &str, marked: &HashSet<String>) {
+    fn run_picked(&mut self, action: Action, item: &str, marked: &HashSet<String>) {
         let for_selection = !marked.is_empty()
-            && matches!(action, ActionConfig::Shell(command) if command.run_on == RunOn::Selected);
+            && matches!(
+                action,
+                Action::Shell {
+                    run_on: RunOn::Selected,
+                    ..
+                }
+            );
         if for_selection && !marked.is_subset(&self.view.marked) {
             self.notice = Some(("The list changed, so nothing ran".into(), Instant::now()));
             return;
@@ -2210,7 +2164,7 @@ impl App {
         } else if !for_selection {
             return;
         }
-        self.run_action(action);
+        self.dispatch_action(action);
     }
 
     /// Offer every view there is to open, by label, narrowed by typing. Tabs
@@ -4689,7 +4643,7 @@ copy_list = { copy = '{item.tags}' }
         press(&mut app, KeyCode::Char('a'));
 
         let menu = app.menu.as_ref().expect("the action picker opened");
-        assert_eq!(menu.active_tab, 0, "Item opens by default");
+        assert_eq!(menu.active_tab, 3, "All opens");
         assert_eq!(
             offered(&app)[0],
             ("Copy branch".into(), "y / <Enter>".into())
@@ -4762,7 +4716,7 @@ copy_branch = { copy = '{item.id}' }
 
         assert!(app.running);
         assert_eq!(
-            offered(&app),
+            offered(&app)[..3],
             [
                 ("Upgrade".into(), "u".into()),
                 ("remove".into(), String::new()),
@@ -4770,7 +4724,7 @@ copy_branch = { copy = '{item.id}' }
             ]
         );
         let menu = app.menu.as_ref().unwrap();
-        assert_eq!(menu.active_tab, 0, "Item opens by default");
+        assert_eq!(menu.active_tab, 3, "All opens");
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
         assert!(handed_off(&temp).ends_with("echo rm 'alpha'\n"));
@@ -4799,7 +4753,7 @@ command = "echo alpha"
 
         press(&mut app, KeyCode::Char('a'));
         let menu = app.menu.as_ref().expect("the action picker opened");
-        assert_eq!(menu.active_tab, 3, "Item is empty, so All opens");
+        assert_eq!(menu.active_tab, 3, "All opens");
         assert_eq!(
             menu.tabs.iter().map(|tab| tab.label).collect::<Vec<_>>(),
             ["Item", "View", "Global", "All"]
@@ -4831,6 +4785,18 @@ command = "echo alpha"
                 ("Clear the sort".into(), String::new()),
                 ("Toggle selection".into(), String::new()),
                 ("Select a range".into(), String::new()),
+                ("Search forward".into(), String::new()),
+                ("Search backward".into(), String::new()),
+                ("Next match".into(), String::new()),
+                ("Previous match".into(), String::new()),
+                ("Clear the search".into(), String::new()),
+                ("Filter items".into(), String::new()),
+                ("Clear the filter".into(), String::new()),
+                ("Clear filter, search, selection".into(), String::new()),
+                ("Navigate down".into(), String::new()),
+                ("Navigate up".into(), String::new()),
+                ("Jump to top".into(), String::new()),
+                ("Jump to bottom".into(), String::new()),
             ]
         );
         assert!(
@@ -4864,7 +4830,10 @@ command = "echo alpha"
             menu.tabs.iter().map(|tab| tab.label).collect::<Vec<_>>(),
             ["Item", "View", "Global", "All"]
         );
-        assert_eq!(menu.active_tab, 0, "Item opens by default");
+        assert_eq!(menu.active_tab, 3, "All opens, with an item too");
+        assert_eq!(offered(&app)[0], ("remove".into(), "<Enter>".into()));
+
+        cycle_to_tab(&mut app, "Item");
         let item = expected(&[("remove", "<Enter>"), ("Upgrade", "u"), ("remove_all", "U")]);
         assert_eq!(offered(&app), item);
 
@@ -4876,12 +4845,26 @@ command = "echo alpha"
             ("Clear the sort", ""),
             ("Toggle selection", ""),
             ("Select a range", ""),
+            ("Search forward", ""),
+            ("Search backward", ""),
+            ("Next match", ""),
+            ("Previous match", ""),
+            ("Clear the search", ""),
+            ("Filter items", ""),
+            ("Clear the filter", ""),
+            ("Clear filter, search, selection", ""),
+            ("Navigate down", ""),
+            ("Navigate up", ""),
+            ("Jump to top", ""),
+            ("Jump to bottom", ""),
         ]);
         assert_eq!(offered(&app), view);
 
         cycle_to_tab(&mut app, "Global");
         let global = expected(&[
             ("Choose view", ""),
+            ("Back to the last view", ""),
+            ("Forward again", ""),
             ("Choose theme", ""),
             ("Toggle filtering on Enter", ""),
             ("Toggle help", ""),
@@ -4998,7 +4981,7 @@ command = "echo alpha"
     async fn a_then_enter_runs_the_default_item_action() {
         let (mut app, temp) = listed_menu_app(r#"default_action = "remove""#).await;
         press(&mut app, KeyCode::Char('a'));
-        assert_eq!(app.menu.as_ref().unwrap().active_tab, 0);
+        assert_eq!(app.menu.as_ref().unwrap().active_tab, 3);
         assert_eq!(offered(&app)[0], ("remove".into(), "<Enter>".into()));
 
         press(&mut app, KeyCode::Enter);
@@ -5021,6 +5004,7 @@ open = { run = "true", help = "Open" }
 
 [keybindings]
 "a" = "action_menu"
+"l" = { shell = "lazygit" }
 "#,
         )
         .unwrap();
@@ -5031,7 +5015,7 @@ open = { run = "true", help = "Open" }
         press(&mut app, KeyCode::Char('a'));
         let menu = app.menu.as_ref().expect("the action picker opened");
         assert_eq!(menu.heading, "Empty View");
-        assert_eq!(menu.active_tab, 3, "Item is empty, so All opens");
+        assert_eq!(menu.active_tab, 3, "All opens");
         let labels: Vec<String> = menu
             .visible()
             .into_iter()
@@ -5039,6 +5023,10 @@ open = { run = "true", help = "Open" }
             .collect();
         assert_eq!(labels[0], "Reload everything");
         assert!(!labels.contains(&"Open".to_string()));
+        assert!(
+            !labels.contains(&"lazygit".to_string()),
+            "its key does nothing without an item"
+        );
 
         cycle_to_tab(&mut app, "Item");
         assert!(app.menu.as_ref().unwrap().visible().is_empty());
@@ -5050,7 +5038,7 @@ open = { run = "true", help = "Open" }
         press(&mut app, KeyCode::Char('a'));
         type_keys(&mut app, "o");
         let menu = app.menu.as_ref().unwrap();
-        assert_eq!((menu.active_tab, menu.query.as_str()), (0, "o"));
+        assert_eq!((menu.active_tab, menu.query.as_str()), (3, "o"));
         assert_eq!(menu.selected, 0);
         assert!(menu.visible().len() > 1);
 
@@ -5059,7 +5047,7 @@ open = { run = "true", help = "Open" }
 
         press(&mut app, KeyCode::Tab);
         let menu = app.menu.as_ref().unwrap();
-        assert_eq!(menu.active_tab, 1);
+        assert_eq!(menu.active_tab, 0, "forward from All wraps to Item");
         assert_eq!(menu.query, "o", "the typed query stays");
         assert_eq!(menu.selected, 0, "the selection goes back to the top");
         assert!(menu.visible().len() > 1);
@@ -5068,24 +5056,13 @@ open = { run = "true", help = "Open" }
         assert_eq!(app.menu.as_ref().unwrap().selected, 1);
         press(&mut app, KeyCode::BackTab);
         let menu = app.menu.as_ref().unwrap();
-        assert_eq!((menu.active_tab, menu.query.as_str()), (0, "o"));
-        assert_eq!(menu.selected, 0);
-
-        press(&mut app, KeyCode::BackTab);
-        let menu = app.menu.as_ref().unwrap();
         assert_eq!(menu.active_tab, 3, "backward from Item wraps to All");
-        assert_eq!(menu.query, "o");
-        assert_eq!(menu.selected, 0);
-
-        press(&mut app, KeyCode::Tab);
-        let menu = app.menu.as_ref().unwrap();
-        assert_eq!(menu.active_tab, 0, "forward from All wraps to Item");
         assert_eq!(menu.query, "o");
         assert_eq!(menu.selected, 0);
 
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT));
         let menu = app.menu.as_ref().unwrap();
-        assert_eq!(menu.active_tab, 3, "Shift+Tab goes backward");
+        assert_eq!(menu.active_tab, 2, "Shift+Tab goes backward");
         assert_eq!(menu.query, "o");
         assert_eq!(menu.selected, 0);
     }
@@ -5130,7 +5107,7 @@ field = "name"
         assert_eq!(unsort.keys, "", "unbound actions have no key hint");
         assert!(matches!(unsort.target, MenuTarget::Builtin(Action::Unsort)));
 
-        type_keys(&mut app, "clear");
+        type_keys(&mut app, "clear the sort");
         assert_eq!(offered(&app), [("Clear the sort".into(), String::new())]);
         press(&mut app, KeyCode::Enter);
         assert!(app.menu.is_none());
@@ -5178,6 +5155,18 @@ command = "true"
                 ("Clear the sort".into(), String::new()),
                 ("Toggle selection".into(), String::new()),
                 ("Select a range".into(), String::new()),
+                ("Search forward".into(), String::new()),
+                ("Search backward".into(), String::new()),
+                ("Next match".into(), String::new()),
+                ("Previous match".into(), String::new()),
+                ("Clear the search".into(), String::new()),
+                ("Filter items".into(), String::new()),
+                ("Clear the filter".into(), String::new()),
+                ("Clear filter, search, selection".into(), String::new()),
+                ("Navigate down".into(), String::new()),
+                ("Navigate up".into(), String::new()),
+                ("Jump to top".into(), String::new()),
+                ("Jump to bottom".into(), String::new()),
             ]
         );
 
@@ -5186,6 +5175,8 @@ command = "true"
             offered(&app),
             [
                 ("Choose view".into(), "v".into()),
+                ("Back to the last view".into(), String::new()),
+                ("Forward again".into(), String::new()),
                 ("Choose theme".into(), "t".into()),
                 ("Toggle filtering on Enter".into(), String::new()),
                 ("Toggle help".into(), "?".into()),
@@ -5342,6 +5333,198 @@ field = "name"
         assert!(app.menu.is_none());
         assert!(app.running);
         assert!(!temp.path().join("handoff").exists());
+    }
+
+    #[tokio::test]
+    async fn every_built_in_is_listed_except_the_two_the_picker_covers() {
+        let config = Config::from_str(
+            r#"
+[views.v.list]
+command = "echo alpha"
+[views.v.details]
+command = "true"
+"#,
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        finish_list(&mut app).await;
+        app.open_action_menu();
+
+        let menu = app.menu.as_ref().unwrap();
+        for (name, action, group) in keymap::BUILTINS {
+            let listed = menu
+                .visible()
+                .into_iter()
+                .filter(
+                    |entry| matches!(&entry.target, MenuTarget::Builtin(other) if other == action),
+                )
+                .count();
+            assert_eq!(listed, usize::from(group.is_some()), "{name}");
+        }
+        let left_out: Vec<&str> = keymap::BUILTINS
+            .iter()
+            .filter(|(.., group)| group.is_none())
+            .map(|(name, ..)| *name)
+            .collect();
+        assert_eq!(left_out, ["default_action", "action_menu"]);
+    }
+
+    /// The default keys, with commands bound straight to more of them, and a
+    /// view whose own keys add to and override those.
+    fn every_kind_of_key(default: &str) -> App {
+        let defaults = include_str!("../config/defaults.toml");
+        let config = Config::from_str(&format!(
+            r#"{defaults}
+"x" = "open"
+"l" = {{ shell = "lazygit" }}
+"O" = {{ shell = "open .", mode = "background" }}
+"<C-o>" = {{ shell = "open .", mode = "background" }}
+"m" = {{ shell = "echo one\necho two" }}
+
+[views.v]
+{default}
+
+[views.v.list]
+command = "echo alpha"
+
+[views.v.details]
+command = "true"
+
+[views.v.actions]
+up = {{ view = "w", help = "Go up" }}
+open = {{ run = "true", mode = "handoff" }}
+
+[views.v.keybindings]
+"h" = "up"
+"o" = "open"
+"q" = "open"
+"L" = "reload"
+"s" = {{ shell = "echo view" }}
+
+[views.w.list]
+command = "true"
+"#
+        ))
+        .unwrap();
+        App::new(config, None, None)
+    }
+
+    /// The keys help lists for the view on screen that the action picker
+    /// doesn't.
+    fn keys_only_in_help(app: &mut App) -> std::collections::BTreeSet<String> {
+        let (global, own) = keymaps_for_view(&app.config, &app.view);
+        let each = |keys: &str| -> Vec<String> {
+            keys.split(" / ")
+                .filter(|key| !key.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        let mut missing: std::collections::BTreeSet<String> =
+            keymap::help_entries(&global, &own, app.view.default_action.as_deref())
+                .into_iter()
+                .flat_map(|section| section.entries)
+                .flat_map(|(keys, _)| each(&keys))
+                .collect();
+        app.open_action_menu();
+        for (_, keys) in offered(app) {
+            for key in each(&keys) {
+                missing.remove(&key);
+            }
+        }
+        missing
+    }
+
+    #[tokio::test]
+    async fn every_key_in_help_is_in_the_picker_and_each_thing_is_listed_once() {
+        let mut app = every_kind_of_key(r#"default_action = "open""#);
+        finish_list(&mut app).await;
+
+        // Only the keys that open the picker.
+        assert_eq!(
+            keys_only_in_help(&mut app),
+            ["<S-Enter>", "a"].map(String::from).into()
+        );
+        cycle_to_tab(&mut app, "Item");
+        let item = [
+            ("open", "o / q / x / <Enter>"),
+            ("Go up", "h"),
+            ("echo one echo two", "m"),
+            ("echo view", "s"),
+            ("lazygit", "l"),
+            ("open . (bg)", "O / <C-o>"),
+        ];
+        assert_eq!(
+            offered(&app),
+            item.map(|(label, keys)| (label.to_string(), keys.to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_default_action_its_key_opens_the_picker_and_is_left_out() {
+        let mut app = every_kind_of_key("");
+        finish_list(&mut app).await;
+
+        assert_eq!(
+            keys_only_in_help(&mut app),
+            ["<Enter>", "<S-Enter>", "a"].map(String::from).into()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bound_command_runs_on_the_item_the_picker_was_opened_for() {
+        let temp = tempfile::tempdir().unwrap();
+        let list = temp.path().join("list");
+        std::fs::write(&list, "one\n").unwrap();
+        let config = Config::from_str(&format!(
+            r#"
+[views.v.list]
+command = "cat '{}'"
+
+[keybindings]
+"h" = {{ shell = "echo {{{{id}}}}", mode = "handoff" }}
+"#,
+            list.display()
+        ))
+        .unwrap();
+        let mut app = App::new(config, Some(temp.path().join("handoff")), None);
+        finish_list(&mut app).await;
+        app.open_action_menu();
+
+        // The cursor was never moved, so it stays at the top, on another row.
+        reload_with(&mut app, &temp, "zero\none\n").await;
+        assert_eq!(current(&app), "zero");
+        press(&mut app, KeyCode::Enter);
+
+        assert!(handed_off(&temp).ends_with("echo 'one'\n"));
+    }
+
+    #[tokio::test]
+    async fn moving_searching_and_filtering_run_from_the_picker() {
+        let (mut app, _temp) = file_app("alpha\nbeta\ngamma\n");
+        finish_list(&mut app).await;
+        let choose = |app: &mut App, label: &str| {
+            app.open_action_menu();
+            type_keys(app, label);
+            press(app, KeyCode::Enter);
+            assert!(app.menu.is_none(), "{label}");
+        };
+
+        choose(&mut app, "jump to bottom");
+        assert_eq!(current(&app), "gamma");
+        choose(&mut app, "navigate up");
+        assert_eq!(current(&app), "beta");
+
+        choose(&mut app, "search forward");
+        assert!(app.searching);
+        type_keys(&mut app, "gam");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(current(&app), "gamma");
+
+        choose(&mut app, "filter items");
+        assert!(app.filtering);
+        type_keys(&mut app, "bet");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(shown(&app), ["beta"]);
     }
 
     #[tokio::test]
@@ -6417,9 +6600,9 @@ command = "true"
             menu.tabs.iter().map(|tab| tab.label).collect::<Vec<_>>(),
             ["Item", "View", "Global", "All"]
         );
-        assert_eq!(menu.active_tab, 0);
+        assert_eq!(menu.active_tab, 3);
         press(&mut app, KeyCode::Tab);
-        assert_eq!(app.menu.as_ref().unwrap().active_tab, 1);
+        assert_eq!(app.menu.as_ref().unwrap().active_tab, 0);
 
         press(&mut app, KeyCode::Esc);
         let mut app = themed_app();
