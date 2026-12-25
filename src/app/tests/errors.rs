@@ -43,7 +43,7 @@ async fn a_failed_background_action_says_how_to_see_the_log() {
     drain_until(&mut app, |app| !app.errors.is_empty()).await;
 
     // The log stays closed, so the status bar has to say how to open it.
-    assert!(app.error_log.is_none());
+    assert!(app.error_log().is_none());
     let footer = app.footer_text().unwrap();
     assert!(footer.ends_with("(1 total) · e to show"), "got: {footer}");
 }
@@ -60,7 +60,7 @@ fn c_clears_the_error_log_and_closes_the_popup() {
 
     app.handle_key(KeyEvent::from(KeyCode::Char('c')));
 
-    assert!(app.error_log.is_none());
+    assert!(app.error_log().is_none());
     assert!(app.errors.is_empty());
     assert!(app.running, "the popup's c replaced its normal binding");
     assert!(
@@ -81,7 +81,7 @@ async fn asking_for_an_empty_error_log_says_there_are_none() {
                 press(&mut app, KeyCode::Char('?'));
             }
             press(&mut app, KeyCode::Char('e'));
-            assert!(app.error_log.is_some() && app.help.is_none());
+            assert!(app.error_log().is_some() && app.help().is_none());
             let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
             terminal.draw(|frame| app.draw(frame)).unwrap();
             let buffer = terminal.backend().buffer();
@@ -92,12 +92,12 @@ async fn asking_for_an_empty_error_log_says_there_are_none() {
             // Keys that would move or open something from the list.
             press(&mut app, KeyCode::Char('j'));
             press(&mut app, KeyCode::Char('a'));
-            assert!(app.error_log.is_some());
+            assert!(app.error_log().is_some());
 
             press(&mut app, close);
-            assert!(app.error_log.is_none());
+            assert!(app.error_log().is_none());
             assert!(app.running);
-            assert!(app.menu.is_none());
+            assert!(app.menu().is_none());
             assert_eq!(app.selected, cursor);
         }
     }

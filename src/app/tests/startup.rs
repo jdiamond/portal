@@ -47,7 +47,7 @@ async fn single_match_query_without_handoff_opens_the_tui_with_a_warning() {
 
     assert!(!app.jump_to_only_match());
     assert!(app.running);
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
     assert_eq!(app.filter_text(), "beta");
     let (_, message) = app.errors.back().unwrap();
     assert!(
@@ -65,7 +65,7 @@ async fn single_match_query_with_unwritable_handoff_opens_the_tui_with_a_warning
 
     assert!(!app.jump_to_only_match());
     assert!(app.running);
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
     assert_eq!(app.filter_text(), "beta");
     let (_, message) = app.errors.back().unwrap();
     assert!(
@@ -302,7 +302,7 @@ async fn a_confirmed_startup_action_does_not_run_or_open_the_question() {
 
         assert!(!app.jump_to_only_match());
         assert!(app.running);
-        assert!(app.confirming.is_none());
+        assert!(app.confirming().is_none());
         assert!(!temp.path().join("handoff").exists());
         assert_eq!(app.filter_text(), "beta");
         assert!(!app.filtering);
@@ -339,7 +339,7 @@ async fn a_failing_list_command_does_not_run_the_startup_action() {
     );
     finish_list(&mut app).await;
 
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
     assert!(!app.jump_to_only_match());
     assert!(app.running);
     assert!(!temp.path().join("handoff").exists());

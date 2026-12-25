@@ -94,7 +94,7 @@ fn handoff_without_shell_integration_warns_and_stays_open() {
     app.handoff("item", "Item", "echo hi");
 
     assert!(app.running);
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
     let (name, message) = app.errors.back().unwrap();
     assert_eq!(name, "Item");
     assert!(
@@ -113,7 +113,7 @@ fn handoff_write_failure_warns_with_path_and_stays_open() {
     app.handoff("item", "Item", "echo hi");
 
     assert!(app.running);
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
     let (_, message) = app.errors.back().unwrap();
     assert!(
         message.contains(&handoff_file.display().to_string()),

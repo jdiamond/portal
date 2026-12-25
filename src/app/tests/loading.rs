@@ -446,7 +446,7 @@ async fn jump_bottom_reads_on_after_a_stop_and_not_after_a_failure() {
     let (mut app, _temp) = lazy_app("seq 50; exit 1").await;
     press(&mut app, KeyCode::Char('G'));
     listed(&mut app).await;
-    app.error_log = None;
+    app.dismiss_errors();
     press(&mut app, KeyCode::Char('G'));
     assert_eq!((cursor(&app), app.view.listing), ("50", false));
 }
@@ -539,7 +539,7 @@ async fn a_list_that_failed_is_searched_no_further_than_it_got() {
     app.load_view();
     listed(&mut app).await;
     // The error log would take the keys.
-    app.error_log = None;
+    app.dismiss_errors();
     app.move_selection(2);
     type_keys(&mut app, "/1");
     press(&mut app, KeyCode::Enter);
@@ -592,7 +592,7 @@ async fn details_are_fetched_again_after_a_reload_that_brought_no_rows() {
     assert_eq!(fetched(&temp), ["1", "2"]);
 
     // And one that is dropped.
-    app.error_log = None;
+    app.dismiss_errors();
     flag(&temp, "hold");
     app.dispatch_action(Action::Reload);
     press(&mut app, KeyCode::Esc);
@@ -1443,7 +1443,7 @@ async fn a_lazy_list_that_fails_later_on_keeps_its_rows_and_says_so() {
     assert!(app.errors[0].1.contains("broke"));
 
     // The same once a reload has put its first rows in place.
-    app.error_log = None;
+    app.dismiss_errors();
     press(&mut app, KeyCode::Char('g'));
     app.dispatch_action(Action::Reload);
     read_ahead(&mut app).await;

@@ -186,7 +186,7 @@ async fn a_goto_without_the_field_it_names_stays_put_and_says_so() {
     press(&mut app, KeyCode::Char('b'));
 
     assert_eq!(app.view.name, "repos");
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
     let (name, message) = app.errors.back().unwrap();
     assert_eq!(name, "branches");
     assert!(message.starts_with("with.repo: gave no value"), "{message}");
@@ -433,7 +433,7 @@ async fn the_action_menu_lists_a_goto_with_its_help_and_key() {
     let mut app = app_on_repos(&["/code/one"]);
     press(&mut app, KeyCode::Char('a'));
 
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     let entry = menu
         .visible()
         .into_iter()

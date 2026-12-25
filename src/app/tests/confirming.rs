@@ -12,7 +12,7 @@ fn an_action_with_a_question_asks_it_and_runs_nothing_yet() {
     // An action without one runs at once.
     let mut app = asking_app(&["alpha"]);
     press(&mut app, KeyCode::Char('p'));
-    assert!(app.confirming.is_none());
+    assert!(app.confirming().is_none());
     assert!(app.pending_spawn.is_some());
 }
 
@@ -27,7 +27,7 @@ fn only_enter_and_y_answer_yes() {
     ] {
         let mut app = asking_app(&["alpha"]);
         press_all(&mut app, &[KeyCode::Char('d'), key]);
-        assert!(app.confirming.is_none(), "{key:?} closes the question");
+        assert!(app.confirming().is_none(), "{key:?} closes the question");
         assert!(app.pending_spawn.is_none(), "{key:?} runs nothing");
         assert!(app.running, "{key:?} doesn't quit");
     }
@@ -35,7 +35,7 @@ fn only_enter_and_y_answer_yes() {
     for key in [KeyCode::Char('y'), KeyCode::Enter] {
         let mut app = asking_app(&["alpha"]);
         press_all(&mut app, &[KeyCode::Char('d'), key]);
-        assert!(app.confirming.is_none(), "{key:?}");
+        assert!(app.confirming().is_none(), "{key:?}");
         let spawn = app.pending_spawn.as_ref().expect("it ran");
         assert_eq!(spawn.rows[0].0.command, "echo gone 'alpha'", "{key:?}");
     }
@@ -60,7 +60,7 @@ fn nothing_is_asked_where_there_is_nothing_to_act_on() {
 
     press(&mut app, KeyCode::Char('d'));
 
-    assert!(app.confirming.is_none());
+    assert!(app.confirming().is_none());
     assert!(app.errors.is_empty());
 }
 
@@ -70,7 +70,7 @@ fn a_question_that_comes_to_nothing_is_reported_and_nothing_runs() {
 
     press(&mut app, KeyCode::Char('v'));
 
-    assert!(app.confirming.is_none());
+    assert!(app.confirming().is_none());
     assert!(app.pending_spawn.is_none());
     let (name, message) = app.errors.back().unwrap();
     assert_eq!(name, "alpha");

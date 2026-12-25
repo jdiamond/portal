@@ -125,7 +125,7 @@ async fn the_sort_picker_lists_labels_marks_the_current_sort_and_filters_by_labe
     drain_until(&mut app, |app| app.view.scoring.is_none()).await;
 
     press(&mut app, KeyCode::Char('S'));
-    let menu = app.menu.as_ref().expect("the sort picker opened");
+    let menu = app.menu().expect("the sort picker opened");
     assert_eq!(menu.heading, "Sorts");
     assert_eq!(
         offered(&app),
@@ -144,7 +144,7 @@ async fn the_sort_picker_lists_labels_marks_the_current_sort_and_filters_by_labe
     }
     assert_eq!(menu_labels(&app), ["Popular"], "filters by sort name");
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.sort_name(), Some("used"));
 
     press(&mut app, KeyCode::Char('S'));
@@ -153,14 +153,13 @@ async fn the_sort_picker_lists_labels_marks_the_current_sort_and_filters_by_labe
     }
     assert_eq!(menu_labels(&app), ["A to Z"], "filters by stable sort name");
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.sort_name(), Some("name"));
     assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
 }
 
 fn menu_labels(app: &App) -> Vec<String> {
-    app.menu
-        .as_ref()
+    app.menu()
         .expect("the menu is open")
         .visible()
         .into_iter()
@@ -174,7 +173,7 @@ async fn the_sort_picker_has_no_current_marker_when_unsorted_and_applies_the_cho
     finish_list(&mut app).await;
 
     press(&mut app, KeyCode::Char('S'));
-    let menu = app.menu.as_ref().expect("the sort picker opened");
+    let menu = app.menu().expect("the sort picker opened");
     assert_eq!(menu.heading, "Sorts");
     assert_eq!(
         offered(&app),
@@ -185,7 +184,7 @@ async fn the_sort_picker_has_no_current_marker_when_unsorted_and_applies_the_cho
     );
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.sort_name(), Some("used"));
 }
 
@@ -223,10 +222,10 @@ order = "desc"
     assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 1);
 
     press(&mut app, KeyCode::Char('S'));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.selected, 1, "the current sort is selected");
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.sort_name(), Some("used"));
     tokio::time::sleep(Duration::from_millis(100)).await;
     app.drain_status();
@@ -375,7 +374,7 @@ order = "desc"
     }
     assert_eq!(menu_labels(&app), ["Same"]);
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.sort_name(), Some("second"));
     assert_eq!(shown(&app), ["beta", "alpha"]);
 }
@@ -402,7 +401,7 @@ command = """printf 'beta\\ncharlie\\nalpha\\n'"""
         app.notice = None;
         press(&mut app, KeyCode::Char(key));
         assert_eq!(app.view.sort_name(), None);
-        assert!(app.menu.is_none());
+        assert!(app.menu().is_none());
         let after: Vec<String> = shown(&app).into_iter().map(str::to_string).collect();
         assert_eq!(after, before);
         assert_eq!(app.list_selected(), selected);
@@ -538,7 +537,7 @@ fn var(app: &App, name: &str) -> String {
 
 fn asked(app: &mut App) -> String {
     run_named(app, "ask");
-    app.confirming.take().unwrap().question
+    app.take_question()
 }
 
 #[tokio::test]
@@ -558,10 +557,7 @@ async fn a_vars_sort_lists_again_and_keeps_the_order_printed() {
     listed(&mut app).await;
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
     press(&mut app, KeyCode::Char('S'));
-    assert_eq!(
-        app.menu.as_ref().unwrap().highlighted().unwrap().label,
-        "name"
-    );
+    assert_eq!(app.menu().unwrap().highlighted().unwrap().label, "name");
     assert_eq!(listings(&temp), ["[]", "down[]", "[]"]);
 }
 

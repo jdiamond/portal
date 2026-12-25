@@ -225,7 +225,7 @@ async fn a_key_is_handled_and_the_screen_is_redrawn() {
     let mut events = stream::iter([Ok(Event::Key(KeyEvent::from(KeyCode::Char('t'))))]);
 
     assert!(app.wait_for_something(&mut events).await.unwrap());
-    assert!(app.menu.is_some(), "the theme picker opened");
+    assert!(app.menu().is_some(), "the theme picker opened");
     assert!(app.take_redraw());
 }
 

@@ -29,6 +29,7 @@ use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
 use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, RunOn, ShellMode};
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
+use crate::popups::{Confirm, Popup, Popups};
 use crate::process::{self, Foreground};
 use crate::rows::Rows;
 use crate::search::SearchDirection;
@@ -75,18 +76,6 @@ struct SearchPromptState {
     origin: Option<String>,
     selection_moved: bool,
     direction: SearchDirection,
-}
-
-/// A question waiting for an answer before an action runs.
-struct Confirm {
-    question: String,
-    /// How far down a long question is read.
-    scroll: Scroll,
-    /// What to run on a yes, with no question left to ask.
-    action: CommandConfig,
-    /// The IDs of the rows it was asked about, in the order to run them,
-    /// which stand whatever the list does before the answer.
-    targets: Vec<String>,
 }
 
 /// An action's command for one row, with what it makes stale in another view.
@@ -164,12 +153,8 @@ pub struct App {
     pub filtering: bool,
     pub searching: bool,
     pub search_direction: SearchDirection,
-    /// The short help, while it is up.
-    pub help: Option<Scroll>,
-    pub menu: Option<ActionMenu>,
-    confirming: Option<Confirm>,
-    /// The error log, while it is up.
-    pub error_log: Option<Scroll>,
+    /// What is open over the list: help, the error log, a picker, a question.
+    popups: Popups,
     /// Ring buffer of recent errors: (item name, message).
     pub errors: VecDeque<(String, String)>,
     pending_spawn: Option<PendingSpawn>,
@@ -265,9 +250,7 @@ impl App {
             clipboard: Box::new(SystemClipboard::default()),
             no_startup_actions: false,
             running: true,
-            help: None,
-            menu: None,
-            confirming: None,
+            popups: Popups::default(),
             rows_on_screen: Cell::new(0),
             auto_widths: RefCell::default(),
             reports: crate::expr::Reports::default(),
@@ -278,7 +261,6 @@ impl App {
             drawn_bars: Vec::new(),
             queued_actions: Arc::default(),
             leave_warned: None,
-            error_log: None,
             filtering: false,
             searching: false,
             search_direction: SearchDirection::Forward,
@@ -441,7 +423,7 @@ impl App {
     fn jump_to_only_match(&mut self) -> bool {
         if !self.startup_filter
             || self.rows_unsure().is_some()
-            || self.error_log.is_some()
+            || self.popups.error_log().is_some()
             || self.filtered_indices().len() != 1
         {
             return false;
@@ -994,7 +976,9 @@ impl App {
 
     /// Put the error log up, at the top where the newest is.
     fn open_errors(&mut self) {
-        self.error_log.get_or_insert_default();
+        if self.popups.error_log().is_none() {
+            self.popups.open(Popup::Errors(Scroll::default()));
+        }
     }
 
     /// The notice to show, while it still says something.
@@ -1357,20 +1341,22 @@ impl App {
 
         ui::bar::draw_status(frame, status_area, self);
 
-        if let Some(scroll) = &self.help {
-            ui::popup::help(frame, area, &self.keymap, scroll, &self.theme);
-        }
-        if let Some(scroll) = &self.error_log {
-            ui::popup::errors(frame, area, &self.errors, scroll, &self.theme);
-        }
-        if let Some(menu) = &self.menu {
-            ui::popup::action_menu(frame, area, menu, &self.theme);
-        }
-        if let Some(confirm) = &self.confirming {
-            let Confirm {
-                question, scroll, ..
-            } = confirm;
-            ui::popup::confirm(frame, area, question, scroll, &self.theme);
+        for popup in self.popups.iter() {
+            match popup {
+                Popup::Help(scroll) => {
+                    ui::popup::help(frame, area, &self.keymap, scroll, &self.theme);
+                }
+                Popup::Errors(scroll) => {
+                    ui::popup::errors(frame, area, &self.errors, scroll, &self.theme);
+                }
+                Popup::Menu(menu) => ui::popup::action_menu(frame, area, menu, &self.theme),
+                Popup::Confirm(confirm) => {
+                    let Confirm {
+                        question, scroll, ..
+                    } = confirm;
+                    ui::popup::confirm(frame, area, question, scroll, &self.theme);
+                }
+            }
         }
     }
 
@@ -1663,21 +1649,19 @@ impl App {
 
     fn handle_key(&mut self, key: KeyEvent) {
         self.redraw = true;
-        if let Some(confirm) = self.confirming.take() {
-            self.answer(confirm, key);
-            return;
-        }
-        if self.menu.is_some() {
-            self.handle_menu_key(key);
-            return;
-        }
-        // The error log is drawn over the help, so it takes the keys first.
-        if self.error_log.is_some() {
-            self.handle_errors_key(key);
-            return;
-        }
-        if self.help.is_some() {
-            self.handle_help_key(key);
+        // The one in front gets the key. It is out of the list meanwhile, so its
+        // handler can have all of `self`; one that opens another of its kind
+        // mustn't stay, or it would take the new one's place.
+        if let Some(mut popup) = self.popups.close() {
+            let stays = match &mut popup {
+                Popup::Help(scroll) => self.handle_help_key(scroll, key),
+                Popup::Errors(scroll) => self.handle_errors_key(scroll, key),
+                Popup::Menu(menu) => self.handle_menu_key(menu, key),
+                Popup::Confirm(confirm) => self.answer(confirm, key),
+            };
+            if stays {
+                self.popups.open(popup);
+            }
             return;
         }
 
@@ -1754,44 +1738,45 @@ impl App {
             })
     }
 
-    /// Take a key while the error log is up. `c` clears it and closes it;
-    /// `Esc`, `Ctrl+C`, and the keys for quitting and for the log close it; and
-    /// the keys that move scroll it. Nothing else does anything.
-    fn handle_errors_key(&mut self, key: KeyEvent) {
+    /// Take a key while the error log is up, and say whether it stays up. `c`
+    /// clears it and closes it; `Esc`, `Ctrl+C`, and the keys for quitting and
+    /// for the log close it; and the keys that move scroll it. Nothing else does
+    /// anything.
+    fn handle_errors_key(&mut self, scroll: &Scroll, key: KeyEvent) -> bool {
         if closes_popup(key) {
-            self.error_log = None;
-        } else if key.code == KeyCode::Char('c') && key.modifiers.is_empty() {
+            return false;
+        }
+        if key.code == KeyCode::Char('c') && key.modifiers.is_empty() {
             self.errors.clear();
-            self.error_log = None;
-        } else if let Some(movement) = self.movement(key) {
-            if let Some(scroll) = &self.error_log {
-                scroll.go(movement);
-            }
-        } else if matches!(
+            return false;
+        }
+        if let Some(movement) = self.movement(key) {
+            scroll.go(movement);
+            return true;
+        }
+        !matches!(
             self.action_for(key),
             Some(Action::Quit | Action::ShowErrors)
-        ) {
-            self.error_log = None;
-        }
+        )
     }
 
-    /// Take a key while the short help is up. `Esc`, `Ctrl+C`, and the key for
-    /// help close it, the keys that move scroll it where it doesn't all fit,
-    /// and the key for another action it shows closes it and does that. Nothing
-    /// else does anything, so trying keys out changes nothing, and nor does
-    /// scrolling, which arrives as arrow keys.
-    fn handle_help_key(&mut self, key: KeyEvent) {
+    /// Take a key while the short help is up, and say whether it stays up.
+    /// `Esc`, `Ctrl+C`, and the key for help close it, the keys that move scroll
+    /// it where it doesn't all fit, and the key for another action it shows
+    /// closes it and does that. Nothing else does anything, so trying keys out
+    /// changes nothing, and nor does scrolling, which arrives as arrow keys.
+    fn handle_help_key(&mut self, scroll: &Scroll, key: KeyEvent) -> bool {
         let action = self.action_for(key);
         if closes_popup(key) || action == Some(Action::Help) {
-            self.help = None;
-        } else if let Some(movement) = self.movement(key) {
-            if let Some(scroll) = &self.help {
-                scroll.go(movement);
-            }
-        } else if let Some(action) = action.filter(ui::popup::in_help) {
-            self.help = None;
-            self.dispatch_action(action);
+            return false;
         }
+        if let Some(movement) = self.movement(key) {
+            scroll.go(movement);
+        } else if let Some(action) = action.filter(ui::popup::in_help) {
+            self.dispatch_action(action);
+            return false;
+        }
+        true
     }
 
     /// Do what a built-in or view action says. Keys and the action picker both
@@ -1831,7 +1816,7 @@ impl App {
             }
             Action::JumpBottom => self.jump_bottom(),
 
-            Action::Help => self.help = Some(Scroll::default()),
+            Action::Help => self.popups.open(Popup::Help(Scroll::default())),
             Action::ShowErrors => self.open_errors(),
             Action::Filter => {
                 self.withdraw_leave_warning();
@@ -2011,12 +1996,12 @@ impl App {
                     .iter()
                     .filter_map(|&index| Some(self.view.items.get(index)?.id.clone()))
                     .collect();
-                self.confirming = Some(Confirm {
+                self.popups.open(Popup::Confirm(Confirm {
                     question,
                     scroll: Scroll::default(),
                     action,
                     targets,
-                });
+                }));
             }
             Err(message) => {
                 let name =
@@ -2027,18 +2012,19 @@ impl App {
     }
 
     /// Take an answer to a question: `Enter` and `y` are a yes, a key that moves
-    /// scrolls it and is no answer, and anything else is a no.
-    fn answer(&mut self, confirm: Confirm, key: KeyEvent) {
+    /// scrolls it and is no answer, and anything else is a no. Says whether the
+    /// question stays up.
+    fn answer(&mut self, confirm: &Confirm, key: KeyEvent) -> bool {
         let yes = matches!(key.code, KeyCode::Enter | KeyCode::Char('y'))
             && !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         if !yes {
-            if let Some(movement) = self.movement(key) {
-                confirm.scroll.go(movement);
-                self.confirming = Some(confirm);
-            }
-            return;
+            let Some(movement) = self.movement(key) else {
+                return false;
+            };
+            confirm.scroll.go(movement);
+            return true;
         }
         // A reload may have dropped a row that was asked about.
         let targets: Option<Vec<usize>> = confirm
@@ -2048,9 +2034,11 @@ impl App {
             .collect();
         let Some(targets) = targets else {
             let error = anyhow::anyhow!("the list changed while asking, so nothing ran");
-            return self.report(self.view.name.clone(), error);
+            self.report(self.view.name.clone(), error);
+            return false;
         };
         self.run_confirmed(&confirm.action, &targets);
+        false
     }
 
     /// Run a command against these rows.
@@ -2124,7 +2112,7 @@ impl App {
             },
         ];
         menu.active_tab = 3;
-        self.menu = Some(menu);
+        self.popups.open(Popup::Menu(menu));
     }
 
     /// The action-picker entries for the current item: the view's actions, the
@@ -2190,20 +2178,17 @@ impl App {
         }
     }
 
-    fn handle_menu_key(&mut self, key: KeyEvent) {
-        let Some(menu) = self.menu.as_mut() else {
-            return;
-        };
+    /// Take a key while a picker is up, and say whether it stays up. What is
+    /// picked may open another.
+    fn handle_menu_key(&mut self, menu: &mut ActionMenu, key: KeyEvent) -> bool {
         let outcome = menu.handle_key(key);
         if self.theme_before_picker.is_some() {
-            self.follow_theme_picker(&outcome);
+            self.follow_theme_picker(menu, &outcome);
         }
         match outcome {
-            MenuOutcome::Stay => {}
-            MenuOutcome::Close => self.menu = None,
-            MenuOutcome::Run(MenuTarget::Theme(_)) => self.menu = None,
+            MenuOutcome::Stay => return true,
+            MenuOutcome::Close | MenuOutcome::Run(MenuTarget::Theme(_)) => {}
             MenuOutcome::Run(MenuTarget::Sort(name)) => {
-                self.menu = None;
                 if let Some(sort) = self
                     .view
                     .sorts
@@ -2213,20 +2198,13 @@ impl App {
                     self.apply_sort(Some(sort));
                 }
             }
-            MenuOutcome::Run(MenuTarget::View(name)) => {
-                self.menu = None;
-                self.open_view(&name);
-            }
+            MenuOutcome::Run(MenuTarget::View(name)) => self.open_view(&name),
             MenuOutcome::Run(MenuTarget::Action(action)) => {
-                if let Some(menu) = self.menu.take() {
-                    self.run_picked(action, menu.item.as_deref(), &menu.marked);
-                }
+                self.run_picked(action, menu.item.as_deref(), &menu.marked);
             }
-            MenuOutcome::Run(MenuTarget::Builtin(action)) => {
-                self.menu = None;
-                self.dispatch_action(action);
-            }
+            MenuOutcome::Run(MenuTarget::Builtin(action)) => self.dispatch_action(action),
         }
+        false
     }
 
     /// Run an action chosen from the picker on what it was opened for: a reload
@@ -2311,7 +2289,7 @@ impl App {
         menu.active_tab = 2;
         menu.hidden_toggle = true;
         menu.selected = selected.unwrap_or_default();
-        self.menu = Some(menu);
+        self.popups.open(Popup::Menu(menu));
     }
 
     /// Offer every theme there is, and show each as the cursor reaches it.
@@ -2343,7 +2321,7 @@ impl App {
         );
         let mut menu = ActionMenu::new("Themes".into(), entries);
         menu.selected = selected.unwrap_or_default();
-        self.menu = Some(menu);
+        self.popups.open(Popup::Menu(menu));
         self.theme_before_picker = Some(self.theme_name.clone());
     }
 
@@ -2373,21 +2351,17 @@ impl App {
         let selected = self.view.active_sort;
         let mut menu = ActionMenu::new("Sorts".into(), entries);
         menu.selected = selected.unwrap_or_default();
-        self.menu = Some(menu);
+        self.popups.open(Popup::Menu(menu));
     }
 
     /// Keep the screen in step with an open theme picker.
-    fn follow_theme_picker(&mut self, outcome: &MenuOutcome) {
+    fn follow_theme_picker(&mut self, menu: &ActionMenu, outcome: &MenuOutcome) {
         match outcome {
             MenuOutcome::Stay => {
-                let highlighted = self
-                    .menu
-                    .as_ref()
-                    .and_then(|menu| menu.highlighted())
-                    .and_then(|entry| match &entry.target {
-                        MenuTarget::Theme(name) => Some(name.clone()),
-                        _ => None,
-                    });
+                let highlighted = menu.highlighted().and_then(|entry| match &entry.target {
+                    MenuTarget::Theme(name) => Some(name.clone()),
+                    _ => None,
+                });
                 if let Some(name) = highlighted {
                     self.use_theme(&name);
                 }
@@ -2937,7 +2911,7 @@ impl App {
             self.errors.pop_front();
         }
         // The new one is at the top of the log.
-        if let Some(scroll) = &self.error_log {
+        if let Some(scroll) = self.popups.error_log() {
             scroll.to_top();
         }
     }

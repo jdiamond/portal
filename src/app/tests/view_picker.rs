@@ -9,13 +9,13 @@ async fn the_picker_opens_another_file_at_its_first_view() {
     assert_eq!(app.view.name, "branches");
 
     press_all(&mut app, &[KeyCode::Char('v')]);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.visible()[menu.selected].label, "git");
     press_all(
         &mut app,
         &[KeyCode::Char('o'), KeyCode::Char('t'), KeyCode::Enter],
     );
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.name, "other");
 
     press_all(&mut app, &[KeyCode::Char('v')]);
@@ -59,7 +59,7 @@ async fn the_view_picker_shows_file_labels_and_opens_by_file_name() {
     let mut app = App::new(Config::load(Some(config_path)).unwrap(), None, None);
 
     press(&mut app, KeyCode::Char('v'));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     let labels: Vec<&str> = menu
         .visible()
         .into_iter()
@@ -83,18 +83,18 @@ async fn the_view_picker_shows_file_labels_and_opens_by_file_name() {
 
     // Filtering matches the label or the file name; choosing opens by name.
     type_keys(&mut app, "Beta");
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.visible().len(), 1);
     assert_eq!(menu.visible()[0].label, "Beta View");
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.name, "beta");
     assert_eq!(app.view.file, "beta");
 
     // A broken file falls back to its name in the picker.
     press(&mut app, KeyCode::Char('v'));
     type_keys(&mut app, "broken");
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.visible().len(), 1);
     assert_eq!(menu.visible()[0].label, "broken");
 }
@@ -115,7 +115,7 @@ async fn the_view_picker_filters_by_label_or_file_name() {
 
     press(&mut app, KeyCode::Char('v'));
     type_keys(&mut app, "git");
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     let visible = menu.visible();
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].label, "Branches");
@@ -124,7 +124,7 @@ async fn the_view_picker_filters_by_label_or_file_name() {
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('v'));
     type_keys(&mut app, "Branches");
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     let visible = menu.visible();
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].label, "Branches");
@@ -148,14 +148,14 @@ async fn the_view_picker_shows_the_label_of_a_file_opened_by_path() {
     let mut app = App::new(config, None, None);
 
     press(&mut app, KeyCode::Char('v'));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     let current = &menu.visible()[menu.selected];
     assert_eq!(current.label, "Path File");
     assert!(matches!(&current.target, MenuTarget::View(name) if name == "custom"));
     assert_eq!(current.view_origin(), Some(ViewOrigin::Yours));
 
     press(&mut app, KeyCode::Tab);
-    assert_eq!(app.menu.as_ref().unwrap().active_tab, 0);
+    assert_eq!(app.menu().unwrap().active_tab, 0);
     let yours = picker_entries(&app);
     assert_eq!(picker_names(&yours), ["custom"]);
     assert_eq!(yours[0].1, "Path File");
@@ -177,8 +177,7 @@ fn picker_app(files: &[(&str, &str)], start: &str) -> (tempfile::TempDir, App) {
 }
 
 fn picker_entries(app: &App) -> Vec<(String, String, ViewOrigin)> {
-    app.menu
-        .as_ref()
+    app.menu()
         .unwrap()
         .visible()
         .into_iter()
@@ -217,7 +216,7 @@ fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
     );
 
     press(&mut app, KeyCode::Char('v'));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     let labels: Vec<&str> = menu.tabs.iter().map(|tab| tab.label).collect();
     assert_eq!(labels, ["Yours", "Built-in", "All"]);
     assert_eq!(menu.active_tab, 2, "All shows by default");
@@ -244,7 +243,7 @@ fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
 
     press(&mut app, KeyCode::Tab);
     assert_eq!(
-        app.menu.as_ref().unwrap().active_tab,
+        app.menu().unwrap().active_tab,
         0,
         "Tab wraps from All to Yours"
     );
@@ -257,7 +256,7 @@ fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
     );
 
     press(&mut app, KeyCode::Tab);
-    assert_eq!(app.menu.as_ref().unwrap().active_tab, 1);
+    assert_eq!(app.menu().unwrap().active_tab, 1);
     let builtin = picker_entries(&app);
     assert_eq!(
         picker_names(&builtin),
@@ -271,20 +270,20 @@ fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
     );
 
     press(&mut app, KeyCode::Tab);
-    assert_eq!(app.menu.as_ref().unwrap().active_tab, 2);
+    assert_eq!(app.menu().unwrap().active_tab, 2);
     press(&mut app, KeyCode::Tab);
-    assert_eq!(app.menu.as_ref().unwrap().active_tab, 0);
+    assert_eq!(app.menu().unwrap().active_tab, 0);
     press(&mut app, KeyCode::BackTab);
     assert_eq!(
-        app.menu.as_ref().unwrap().active_tab,
+        app.menu().unwrap().active_tab,
         2,
         "BackTab wraps backwards from Yours to All"
     );
     press(&mut app, KeyCode::BackTab);
-    assert_eq!(app.menu.as_ref().unwrap().active_tab, 1);
+    assert_eq!(app.menu().unwrap().active_tab, 1);
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT));
     assert_eq!(
-        app.menu.as_ref().unwrap().active_tab,
+        app.menu().unwrap().active_tab,
         0,
         "Tab with Shift goes backwards too"
     );
@@ -302,7 +301,7 @@ fn switching_view_picker_tabs_keeps_the_query_and_resets_selection() {
 
     press(&mut app, KeyCode::Char('v'));
     type_keys(&mut app, "repo");
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.query, "repo");
     assert_eq!(menu.selected, 0);
     let entries = picker_entries(&app);
@@ -312,25 +311,25 @@ fn switching_view_picker_tabs_keeps_the_query_and_resets_selection() {
     assert!(names.contains(&"repos"));
 
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.menu.as_ref().unwrap().selected, 1);
+    assert_eq!(app.menu().unwrap().selected, 1);
 
     press(&mut app, KeyCode::Tab);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.active_tab, 0);
     assert_eq!(menu.query, "repo", "the typed query stays");
     assert_eq!(menu.selected, 0, "the selection goes back to the top");
     assert_eq!(picker_names(&picker_entries(&app)), ["reports"]);
 
     press(&mut app, KeyCode::BackTab);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.active_tab, 2);
     assert_eq!(menu.query, "repo");
     assert_eq!(menu.selected, 0);
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.menu.as_ref().unwrap().selected, 1);
+    assert_eq!(app.menu().unwrap().selected, 1);
 
     press(&mut app, KeyCode::BackTab);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.active_tab, 1);
     assert_eq!(menu.query, "repo");
     assert_eq!(menu.selected, 0);
@@ -350,7 +349,7 @@ fn the_view_picker_shows_its_source_and_stable_name_when_they_differ() {
         "dirs",
     );
     press(&mut app, KeyCode::Char('v'));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     let notes = |name: &str| {
         menu.visible()
             .into_iter()
@@ -422,14 +421,14 @@ async fn the_view_picker_opens_by_stable_name_from_a_tab() {
     press(&mut app, KeyCode::Char('v'));
     press(&mut app, KeyCode::Tab);
     type_keys(&mut app, "git");
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     let visible = menu.visible();
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].label, "Branches");
     assert!(matches!(&visible[0].target, MenuTarget::View(name) if name == "git"));
 
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.file, "git");
 }
 
@@ -437,22 +436,22 @@ async fn the_view_picker_opens_by_stable_name_from_a_tab() {
 async fn only_the_view_and_action_pickers_have_tabs() {
     let (mut app, _temp) = listed_menu_app("").await;
     press(&mut app, KeyCode::Char('a'));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(
         menu.tabs.iter().map(|tab| tab.label).collect::<Vec<_>>(),
         ["Item", "View", "Global", "All"]
     );
     assert_eq!(menu.active_tab, 3);
     press(&mut app, KeyCode::Tab);
-    assert_eq!(app.menu.as_ref().unwrap().active_tab, 0);
+    assert_eq!(app.menu().unwrap().active_tab, 0);
 
     press(&mut app, KeyCode::Esc);
     let mut app = themed_app();
     press(&mut app, KeyCode::Char('t'));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert!(menu.tabs.is_empty(), "the theme picker stays single-list");
     press(&mut app, KeyCode::Tab);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.active_tab, 0);
     assert_eq!(menu.query, "");
 }
@@ -469,7 +468,7 @@ async fn a_view_that_cannot_open_is_reported() {
     press_all(&mut app, &[KeyCode::Char('o'), KeyCode::Enter]);
 
     assert_eq!(app.view.name, "branches");
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
     assert_eq!(app.errors.len(), 1);
 }
 
@@ -541,7 +540,7 @@ fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
     let mut app = App::new(Config::load(Some(config_path)).unwrap(), None, None);
 
     press(&mut app, KeyCode::Char('v'));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert!(menu.hidden_toggle);
     assert!(!menu.show_hidden, "the toggle starts off");
     assert_eq!(menu.active_tab, 2);
@@ -575,12 +574,12 @@ fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
 
     type_keys(&mut app, "secret");
     assert!(
-        app.menu.as_ref().unwrap().visible().is_empty(),
+        app.menu().unwrap().visible().is_empty(),
         "hidden files stay out even when the query matches"
     );
 
     ctrl(&mut app, 'h');
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert!(menu.show_hidden);
     assert_eq!(menu.query, "secret", "the typed query stays");
     assert_eq!(menu.selected, 0);
@@ -596,20 +595,20 @@ fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
     assert!(on.contains("yours · hidden · secret"), "{on}");
 
     press(&mut app, KeyCode::Tab);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.active_tab, 0, "All wraps to Yours");
     assert_eq!(menu.query, "secret");
     assert_eq!(menu.selected, 0);
     assert_eq!(picker_names(&picker_entries(&app)), ["secret"]);
 
     press(&mut app, KeyCode::BackTab);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.active_tab, 2);
     assert_eq!(menu.query, "secret");
     assert_eq!(picker_names(&picker_entries(&app)), ["secret"]);
 
     press(&mut app, KeyCode::BackTab);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.active_tab, 1, "Built-in");
     assert_eq!(menu.query, "secret");
     assert!(picker_entries(&app).is_empty());
@@ -627,7 +626,7 @@ fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
         .unwrap();
     assert_eq!(npm.1, "Outdated global npm packages");
     assert_eq!(npm.2, ViewOrigin::Builtin);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     let notes = menu
         .visible()
         .into_iter()
@@ -642,21 +641,21 @@ fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
     );
 
     ctrl(&mut app, 'h');
-    assert!(!app.menu.as_ref().unwrap().show_hidden);
+    assert!(!app.menu().unwrap().show_hidden);
     assert!(!picker_names(&picker_entries(&app)).contains(&"npm-global"));
     press(&mut app, KeyCode::Tab);
-    assert_eq!(app.menu.as_ref().unwrap().active_tab, 2);
+    assert_eq!(app.menu().unwrap().active_tab, 2);
     let all_entries = picker_entries(&app);
     let all = picker_names(&all_entries);
     assert!(!all.contains(&"secret"));
     assert!(!all.contains(&"npm-global"));
     press(&mut app, KeyCode::Tab);
-    assert_eq!(app.menu.as_ref().unwrap().active_tab, 0);
+    assert_eq!(app.menu().unwrap().active_tab, 0);
     assert!(!picker_names(&picker_entries(&app)).contains(&"secret"));
 
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('v'));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert!(
         !menu.show_hidden,
         "each picker open starts with the toggle off"
@@ -672,9 +671,9 @@ fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
 
     type_keys(&mut app, "secret");
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.name, "visible");
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
     let (_, message) = app.errors.back().unwrap();
     assert!(message.contains("every view"), "{message}");
     assert!(message.contains("hidden"), "{message}");

@@ -6,6 +6,7 @@ pub mod expr;
 pub mod item;
 pub mod keymap;
 pub mod menu;
+mod popups;
 pub mod process;
 mod rows;
 pub mod search;

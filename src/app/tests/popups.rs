@@ -155,27 +155,27 @@ async fn only_the_keys_it_shows_do_anything_from_the_short_help() {
         KeyCode::Char('x'),
     ] {
         press(&mut app, code);
-        assert!(app.help.is_some(), "{code:?} closed help");
+        assert!(app.help().is_some(), "{code:?} closed help");
         assert_eq!(app.selected, cursor, "{code:?} moved");
     }
     assert!(app.pending_spawn.is_none());
     assert!(app.view.marked.is_empty());
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
 
     press(&mut app, KeyCode::Char('a'));
-    assert!(app.help.is_none());
-    assert!(app.menu.is_some());
+    assert!(app.help().is_none());
+    assert!(app.menu().is_some());
     press(&mut app, KeyCode::Esc);
 
     press(&mut app, KeyCode::Char('?'));
     press(&mut app, KeyCode::Char('/'));
-    assert!(app.help.is_none());
+    assert!(app.help().is_none());
     assert!(app.searching);
     press(&mut app, KeyCode::Esc);
 
     press(&mut app, KeyCode::Char('?'));
     press(&mut app, KeyCode::Char('q'));
-    assert!(app.help.is_none());
+    assert!(app.help().is_none());
     assert!(!app.running);
 }
 
@@ -184,7 +184,7 @@ async fn enter_runs_the_default_action_from_the_short_help() {
     let mut app = help_app().await;
     press(&mut app, KeyCode::Char('?'));
     press(&mut app, KeyCode::Enter);
-    assert!(app.help.is_none());
+    assert!(app.help().is_none());
     let spawn = app.pending_spawn.expect("the default action runs");
     let ran: Vec<&str> = spawn
         .rows
@@ -201,7 +201,7 @@ async fn a_second_key_for_an_action_works_from_the_short_help() {
         .insert(keymap::parse_key("<C-f>").unwrap(), Action::Search);
     press(&mut app, KeyCode::Char('?'));
     ctrl(&mut app, 'f');
-    assert!(app.help.is_none());
+    assert!(app.help().is_none());
     assert!(app.searching);
 }
 
@@ -213,7 +213,7 @@ async fn closing_the_short_help_clears_nothing() {
     app.recompute_cache();
     for close in ["<Esc>", "?", "<C-c>"] {
         press(&mut app, KeyCode::Char('?'));
-        assert!(app.help.is_some());
+        assert!(app.help().is_some());
         let key = keymap::parse_key(close).unwrap();
         app.handle_key(KeyEvent::new(key.code, {
             if key.ctrl {
@@ -222,7 +222,7 @@ async fn closing_the_short_help_clears_nothing() {
                 KeyModifiers::NONE
             }
         }));
-        assert!(app.help.is_none(), "{close}");
+        assert!(app.help().is_none(), "{close}");
         assert_eq!(app.applied_filter, "bet", "{close}");
         assert_eq!(app.view.marked.len(), 1, "{close}");
     }
@@ -319,12 +319,12 @@ async fn only_the_closing_keys_close_the_error_log_and_none_quits() {
     let place = place_at(&app, 40, 12);
     for key in ['a', 'x', 'C', ' ', '?', '/', '=', 'v', 't', 's', 'r', 'z'] {
         press(&mut app, KeyCode::Char(key));
-        assert!(app.error_log.is_some(), "{key:?} closed it");
+        assert!(app.error_log().is_some(), "{key:?} closed it");
     }
     press(&mut app, KeyCode::Enter);
     ctrl(&mut app, 'j');
     assert_eq!(place_at(&app, 40, 12), place);
-    assert!(app.menu.is_none() && app.help.is_none() && app.pending_spawn.is_none());
+    assert!(app.menu().is_none() && app.help().is_none() && app.pending_spawn.is_none());
     assert!(!app.filtering && !app.searching);
     assert!(app.view.marked.is_empty());
     assert_eq!(app.selected, cursor);
@@ -337,7 +337,7 @@ async fn only_the_closing_keys_close_the_error_log_and_none_quits() {
     ] {
         app.open_errors();
         app.handle_key(close);
-        assert!(app.error_log.is_none(), "{close:?}");
+        assert!(app.error_log().is_none(), "{close:?}");
         assert!(app.running, "{close:?}");
         assert_eq!(app.errors.len(), 1, "{close:?}");
     }
@@ -354,12 +354,12 @@ async fn the_error_log_closes_on_the_keys_in_effect() {
     rebind(&mut app, Action::ShowErrors, "E");
     for key in ['q', 'e'] {
         press(&mut app, KeyCode::Char(key));
-        assert!(app.error_log.is_some(), "{key}");
+        assert!(app.error_log().is_some(), "{key}");
     }
     for key in ['Q', 'E'] {
         app.open_errors();
         press(&mut app, KeyCode::Char(key));
-        assert!(app.error_log.is_none() && app.running, "{key}");
+        assert!(app.error_log().is_none() && app.running, "{key}");
     }
 }
 
@@ -399,7 +399,7 @@ async fn a_new_error_takes_the_open_log_back_to_the_top() {
 
     let shown = screen_rows(&app, 40, 12).join("\n");
     assert!(shown.contains("2. v: newest"), "{shown}");
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
 }
 
 #[tokio::test]
@@ -415,7 +415,7 @@ async fn the_place_shows_only_when_not_everything_fits() {
 async fn a_picker_says_the_highlighted_place_when_not_all_entries_fit() {
     let mut app = help_app().await;
     press(&mut app, KeyCode::Char('a'));
-    let all = app.menu.as_ref().unwrap().visible().len();
+    let all = app.menu().unwrap().visible().len();
     assert_eq!(place_at(&app, 80, 80), None, "they all fit");
     assert_eq!(place_at(&app, 40, 12), Some((1, all)));
     press(&mut app, KeyCode::Down);
@@ -423,14 +423,14 @@ async fn a_picker_says_the_highlighted_place_when_not_all_entries_fit() {
 
     // It is of the entries narrowed to, and gone once those fit.
     press(&mut app, KeyCode::Char('o'));
-    let narrowed = app.menu.as_ref().unwrap().visible().len();
+    let narrowed = app.menu().unwrap().visible().len();
     assert!(narrowed < all);
     assert_eq!(place_at(&app, 40, 12), Some((1, narrowed)));
     press(&mut app, KeyCode::Backspace);
     for c in "theme".chars() {
         press(&mut app, KeyCode::Char(c));
     }
-    assert!(app.menu.as_ref().unwrap().visible().len() <= 4);
+    assert!(app.menu().unwrap().visible().len() <= 4);
     assert_eq!(place_at(&app, 40, 12), None);
 }
 
@@ -438,9 +438,9 @@ async fn a_picker_says_the_highlighted_place_when_not_all_entries_fit() {
 async fn page_keys_move_through_a_picker() {
     let mut app = help_app().await;
     press(&mut app, KeyCode::Char('a'));
-    let all = app.menu.as_ref().unwrap().visible().len();
+    let all = app.menu().unwrap().visible().len();
     screen_rows(&app, 40, 12);
-    let shown = app.menu.as_ref().unwrap().shown.get();
+    let shown = app.menu().unwrap().shown.get();
     assert!(shown > 2 && shown < all);
     for (code, at) in [
         (KeyCode::PageDown, shown),
@@ -456,7 +456,7 @@ async fn page_keys_move_through_a_picker() {
     }
     // The keys that scroll elsewhere are text here.
     press(&mut app, KeyCode::Char('G'));
-    assert_eq!(app.menu.as_ref().unwrap().query, "G");
+    assert_eq!(app.menu().unwrap().query, "G");
 }
 
 /// An app asking a question of many lines, with the default keys.
@@ -515,7 +515,7 @@ fn moving_through_a_question_never_answers_it() {
         KeyCode::Char('G'),
     ] {
         press(&mut app, code);
-        assert!(app.confirming.is_some(), "{code:?} answered");
+        assert!(app.confirming().is_some(), "{code:?} answered");
         screen_rows(&app, 40, 12);
     }
     assert_eq!(place_at(&app, 40, 12), Some((all, all)));
@@ -528,13 +528,13 @@ fn moving_through_a_question_never_answers_it() {
         screen_rows(&app, 40, 12);
         press(&mut app, KeyCode::PageDown);
         press(&mut app, yes);
-        assert!(app.confirming.is_none() && app.pending_spawn.is_some());
+        assert!(app.confirming().is_none() && app.pending_spawn.is_some());
     }
     for no in [KeyCode::Char('n'), KeyCode::Char('q'), KeyCode::Esc] {
         let mut app = long_question();
         screen_rows(&app, 40, 12);
         press(&mut app, no);
-        assert!(app.confirming.is_none() && app.pending_spawn.is_none());
+        assert!(app.confirming().is_none() && app.pending_spawn.is_none());
         assert!(app.running);
     }
 }
@@ -549,7 +549,7 @@ fn a_short_question_ignores_moving_keys() {
     press_all(&mut app, &[KeyCode::Down, KeyCode::PageDown, KeyCode::End]);
 
     assert_eq!(screen_rows(&app, 40, 12), before);
-    assert!(app.confirming.is_some());
+    assert!(app.confirming().is_some());
 }
 
 #[tokio::test]
@@ -565,7 +565,7 @@ async fn the_short_help_scrolls_where_it_doesnt_fit() {
     assert_eq!(said_place(&shown).as_deref(), Some("8 of 8"));
     assert!(shown.join("\n").contains("quit"));
     press(&mut app, KeyCode::Esc);
-    assert!(app.help.is_none());
+    assert!(app.help().is_none());
 
     press(&mut app, KeyCode::Char('?'));
     assert_eq!(place_at(&app, 40, 8), Some((6, 8)), "from the top again");
@@ -582,8 +582,8 @@ async fn keys_go_to_the_error_log_where_it_covers_the_help() {
     press(&mut app, KeyCode::Char('q'));
 
     assert!(app.running);
-    assert!(app.error_log.is_none());
-    assert!(app.help.is_some());
+    assert!(app.error_log().is_none());
+    assert!(app.help().is_some());
 }
 
 #[tokio::test]
@@ -603,4 +603,89 @@ async fn popups_draw_on_terminals_too_small_for_them() {
     press(&mut app, KeyCode::Char('a'));
     draw(&app);
     draw(&long_question());
+}
+
+/// Whether the popup `alone` shows over the screen `under` it, all of it shows
+/// on `screen` too.
+fn shows_whole(under: &[String], alone: &[String], screen: &[String]) -> bool {
+    let cells = |rows: &[String]| -> Vec<Vec<char>> {
+        rows.iter().map(|row| row.chars().collect()).collect()
+    };
+    let (under, alone, screen) = (cells(under), cells(alone), cells(screen));
+    let changed: Vec<(usize, usize)> = (0..alone.len())
+        .flat_map(|y| (0..alone[y].len()).map(move |x| (y, x)))
+        .filter(|&(y, x)| alone[y][x] != under[y][x])
+        .collect();
+    let rows = changed.iter().map(|&(y, _)| y);
+    let columns = changed.iter().map(|&(_, x)| x);
+    let (top, bottom) = (rows.clone().min().unwrap(), rows.max().unwrap());
+    let (left, right) = (columns.clone().min().unwrap(), columns.max().unwrap());
+    (top..=bottom).all(|y| screen[y][left..=right] == alone[y][left..=right])
+}
+
+#[tokio::test]
+async fn the_popup_drawn_on_top_gets_the_key_when_an_error_arrives() {
+    let which = |app: &App| {
+        [
+            app.help().is_some(),
+            app.error_log().is_some(),
+            app.menu().is_some(),
+            app.confirming().is_some(),
+        ]
+    };
+    for (opens, log_on_top) in [('?', true), ('a', false), ('d', false)] {
+        let mut app = if opens == 'd' {
+            asking_app(&["alpha"])
+        } else {
+            help_app().await
+        };
+        let shot = |app: &App| screen_rows(app, 60, 20);
+        app.push_error("v".into(), ["broke"; 30].join("\n"));
+        let under = shot(&app);
+        app.open_errors();
+        let log = shot(&app);
+        app.dismiss_errors();
+        press(&mut app, KeyCode::Char(opens));
+        let other = shot(&app);
+        let before = which(&app);
+
+        // As a list that fails does.
+        app.show_list_failure();
+        let both = shot(&app);
+        let (front, behind) = if log_on_top {
+            (&log, &other)
+        } else {
+            (&other, &log)
+        };
+        assert!(shows_whole(&under, front, &both), "{opens}: {both:#?}");
+        assert!(!shows_whole(&under, behind, &both), "{opens}: {both:#?}");
+
+        // `Esc` closes any of them, so which one goes says who got it.
+        press(&mut app, KeyCode::Esc);
+        let left = if log_on_top {
+            before
+        } else {
+            [false, true, false, false]
+        };
+        assert_eq!(which(&app), left, "{opens}");
+        assert_eq!(shot(&app), *behind, "{opens}");
+    }
+}
+
+#[tokio::test]
+async fn help_picked_over_the_error_log_opens_under_it() {
+    let mut app = help_app().await;
+    press(&mut app, KeyCode::Char('a'));
+    app.push_error("v".into(), "broke".into());
+    app.show_list_failure();
+    for c in "toggle help".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(app.menu().is_none() && app.help().is_some());
+
+    press(&mut app, KeyCode::Esc);
+
+    assert!(app.error_log().is_none(), "the log had the key");
+    assert!(app.help().is_some());
 }

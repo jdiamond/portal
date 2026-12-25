@@ -368,7 +368,7 @@ async fn what_a_cancelled_listing_had_sent_never_reaches_the_view() {
         app.drain_status();
         assert!(app.view.items.is_empty());
         assert!(app.view.listing, "the old end isn't the new one's");
-        assert!(app.errors.is_empty() && app.error_log.is_none());
+        assert!(app.errors.is_empty() && app.error_log().is_none());
 
         unflag(&temp, "hold");
         listed(&mut app).await;
@@ -433,7 +433,7 @@ async fn a_failed_listing_doesnt_make_old_rows_match() {
     listed(&mut app).await;
 
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
     assert!(app.errors[0].1.contains("broke"));
     assert!(app.rows_unsure().is_some());
     run_named(&mut app, "each");
@@ -516,7 +516,7 @@ async fn a_view_opened_with_a_filter_follows_what_the_var_holds_now() {
     filter_by(&mut app, "c");
     listed(&mut app).await;
     run_named(&mut app, "ask");
-    assert_eq!(app.confirming.take().unwrap().question, "q is c");
+    assert_eq!(app.take_question(), "q is c");
 
     // Asking for the same again brings its filter back.
     run_named(&mut app, "narrow");

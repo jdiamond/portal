@@ -87,7 +87,7 @@ async fn a_copy_that_evaluates_to_null_or_a_list_is_reported() {
     assert!(message.contains("no value"), "{message}");
 
     // Dismiss the error log before trying again, as the next key would.
-    app.error_log = None;
+    app.dismiss_errors();
     press(&mut app, KeyCode::Char('t'));
     assert_eq!(app.errors.len(), 2);
     let (name, message) = &app.errors[1];
@@ -150,7 +150,7 @@ async fn a_copy_action_is_in_the_item_picker_with_its_help_and_keys() {
 
     press(&mut app, KeyCode::Char('a'));
 
-    let menu = app.menu.as_ref().expect("the action picker opened");
+    let menu = app.menu().expect("the action picker opened");
     assert_eq!(menu.active_tab, 3, "All opens");
     assert_eq!(
         offered(&app)[0],

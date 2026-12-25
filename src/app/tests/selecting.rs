@@ -221,7 +221,7 @@ fn hidden_selected_rows_are_left_out_and_counted() {
         app.notice = None;
         press(&mut app, KeyCode::Char(key));
         assert!(app.pending_spawn.is_none(), "{key}");
-        assert!(app.confirming.is_none(), "{key}");
+        assert!(app.confirming().is_none(), "{key}");
         assert!(app.view.actions_running.is_empty(), "{key}");
         assert_eq!(app.notice.as_ref().unwrap().0, "Selected rows are hidden");
     }
@@ -482,7 +482,7 @@ async fn a_background_action_runs_on_the_selected_rows_shown() {
 fn pick(app: &mut App, name: &str) {
     type_keys(app, name);
     press(app, KeyCode::Enter);
-    assert!(app.menu.is_none(), "{name} was chosen");
+    assert!(app.menu().is_none(), "{name} was chosen");
 }
 
 #[test]

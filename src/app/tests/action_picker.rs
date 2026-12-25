@@ -10,7 +10,7 @@ async fn the_menu_does_nothing_if_its_item_is_gone() {
     reload_with(&mut app, &temp, "a\n").await;
     app.handle_key(KeyEvent::from(KeyCode::Enter));
 
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert!(!app.view.is_busy(), "nothing ran against another item");
 }
 
@@ -42,7 +42,7 @@ async fn enter_without_a_default_action_opens_the_menu() {
             ("remove_all".into(), "U".into()),
         ]
     );
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.active_tab, 3, "All opens");
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
@@ -66,12 +66,12 @@ command = "echo alpha"
 
     press(&mut app, KeyCode::Enter);
     assert!(
-        app.menu.is_none(),
+        app.menu().is_none(),
         "Enter still does nothing without actions"
     );
 
     press(&mut app, KeyCode::Char('a'));
-    let menu = app.menu.as_ref().expect("the action picker opened");
+    let menu = app.menu().expect("the action picker opened");
     assert_eq!(menu.active_tab, 3, "All opens");
     assert_eq!(
         menu.tabs.iter().map(|tab| tab.label).collect::<Vec<_>>(),
@@ -124,7 +124,7 @@ command = "echo alpha"
             .all(|(label, _)| !label.contains("Refresh")),
         "refresh entries are hidden without details"
     );
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     let reload = menu
         .visible()
         .into_iter()
@@ -144,7 +144,7 @@ async fn the_action_picker_tabs_split_item_view_global_and_all_in_order() {
     };
 
     press(&mut app, KeyCode::Char('a'));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(
         menu.tabs.iter().map(|tab| tab.label).collect::<Vec<_>>(),
         ["Item", "View", "Global", "All"]
@@ -300,11 +300,11 @@ command = "echo alpha"
 async fn a_then_enter_runs_the_default_item_action() {
     let (mut app, temp) = listed_menu_app(r#"default_action = "remove""#).await;
     press(&mut app, KeyCode::Char('a'));
-    assert_eq!(app.menu.as_ref().unwrap().active_tab, 3);
+    assert_eq!(app.menu().unwrap().active_tab, 3);
     assert_eq!(offered(&app)[0], ("remove".into(), "<Enter>".into()));
 
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert!(handed_off(&temp).ends_with("echo rm 'alpha'\n"));
 }
 
@@ -332,7 +332,7 @@ open = { run = "true", help = "Open" }
     assert!(app.view.items.is_empty());
 
     press(&mut app, KeyCode::Char('a'));
-    let menu = app.menu.as_ref().expect("the action picker opened");
+    let menu = app.menu().expect("the action picker opened");
     assert_eq!(menu.heading, "Empty View");
     assert_eq!(menu.active_tab, 3, "All opens");
     let labels: Vec<String> = menu
@@ -348,7 +348,7 @@ open = { run = "true", help = "Open" }
     );
 
     cycle_to_tab(&mut app, "Item");
-    assert!(app.menu.as_ref().unwrap().visible().is_empty());
+    assert!(app.menu().unwrap().visible().is_empty());
 }
 
 #[tokio::test]
@@ -356,31 +356,31 @@ async fn cycling_action_picker_tabs_keeps_the_query_and_resets_selection() {
     let (mut app, _temp) = listed_menu_app(r#"default_action = "remove""#).await;
     press(&mut app, KeyCode::Char('a'));
     type_keys(&mut app, "o");
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!((menu.active_tab, menu.query.as_str()), (3, "o"));
     assert_eq!(menu.selected, 0);
     assert!(menu.visible().len() > 1);
 
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.menu.as_ref().unwrap().selected, 1);
+    assert_eq!(app.menu().unwrap().selected, 1);
 
     press(&mut app, KeyCode::Tab);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.active_tab, 0, "forward from All wraps to Item");
     assert_eq!(menu.query, "o", "the typed query stays");
     assert_eq!(menu.selected, 0, "the selection goes back to the top");
     assert!(menu.visible().len() > 1);
 
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.menu.as_ref().unwrap().selected, 1);
+    assert_eq!(app.menu().unwrap().selected, 1);
     press(&mut app, KeyCode::BackTab);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.active_tab, 3, "backward from Item wraps to All");
     assert_eq!(menu.query, "o");
     assert_eq!(menu.selected, 0);
 
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     assert_eq!(menu.active_tab, 2, "Shift+Tab goes backward");
     assert_eq!(menu.query, "o");
     assert_eq!(menu.selected, 0);
@@ -413,7 +413,7 @@ field = "name"
 
     press(&mut app, KeyCode::Char('a'));
     cycle_to_tab(&mut app, "View");
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     let entry = |label: &str| {
         menu.visible()
             .into_iter()
@@ -429,7 +429,7 @@ field = "name"
     type_keys(&mut app, "clear the sort");
     assert_eq!(offered(&app), [("Clear the sort".into(), String::new())]);
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.sort_name(), None);
     assert_eq!(shown(&app), ["beta", "alpha"]);
 }
@@ -531,7 +531,7 @@ command = "cat '{}'"
     type_keys(&mut app, "everything");
     assert_eq!(offered(&app), [("Reload everything".into(), String::new())]);
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     finish_list(&mut app).await;
     assert_eq!(shown(&app), ["two"]);
 }
@@ -544,11 +544,11 @@ async fn a_global_action_runs_from_the_action_picker() {
     type_keys(&mut app, "toggle help");
     assert_eq!(offered(&app), [("Toggle help".into(), String::new())]);
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
-    assert!(app.help.is_some());
+    assert!(app.menu().is_none());
+    assert!(app.help().is_some());
 
     press(&mut app, KeyCode::Esc);
-    assert!(app.help.is_none());
+    assert!(app.help().is_none());
 }
 
 #[tokio::test]
@@ -579,7 +579,7 @@ field = "name"
     type_keys(&mut app, "choose view");
     assert_eq!(offered(&app), [("Choose view".into(), "v".into())]);
     press(&mut app, KeyCode::Enter);
-    let menu = app.menu.as_ref().expect("the view picker opened");
+    let menu = app.menu().expect("the view picker opened");
     assert_eq!(menu.heading, "Views");
     assert_eq!(menu.active_tab, 2);
     assert!(menu.query.is_empty());
@@ -588,14 +588,14 @@ field = "name"
         ["Yours", "Built-in", "All"]
     );
     press(&mut app, KeyCode::Esc);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
 
     // Choose theme: the theme picker opens and previews, then Esc returns.
     press(&mut app, KeyCode::Char('a'));
     cycle_to_tab(&mut app, "Global");
     type_keys(&mut app, "choose theme");
     press(&mut app, KeyCode::Enter);
-    let menu = app.menu.as_ref().expect("the theme picker opened");
+    let menu = app.menu().expect("the theme picker opened");
     assert_eq!(menu.heading, "Themes");
     assert_eq!(menu.active_tab, 0);
     assert!(menu.query.is_empty());
@@ -603,7 +603,7 @@ field = "name"
     press(&mut app, KeyCode::Down);
     assert_eq!(app.theme_name, "catppuccin-frappe");
     press(&mut app, KeyCode::Esc);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.theme_name, "default");
 
     // Choose sort: the sort picker opens and applies the choice.
@@ -611,13 +611,13 @@ field = "name"
     cycle_to_tab(&mut app, "View");
     type_keys(&mut app, "choose sort");
     press(&mut app, KeyCode::Enter);
-    let menu = app.menu.as_ref().expect("the sort picker opened");
+    let menu = app.menu().expect("the sort picker opened");
     assert_eq!(menu.heading, "Sorts");
     assert_eq!(menu.active_tab, 0);
     assert!(menu.query.is_empty());
     assert_eq!(offered(&app), [("A to Z".into(), String::new())]);
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.sort_name(), Some("name"));
 }
 
@@ -638,7 +638,7 @@ async fn the_menu_lists_the_default_first_and_narrows_as_you_type() {
     assert_eq!(offered(&app), [("Upgrade".into(), "u".into())]);
 
     press(&mut app, KeyCode::Enter);
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert!(handed_off(&temp).ends_with("echo up 'alpha'\n"));
 }
 
@@ -649,7 +649,7 @@ async fn escape_closes_the_menu_without_running_anything() {
     press(&mut app, KeyCode::Char('a'));
     press(&mut app, KeyCode::Esc);
 
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert!(app.running);
     assert!(!temp.path().join("handoff").exists());
 }
@@ -669,7 +669,7 @@ command = "true"
     finish_list(&mut app).await;
     app.open_action_menu();
 
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.menu().unwrap();
     for (name, action, group) in keymap::BUILTINS {
         let listed = menu
             .visible()
@@ -812,7 +812,7 @@ async fn moving_searching_and_filtering_run_from_the_picker() {
         app.open_action_menu();
         type_keys(app, label);
         press(app, KeyCode::Enter);
-        assert!(app.menu.is_none(), "{label}");
+        assert!(app.menu().is_none(), "{label}");
     };
 
     choose(&mut app, "jump to bottom");
@@ -905,6 +905,6 @@ async fn a_view_action_chosen_for_a_dropped_item_goes_nowhere() {
     reload_with(&mut app, &temp, "a\n").await;
     press(&mut app, KeyCode::Enter);
 
-    assert!(app.menu.is_none());
+    assert!(app.menu().is_none());
     assert_eq!(app.view.name, "v");
 }

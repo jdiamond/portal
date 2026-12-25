@@ -79,7 +79,7 @@ async fn a_list_failing_at_the_filter_prompt_leaves_the_typing_alone() {
     flag(&temp, "fail");
     type_keys(&mut app, "=a");
     listed(&mut app).await;
-    assert!(app.error_log.is_none(), "no popup to take the next key");
+    assert!(app.error_log().is_none(), "no popup to take the next key");
     assert_eq!(app.errors.len(), 1);
     let line = status_line(&mut app);
     assert_eq!(line, "Filter: a                   ⚠ 1 │ 1 of 3");
@@ -91,7 +91,7 @@ async fn a_list_failing_at_the_filter_prompt_leaves_the_typing_alone() {
     assert_eq!(shown(&app), ["ant"]);
 
     press(&mut app, KeyCode::Enter);
-    assert!(app.error_log.is_none());
+    assert!(app.error_log().is_none());
     let line = status_line(&mut app);
     assert!(line.contains('⚠'), "{line}");
 }
@@ -105,7 +105,7 @@ async fn a_reload_failing_at_the_search_prompt_leaves_the_typing_alone() {
     app.load_view();
     listed(&mut app).await;
 
-    assert!(app.error_log.is_none());
+    assert!(app.error_log().is_none());
     assert_eq!(app.errors.len(), 1);
     type_keys(&mut app, "be");
     assert_eq!(app.search_textarea.lines()[0], "be");
@@ -116,7 +116,7 @@ async fn a_reload_failing_at_the_search_prompt_leaves_the_typing_alone() {
     // With no prompt open, the log opens as ever.
     app.load_view();
     listed(&mut app).await;
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
 }
 
 #[tokio::test]
@@ -130,12 +130,12 @@ async fn a_list_that_cant_start_leaves_a_prompt_alone_too() {
     app.drain_status();
     assert!(rows > 0 && app.view.items.len() == rows, "they stay");
     assert_eq!(app.errors.len(), 1);
-    assert!(app.error_log.is_none());
+    assert!(app.error_log().is_none());
     assert!(app.view.list_failed);
 
     app.filtering = false;
     filter_by(&mut app, "b\0");
-    assert!(app.error_log.is_some());
+    assert!(app.error_log().is_some());
 }
 
 #[tokio::test]
@@ -595,7 +595,7 @@ async fn a_view_says_what_empty_means_only_of_a_whole_unfiltered_list() {
     assert!(screen(&mut app).contains("Listing 'v' failed"));
     assert!(!screen(&mut app).contains(MEANS));
     unflag(&temp, "fail");
-    app.error_log = None;
+    app.dismiss_errors();
     filter_by(&mut app, "zzz");
     listed(&mut app).await;
     assert!(screen(&mut app).contains("Nothing matches \"zzz\""));
@@ -658,7 +658,7 @@ async fn a_list_that_is_only_part_isnt_said_to_have_no_match() {
     let (mut app, _temp) = list_app_with("seq 5; exit 1", "", "");
     app.load_view();
     listed(&mut app).await;
-    app.error_log = None;
+    app.dismiss_errors();
     filter_by(&mut app, "zzz");
     let failed = screen(&mut app);
     assert!(failed.contains("Listing 'v' failed"), "{failed}");

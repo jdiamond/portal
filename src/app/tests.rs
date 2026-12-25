@@ -31,6 +31,48 @@ impl App {
         self.filter_textarea = filter_input(&self.theme, text.into());
         self.applied_filter = text.into();
     }
+
+    fn help(&self) -> Option<&Scroll> {
+        self.popups.iter().find_map(|popup| match popup {
+            Popup::Help(scroll) => Some(scroll),
+            _ => None,
+        })
+    }
+
+    fn error_log(&self) -> Option<&Scroll> {
+        self.popups.error_log()
+    }
+
+    /// The picker that is open.
+    fn menu(&self) -> Option<&ActionMenu> {
+        self.popups.iter().find_map(|popup| match popup {
+            Popup::Menu(menu) => Some(menu),
+            _ => None,
+        })
+    }
+
+    fn confirming(&self) -> Option<&Confirm> {
+        self.popups.iter().find_map(|popup| match popup {
+            Popup::Confirm(confirm) => Some(confirm),
+            _ => None,
+        })
+    }
+
+    /// Close the error log, if it is up, which takes it being in front.
+    fn dismiss_errors(&mut self) {
+        if self.error_log().is_some() {
+            let closed = self.popups.close();
+            assert!(matches!(closed, Some(Popup::Errors(_))));
+        }
+    }
+
+    /// Take away the question in front, unanswered.
+    fn take_question(&mut self) -> String {
+        match self.popups.close() {
+            Some(Popup::Confirm(confirm)) => confirm.question,
+            _ => panic!("no question is asked"),
+        }
+    }
 }
 
 fn app_with_repos(names: &[(&str, &str)]) -> App {
@@ -265,7 +307,7 @@ fn press(app: &mut App, code: KeyCode) {
 }
 
 fn offered(app: &App) -> Vec<(String, String)> {
-    let menu = app.menu.as_ref().expect("the menu is open");
+    let menu = app.menu().expect("the menu is open");
     menu.visible()
         .into_iter()
         .map(|entry| (entry.label.clone(), entry.keys.clone()))
@@ -275,7 +317,7 @@ fn offered(app: &App) -> Vec<(String, String)> {
 /// Press Tab until the open picker's active tab has this label.
 fn cycle_to_tab(app: &mut App, label: &str) {
     for _ in 0..4 {
-        let menu = app.menu.as_ref().expect("a picker is open");
+        let menu = app.menu().expect("a picker is open");
         if menu.tabs[menu.active_tab].label == label {
             return;
         }
@@ -655,9 +697,7 @@ fn asking_app(names: &[&str]) -> App {
 }
 
 fn question(app: &App) -> Option<&str> {
-    app.confirming
-        .as_ref()
-        .map(|confirm| confirm.question.as_str())
+    app.confirming().map(|confirm| confirm.question.as_str())
 }
 
 /// What a reload that lists these does to the view's rows.
