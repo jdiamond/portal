@@ -593,15 +593,29 @@ width = "auto"
         app.view.active_sort = Some(0);
         app.set_filter("2");
         app.recompute_cache();
-        let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, frame.area(), &app))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let title: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
+        let title = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
+            terminal
+                .draw(|frame| draw(frame, frame.area(), app))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..40).map(|x| buffer[(x, 0)].symbol()).collect::<String>()
+        };
 
-        assert!(title.contains("10334 / 23456 outdated "), "{title}");
-        assert!(title.contains("sort: "), "the sort gives way: {title}");
+        let filtered = title(&app);
+        assert!(filtered.contains("10334 / 23456 outdated "), "{filtered}");
+        assert!(
+            filtered.contains("sort: "),
+            "the sort gives way: {filtered}"
+        );
+
+        // Nor does a selection take the sort's place.
+        app.view.items.truncate(3);
+        app.view.sorts[0].1.label = Some("up".into());
+        app.set_filter("");
+        app.recompute_cache();
+        mark(&mut app, &["0", "1"]);
+        assert_eq!(title(&app), "╭ 3 outdated · 2 selected ─── sort: up ╮");
     }
 
     #[test]
