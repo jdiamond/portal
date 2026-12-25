@@ -13,6 +13,9 @@ just one of them.
 - Portal has no `unsafe` code, and `Cargo.toml` forbids it. If something seems to
   need it, stop and tell the owner what and why, with the safe crate that could
   do it. Don't change the lint.
+- Tests stay at the bottom of the file they test until they are worth dividing
+  into several files; then they go to `src/NAME/tests.rs` and
+  `src/NAME/tests/*.rs`.
 - `BACKLOG.md` lists what's open and what was rejected.
 - Reviewers may build, run tests, and exercise the built binary to verify
   behavior. Launching Portal in a disposable tmux session and creating temporary

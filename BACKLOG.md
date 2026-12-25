@@ -353,27 +353,14 @@ the machine is overloaded: 5 of 25 full runs with 40 busy loops on 10 cores.
 A guess, not confirmed: the signal reaches another thread after the child has
 been reaped. Find out whether it's the test or Portal.
 
-### split-tests — Move tests out of their source files
+### test-helpers — One helper where tests repeat themselves
 
-One rule for every file: `#[cfg(test)] mod tests;`, with the tests in
-`src/NAME/tests.rs`, which is where Rust looks. A size limit would be the
-arbitrary rule to avoid. `tests/` keeps the integration tests.
-
-1. The code of `main.rs` that isn't starting Portal (`Args`, `--list`, `--init`)
-   goes to `cli.rs` in the library, and the zsh script to a file of its own.
-   Otherwise the tests of `main.rs` would be `src/tests.rs`.
-2. Move every `mod tests`. Let `cargo fmt` dedent: doing it any other way changes
-   what is inside raw strings.
-3. Divide the tests of `app` by what the user does, in `src/app/tests/`. They
-   press keys on a whole `App`, so they stay its tests whatever is taken out of
-   it. `perf.rs` goes there too.
-
-Maybe after: one `app(toml)` helper for the 63 places that end in
+An `app(toml)` helper for the 63 places that end in
 `App::new(config, None, None)`, and one name for each helper written twice.
 
 ### decompose-modules — Take what belongs together out of App
 
-After `split-tests`. `App` has 47 fields and 134 methods, and any method can
+`App` has 47 fields and 134 methods, and any method can
 change any field. Spreading `impl App` over files would hide that, not fix it.
 Take out types that own their fields and rules and say what happened, as `Rows`
 and `ActionMenu` do; none is given `&mut App`. Each step stands alone:
@@ -406,6 +393,11 @@ list and four popups.
 
 ## Done
 
+- `split-tests` — tests stay at the bottom of the file they test until they are
+  worth dividing into several files; then they go to `src/NAME/tests.rs`, for
+  what the files share, and `src/NAME/tests/*.rs`. Only `app` has so far,
+  divided by what the user does, with `perf.rs` beside them. The command line
+  left `main.rs` for `cli.rs`, and the zsh script has a file of its own
 - `foreground-pause` — `pause = true` on a command in the foreground, off by
   default, keeps its output on screen until `Enter` or `Ctrl+C`: once, after the
   last row, whether it succeeded or failed, but not after `Ctrl+C` stopped it.
