@@ -4072,7 +4072,7 @@ mode = "handoff"
         assert!(!entries.iter().any(|(name, ..)| name == "npm-global"));
         let all = config.available_entries_with_hidden().unwrap();
         let npm = all.iter().find(|(name, ..)| name == "npm-global").unwrap();
-        assert_eq!(npm.1, "Global npm packages");
+        assert_eq!(npm.1, "Outdated global npm packages");
         assert_eq!(npm.2, ViewOrigin::Builtin);
         assert!(npm.3);
 

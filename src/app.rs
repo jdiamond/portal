@@ -7091,7 +7091,7 @@ command = "true"
                 "Outdated Homebrew packages",
                 "broken",
                 "Directories",
-                "Global npm packages",
+                "Outdated global npm packages",
                 "plain",
                 "Repositories"
             ]
@@ -13325,7 +13325,7 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
             .iter()
             .find(|(name, ..)| name == "npm-global")
             .unwrap();
-        assert_eq!(npm.1, "Global npm packages");
+        assert_eq!(npm.1, "Outdated global npm packages");
         assert_eq!(npm.2, ViewOrigin::Builtin);
         let menu = app.menu.as_ref().unwrap();
         let notes = menu

@@ -1,6 +1,6 @@
 # The `npm-global` view: outdated global npm packages. Requires npm and jq.
 [views.npm-global]
-label = "Global npm packages"
+label = "Outdated global npm packages"
 empty = "Everything is up to date"
 search_fields = ["name"]
 

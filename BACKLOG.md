@@ -18,7 +18,7 @@ in this file's Git history.
 
 ### mouse — Basic mouse support
 
-Portal doesn't read the mouse today. Start small: click a row to make it current,
+Low priority. Portal doesn't read the mouse today. Start small: click a row to make it current,
 and scroll the list with the wheel. Then, each on its own:
 
 - Right-click a row to open its action picker.
