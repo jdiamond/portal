@@ -205,9 +205,10 @@ pub fn errors(
 ) {
     let (popup_area, lines, title) = if errors.is_empty() {
         let popup_area = centered_rect_with_height(13, 3, area);
-        (popup_area, vec![Line::from("No errors")], " Errors ".into())
+        (popup_area, vec![Line::from("No errors")], " Errors ")
     } else {
-        error_list(area, errors)
+        let (popup_area, lines) = error_list(area, errors);
+        (popup_area, lines, " Errors (c clears, Esc closes) ")
     };
     clear(frame, popup_area, theme);
 
@@ -223,12 +224,12 @@ pub fn errors(
     frame.render_widget(Paragraph::new(lines).block(block), popup_area);
 }
 
-/// Where the popup of a log with errors goes, what it lists, and its title.
-fn error_list(
-    area: Rect,
-    errors: &VecDeque<(String, String)>,
-) -> (Rect, Vec<Line<'static>>, String) {
-    let popup_area = centered_rect(60, 70, area);
+/// Where the popup of a log with errors goes, and what it lists.
+fn error_list(area: Rect, errors: &VecDeque<(String, String)>) -> (Rect, Vec<Line<'static>>) {
+    // Never so narrow that the hanging indent leaves a message no room, where
+    // the screen has it.
+    let width = (area.width * 60 / 100).max(60);
+    let popup_area = centered_rect_with_height(width, area.height * 70 / 100, area);
 
     // The room inside the border and padding, for hanging-indent wrapping.
     let inner_width = usize::from(popup_area.width.saturating_sub(4)).max(1);
@@ -239,18 +240,7 @@ fn error_list(
         lines.extend(wrap_hanging(&prefix, msg, inner_width));
     }
 
-    let full_title = " Errors (c clears, Esc closes) ";
-    let short_title = " Errors (c clears) ";
-    let room = usize::from(popup_area.width.saturating_sub(2)).max(1);
-    let title = if text_width(full_title) <= room {
-        full_title.to_string()
-    } else if text_width(short_title) <= room {
-        short_title.to_string()
-    } else {
-        truncate_text(short_title, room)
-    };
-
-    (popup_area, lines, title)
+    (popup_area, lines)
 }
 
 /// Wrap a message after a prefix, such as an error's number and name,
@@ -681,15 +671,7 @@ fn clear(frame: &mut Frame, area: Rect, theme: &Theme) {
     frame.render_widget(Block::default().style(theme.style("body")), area);
 }
 
-/// Compute a centered rectangle of given percentage size within `area`.
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let popup_width = (area.width * percent_x / 100).min(area.width);
-    let popup_height = (area.height * percent_y / 100).min(area.height);
-    let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
-    let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
-    Rect::new(x, y, popup_width, popup_height)
-}
-
+/// A rectangle in the middle of `area`, at most 70% of its height.
 fn centered_rect_with_height(width: u16, height: u16, area: Rect) -> Rect {
     let popup_width = width.min(area.width);
     let max_height = (area.height * 70 / 100).max(3).min(area.height);
@@ -724,7 +706,7 @@ mod tests {
                     .collect()
             })
             .collect();
-        let popup_width = (width * 60 / 100).min(width);
+        let popup_width = (width * 60 / 100).max(60).min(width);
         let popup_height = (height * 70 / 100).min(height);
         let x = (width - popup_width) / 2;
         let y = (height - popup_height) / 2;
@@ -769,7 +751,7 @@ mod tests {
             assert!(text.contains(word), "{word} missing from {:?}", shown);
         }
         for line in &shown {
-            assert!(line.chars().count() <= 20, "clipped line: {:?}", line);
+            assert!(line.chars().count() <= 36, "clipped line: {:?}", line);
         }
     }
 
@@ -826,33 +808,31 @@ mod tests {
             assert!(!line.trim().is_empty());
         }
         for line in &shown {
-            assert!(line.chars().count() <= 20, "clipped line: {:?}", line);
+            assert!(line.chars().count() <= 36, "clipped line: {:?}", line);
         }
     }
 
     #[test]
     fn long_prefix_starts_the_message_on_the_next_line_without_losing_text() {
-        // "  1. 1234567890123: " is exactly the 20-column inner width of a
-        // 40-column popup.
-        let exact = [("1234567890123".to_string(), "hello world".to_string())];
+        // "  1. " and ": " around 29 columns of name are exactly the 36-column
+        // inner width of a 40-column popup.
+        let name = "1234567890".repeat(3)[..29].to_string();
+        let exact = [(name.clone(), "hello world".to_string())];
         let shown: Vec<String> = error_body(&exact, 40, 20)
             .into_iter()
             .filter(|line| !line.is_empty())
             .collect();
-        assert_eq!(shown, ["  1. 1234567890123:", "  hello world"]);
+        assert_eq!(shown, [format!("  1. {name}:"), "  hello world".into()]);
 
         // A prefix wider than the line is ellipsized, and the message still
         // starts fresh on the next line with its first character intact.
-        let longer = [(
-            "1234567890123456789012345".to_string(),
-            "hello world".to_string(),
-        )];
+        let longer = [("1234567890".repeat(4), "hello world".to_string())];
         let shown: Vec<String> = error_body(&longer, 40, 20)
             .into_iter()
             .filter(|line| !line.is_empty())
             .collect();
         assert!(shown[0].ends_with('…'), "got: {:?}", shown);
-        assert!(text_width(&shown[0]) <= 20, "clipped row: {:?}", shown);
+        assert!(text_width(&shown[0]) <= 36, "clipped row: {:?}", shown);
         assert_eq!(shown[1], "  hello world");
     }
 
@@ -927,32 +907,22 @@ mod tests {
     }
 
     #[test]
-    fn the_title_says_how_to_clear_and_close() {
-        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
-        let mut log = VecDeque::new();
-        log.push_back(("v".to_string(), "broke".to_string()));
-        let theme = Theme::default();
-        terminal
-            .draw(|frame| errors(frame, frame.area(), &log, &Scroll::default(), &theme))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let top: String = (0..80).map(|x| buffer[(x, 3)].symbol()).collect();
-        assert!(top.contains("Errors (c clears, Esc closes)"), "got: {top}");
-    }
-
-    #[test]
-    fn the_title_fits_a_40_column_popup() {
-        let mut terminal = Terminal::new(TestBackend::new(40, 20)).unwrap();
-        let mut log = VecDeque::new();
-        log.push_back(("v".to_string(), "broke".to_string()));
-        let theme = Theme::default();
-        terminal
-            .draw(|frame| errors(frame, frame.area(), &log, &Scroll::default(), &theme))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let top: String = (0..40).map(|x| buffer[(x, 3)].symbol()).collect();
-        assert!(top.contains("Errors (c clears)"), "got: {top}");
-        assert!(!top.contains("closes"), "got: {top}");
-        assert!(!top.contains('…'), "title was clipped: {top}");
+    fn the_log_is_60_percent_wide_but_at_least_60_columns_where_there_are() {
+        let log = VecDeque::from([("v".to_string(), "broke".to_string())]);
+        for (screen, popup) in [(40, 40), (60, 60), (80, 60), (100, 60), (120, 72)] {
+            let mut terminal = Terminal::new(TestBackend::new(screen, 20)).unwrap();
+            let theme = Theme::default();
+            terminal
+                .draw(|frame| errors(frame, frame.area(), &log, &Scroll::default(), &theme))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let top: String = (0..screen).map(|x| buffer[(x, 3)].symbol()).collect();
+            let border = top.trim();
+            assert_eq!(text_width(border), popup, "at {screen}: {top}");
+            assert!(
+                border.starts_with("┌ Errors (c clears, Esc closes) ─"),
+                "at {screen}: {top}"
+            );
+        }
     }
 }

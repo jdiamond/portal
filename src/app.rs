@@ -4847,6 +4847,7 @@ open = {{ run = "echo {{{{id}}}}" }}
         for (width, height) in [(40, 12), (80, 24)] {
             let mut app = long_log(60).await;
             let mut read = screen_rows(&app, width, height).join("\n");
+            assert!(read.contains("Errors (c clears, Esc closes)"), "{read}");
             let (mut at, all) = place_at(&app, width, height).expect("more than fits");
             assert_eq!(all, 60);
             while at < all {
