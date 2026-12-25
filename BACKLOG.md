@@ -360,17 +360,11 @@ An `app(toml)` helper for the 63 places that end in
 
 ### decompose-modules — Take what belongs together out of App
 
-`App` has 44 fields and 135 methods, and any method can
-change any field. Spreading `impl App` over files would hide that, not fix it.
-Take out types that own their fields and rules and say what happened, as `Rows`
-and `ActionMenu` do; none is given `&mut App`. Each step stands alone:
-
-1. **The cursor in `Rows`**: `rows`, `selected`, `selection_moved`, and
-   `rows_on_screen` are one thing. `selection_moved` is set in 13 methods; verbs
-   such as "the user went there" and "it moved under them" would say why. The
-   riskiest step: a wrong one shows only while rows stream in.
-
-Then stop and see. These may follow:
+`App` has 41 fields and 132 methods, and any method can change any field.
+Spreading `impl App` over files would hide that, not fix it. Take out types that
+own their fields and rules and say what happened, as `Rows` and `ActionMenu` do;
+none is given `&mut App`. See `cursor-verbs`, `view-updates`, and `popups` under
+Done for the steps taken. Stop here and see; these may follow, each on its own:
 
 - **`Prompt`**: what is being typed, for a filter or a search, in place of six
   fields that must agree. What is in effect stays in `App`. Reopening the filter
@@ -386,6 +380,11 @@ list and four popups.
 
 ## Done
 
+- `cursor-verbs` — a step of `decompose-modules`: `Rows` owns the cursor, whether
+  it stays with its item or follows the top row (held), and how many rows fit.
+  What changes it says why: `go_to`, `step`, and `go_to_top` for the user,
+  `hold` for a cursor used where it is, `put` and `put_on_row` for one moved
+  under them, `keep_shown`, and `restore` for a cancelled search
 - `view-updates` — a step of `decompose-modules`: a view takes in what its
   commands sent, in `View::take_updates`, and returns an `UpdateOutcome`,
   without being told whether it is on screen. `App` asks every view, takes the

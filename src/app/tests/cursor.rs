@@ -33,8 +33,14 @@ away = {{ view = "w" }}
 "b" = "each"
 "l" = "away"
 
+[views.w]
+default_sort = "name"
+
 [views.w.list]
-command = "echo w"
+command = "printf 'y\\nz\\nx\\n'"
+
+[views.w.sorts.name]
+field = "name"
 "#,
         defaults = include_str!("../../../config/defaults.toml"),
     ))
@@ -220,4 +226,43 @@ async fn a_new_order_keeps_a_cursor_that_is_not_held_on_the_top_row() {
     assert_eq!(under_cursor(&app), "alpha");
     press(&mut app, KeyCode::Char('s'));
     assert_eq!(under_cursor(&app), "charlie");
+}
+
+// A filter that hides every row hides the cursor's too, so clearing it shows
+// where the cursor was left: on the first item listed, if it was forgotten.
+
+#[tokio::test]
+async fn a_view_come_back_to_has_no_cursor_from_the_one_left() {
+    let (mut app, _temp) = listed_names(THREE).await;
+    type_keys(&mut app, "=zzz");
+    press(&mut app, KeyCode::Enter);
+    type_keys(&mut app, "l");
+    wait_for_lists(&mut app).await;
+    type_keys(&mut app, "jj[");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(under_cursor(&app), "charlie");
+}
+
+#[tokio::test]
+async fn a_list_that_was_emptied_has_no_cursor_from_before() {
+    let (mut app, temp) = listed_names(THREE).await;
+    type_keys(&mut app, "=br");
+    press(&mut app, KeyCode::Enter);
+    reload_with(&mut app, &temp, "").await;
+    reload_with(&mut app, &temp, "foxtrot\ndelta\necho\n").await;
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(under_cursor(&app), "foxtrot");
+}
+
+#[tokio::test]
+async fn a_new_order_puts_a_cursor_left_on_a_hidden_row_back_on_one_that_shows() {
+    let (mut app, _temp) = listed_named().await;
+    type_keys(&mut app, "=an");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('j'));
+    // As picking from the action picker does, if details that came while it was
+    // open have taken its row out of the filter.
+    app.rows.put(2);
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(under_cursor(&app), "1", "the top row");
 }
