@@ -101,6 +101,14 @@ pub(crate) struct Place {
     pub cursor: Option<String>,
 }
 
+/// A row the cursor is to be put on.
+pub(crate) struct Sought {
+    pub id: String,
+    /// Whether the list is read until it turns up. It is for a row asked for
+    /// by whatever opened the view, and not for one the cursor was on.
+    pub read: bool,
+}
+
 /// What an item's elements show: for each column, for each of its elements.
 pub(crate) type Cells = Arc<Vec<Vec<Rendered>>>;
 
@@ -119,13 +127,9 @@ pub struct View {
     pub file: String,
     /// The values it was opened with, which stand in for its vars' defaults.
     pub(crate) args: Vec<(String, String)>,
-    /// The ID of the item to put the cursor on once the list has it, asked for
-    /// by whatever opened the view. Dropped when the list has ended.
-    pub(crate) select: Option<String>,
-    /// The ID of the row the cursor was on when a new list took the rows' place
-    /// without it, to go back to if it turns up. Unlike `select`, nothing is
-    /// read for it.
-    pub(crate) was_on: Option<String>,
+    /// The row to put the cursor on once the list has it. Dropped when the
+    /// list has ended.
+    pub(crate) sought: Option<Sought>,
     /// Something done in another view changed what it lists, so the list command is to
     /// run again when it's next on screen.
     pub(crate) reload_on_return: bool,
@@ -379,8 +383,7 @@ impl View {
             vars,
             file: String::new(),
             args,
-            select: None,
-            was_on: None,
+            sought: None,
             reload_on_return: false,
             place: Place::default(),
             marked: HashSet::new(),

@@ -32,7 +32,7 @@ use crate::ui;
 use crate::ui::sync::SyncWriter;
 use crate::ui::theme::Theme;
 use crate::updates::Wake;
-use crate::view::{Invalidation, Location, Place, StatusUpdate, View};
+use crate::view::{Invalidation, Location, Place, Sought, StatusUpdate, View};
 use crate::workers;
 
 use nucleo_matcher::Matcher as FuzzyMatcher;
@@ -882,7 +882,8 @@ impl App {
     }
 
     /// Run the list command of the view on screen. Anything already listed stays,
-    /// with the cursor, until there is enough of the new list.
+    /// with the cursor, until the new list takes its place, which it does at its
+    /// first row where the rows were listed for other vars.
     fn load_view(&mut self) {
         let name = self.view.name.clone();
         if let Err(error) = self.view.start_listing() {
@@ -909,10 +910,10 @@ impl App {
     fn want_rows(&mut self) {
         // Moving the cursor gives up on a row to select, or to go back to.
         if self.selection_moved {
-            self.view.select = None;
-            self.view.was_on = None;
+            self.view.sought = None;
         }
-        self.view.wanted = if !self.view.is_lazy() || self.view.select.is_some() {
+        let read_for = self.view.sought.as_ref().is_some_and(|sought| sought.read);
+        self.view.wanted = if !self.view.is_lazy() || read_for {
             usize::MAX
         } else {
             let screen = self.screen();
@@ -953,7 +954,7 @@ impl App {
 
     /// Stop the loading the status bar reports, and give up on a row to select.
     fn stop_loading(&mut self) {
-        self.view.select = None;
+        self.view.sought.take_if(|sought| sought.read);
         self.view.stop_loading();
     }
 
@@ -1052,21 +1053,19 @@ impl App {
         Some(format!("{} Sorting by {name}...", self.spinner_char()))
     }
 
-    /// Put the cursor on the item the view was opened to select, or else the
-    /// one it was on before a new list, as soon as the list has it. Where the
-    /// cursor has been moved since it stays.
+    /// Put the cursor on the row it's to be put on, as soon as the list has it.
+    /// Where the cursor has been moved since it stays.
     fn apply_select(&mut self) {
-        let Some(id) = self.view.select.as_ref().or(self.view.was_on.as_ref()) else {
+        let Some(sought) = &self.view.sought else {
             return;
         };
-        if let Some(index) = self.view.index_of(id)
+        if let Some(index) = self.view.index_of(&sought.id)
             && self.rows.contains(index)
         {
-            let id = id.clone();
+            let id = sought.id.clone();
             self.selected = index;
             self.selection_moved = true;
-            self.view.select = None;
-            self.view.was_on = None;
+            self.view.sought = None;
             // A search opened before the row was listed returns to it.
             if let Some(saved) = &mut self.search_prompt {
                 saved.origin = Some(id);
@@ -1255,7 +1254,7 @@ impl App {
                 // Its place among rows listed for other vars means nothing
                 // here, though the row itself may yet be listed.
                 if self.selection_moved {
-                    self.view.was_on = selected_id;
+                    self.view.sought = selected_id.map(|id| Sought { id, read: false });
                 }
                 self.jump_top();
             } else if gone {
@@ -1269,8 +1268,7 @@ impl App {
             self.apply_select();
         }
         if !self.view.listing {
-            self.view.select = None;
-            self.view.was_on = None;
+            self.view.sought = None;
         }
         if list_failed {
             self.show_list_failure();
@@ -1450,7 +1448,8 @@ impl App {
         let had_filter = !self.filter_text().is_empty();
         self.filter_textarea = filter_input(&self.theme, String::new());
         self.set_applied_filter();
-        if had_filter && self.rows.contains(self.selected) {
+        // A cursor still to be put somewhere else isn't to stay where it is.
+        if had_filter && self.view.sought.is_none() && self.rows.contains(self.selected) {
             self.selection_moved = true;
         } else {
             self.clamp_selection();
@@ -1786,8 +1785,7 @@ impl App {
             Action::NavigateDown => self.move_selection(1),
             Action::NavigateUp => self.move_selection(-1),
             Action::JumpTop => {
-                self.view.select = None;
-                self.view.was_on = None;
+                self.view.sought = None;
                 self.jump_top();
             }
             Action::JumpBottom => self.jump_bottom(),
@@ -1874,6 +1872,8 @@ impl App {
         let Some(item) = self.current_item().cloned() else {
             return;
         };
+        // The cursor was used where it is, so it stays with that row.
+        self.selection_moved = true;
         let name = item.display_name().to_string();
         let argument = match Argument::compile(source, "copy") {
             Ok(argument) => argument,
@@ -2011,6 +2011,8 @@ impl App {
 
     /// Run a command against these rows.
     fn run_confirmed(&mut self, action: &CommandConfig, targets: &[usize]) {
+        // A cursor whose row is acted on stays with it.
+        self.selection_moved |= targets.contains(&self.selected);
         if action.mode == ShellMode::Background {
             self.run_in_background(action, targets);
             return;
@@ -2560,7 +2562,9 @@ impl App {
         }
         self.forward.clear();
         self.show_location(&target);
-        self.view.select = select;
+        if let Some(id) = select {
+            self.view.sought = Some(Sought { id, read: true });
+        }
         self.prune();
     }
 
@@ -2633,6 +2637,9 @@ impl App {
                 self.other_views.len() - 1
             }
         };
+        // A row the cursor has yet to go back to is still its place. One that
+        // is read for stays with the view as it is.
+        let sought = self.view.sought.take_if(|sought| !sought.read);
         self.view.place = Place {
             filter: self.filter_text().to_string(),
             search: self.search_query.clone(),
@@ -2642,7 +2649,8 @@ impl App {
                 .items
                 .get(self.selected)
                 .filter(|_| self.selection_moved)
-                .map(|item| item.id.clone()),
+                .map(|item| item.id.clone())
+                .or(sought.map(|sought| sought.id)),
         };
         let next = self.other_views.remove(other);
         let current = std::mem::replace(&mut self.view, next);
@@ -2676,13 +2684,19 @@ impl App {
             return;
         }
         self.recompute_cache();
-        match cursor.and_then(|id| self.view.index_of(&id)) {
+        match cursor.as_deref().and_then(|id| self.view.index_of(id)) {
             Some(index) => {
                 self.selected = index;
                 self.selection_moved = true;
                 self.clamp_selection();
             }
-            None => self.jump_top(),
+            None => {
+                // A new list may yet come to it.
+                if let Some(id) = cursor {
+                    self.view.sought = Some(Sought { id, read: false });
+                }
+                self.jump_top();
+            }
         }
         if reload {
             self.load_view();
@@ -6828,7 +6842,7 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
 
         assert_eq!(selected_id(&app), Some("c"));
         assert!(app.selection_moved);
-        assert_eq!(app.view.select, None, "it was asked for once");
+        assert!(app.view.sought.is_none(), "it was asked for once");
     }
 
     #[tokio::test]
@@ -6856,7 +6870,7 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
             assert_eq!(app.view.name, "letters", "{key}: it still went there");
             assert_eq!(selected_id(&app), Some("a"), "{key}");
             assert!(!app.selection_moved, "{key}");
-            assert_eq!(app.view.select, None, "{key}: and let it go");
+            assert!(app.view.sought.is_none(), "{key}: and let it go");
             assert!(app.errors.is_empty(), "{key}: nothing was wrong");
         }
     }
@@ -6873,7 +6887,7 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
         app.apply_select();
 
         assert_eq!(app.selected, 0);
-        assert_eq!(app.view.select, None);
+        assert!(app.view.sought.is_none());
     }
 
     #[tokio::test]
@@ -8378,6 +8392,7 @@ vars = {{ order = "down" }}
 [views.v.actions]
 each = {{ run = 'true', mode = "background", run_on = "matching" }}
 remove = {{ run = 'echo {{{{name}}}} >> "$dir/gone"', mode = "background", run_on = "selected", refresh = "list" }}
+one = {{ run = 'true', mode = "background" }}
 away = {{ view = "w" }}
 
 [views.w.list]
@@ -8792,7 +8807,7 @@ back = {{ view = "v", select = "300" }}
         run_named(&mut app, "away");
         listed(&mut app).await;
         run_named(&mut app, "back");
-        drain_until(&mut app, |app| app.view.select.is_none()).await;
+        drain_until(&mut app, |app| app.view.sought.is_none()).await;
         assert_eq!(cursor(&app), "300");
         read_ahead(&mut app).await;
         assert!(app.view.listing);
@@ -8811,7 +8826,7 @@ back = {{ view = "v", select = "300" }}
             assert!(app.loading(), "{key:?}");
             press(&mut app, key);
             app.drain_status();
-            assert!(app.view.select.is_none() && !app.loading(), "{key:?}");
+            assert!(app.view.sought.is_none() && !app.loading(), "{key:?}");
         }
     }
 
@@ -9053,6 +9068,106 @@ echo 1; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 2 30; fi"#;
         filter_by(&mut app, "x");
         read_ahead(&mut app).await;
         assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 40+", "1"));
+    }
+
+    #[tokio::test]
+    async fn leaving_a_view_keeps_the_row_the_cursor_was_on() {
+        let list = r#"if [ -z "$q" ]; then seq 30; else
+while [ -e "$dir/first" ]; do sleep 0.01; done; echo 1
+while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 2 30; fi"#;
+        for (leave_after_first, return_after_rest) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let order = (leave_after_first, return_after_rest);
+            let (mut app, temp) = lazy_app_with(list, "");
+            app.load_view();
+            read_ahead(&mut app).await;
+            app.move_selection(4);
+            flag(&temp, "first");
+            flag(&temp, "hold");
+            filter_by(&mut app, "x");
+            if leave_after_first {
+                unflag(&temp, "first");
+                loaded(&mut app, 1).await;
+            }
+            run_named(&mut app, "away");
+            let left = app.other_views.iter().position(|view| view.name == "v");
+            let left = left.unwrap();
+            if !leave_after_first {
+                unflag(&temp, "first");
+                drain_until(&mut app, |app| app.other_views[left].loaded() == 1).await;
+            }
+            if return_after_rest {
+                unflag(&temp, "hold");
+                drain_until(&mut app, |app| !app.other_views[left].listing).await;
+            }
+            app.go_back();
+            app.drain_status();
+            if !return_after_rest {
+                assert_eq!(cursor(&app), "1", "{order:?}");
+                unflag(&temp, "hold");
+            }
+            listed(&mut app).await;
+            assert_eq!(cursor(&app), "5", "{order:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn acting_on_a_row_keeps_the_cursor_on_it() {
+        for act in ["run", "copy"] {
+            let (mut app, temp) = lazy_app_with(REST_LATER, "");
+            app.clipboard = recording_clipboard().0;
+            app.load_view();
+            read_ahead(&mut app).await;
+            app.move_selection(4);
+            flag(&temp, "hold");
+            filter_by(&mut app, "x");
+            loaded(&mut app, 1).await;
+            match act {
+                "copy" => app.copy_value("main"),
+                _ => run_named(&mut app, "one"),
+            }
+            finish_operations(&mut app).await;
+            unflag(&temp, "hold");
+            listed(&mut app).await;
+            assert_eq!(cursor(&app), "1", "{act}");
+        }
+    }
+
+    #[tokio::test]
+    async fn escape_at_the_filter_prompt_goes_back_to_the_row() {
+        let list = r#"if [ -z "$q" ]; then seq 30; else
+echo 3; while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
+        let (mut app, temp) = lazy_app_with(list, "");
+        app.load_view();
+        read_ahead(&mut app).await;
+        app.move_selection(20);
+        read_ahead(&mut app).await;
+        flag(&temp, "hold");
+        type_keys(&mut app, "=x");
+        // As the end of the debounce does.
+        app.apply_filter();
+        loaded(&mut app, 1).await;
+        assert!(app.filtering && cursor(&app) == "3");
+        press(&mut app, KeyCode::Esc);
+        read_ahead(&mut app).await;
+        assert_eq!(cursor(&app), "21");
+        unflag(&temp, "hold");
+    }
+
+    #[tokio::test]
+    async fn a_row_a_list_ends_without_is_not_gone_back_to() {
+        let list = r#"if [ -z "$q" ]; then seq 10; else seq 3; fi"#;
+        let (mut app, _temp) = lazy_app_with(list, "");
+        app.load_view();
+        listed(&mut app).await;
+        app.move_selection(4);
+        filter_by(&mut app, "x");
+        listed(&mut app).await;
+        assert_eq!(cursor(&app), "1");
+        filter_by(&mut app, "");
+        listed(&mut app).await;
+        assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 10", "1"));
     }
 
     #[tokio::test]
@@ -10001,7 +10116,10 @@ refresh = "list"
                 ))
                 .unwrap();
                 let mut app = App::new(config, None, None);
-                app.view.select = Some("bat".into());
+                app.view.sought = Some(Sought {
+                    id: "bat".into(),
+                    read: true,
+                });
                 app.load_view();
                 let listed_first = before.split_whitespace().count();
                 drain_until(&mut app, |app| app.view.items.len() == listed_first).await;

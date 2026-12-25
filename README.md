@@ -480,9 +480,10 @@ run. The current row and selected rows can still be acted on. Applying the filte
 those rows were listed for makes them current again.
 
 The cursor stays on its row if that is among the first new ones. Otherwise it
-goes to the top, and returns to its row if that turns up later, unless you have
-moved it by then. Portal reads no further to find it. As on a reload, rows no
-longer listed leave the selection, so a new filter can drop selected rows, and
+goes to the top, and returns to its row if that turns up later, unless by then
+you have moved it, or copied from or run an action on the row it's on. Portal
+reads no further to find it. As on a reload, rows no longer listed leave the
+selection, so a new filter can drop selected rows, and
 the status bar says how many. A
 [sort that sets vars](#letting-the-list-command-sort) lists again in the same
 way, and leaves rows outdated in the same way.
