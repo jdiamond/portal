@@ -1,0 +1,254 @@
+use super::*;
+
+/// A view of rows with details, and a second one whose actions change
+/// something about the rows of the first.
+const INVALIDATING: &str = r#"
+[views.repos.list]
+command = "true"
+[views.repos.details]
+command = "true"
+[views.repos.actions]
+go = { view = "tags", with = { repo = '{item.id}' } }
+[views.repos.keybindings]
+"g" = "go"
+
+[views.tags.list]
+command = "true"
+[views.tags.vars]
+repo = "."
+[views.tags.actions]
+rows = { run = "true", mode = "background", invalidates = { view = "repos", item = '{vars.repo}' } }
+every = { run = "true", mode = "background", run_on = "matching", invalidates = { view = "repos", item = '{item.id}' } }
+several = { run = "true", mode = "background", invalidates = { view = "repos", item = '{[vars.repo, "one"]}' } }
+whole = { run = "true", mode = "background", invalidates = { view = "repos" } }
+slow = { run = "sleep 0.3", mode = "background", invalidates = { view = "repos" } }
+looked = { run = "true", mode = "background" }
+nothing = { run = "true", mode = "background", invalidates = { view = "repos", item = '{item.nothing}' } }
+ask = { run = "true", mode = "foreground", invalidates = { view = "repos", item = '{vars.repo}' } }
+[views.tags.keybindings]
+"r" = "rows"
+"e" = "every"
+"s" = "several"
+"w" = "whole"
+"z" = "slow"
+"l" = "looked"
+"n" = "nothing"
+"a" = "ask"
+
+[keybindings]
+"j" = "navigate_down"
+"[" = "back"
+"#;
+
+/// An app in the second view, opened for the second repository, with two
+/// rows of its own.
+fn invalidating_app() -> App {
+    let mut app = App::new(Config::from_str(INVALIDATING).unwrap(), None, None);
+    for id in ["one", "two", "three"] {
+        app.view.upsert_item(Item::new(id));
+    }
+    app.view.status_tx = Some(updates::channel(&app.view.wake).0);
+    app.recompute_cache();
+    press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('g')]);
+    assert_eq!(app.view.name, "tags");
+    for id in ["x", "y"] {
+        app.view.upsert_item(Item::new(id));
+    }
+    // Stands in for a listing that has ended.
+    app.view.whole = true;
+    app.recompute_cache();
+    app
+}
+
+fn repos_of(app: &App) -> &View {
+    app.other_views
+        .iter()
+        .find(|view| view.name == "repos")
+        .expect("the first view")
+}
+
+#[tokio::test]
+async fn an_action_makes_the_rows_it_names_stale_in_the_view_it_names() {
+    let mut app = invalidating_app();
+    assert!(repos_of(&app).stale.is_empty());
+
+    press(&mut app, KeyCode::Char('r'));
+    finished(&mut app).await;
+
+    let stale = &repos_of(&app).stale;
+    assert_eq!(stale.len(), 1);
+    assert!(stale.contains("two"), "the repository the view is about");
+}
+
+#[tokio::test]
+async fn it_does_not_matter_how_the_view_was_reached() {
+    // `tags` here was never gone to from a row: it is on screen because it
+    // was put there, with the repository it is about, and `repos` is only
+    // another view of the same file that happens to be open.
+    let mut app = invalidating_app();
+    app.back.clear();
+    app.view.args = vec![("repo".into(), "one".into())];
+
+    press(&mut app, KeyCode::Char('r'));
+    finished(&mut app).await;
+
+    assert_eq!(repos_of(&app).stale.len(), 1);
+    assert!(repos_of(&app).stale.contains("one"));
+}
+
+#[tokio::test]
+async fn an_action_on_many_items_names_the_rows_of_all_of_them() {
+    let mut app = invalidating_app();
+
+    press(&mut app, KeyCode::Char('e'));
+    finished(&mut app).await;
+
+    // Their IDs are not rows of the first view, so there is nothing to mark.
+    assert!(repos_of(&app).stale.is_empty());
+
+    let mut app = invalidating_app();
+    for id in ["x", "y"] {
+        app.other_views
+            .iter_mut()
+            .find(|view| view.name == "repos")
+            .unwrap()
+            .upsert_item(Item::new(id));
+    }
+    press(&mut app, KeyCode::Char('e'));
+    finished(&mut app).await;
+    assert_eq!(repos_of(&app).stale.len(), 2);
+}
+
+#[tokio::test]
+async fn an_expression_can_name_several_rows() {
+    let mut app = invalidating_app();
+
+    press(&mut app, KeyCode::Char('s'));
+    finished(&mut app).await;
+
+    let mut stale: Vec<_> = repos_of(&app).stale.iter().cloned().collect();
+    stale.sort();
+    assert_eq!(stale, ["one", "two"]);
+}
+
+#[tokio::test]
+async fn without_rows_the_whole_view_runs_again_when_it_is_next_shown() {
+    let mut app = invalidating_app();
+    press(&mut app, KeyCode::Char('w'));
+    finished(&mut app).await;
+    assert!(repos_of(&app).reload_on_return);
+    assert!(repos_of(&app).stale.is_empty(), "not only some rows");
+    assert!(!repos_of(&app).listing, "not while it's out of sight");
+
+    press(&mut app, KeyCode::Char('['));
+
+    assert_eq!(app.view.name, "repos");
+    assert!(app.view.listing, "its list command runs again");
+    assert!(!app.view.reload_on_return, "once");
+}
+
+#[tokio::test]
+async fn the_view_on_screen_runs_again_at_once() {
+    let mut app = invalidating_app();
+    press_all(&mut app, &[KeyCode::Char('z'), KeyCode::Char('[')]);
+    assert_eq!(app.view.name, "repos");
+    assert!(!app.view.listing);
+
+    drain_until(&mut app, |app| app.view.listing).await;
+
+    assert_eq!(app.view.name, "repos");
+}
+
+#[tokio::test]
+async fn an_action_that_says_nothing_or_names_nothing_leaves_every_view_alone() {
+    for key in ['l', 'n'] {
+        let mut app = invalidating_app();
+
+        press(&mut app, KeyCode::Char(key));
+        finished(&mut app).await;
+
+        assert!(repos_of(&app).stale.is_empty(), "{key}");
+        assert!(!repos_of(&app).reload_on_return, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn a_foreground_action_carries_what_it_changes_to_where_it_ends() {
+    let mut app = invalidating_app();
+
+    press(&mut app, KeyCode::Char('a'));
+
+    let spawn = app.pending_spawn.as_ref().expect("it is to run");
+    assert_eq!(
+        spawn.rows[0].1,
+        Some(Invalidation {
+            view: "repos".into(),
+            items: Some(vec!["two".into()]),
+        })
+    );
+}
+
+/// An app on a directory of files, listed by a command that logs each run.
+fn files_app(temp: &tempfile::TempDir, action: &str) -> App {
+    let dir = temp.path().join("files");
+    std::fs::create_dir(&dir).unwrap();
+    for name in ["a", "b", "c"] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    let (dir, log) = (
+        dir.display(),
+        temp.path().join("runs").display().to_string(),
+    );
+    let config = Config::from_str(&format!(
+        r#"
+[views.files.list]
+command = "echo run >> '{log}'; ls '{dir}'"
+[views.files.actions]
+drop = {{ run = "{action}", mode = "background", refresh = "list", run_on = "matching" }}
+[views.files.keybindings]
+"x" = "drop"
+"#
+    ))
+    .unwrap();
+    App::new(config, None, None)
+}
+
+fn runs(temp: &tempfile::TempDir) -> usize {
+    std::fs::read_to_string(temp.path().join("runs"))
+        .map(|log| log.lines().count())
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn a_background_action_that_refreshes_lists_the_view_again_once_all_are_done() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("files").display().to_string();
+    let mut app = files_app(&temp, &format!("rm '{dir}/{{{{id}}}}'"));
+    app.load_view();
+    wait_for_lists(&mut app).await;
+    assert_eq!(app.view.items.len(), 3);
+    assert_eq!(runs(&temp), 1);
+
+    press(&mut app, KeyCode::Char('x'));
+    drain_until(&mut app, |app| {
+        app.view.items.is_empty() && !app.view.listing
+    })
+    .await;
+
+    assert_eq!(runs(&temp), 2, "once, not once for each of the three");
+    assert!(app.errors.is_empty(), "{:?}", app.errors);
+}
+
+#[tokio::test]
+async fn a_failed_action_still_lists_again_and_says_what_went_wrong() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = files_app(&temp, "echo no >&2; exit 1");
+    app.load_view();
+    wait_for_lists(&mut app).await;
+
+    press(&mut app, KeyCode::Char('x'));
+    drain_until(&mut app, |app| runs(&temp) == 2 && app.errors.len() == 3).await;
+
+    assert_eq!(app.view.items.len(), 3, "nothing was removed");
+    assert!(app.errors.iter().all(|(_, message)| message == "no"));
+}

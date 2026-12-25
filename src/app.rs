@@ -3222,7 +3222,4 @@ fn shell_quote(value: &str) -> String {
 }
 
 #[cfg(test)]
-mod perf;
-
-#[cfg(test)]
 mod tests;

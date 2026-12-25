@@ -23,7 +23,7 @@ test:
 
 # Show test coverage (needs cargo-llvm-cov and `rustup component add llvm-tools`)
 coverage:
-    cargo llvm-cov --summary-only --ignore-filename-regex 'app/perf\.rs'
+    cargo llvm-cov --summary-only --ignore-filename-regex 'src/app/tests(\.rs|/)'
 
 # Time drawing, searching, and reading rows (release build; compare runs before and after a change)
 perf:

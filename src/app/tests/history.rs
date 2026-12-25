@@ -1,0 +1,468 @@
+use super::*;
+
+#[tokio::test]
+async fn back_and_forward_restore_each_view_as_it_was_left() {
+    let (_temp, mut app) = app_with(BOUND, &[("git", "branches"), ("other", "other")]);
+    for id in ["one", "two", "three"] {
+        app.view.upsert_item(Item::new(id));
+    }
+    // Stands in for a load, so that returning doesn't start one.
+    app.view.status_tx = Some(updates::channel(&app.view.wake).0);
+    app.recompute_cache();
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.view.items[app.selected].id, "two");
+    press_all(
+        &mut app,
+        &[
+            KeyCode::Char('='),
+            KeyCode::Char('t'),
+            KeyCode::Enter,
+            KeyCode::Char('j'),
+        ],
+    );
+    assert_eq!(app.view.items[app.selected].id, "three");
+
+    press_all(&mut app, &[KeyCode::Char('['), KeyCode::Char(']')]);
+    assert_eq!(app.view.name, "branches", "there is nowhere to go yet");
+    app.open_view("other");
+    assert_eq!((app.view.name.as_str(), app.filter_text()), ("other", ""));
+
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!(
+        (app.view.name.as_str(), app.filter_text()),
+        ("branches", "t")
+    );
+    assert_eq!(app.view.items[app.selected].id, "three");
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(app.view.name, "other");
+}
+
+/// A file whose first view lists repositories and can go to views about one.
+const REPOS: &str = r#"
+[views.repos.list]
+command = "true"
+[views.repos.actions]
+branches = { view = "branches", with = { repo = '{item.path}' }, help = "Its branches" }
+bare = { view = "tags" }
+[views.repos.keybindings]
+"b" = "branches"
+"t" = "bare"
+
+[views.branches.list]
+command = "true"
+[views.branches.vars]
+repo = "."
+untouched = "x"
+[views.branches.actions]
+commits = { view = "commits" }
+other = { view = "elsewhere" }
+up = { view = "branches", with = { repo = '{vars.repo + "/.."}' } }
+pin = { view = "commits", with = { repo = "/pinned" } }
+[views.branches.keybindings]
+"c" = "commits"
+"o" = "other"
+"u" = "up"
+"p" = "pin"
+
+[views.commits.list]
+command = "true"
+[views.commits.vars]
+repo = "."
+
+[views.elsewhere.list]
+command = "true"
+
+[views.tags.list]
+command = "true"
+
+[keybindings]
+"j" = "navigate_down"
+"[" = "back"
+"]" = "forward"
+"a" = "action_menu"
+"#;
+
+/// An app on `REPOS`, listing these repositories by path.
+fn app_on_repos(paths: &[&str]) -> App {
+    let mut app = App::new(Config::from_str(REPOS).unwrap(), None, None);
+    for path in paths {
+        let mut item = Item::new(*path);
+        item.set_value("path", serde_json::Value::String((*path).into()));
+        app.view.upsert_item(item);
+    }
+    app.recompute_cache();
+    app
+}
+
+fn args(app: &App) -> Vec<(&str, &str)> {
+    app.view
+        .args
+        .iter()
+        .map(|(var, value)| (var.as_str(), value.as_str()))
+        .collect()
+}
+
+#[tokio::test]
+async fn going_to_a_view_hands_it_values_from_the_current_item() {
+    let mut app = app_on_repos(&["/code/one", "/code/two"]);
+    press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('b')]);
+
+    assert_eq!(app.view.name, "branches");
+    assert_eq!(args(&app), [("repo", "/code/two")]);
+    let env = |name: &str| {
+        app.view
+            .env()
+            .into_iter()
+            .find(|(var, _)| var == name)
+            .map(|(_, value)| value)
+    };
+    let repo = env("repo");
+    assert_eq!(
+        repo.as_deref(),
+        Some("/code/two"),
+        "stands in for the default"
+    );
+    assert_eq!(
+        env("untouched").as_deref(),
+        Some("x"),
+        "the rest keep theirs"
+    );
+    assert!(app.keymap.contains_key(&Key::from(KeyCode::Char('c'))));
+}
+
+#[tokio::test]
+async fn the_title_bar_says_what_a_view_was_opened_with() {
+    let mut app = app_on_repos(&["/code/one"]);
+    assert_eq!(ui::bar::view_title(&app, 1), "repos · 1");
+
+    press(&mut app, KeyCode::Char('b'));
+
+    assert_eq!(ui::bar::view_title(&app, 0), "branches: /code/one · 0+");
+}
+
+#[tokio::test]
+async fn a_long_title_gives_up_the_start_of_what_the_view_was_opened_with() {
+    let mut app = app_on_repos(&["/home/someone/code/portal/src/ui"]);
+    press(&mut app, KeyCode::Char('b'));
+    app.view.whole = true;
+    let width = |text: &str| ratatui::text::Line::from(text).width();
+
+    let room = |cells| ui::bar::view_title_within(&app, 7, cells);
+    assert_eq!(
+        room(80),
+        "branches: /home/someone/code/portal/src/ui · 0",
+        "when it fits it is whole"
+    );
+    let short = room(30);
+    assert_eq!(
+        short, "branches: …e/portal/src/ui · 0",
+        "cut to fit, whole cells"
+    );
+    assert!(width(&short) <= 30, "{short}");
+    assert!(short.ends_with("/src/ui · 0"), "the count stays: {short}");
+    // With no room to say anything of it, the label goes next, and then
+    // the counts stand alone.
+    assert_eq!(room(8), "bra… · 0");
+    assert_eq!(room(4), "0");
+}
+
+#[tokio::test]
+async fn a_goto_with_nothing_to_hand_over_needs_no_item() {
+    let mut app = app_on_repos(&[]);
+    press(&mut app, KeyCode::Char('t'));
+
+    assert_eq!(app.view.name, "tags");
+    assert!(app.view.args.is_empty());
+}
+
+#[tokio::test]
+async fn a_goto_without_the_field_it_names_stays_put_and_says_so() {
+    let mut app = app_on_repos(&[]);
+    let mut item = Item::new("no path");
+    item.set_value("name", serde_json::Value::String("no path".into()));
+    app.view.upsert_item(item);
+    app.recompute_cache();
+
+    press(&mut app, KeyCode::Char('b'));
+
+    assert_eq!(app.view.name, "repos");
+    assert!(app.error_log.is_some());
+    let (name, message) = app.errors.back().unwrap();
+    assert_eq!(name, "branches");
+    assert!(message.starts_with("with.repo: gave no value"), "{message}");
+}
+
+#[tokio::test]
+async fn a_goto_that_reads_the_item_needs_one() {
+    let mut app = app_on_repos(&[]);
+
+    press(&mut app, KeyCode::Char('b'));
+
+    assert_eq!(app.view.name, "repos");
+    assert!(
+        app.errors.is_empty(),
+        "there is no current item, so nothing is said"
+    );
+}
+
+#[tokio::test]
+async fn a_goto_can_work_out_a_value_from_the_vars_of_the_view_it_leaves() {
+    let mut app = app_on_repos(&["/code/one"]);
+
+    // Going up needs no item: it reads what `branches` was opened with.
+    press(&mut app, KeyCode::Char('b'));
+    press(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.view.name, "branches");
+    assert_eq!(args(&app), [("repo", "/code/one/..")]);
+
+    // Each time it reads what it was opened with, not the default.
+    press(&mut app, KeyCode::Char('u'));
+    assert_eq!(args(&app), [("repo", "/code/one/../..")]);
+}
+
+#[tokio::test]
+async fn a_goto_can_hand_over_text_as_it_is() {
+    let mut app = app_on_repos(&["/code/one"]);
+    press_all(&mut app, &[KeyCode::Char('b'), KeyCode::Char('p')]);
+
+    assert_eq!(app.view.name, "commits");
+    assert_eq!(args(&app), [("repo", "/pinned")]);
+}
+
+#[tokio::test]
+async fn values_carry_to_the_views_that_declare_them_and_no_others() {
+    let mut app = app_on_repos(&["/code/one"]);
+    press_all(&mut app, &[KeyCode::Char('b'), KeyCode::Char('c')]);
+    assert_eq!(app.view.name, "commits");
+    assert_eq!(args(&app), [("repo", "/code/one")]);
+
+    press_all(&mut app, &[KeyCode::Char('['), KeyCode::Char('o')]);
+    assert_eq!(app.view.name, "elsewhere");
+    assert!(app.view.args.is_empty(), "it declares no `repo` to fill");
+}
+
+#[tokio::test]
+async fn back_and_forward_return_to_a_view_with_what_it_was_opened_with() {
+    let mut app = app_on_repos(&["/code/one"]);
+    press(&mut app, KeyCode::Char('b'));
+    // Stands in for what the view listed.
+    app.view.upsert_item(Item::new("a branch"));
+
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!((app.view.name.as_str(), app.view.args.len()), ("repos", 0));
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(app.view.name, "branches");
+    assert_eq!(args(&app), [("repo", "/code/one")]);
+    assert_eq!(app.view.items.len(), 1, "as it was left, not listed again");
+}
+
+#[tokio::test]
+async fn going_to_a_view_lists_it_afresh() {
+    let mut app = app_on_repos(&["/code/one"]);
+    press(&mut app, KeyCode::Char('b'));
+    app.view.upsert_item(Item::new("a branch"));
+    press(&mut app, KeyCode::Char('['));
+
+    press(&mut app, KeyCode::Char('b'));
+
+    assert_eq!(app.view.name, "branches");
+    assert!(app.view.items.is_empty(), "the old one was let go");
+    let places = |app: &App, view: &str| {
+        app.other_views
+            .iter()
+            .filter(|other| other.name == view)
+            .count()
+    };
+    assert_eq!(places(&app, "branches"), 0, "and not kept beside it");
+}
+
+#[tokio::test]
+async fn views_opened_with_values_are_let_go_once_history_forgets_them() {
+    let mut app = app_on_repos(&["/code/one", "/code/two"]);
+    press(&mut app, KeyCode::Char('b'));
+    press(&mut app, KeyCode::Char('['));
+    let kept = |app: &App| {
+        app.other_views
+            .iter()
+            .filter(|view| !view.args.is_empty())
+            .count()
+    };
+    assert_eq!(kept(&app), 1, "forward still leads to it");
+
+    press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('b')]);
+
+    assert_eq!(args(&app), [("repo", "/code/two")]);
+    assert_eq!(
+        kept(&app),
+        0,
+        "going somewhere new dropped what was forward"
+    );
+    assert!(app.forward.is_empty());
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!(app.view.name, "repos");
+    assert_eq!(kept(&app), 1, "the one just left is still a way forward");
+}
+
+/// A file whose first view can go to a list of letters, with the cursor on one.
+const LETTERS: &str = r#"
+[views.repos.list]
+command = "true"
+[views.repos.actions]
+at_c = { view = "letters", select = "c" }
+at_item = { view = "letters", select = '{item.path}' }
+at_none = { view = "letters", select = '{item.nothing}' }
+at_nowhere = { view = "letters", select = "zzz" }
+at_root = { view = "letters", select = '{absolute(vars.where)}' }
+[views.repos.vars]
+where = "/a/b/../c"
+[views.repos.keybindings]
+"c" = "at_c"
+"i" = "at_item"
+"n" = "at_none"
+"z" = "at_nowhere"
+"r" = "at_root"
+
+[views.letters.list]
+command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
+"#;
+
+/// An app on `LETTERS`, with one repository to select from.
+fn app_on_letters() -> App {
+    let mut app = App::new(Config::from_str(LETTERS).unwrap(), None, None);
+    let mut item = Item::new("/code/one");
+    item.set_value("path", serde_json::Value::String("d".into()));
+    app.view.upsert_item(item);
+    app.recompute_cache();
+    app
+}
+
+fn selected_id(app: &App) -> Option<&str> {
+    app.current_item().map(|item| item.id.as_str())
+}
+
+#[tokio::test]
+async fn a_goto_puts_the_cursor_on_the_item_it_selects_once_the_list_has_it() {
+    let mut app = app_on_letters();
+
+    press(&mut app, KeyCode::Char('c'));
+    assert_eq!(app.view.name, "letters");
+    assert!(app.view.items.is_empty(), "nothing is listed yet");
+    wait_for_lists(&mut app).await;
+
+    assert_eq!(selected_id(&app), Some("c"));
+    assert!(app.selection_moved);
+    assert!(app.view.sought.is_none(), "it was asked for once");
+}
+
+#[tokio::test]
+async fn what_a_goto_selects_can_come_from_the_item_or_the_vars() {
+    let mut app = app_on_letters();
+    press(&mut app, KeyCode::Char('i'));
+    wait_for_lists(&mut app).await;
+    assert_eq!(selected_id(&app), Some("d"));
+
+    // `absolute` works out `..`, and where Portal is for a relative path.
+    let mut app = app_on_letters();
+    press(&mut app, KeyCode::Char('r'));
+    wait_for_lists(&mut app).await;
+    assert_eq!(selected_id(&app), Some("/a/c"));
+}
+
+#[tokio::test]
+async fn a_selection_nothing_matches_leaves_the_cursor_at_the_top() {
+    for key in ['z', 'n'] {
+        let mut app = app_on_letters();
+
+        press(&mut app, KeyCode::Char(key));
+        wait_for_lists(&mut app).await;
+
+        assert_eq!(app.view.name, "letters", "{key}: it still went there");
+        assert_eq!(selected_id(&app), Some("a"), "{key}");
+        assert!(!app.selection_moved, "{key}");
+        assert!(app.view.sought.is_none(), "{key}: and let it go");
+        assert!(app.errors.is_empty(), "{key}: nothing was wrong");
+    }
+}
+
+#[tokio::test]
+async fn a_cursor_the_user_moved_is_left_where_it_is() {
+    let mut app = app_on_letters();
+    press(&mut app, KeyCode::Char('c'));
+    app.selection_moved = true;
+    app.selected = 0;
+    app.view.upsert_item(Item::new("a"));
+
+    app.want_rows();
+    app.apply_select();
+
+    assert_eq!(app.selected, 0);
+    assert!(app.view.sought.is_none());
+}
+
+#[tokio::test]
+async fn going_to_the_view_already_on_screen_does_nothing() {
+    let mut app = app_on_repos(&["/code/one"]);
+    press(&mut app, KeyCode::Char('b'));
+    let depth = app.back.len();
+
+    app.goto(
+        "branches",
+        &BTreeMap::from([("repo".into(), "{item.path}".into())]),
+        None,
+    );
+
+    assert_eq!(app.back.len(), depth);
+}
+
+#[tokio::test]
+async fn history_keeps_only_the_most_recent_places() {
+    let mut app = app_on_repos(&["/code/one"]);
+    for _ in 0..MAX_HISTORY + 10 {
+        let view = if app.view.name == "tags" {
+            "repos"
+        } else {
+            "tags"
+        };
+        app.goto(view, &BTreeMap::new(), None);
+    }
+    assert_eq!(app.back.len(), MAX_HISTORY);
+}
+
+#[tokio::test]
+async fn the_action_menu_lists_a_goto_with_its_help_and_key() {
+    let mut app = app_on_repos(&["/code/one"]);
+    press(&mut app, KeyCode::Char('a'));
+
+    let menu = app.menu.as_ref().unwrap();
+    let entry = menu
+        .visible()
+        .into_iter()
+        .find(|entry| entry.label == "Its branches")
+        .expect("the goto is offered");
+    assert_eq!(entry.keys, "b");
+
+    // Choosing it from the menu goes there, as its key does.
+    press_all(
+        &mut app,
+        &[KeyCode::Char('I'), KeyCode::Char('t'), KeyCode::Enter],
+    );
+    assert_eq!(app.view.name, "branches");
+}
+
+#[tokio::test]
+async fn going_to_what_is_already_on_screen_goes_nowhere() {
+    let (mut app, temp) = filtering_app("", "", None);
+    open(&mut app).await;
+    run_named(&mut app, "narrow");
+    listed(&mut app).await;
+    filter_by(&mut app, "c");
+    listed(&mut app).await;
+    let history = app.back.len();
+
+    app.goto("v", &BTreeMap::new(), None);
+    let with = BTreeMap::from([("q".to_string(), "c".to_string())]);
+    app.goto("v", &with, None);
+    assert_eq!(app.back.len(), history);
+    assert!(!app.view.listing, "not listed again");
+    assert_eq!(filters(&temp), ["[]", "[b]", "[c]"]);
+}
