@@ -5,6 +5,9 @@
 //! list size. Save the output before a change and again after to compare;
 //! compare runs on the same machine, since the numbers are only as steady as
 //! the machine is.
+use std::task::Poll;
+
+use futures_util::stream;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
@@ -190,7 +193,8 @@ fn rows() {
 /// How long all of a lazy list takes to read, in milliseconds, by what needs it.
 ///
 /// - `total`: until the list has ended.
-/// - `longest pause`: the most the main loop was kept from the keys at once.
+/// - `longest pause`: the most a key would have had to wait. It is the longest
+///   the event loop went without looking for one, which counts any sleep.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "timing: run with `just perf`"]
 async fn reading() {
@@ -234,16 +238,14 @@ field = "author"
         app.load_view();
         let start = Instant::now();
         ask(&mut app);
-        let mut longest = Duration::ZERO;
+        let (mut looked, mut longest) = (start, Duration::ZERO);
+        let mut events = stream::poll_fn(|_| {
+            longest = longest.max(looked.elapsed());
+            looked = Instant::now();
+            Poll::Pending
+        });
         while app.view.listing {
-            app.view.wake.clone().woken().await;
-            let (pause, ()) = time(|| {
-                app.drain_status();
-                app.schedule_details();
-                app.take_redraw();
-                draw(&app, &mut terminal);
-            });
-            longest = longest.max(pause);
+            app.turn(&mut terminal, &mut events).await.unwrap();
         }
         assert_eq!(app.view.items.len(), ROWS, "{:?}", app.errors);
         println!("{name:<26}{} {:>15}", ms(start.elapsed()), ms(longest));

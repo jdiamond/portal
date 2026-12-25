@@ -14,7 +14,7 @@ use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use futures_util::{Stream, StreamExt};
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::{Frame, Terminal};
 
 use crate::clipboard::{Clipboard, SystemClipboard};
@@ -471,9 +471,6 @@ impl App {
     async fn run_event_loop(&mut self, terminal: &mut AppTerminal, enhanced: bool) -> Result<()> {
         let mut events = Some(EventStream::new());
         while self.running {
-            self.drain_status();
-            self.schedule_details();
-
             // Suspend TUI to spawn external commands, then resume.
             if let Some(spawn) = self.pending_spawn.take() {
                 // So that the commands get the keys, not Portal.
@@ -493,15 +490,8 @@ impl App {
                 continue;
             }
 
-            if self.take_redraw() {
-                terminal.draw(|frame| self.draw(frame))?;
-                self.collect_reports();
-                // Now that the rows on screen are known, more may be wanted.
-                continue;
-            }
-
             let stream = events.as_mut().expect("the events are open");
-            if !self.wait_for_something(stream).await? {
+            if !self.turn(terminal, stream).await? {
                 // The terminal went away.
                 break;
             }
@@ -510,10 +500,31 @@ impl App {
         Ok(())
     }
 
+    /// One turn of the event loop: take in what commands have sent, draw if that
+    /// changed the screen, and wait for something else. Every turn does all
+    /// three, so neither a stream of updates nor a held key can keep the other
+    /// waiting. Returns false once the events have ended.
+    async fn turn<B, S>(&mut self, terminal: &mut Terminal<B>, events: &mut S) -> Result<bool>
+    where
+        B: Backend<Error: std::error::Error + Send + Sync + 'static>,
+        S: Stream<Item = std::io::Result<Event>> + Unpin,
+    {
+        self.drain_status();
+        self.schedule_details();
+        if self.take_redraw() {
+            terminal.draw(|frame| self.draw(frame))?;
+            self.collect_reports();
+            // Now that the rows on screen are known, more may be wanted, so
+            // there is another turn to come. A key goes first.
+            self.view.wake.wake();
+        }
+        self.wait_for_something(events).await
+    }
+
     /// Sleep until something needs attention: an event, which is handled, an
     /// update from a command, or the moment something on screen changes by
-    /// itself. With none of those it sleeps for good, using nothing. Returns
-    /// false once the events have ended.
+    /// itself. With none of those it sleeps for good, using nothing. An event
+    /// comes before the rest. Returns false once the events have ended.
     async fn wait_for_something<S>(&mut self, events: &mut S) -> Result<bool>
     where
         S: Stream<Item = std::io::Result<Event>> + Unpin,
@@ -521,6 +532,7 @@ impl App {
         let deadline = self.next_wake();
         let wake = self.view.wake.clone();
         tokio::select! {
+            biased;
             event = events.next() => match event {
                 Some(event) => self.handle_event(event?),
                 None => return Ok(false),
@@ -919,11 +931,25 @@ impl App {
         } else if let Some(stopped) = view.stopped.filter(|_| self.needs_every_row()) {
             stopped
         } else {
-            let marks = view.awaited_marks().filter_map(|id| view.index_of(id));
-            let row = marks.max().unwrap_or(0).max(self.cursor_row());
-            let screen = self.screen();
-            (row / screen + 1 + SCREENS_AHEAD) * screen
+            self.rows_by_cursor()
         };
+    }
+
+    /// How many rows are enough for where the cursor is, and for any selected
+    /// rows that are being looked for. Where the cursor is among rows listed for
+    /// other vars says nothing about the ones to come, so they count from the
+    /// top.
+    fn rows_by_cursor(&self) -> usize {
+        let view = &self.view;
+        let cursor = if view.outdated() {
+            0
+        } else {
+            self.cursor_row()
+        };
+        let marks = view.awaited_marks().filter_map(|id| view.index_of(id));
+        let row = marks.max().unwrap_or(0).max(cursor);
+        let screen = self.screen();
+        (row / screen + 1 + SCREENS_AHEAD) * screen
     }
 
     /// How many rows make a screenful, which is one until it has been drawn.
@@ -940,11 +966,13 @@ impl App {
         view.is_reading() && waited_for
     }
 
-    /// Stop reading everything, once there is a screenful, and settle for the
-    /// rows there are.
+    /// Stop reading everything, and settle for the rows there are, or as many as
+    /// the cursor needs if that's more. That is worked out only now: under a
+    /// sort, rows read later can push the cursor down, and it would never end.
     fn stop_reading(&mut self) {
-        self.view.stopped = Some(self.view.loaded().max(self.screen()));
+        self.view.stopped = Some(self.view.loaded().max(self.rows_by_cursor()));
         self.view.seeking = None;
+        self.view.select = None;
     }
 
     /// Something new goes by the rows, so wanting them all starts again, and
@@ -1084,9 +1112,9 @@ impl App {
         self.view.mark_stale(matching);
         self.requested = self.current_item().map(|item| item.id.clone());
         if filtered {
-            let matching = match self.view.outdated() {
-                true => "",
-                false => " matching",
+            let matching = match self.rows_unsure() {
+                Some(_) => "",
+                None => " matching",
             };
             let message = format!("Refreshing {count}{matching}, list not reloaded");
             self.notice = Some((message, Instant::now()));
@@ -1102,6 +1130,7 @@ impl App {
             .get(self.selected)
             .map(|item| item.id.clone());
         let selected_row = self.cursor_row();
+        let outdated = self.view.outdated();
         // A key since may have changed how many rows are enough.
         self.want_rows();
 
@@ -1224,23 +1253,20 @@ impl App {
             if active_rows_replaced && let Some(index) = kept {
                 self.selected = index;
             }
-            let first_changed = if active_rows_replaced || reorder {
+            if active_rows_replaced || reorder {
                 self.recompute_cache();
-                0
             } else {
                 changed.sort_unstable();
                 changed.dedup();
                 self.place_rows(&changed);
-                changed[0]
-            };
-            if let Some(Seek::Match(look)) = &mut self.view.seeking {
-                look.seen = look.seen.min(first_changed);
             }
             self.apply_select();
-            if !self.selection_moved {
+            let gone = active_rows_replaced && kept.is_none();
+            if !self.selection_moved || (gone && outdated) {
+                // Its place among rows listed for other vars means nothing here.
                 self.jump_top();
-            } else if active_rows_replaced && kept.is_none() {
-                // The item is gone, so stay at the same place in the list.
+            } else if gone {
+                // Stay at the same place in the list.
                 let shown = self.rows.indices();
                 let row = selected_row.min(shown.len().saturating_sub(1));
                 self.selected = shown.get(row).copied().unwrap_or(0);
@@ -2802,6 +2828,10 @@ impl App {
         if !stayed {
             self.auto_widths.get_mut().1.clear();
         }
+        // A search under way has yet to look at these as they are now.
+        if let (Some(Seek::Match(look)), Some(&first)) = (&mut self.view.seeking, items.first()) {
+            look.seen = look.seen.min(first);
+        }
     }
 
     fn clamp_selection(&mut self) {
@@ -3118,6 +3148,9 @@ mod perf;
 
 #[cfg(test)]
 mod tests {
+    use futures_util::stream;
+    use ratatui::backend::TestBackend;
+
     use super::*;
     use crate::updates;
 
@@ -4909,7 +4942,6 @@ command = "true"
 
         let screen = |width: u16| {
             use ratatui::Terminal;
-            use ratatui::backend::TestBackend;
             let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
             terminal.draw(|frame| app.draw(frame)).unwrap();
             let buffer = terminal.backend().buffer();
@@ -6330,7 +6362,6 @@ command = "true"
         assert_eq!(notes("dirs"), ["built-in", "dirs", "(current)"]);
 
         use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
         let screen = |width: u16| {
             let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
             terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -8632,6 +8663,93 @@ back = {{ view = "v", select = "300" }}
     }
 
     #[tokio::test]
+    async fn escape_during_a_reload_still_reads_as_far_as_the_cursor() {
+        let (mut app, temp) =
+            lazy_app(r#"seq 60; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 61 1000"#).await;
+        type_keys(&mut app, "/900");
+        press(&mut app, KeyCode::Enter);
+        listed(&mut app).await;
+        assert_eq!(cursor(&app), "900");
+
+        flag(&temp, "hold");
+        app.dispatch_action(Action::Reload);
+        drain_until(&mut app, |app| app.view.loaded() == 60).await;
+        press(&mut app, KeyCode::Esc);
+        app.drain_status();
+        assert_eq!(title_of(&app), "v · 1000", "the old rows stay");
+        unflag(&temp, "hold");
+        read_ahead(&mut app).await;
+        assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 930+", "900"));
+    }
+
+    #[tokio::test]
+    async fn escape_before_there_is_a_screenful_reads_the_first_few() {
+        let (mut app, temp) = lazy_app_with(
+            r#"seq 5; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 6 1000"#,
+            "",
+            "",
+        );
+        flag(&temp, "hold");
+        app.load_view();
+        press(&mut app, KeyCode::Char('G'));
+        drain_until(&mut app, |app| app.view.loaded() == 5).await;
+        press(&mut app, KeyCode::Esc);
+        unflag(&temp, "hold");
+        read_ahead(&mut app).await;
+        assert_eq!(title_of(&app), "v · 40+");
+    }
+
+    #[tokio::test]
+    async fn after_escape_rows_sorted_above_the_cursor_dont_read_on_for_ever() {
+        let (mut app, _temp) = lazy_app(ENDLESS).await;
+        sort_by(&mut app, "field");
+        press(&mut app, KeyCode::Esc);
+        read_ahead(&mut app).await;
+        for _ in 0..3 {
+            app.move_selection(1_000_000);
+            assert_eq!(cursor(&app), "1", "the last, whatever comes");
+            read_ahead(&mut app).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn escape_gives_up_on_a_row_to_select() {
+        let (mut app, _temp) = lazy_app(ENDLESS).await;
+        run_named(&mut app, "away");
+        listed(&mut app).await;
+        run_named(&mut app, "back");
+        assert!(app.reading_everything());
+        press(&mut app, KeyCode::Esc);
+        read_ahead(&mut app).await;
+
+        // Nothing asked for later goes looking for it again.
+        filter_by(&mut app, "no such row");
+        filter_by(&mut app, "");
+        assert!(!app.reading_everything());
+    }
+
+    #[tokio::test]
+    async fn rows_for_another_filter_count_from_the_top() {
+        // What matches comes at once, and then it looks for more.
+        let list = r#"if [ -z "$q" ]; then seq 3000; else seq 200; sleep 1000; fi"#;
+        for (row, stays) in [(None, "1"), (Some(25), "26")] {
+            let (mut app, _temp) = lazy_app_with(list, "", "filter_var = \"q\"");
+            app.load_view();
+            read_ahead(&mut app).await;
+            match row {
+                Some(row) => app.move_selection(row),
+                None => press(&mut app, KeyCode::Char('G')),
+            }
+            read_ahead(&mut app).await;
+            filter_by(&mut app, "x");
+            assert!(title_of(&app).contains("outdated"));
+            read_ahead(&mut app).await;
+            assert_eq!(cursor(&app), stays);
+            assert!(!title_of(&app).contains("outdated"));
+        }
+    }
+
+    #[tokio::test]
     async fn an_action_on_matching_rows_needs_all_of_a_lazy_list() {
         let (mut app, _temp) = lazy_app("seq 1000").await;
         run_named(&mut app, "each");
@@ -8758,6 +8876,13 @@ back = {{ view = "v", select = "300" }}
         app.drain_status();
         app.schedule_details();
         assert!(app.view.stale.contains("1"));
+
+        // Nor are they all that match.
+        filter_by(&mut app, "1");
+        app.refresh();
+        let notice = &app.notice.as_ref().unwrap().0;
+        assert!(notice.starts_with("Refreshing "), "{notice}");
+        assert!(!notice.contains("matching"), "{notice}");
     }
 
     #[tokio::test]
@@ -8780,6 +8905,74 @@ back = {{ view = "v", select = "300" }}
         drop(app);
         let (mut other, _temp) = lazy_app_with("true", "", "");
         ended(&mut other, processes).await;
+    }
+
+    #[tokio::test]
+    async fn views_in_the_history_read_on_and_take_in_a_reload() {
+        // More than one batch, so it has to be allowed the next.
+        let (mut app, _temp) = lazy_app("seq 10000").await;
+        press(&mut app, KeyCode::Char('G'));
+        app.drain_status();
+        run_named(&mut app, "away");
+        drain_until(&mut app, |app| !app.other_views[0].listing).await;
+        app.go_back();
+        assert_eq!(title_of(&app), "v · 10000");
+
+        press(&mut app, KeyCode::Char('g'));
+        app.dispatch_action(Action::Reload);
+        run_named(&mut app, "away");
+        assert!(app.other_views[0].is_relisting());
+        drain_until(&mut app, |app| !app.other_views[0].is_relisting()).await;
+        app.go_back();
+        assert_eq!(title_of(&app), "v · 40+");
+    }
+
+    #[tokio::test]
+    async fn widths_are_kept_until_a_row_moves() {
+        let (mut app, _temp) = lazy_app("seq 3").await;
+        sort_by(&mut app, "field");
+        assert_eq!(app.widest_content(vec![9]), [9]);
+        for (name, widest) in [("0", 9), ("4", 1)] {
+            let index = app.view.upsert_item(Item::new(name));
+            app.place_rows(&[index]);
+            assert_eq!(app.widest_content(vec![1]), [widest], "{name}");
+        }
+    }
+
+    /// An app reading a list that never ends, once updates are streaming in,
+    /// and a terminal for it.
+    async fn streaming_app() -> (App, tempfile::TempDir, Terminal<TestBackend>) {
+        let (mut app, temp) = lazy_app(ENDLESS).await;
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        press(&mut app, KeyCode::Char('G'));
+        let mut events = no_events();
+        while app.view.loaded() < 10_000 {
+            let turn = app.turn(&mut terminal, &mut events);
+            let turned = tokio::time::timeout(PROMPTLY, turn).await;
+            assert!(turned.expect("more rows come").unwrap());
+        }
+        (app, temp, terminal)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_is_taken_at_the_next_turn_while_rows_stream_in() {
+        let (mut app, _temp, mut terminal) = streaming_app().await;
+        let mut events = stream::iter([Ok(Event::Key(KeyEvent::from(KeyCode::Esc)))]);
+        assert!(app.reading_everything());
+        app.turn(&mut terminal, &mut events).await.unwrap();
+        assert!(!app.reading_everything());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_held_down_keeps_no_rows_waiting() {
+        let (mut app, _temp, mut terminal) = streaming_app().await;
+        // One that does nothing is always ready.
+        let mut events = stream::repeat_with(|| Ok(Event::Key(KeyEvent::from(KeyCode::F(9)))));
+        let started = Instant::now();
+        while app.view.loaded() < 50_000 {
+            assert!(started.elapsed() < 5 * PROMPTLY, "{}", app.view.loaded());
+            app.turn(&mut terminal, &mut events).await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -8828,7 +9021,6 @@ back = {{ view = "v", select = "300" }}
     }
 
     fn status_line_at(app: &mut App, width: u16) -> String {
-        use ratatui::backend::TestBackend;
         app.take_redraw();
         let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -8889,7 +9081,10 @@ back = {{ view = "v", select = "300" }}
         open(&mut app).await;
         app.filtering = true;
         // Nothing can be started with a NUL in its environment.
+        let rows = app.view.items.len();
         filter_by(&mut app, "a\0");
+        app.drain_status();
+        assert!(rows > 0 && app.view.items.len() == rows, "they stay");
         assert_eq!(app.errors.len(), 1);
         assert!(!app.show_errors);
         assert!(app.view.list_failed);
@@ -9010,7 +9205,6 @@ back = {{ view = "v", select = "300" }}
 
     #[test]
     fn an_open_prompt_keeps_its_width_and_scrolls_as_it_is_typed_in() {
-        use ratatui::backend::TestBackend;
         let mut app = barred_app("");
         app.push_error("v".into(), "a rather long error message".into());
         app.view.operations_done_at = Some(SystemTime::now());
@@ -9047,7 +9241,6 @@ back = {{ view = "v", select = "300" }}
 
     #[test]
     fn an_error_at_a_prompt_takes_only_the_room_of_its_count() {
-        use ratatui::backend::TestBackend;
         for open in ['=', '/'] {
             let mut app = barred_app("");
             press(&mut app, KeyCode::Char(open));
@@ -9420,7 +9613,6 @@ refresh = "list"
 
     /// What a terminal 40 columns wide shows.
     fn screen(app: &mut App) -> String {
-        use ratatui::backend::TestBackend;
         app.take_redraw();
         let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -10465,7 +10657,6 @@ esac
     #[test]
     fn a_theme_with_a_body_paints_the_whole_screen() {
         use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
         use ratatui::style::Color;
 
         let mut app = themed_app();
@@ -10904,7 +11095,6 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
     #[test]
     fn the_question_is_drawn_over_the_list_with_how_to_answer() {
         use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
 
         let mut app = asking_app(&["alpha"]);
         press(&mut app, KeyCode::Char('d'));
@@ -11099,8 +11289,6 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
 
     // ── waiting ──────────────────────────────────────────────────────
 
-    use futures_util::stream;
-
     type NoEvents = stream::Pending<std::io::Result<Event>>;
 
     fn no_events() -> NoEvents {
@@ -11285,7 +11473,6 @@ vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}'
 
         let screen = |app: &App, width: u16| {
             use ratatui::Terminal;
-            use ratatui::backend::TestBackend;
             let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
             terminal.draw(|frame| app.draw(frame)).unwrap();
             let buffer = terminal.backend().buffer();

@@ -359,12 +359,15 @@ These go by every row, so Portal reads the rest of the list for them:
   match as soon as one is read, and wraps around only once the list has ended.
 - `jump_bottom` (`G`), which moves the cursor when the list ends, unless you move
   it first.
+- A row to put the cursor on, from the [`select`](#going-to-another-view) of an
+  action that opened the view, until it is read.
 - A reload with rows selected, until it comes to each of them.
 
 `Esc` (`clear`) stops that, and does nothing else until pressed again. The filter
 or sort then applies to the rows read so far, and the `+` says there are more.
 Scrolling down still reads on a little at a time. A new filter, sort, or search,
-`G`, or a reload reads the whole list again.
+`G`, or a reload reads the whole list again. If it's a reload you stop, the new
+rows still come in as far as the cursor before they replace the old ones.
 
 An action with `run_on = "matching"` needs the whole list, so go to the end with
 `G` first.
@@ -404,14 +407,15 @@ filter the view opens with, as is a value given by `with`; a
 expression, `vars.grep` reads the filter in effect.
 
 Rows stay until the new list is complete, or as much of a
-[lazy one](#reading-a-long-list-as-you-scroll) as is wanted, so meanwhile, or for good if the
-command fails, they may be another filter's. The title then says `outdated`, and
-an action with `run_on = "matching"` doesn't run. The current row and selected
-rows can still be acted on. Applying the filter those rows were listed for makes
-them current again. As on a reload, rows no longer listed leave the selection,
-so a new filter can drop selected rows, and the status bar says how many. A
-[sort that sets vars](#letting-the-list-command-sort) lists again in the same
-way, and leaves rows outdated in the same way.
+[lazy one](#reading-a-long-list-as-you-scroll) as is wanted, so meanwhile, or
+for good if the command fails, they may be another filter's. The title then says
+`outdated`, and an action with `run_on = "matching"` doesn't run. The current row
+and selected rows can still be acted on. Applying the filter those rows were
+listed for makes them current again. The cursor stays on its row if that is
+among the new ones, and otherwise goes to the top. As on a reload, rows no longer
+listed leave the selection, so a new filter can drop selected rows, and the status bar
+says how many. A [sort that sets vars](#letting-the-list-command-sort) lists
+again in the same way, and leaves rows outdated in the same way.
 
 A row listed again keeps what it had for any field the new list leaves out,
 which here may be from another filter. For a field that no longer applies,
@@ -1159,7 +1163,9 @@ as you type, and highlights matched characters. `n` repeats the search in the
 direction it ran (up after a backward search), and `N` reverses it. `Enter` keeps the search;
 `Enter` on an empty prompt clears the search and its highlights, and `Esc`
 cancels the prompt without changing the active search. The status bar shows the
-active search with `↓` for forward or `↑` for backward.
+active search with `↓` for forward or `↑` for backward. In a
+[lazy list](#reading-a-long-list-as-you-scroll), a search reads the rows still to
+come, and `Esc` stops that.
 
 Press `=` to filter the active view's search fields, and `Enter` to keep the
 filter. `Esc` or `Ctrl+C` clears the filter and any active search, and with

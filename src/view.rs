@@ -750,8 +750,7 @@ impl View {
         self.status_tx = Some(tx.clone());
         self.status_rx = Some(rx);
         if let Err(error) = self.start_list(tx) {
-            self.listing = false;
-            self.list_failed = true;
+            self.finish_listing(false);
             return Err(error);
         }
         self.score_active_sort();
