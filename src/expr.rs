@@ -122,7 +122,7 @@ impl Element {
                 Err(message) => return error_marker(&expression.path, &message, report),
             },
         };
-        let text = match &self.format {
+        let mut text = match &self.format {
             None => natural(&value),
             Some(Text::Literal(text)) => text.clone(),
             Some(Text::Expression(expression)) => match expression.evaluate(row, Some(&value)) {
@@ -149,6 +149,10 @@ impl Element {
                 }
             },
         };
+        // A tab takes no room on screen, which would join what it separates.
+        if text.contains('\t') {
+            text = text.replace('\t', " ");
+        }
         Rendered { text, class }
     }
 }

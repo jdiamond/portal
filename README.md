@@ -1000,7 +1000,8 @@ inside the expression (`'{"↑" + string(value)}'`), not around it.
 - `format` is the text to show: literal text, or an expression whose result is
   shown as it is. Without one, the raw value is shown. `null` and `""` show
   nothing, and the element drops out of the row, but `0`, `false`, and empty
-  lists show as themselves. Booleans have no text of their own: map them with
+  lists show as themselves. A tab shows as a space; copying and commands still
+  get the tab. Booleans have no text of their own: map them with
   a condition, such as `'{value == true ? "S" : ""}'`.
 - `class` is a theme class, or an expression that gives one, or `""` for none.
 

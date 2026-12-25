@@ -7266,6 +7266,25 @@ command = "printf package"
         app
     }
 
+    #[test]
+    fn a_tab_in_a_cell_shows_as_a_space() {
+        let mut app = searchable_app(&["ab\tcd"]);
+        app.search_query = "b c".into();
+        let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..20).map(|x| buffer[(x, 1)].symbol()).collect();
+        assert_eq!(row.trim_end(), "ab cd");
+        // The highlight is on the characters it matched, the space among them.
+        let styles: Vec<_> = (0..5).map(|x| buffer[(x, 1)].modifier).collect();
+        let highlighted: Vec<bool> = (0..5)
+            .map(|x| buffer[(x, 1)].bg != buffer[(0, 1)].bg || styles[x as usize] != styles[0])
+            .collect();
+        assert_eq!(highlighted, [false, true, true, true, false]);
+        // The data is as it was.
+        assert_eq!(app.view.items[0].text("name"), Some("ab\tcd"));
+    }
+
     fn type_keys(app: &mut App, text: &str) {
         for ch in text.chars() {
             press(app, KeyCode::Char(ch));
