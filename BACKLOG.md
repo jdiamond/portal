@@ -23,6 +23,68 @@ without loading every commit, even in a repository the size of Linux. It is what
 `list-filter`, `list-sort`, `lazy-list`, and `lazy-limits` are for, and tests
 them together.
 
+### all-actions — List every action in the action picker
+
+The action picker (`a`) scrolls, has tabs, narrows as you type, shows each
+action's keys, lists actions with no key, and runs one on `Enter`. It leaves out
+what only help shows: moving, filtering, searching, back and forward, and any key
+bound straight to a command instead of a named action. With those in, it is the
+one place to find anything you can do. Do it before `short-help`, so that no key
+goes missing.
+
+- Running "move down" from a list is pointless but harmless, and its key has to
+  be findable somewhere.
+- It always opens on All. The current item's actions come first there, the
+  default one on top, so acting on a row is as quick as now.
+- To decide: the tabs. They are Item, View, Global, and All now; help's sections
+  are This view, Navigation, Item, View, Help, and Quit. Headings within a tab
+  might do instead.
+
+### short-help — A short introduction in place of the full list of keys
+
+The help popup lists every key. It is cut off without a word when it's taller
+than the terminal, or when long lines wrap. Any key closes it, and a trackpad or
+wheel arrives as arrow keys, so trying to scroll closes it and then moves through
+the view underneath.
+
+With `all-actions` listing everything, `?` can explain instead, in a few lines
+written for someone new. A sketch, not the final words:
+
+```
+Portal 0.1.0
+
+k    up              g    top
+j    down            G    bottom
+/    search          =    filter
+
+a    everything you can do here, and its keys
+v    other things to look at
+e    what went wrong
+
+Esc  close           q    quit
+```
+
+- The words are fixed, but the keys are the ones bound now, one per action. A
+  line whose action has no key is left out. With several, it shows the one the
+  hints would: a plain key before one such as `<Down>`, then by character. The
+  action picker shows them all.
+- The keys work from inside it: `a` closes help and opens the actions. Moving
+  does nothing, so scrolling doesn't close it.
+- It has to fit at 40 columns and in a short terminal.
+
+### popup-scroll — Say when a popup has more, and scroll the error log
+
+- The error log takes `c` to clear it and any other key to close it. It shows the
+  newest 30 errors, cut off where the popup ends, so a long one can't be read to
+  its end. It should scroll with the arrow keys, and so with the wheel, and only
+  close on `Esc` or `q`.
+- The pickers scroll with `Up`/`Down`, `Ctrl+N`/`Ctrl+P`, and the wheel, but
+  nothing says there is more below. Show where you are, as `12 / 100`, and add
+  page keys.
+- A question (`confirm`) too long for the terminal is cut off as well. Anything
+  but `Enter` or `y` declines it, so scrolling does too. Decide whether that
+  needs more than a sign that it was cut.
+
 ### mouse — Basic mouse support
 
 Portal doesn't read the mouse today. Start small: click a row to make it current,
