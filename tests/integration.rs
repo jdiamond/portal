@@ -1090,6 +1090,32 @@ fn the_commits_list_in_something_that_is_not_a_repository_says_so() {
 }
 
 #[test]
+fn copying_a_commit_copies_its_full_hash() {
+    let home = Home::new();
+    let repo = home.repo("code/history");
+    let view = commits_view();
+    let row = commit_rows(&mut commits_command(&home, &repo)).remove(0);
+    let mut item = Item::new(&row["id"]);
+    for (field, value) in &row {
+        item.set_value(field, json!(value));
+    }
+    let ActionConfig::Copy(copy) = &view.actions["copy"] else {
+        panic!("`copy` copies");
+    };
+
+    // A question is worked out from the same item and vars, and more.
+    let copied = Argument::question(&copy.copy, "copy")
+        .unwrap()
+        .ask(Some(&item), &view.vars, &[], 1)
+        .unwrap();
+
+    assert_eq!(
+        copied,
+        home.run("git -C code/history rev-parse HEAD").trim()
+    );
+}
+
+#[test]
 fn the_commits_view_shows_the_commit_under_the_cursor() {
     let home = Home::new();
     let repo = home.repo("code/history");
