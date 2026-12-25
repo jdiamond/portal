@@ -78,6 +78,13 @@ Esc  close           q    quit
   but `Enter` or `y` declines it, so scrolling does too. Decide whether that
   needs more than a sign that it was cut.
 
+### empty-message — Let a view say what an empty list means
+
+An empty view says something general. A view could say what it means there, such
+as `empty = "Everything is up to date"` for `brew` and `npm-global`, whose empty
+list is good news. A filter that matches nothing keeps Portal's own message,
+since it's about the filter.
+
 ### mouse — Basic mouse support
 
 Portal doesn't read the mouse today. Start small: click a row to make it current,
@@ -96,10 +103,10 @@ Ctrl+click as a right click, so nothing should depend on either.
 
 ### named-filters — More than one filter, by name
 
-Low priority: nothing needs it yet, and `commits-view` will show whether one
-filter is too few. Filters would be declared like sorts, each going to a var or,
-where Portal does the filtering, to fields. `text_filter` names the one that gets
-plain text, and `filter_var` and perhaps `search_fields` would go away:
+Low priority: `commits` does well enough with one filter, and an author's name is
+what it would want next. Filters would be declared like sorts, each going to a
+var or, where Portal does the filtering, to fields. `text_filter` names the one
+that gets plain text, and `filter_var` and perhaps `search_fields` would go away:
 
 ```toml
 [views.commits]
@@ -137,14 +144,6 @@ Clearing the whole selection and going to the top, as a web page does, would be
 simpler still. But Portal also reloads by itself, after an action with `refresh =
 "list"`: an upgrade that finishes while you select packages would clear them, and
 deleting one row would lose your place.
-
-### load-more — A key that loads more without moving
-
-In a lazy view, `G` loads more only because it moves the cursor to the last row
-loaded. A search that finds nothing then continues from there, and pressing `G`
-twice passes over rows `n` hasn't looked at. An action that loads more and leaves
-the cursor alone would let you press `n`, load more, and press `n` again. Add it
-if `G` turns out to be awkward in `commits-view`.
 
 ### select-option — Say whether a view's rows can be selected
 
@@ -730,6 +729,9 @@ re-exports to avoid churn. Accept the rest until a feature needs the seam.
 
 ## Rejected (don't re-litigate)
 
+- **A key that loads more of a lazy list without moving (`load-more`)** — tried in
+  `commits` on 1.4 million commits, `G` and then `n` isn't awkward, and looking
+  far down a long list is what the filter is for.
 - **`jj` support** — agents fall back to Git in a `jj` repository, so it isn't
   worth it.
 - **Timed refresh and auto-fetch** — both do work nobody asked for.
