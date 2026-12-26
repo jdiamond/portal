@@ -29,6 +29,7 @@ mod perf;
 mod popups;
 mod searching;
 mod selecting;
+mod setting;
 mod sorting;
 mod startup;
 mod status_bar;
@@ -662,6 +663,14 @@ async fn ran(app: &mut App, temp: &tempfile::TempDir) -> Vec<String> {
     let _ = std::fs::remove_file(path);
     names.sort();
     names
+}
+
+/// The ID of the item under the cursor, if any.
+fn selected_id(app: &App) -> Option<&str> {
+    app.lists
+        .shown()
+        .current_item()
+        .map(|item| item.id.as_str())
 }
 
 fn alive(process: i32) -> bool {

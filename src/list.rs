@@ -630,6 +630,13 @@ impl List {
         }
     }
 
+    // ── vars ──
+
+    /// Set some of the view's vars, which lists it again if that changes any.
+    pub(crate) fn set_vars(&mut self, values: Vec<(String, String)>) {
+        self.relist_with(|view| view.set_vars(values));
+    }
+
     /// Make a change to the view and, if that changed any var's value, list it
     /// again. That cancels the listing in progress, along with its processes and
     /// whatever it has sent that hasn't been read.

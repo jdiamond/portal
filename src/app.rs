@@ -21,9 +21,9 @@ use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::commands::{self, PendingSpawn, Ran};
 use crate::config::{
     Config, DEFAULT_THEME, DefaultMode, FilterOn, ViewEntry, ViewOrigin, ViewStartupAction,
-    declared_vars,
+    check_set, declared_vars,
 };
-use crate::expr::{Argument, var_value};
+use crate::expr::{Argument, var_values};
 use crate::keymap::{
     self, Action, ActionConfig, ActionKind, CommandConfig, GotoConfig, RunOn, ShellMode,
 };
@@ -996,6 +996,7 @@ impl App {
             ActionKind::Run(command) => self.run_command(command),
             ActionKind::Goto(goto) => self.goto(goto),
             ActionKind::Copy(value) => self.copy_value(value),
+            ActionKind::Set(set) => self.set_vars(set),
         }
     }
 
@@ -1023,6 +1024,29 @@ impl App {
             }
             Err(error) => {
                 self.report(name, anyhow::anyhow!("copy: {error}"));
+            }
+        }
+    }
+
+    /// Set vars of the view on screen, to what they come to as the vars are
+    /// now. All of them are set or none.
+    fn set_vars(&mut self, set: &BTreeMap<String, Argument>) {
+        let item = self.lists.shown().current_item();
+        if item.is_none() && set.values().any(Argument::needs_item) {
+            return;
+        }
+        let view = self.lists.shown().view();
+        let own = &view.config.vars;
+        // One written in the global keys couldn't be checked against the view.
+        let values = check_set(set, &view.config).and_then(|()| {
+            var_values(set, own, item, own, &view.current_args())
+                .map_err(|message| format!("set.{message}"))
+        });
+        match values {
+            Ok(values) => self.lists.shown_mut().set_vars(values),
+            Err(message) => {
+                let name = view.config.name.clone();
+                self.report(name, anyhow::anyhow!(message));
             }
         }
     }
@@ -1165,7 +1189,7 @@ impl App {
 
     /// The action-picker entries for the current item: the view's actions, the
     /// default one first, then those written where a key is bound. With no item,
-    /// only the `view` actions that read none can do anything.
+    /// only the `view` and `set` actions that read none can do anything.
     fn item_entries(&self) -> Vec<MenuEntry> {
         let entry = |label: String, keys: String, action: Action| MenuEntry {
             label,
@@ -1174,7 +1198,7 @@ impl App {
             group: Some(MenuGroup::Item),
             hidden: false,
         };
-        // Only what goes elsewhere may do without an item.
+        // Only what goes elsewhere or sets vars may do without an item.
         let has_item = self.lists.shown().current_item().is_some();
         let offered = |action: &ActionConfig| has_item || !action.needs_item();
         let default = self.lists.shown().view().config.default_action.as_ref();
@@ -1456,30 +1480,18 @@ impl App {
                 ),
             );
         }
-        let mut args = BTreeMap::new();
         let (own, current) = (
             &self.lists.shown().view().config.vars,
             self.lists.shown().view().current_args(),
         );
-        let value = |argument: &Argument| argument.evaluate_optional(item.as_ref(), own, &current);
-        for (var, argument) in with {
-            let message = match value(argument) {
-                Ok(Some(value)) if value.contains('\0') => {
-                    "holds a NUL, which can't be passed on".to_string()
-                }
-                Ok(Some(value)) => match var_value(&target.vars[var], &value) {
-                    Ok(_) => {
-                        args.insert(var.clone(), value);
-                        continue;
-                    }
-                    Err(message) => message,
-                },
-                Ok(None) => "gave no value (`null`)".to_string(),
-                Err(message) => message,
-            };
-            return self.report(view.clone(), anyhow::anyhow!("with.{var}: {message}"));
-        }
+        let args = match var_values(with, &target.vars, item.as_ref(), own, &current) {
+            Ok(args) => args,
+            Err(message) => {
+                return self.report(view.clone(), anyhow::anyhow!("with.{message}"));
+            }
+        };
         // A cursor with nowhere to go is no reason to stay put.
+        let value = |argument: &Argument| argument.evaluate_optional(item.as_ref(), own, &current);
         let select = match select.as_ref().map(value).transpose() {
             Ok(select) => select.flatten(),
             Err(message) => {
@@ -1488,7 +1500,7 @@ impl App {
         };
         let target = Location {
             view: view.to_string(),
-            args: args.into_iter().collect(),
+            args,
         };
         // Going somewhere lists it afresh; going back shows what was left.
         self.visit(target, true, select);
@@ -1498,8 +1510,7 @@ impl App {
     /// view is on screen already.
     fn visit(&mut self, target: Location, fresh: bool, select: Option<String>) {
         match self.lists.visit(target, fresh, &self.config) {
-            Visit::Stayed => {}
-            Visit::Refilter(filter) => self.apply_filter(&filter),
+            Visit::Stayed(asked) => self.lists.shown_mut().set_vars(asked),
             Visit::Moved => {
                 self.drop_what_was_about_the_view_left();
                 self.prompt_for_opened_view();

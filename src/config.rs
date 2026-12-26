@@ -1785,7 +1785,44 @@ fn check_action(action: &ActionConfig, view: &ViewConfig, path: &str) -> Result<
     {
         anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
     }
+    if let ActionKind::Set(set) = &action.kind
+        && let Err(message) = check_set(set, view)
+    {
+        anyhow::bail!("{path}.{message}");
+    }
     Ok(())
+}
+
+/// The vars an action sets must be the view's to set, and none that one of its
+/// sorts sets, which would cover what was set. An error starts with `set.VAR`.
+pub(crate) fn check_set(set: &BTreeMap<String, Argument>, view: &ViewConfig) -> Result<(), String> {
+    for var in set.keys() {
+        let sorted_by = view.sorts.iter().find(
+            |(_, sort)| matches!(&sort.by, SortBy::Vars(vars) if vars.contains_key(var.as_str())),
+        );
+        let checked = check_settable(var, view).and_then(|()| match sorted_by {
+            Some((sort, _)) => Err(format!("`{var}` is set by the sort `{sort}`")),
+            None => Ok(()),
+        });
+        checked.map_err(|message| format!("set.{var}: {message}"))?;
+    }
+    Ok(())
+}
+
+/// Whether a var is one the view declares, and not the one for its filter.
+fn check_settable(var: &str, view: &ViewConfig) -> Result<(), String> {
+    if view.list.filter_var.as_deref() == Some(var) {
+        Err(format!(
+            "`{var}` is the view's `filter_var`, which holds the filter"
+        ))
+    } else if !view.vars.contains_key(var) {
+        Err(format!(
+            "there is no var `{var}`; its vars are {}",
+            declared_vars(view)
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// The filter is written to a var of the view, as text.
@@ -1831,15 +1868,10 @@ fn validate_sort(sort: &SortConfig, view: &ViewConfig, path: &str) -> Result<()>
     };
     for (var, value) in vars {
         let path = format!("{path}.vars.{var}");
-        if view.list.filter_var.as_ref() == Some(var) {
-            anyhow::bail!("{path}: `{var}` is the view's `filter_var`, which holds the filter");
+        if let Err(message) = check_settable(var, view) {
+            anyhow::bail!("{path}: {message}");
         }
-        let Some(default) = view.vars.get(var) else {
-            anyhow::bail!(
-                "{path}: there is no var `{var}`; its vars are {}",
-                declared_vars(view)
-            );
-        };
+        let default = &view.vars[var];
         if value.contains(['\n', '\0']) {
             anyhow::bail!("{path}: must be a single-line value");
         }
@@ -3721,6 +3753,57 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
         ));
     }
 
+    // ── actions that set vars ────────────────────────────────────────
+
+    #[test]
+    fn what_an_action_sets_is_checked_against_its_view_wherever_it_is_written() {
+        const VIEW: &str = r#"
+[vars]
+hidden = false
+q = ""
+order = ""
+
+[list]
+command = "true"
+filter_var = "q"
+
+[sorts.down]
+vars = { order = "down" }
+"#;
+        for (set, message) in [
+            (
+                "{ nope = 'x' }",
+                "set.nope: there is no var `nope`; its vars are ",
+            ),
+            (
+                "{ q = 'x' }",
+                "set.q: `q` is the view's `filter_var`, which holds the filter",
+            ),
+            (
+                "{ order = 'x' }",
+                "set.order: `order` is set by the sort `down`",
+            ),
+            ("{}", "`set` cannot be empty"),
+        ] {
+            for (written, path) in [
+                (
+                    format!("[actions]\nbad = {{ set = {set} }}\n"),
+                    "actions.bad",
+                ),
+                (
+                    format!("[keybindings]\n\"z\" = {{ set = {set} }}\n"),
+                    "keybindings.z",
+                ),
+            ] {
+                let view = format!("{VIEW}{written}");
+                let error = Config::with_views("", &[("v", &view)]).unwrap_err();
+                let error = format!("{error:#}");
+                assert!(error.contains(message), "{set}: {error}");
+                assert!(error.contains(path), "{set}: {error}");
+            }
+        }
+    }
+
     // ── actions that go to a view ────────────────────────────────────
 
     const GOTO: &str = r#"
@@ -3922,7 +4005,8 @@ into = { view = "dirs", with = { root = '{item.id}' } }
                             config.open(&invalidates.view).unwrap();
                         }
                     }
-                    ActionKind::Copy(_) => {}
+                    // A view's own is checked with the view, when it's opened.
+                    ActionKind::Copy(_) | ActionKind::Set(_) => {}
                 }
             }
         }

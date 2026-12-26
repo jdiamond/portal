@@ -587,13 +587,6 @@ fn app_on_letters() -> App {
     app
 }
 
-fn selected_id(app: &App) -> Option<&str> {
-    app.lists
-        .shown()
-        .current_item()
-        .map(|item| item.id.as_str())
-}
-
 #[tokio::test]
 async fn a_goto_puts_the_cursor_on_the_item_it_selects_once_the_list_has_it() {
     let mut app = app_on_letters();

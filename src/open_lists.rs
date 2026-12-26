@@ -3,7 +3,7 @@
 //! here. What that means for the rest of the screen is `App`'s to do.
 //!
 //! An open view is known by its `Location`, which is its name and what it was
-//! opened with, whatever its filter has become. There is at most one for each.
+//! opened with, whatever its filter and vars have become. There is at most one for each.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,11 +19,9 @@ pub(crate) const MAX_HISTORY: usize = 100;
 
 /// What going to a view came to.
 pub(crate) enum Visit {
-    /// It is on screen already.
-    Stayed,
-    /// It is on screen, but was opened with this filter, which has since been
-    /// changed and is to be put back.
-    Refilter(String),
+    /// It is on screen already. These are the vars asked for that may have
+    /// been changed since, by the filter or an action, and are to be put back.
+    Stayed(Vec<(String, String)>),
     /// Another view has taken the screen.
     Moved,
 }
@@ -122,19 +120,11 @@ impl OpenLists {
             ..here.clone()
         };
         if target == current {
-            return Visit::Stayed;
+            return Visit::Stayed(Vec::new());
         }
         if target == here {
-            // The filter has changed since the view was opened with one.
-            let filter_var = self.shown.view().filter_var();
-            let asked = target
-                .args
-                .into_iter()
-                .find(|(var, _)| Some(var.as_str()) == filter_var);
-            return match asked {
-                Some((_, filter)) => Visit::Refilter(filter),
-                None => Visit::Stayed,
-            };
+            // Something has been set since the view was opened.
+            return Visit::Stayed(target.args);
         }
         if fresh {
             self.open_afresh(&target, config);

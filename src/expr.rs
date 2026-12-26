@@ -7,7 +7,7 @@
 //! a message.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
@@ -494,6 +494,33 @@ pub(crate) fn var_value(default: &toml::Value, text: &str) -> Result<Cel, String
         toml::Value::Array(_) => Cel::List(Arc::new(vec![Cel::String(Arc::new(text.to_string()))])),
         _ => Cel::String(Arc::new(text.to_string())),
     })
+}
+
+/// The text to set each of these vars to, among `declared`, those of the view
+/// whose vars they are, worked out as `evaluate` does from `item` and the
+/// `vars` and `args` of the view on screen. All of them or none: an error names
+/// the var that failed.
+pub(crate) fn var_values(
+    values: &BTreeMap<String, Argument>,
+    declared: &toml::Table,
+    item: Option<&Item>,
+    vars: &toml::Table,
+    args: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    let value = |(var, argument): (&String, &Argument)| {
+        let value = argument.evaluate(item, vars, args).and_then(|value| {
+            if value.contains('\0') {
+                return Err("holds a NUL, which can't be passed on".to_string());
+            }
+            var_value(&declared[var], &value)?;
+            Ok(value)
+        });
+        match value {
+            Ok(value) => Ok((var.clone(), value)),
+            Err(message) => Err(format!("{var}: {message}")),
+        }
+    };
+    values.iter().map(value).collect()
 }
 
 /// A view's vars as a CEL map. What has been set since replaces the default, and

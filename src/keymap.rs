@@ -273,6 +273,9 @@ pub enum ActionKind {
     Goto(GotoConfig),
     /// `copy`: copy text to the clipboard, worked out from the current item.
     Copy(Argument),
+    /// `set`: set vars of the view on screen, each to literal text, or an
+    /// expression over the current item and the view's vars.
+    Set(BTreeMap<String, Argument>),
 }
 
 impl ActionConfig {
@@ -281,6 +284,7 @@ impl ActionConfig {
         match &self.kind {
             ActionKind::Run(_) | ActionKind::Copy(_) => true,
             ActionKind::Goto(goto) => goto.needs_item(),
+            ActionKind::Set(set) => set.values().any(Argument::needs_item),
         }
     }
 
@@ -290,6 +294,10 @@ impl ActionConfig {
             ActionKind::Run(command) => command.run.clone(),
             ActionKind::Goto(goto) => format!("Go to {}", goto.view),
             ActionKind::Copy(value) => format!("Copy {}", value.source()),
+            ActionKind::Set(set) => {
+                let vars: Vec<&str> = set.keys().map(String::as_str).collect();
+                format!("Set {}", vars.join(", "))
+            }
         };
         let label = self.help.clone().unwrap_or(plain);
         let mode = match &self.kind {
@@ -359,6 +367,7 @@ struct RawAction {
     with: Option<BTreeMap<String, Argument>>,
     select: Option<Argument>,
     copy: Option<Argument>,
+    set: Option<BTreeMap<String, Argument>>,
 }
 
 impl TryFrom<RawAction> for ActionConfig {
@@ -379,6 +388,7 @@ impl TryFrom<RawAction> for ActionConfig {
             with,
             select,
             copy,
+            set,
         } = raw;
         let for_commands = [
             ("mode", mode.is_some()),
@@ -395,8 +405,8 @@ impl TryFrom<RawAction> for ActionConfig {
                 Some((setting, _)) => Err(format!("`{setting}` is for an action that {what}")),
                 None => Ok(()),
             };
-        let kind = match (run, view, copy) {
-            (Some(run), None, None) => {
+        let kind = match (run, view, copy, set) {
+            (Some(run), None, None, None) => {
                 refuse(&for_views, "goes to a `view`")?;
                 ActionKind::Run(
                     CommandConfig {
@@ -412,7 +422,7 @@ impl TryFrom<RawAction> for ActionConfig {
                     .checked()?,
                 )
             }
-            (None, Some(view), None) => {
+            (None, Some(view), None, None) => {
                 refuse(&for_commands, "runs a command")?;
                 ActionKind::Goto(GotoConfig {
                     view,
@@ -420,7 +430,7 @@ impl TryFrom<RawAction> for ActionConfig {
                     select,
                 })
             }
-            (None, None, Some(copy)) => {
+            (None, None, Some(copy), None) => {
                 refuse(&for_commands, "runs a command")?;
                 refuse(&for_views, "goes to a `view`")?;
                 if copy.source().trim().is_empty() {
@@ -428,15 +438,23 @@ impl TryFrom<RawAction> for ActionConfig {
                 }
                 ActionKind::Copy(copy)
             }
-            (None, None, None) => {
+            (None, None, None, Some(set)) => {
+                refuse(&for_commands, "runs a command")?;
+                refuse(&for_views, "goes to a `view`")?;
+                if set.is_empty() {
+                    return Err("`set` cannot be empty".into());
+                }
+                ActionKind::Set(set)
+            }
+            (None, None, None, None) => {
                 return Err(
-                    "an action needs `run`, a command to run, `view`, a view to go to, or `copy`, a value to copy"
+                    "an action needs `run`, a command to run, `view`, a view to go to, `copy`, a value to copy, or `set`, vars to set"
                         .into(),
                 );
             }
             _ => {
                 return Err(
-                    "`run`, `view`, and `copy` are exclusive: an action runs a command, goes to a view, or copies a value"
+                    "`run`, `view`, `copy`, and `set` are exclusive: an action runs a command, goes to a view, copies a value, or sets vars"
                         .into(),
                 );
             }
@@ -1307,6 +1325,38 @@ mod tests {
         assert!(mode.to_string().contains("`mode`"), "{mode}");
         let unknown = action("view = \"x\"\nvew = \"y\"\n").unwrap_err();
         assert!(unknown.to_string().contains("unknown field"), "{unknown}");
+    }
+
+    #[test]
+    fn an_action_that_sets_vars_takes_none_of_another_kinds_options() {
+        let set = action("set = { a = \"{vars.a}\" }\n").unwrap();
+        assert!(!set.needs_item());
+        assert_eq!(set.desc(), "Set a");
+        let reads = action("set = { a = \"b\", c = \"{item.id}\" }\n").unwrap();
+        assert!(reads.needs_item());
+        assert_eq!(reads.desc(), "Set a, c");
+
+        for other in ["run = \"ls\"", "view = \"x\"", "copy = \"x\""] {
+            let both = action(&format!("set = {{ a = \"b\" }}\n{other}\n")).unwrap_err();
+            assert!(both.to_string().contains("exclusive"), "{other}: {both}");
+        }
+        for (option, setting) in [
+            ("mode = \"background\"", "`mode`"),
+            ("refresh = \"list\"", "`refresh`"),
+            ("run_on = \"matching\"", "`run_on`"),
+            ("confirm = \"Sure?\"", "`confirm`"),
+            ("foreground_pause = true", "`foreground_pause`"),
+            ("background_limit = 2", "`background_limit`"),
+            ("invalidates = { view = \"a\" }", "`invalidates`"),
+            ("with = { a = \"b\" }", "`with`"),
+            ("select = \"b\"", "`select`"),
+        ] {
+            let text = format!("set = {{ a = \"b\" }}\n{option}\n");
+            let error = action(&text).unwrap_err().to_string();
+            assert!(error.contains(setting), "{option}: {error}");
+        }
+        let empty = action("set = {}\n").unwrap_err();
+        assert!(empty.to_string().contains("cannot be empty"), "{empty}");
     }
 
     #[test]

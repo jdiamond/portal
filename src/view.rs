@@ -135,6 +135,8 @@ pub(crate) struct Location {
 pub struct View {
     /// The values it was opened with, which stand in for its vars' defaults.
     pub(crate) args: Vec<(String, String)>,
+    /// What actions have set since, over `args`.
+    set: Vec<(String, String)>,
     /// The row to put the cursor on once the list has it. Dropped when the
     /// list has ended.
     pub(crate) sought: Option<Sought>,
@@ -383,6 +385,7 @@ impl View {
             vars,
             filter,
             args,
+            set: Vec::new(),
             sought: None,
             reload_on_return: false,
             marked: HashSet::new(),
@@ -474,6 +477,26 @@ impl View {
         Some(&self.config.sorts.get_index(self.active_sort?)?.1.by)
     }
 
+    /// Set some of the vars. The one for the filter is the filter.
+    pub(crate) fn set_vars(&mut self, values: Vec<(String, String)>) {
+        for (name, value) in values {
+            if self.filter_var() == Some(name.as_str()) {
+                self.set_filter(&value);
+            } else {
+                set_var(&mut self.set, &name, &value);
+            }
+        }
+    }
+
+    /// What has been set since it was opened: the vars actions set, and the
+    /// filter.
+    fn changes(&self) -> impl Iterator<Item = (&str, &str)> {
+        let set = self.set.iter();
+        let filter = self.filter_var().map(|name| (name, self.filter()));
+        set.map(|(name, value)| (name.as_str(), value.as_str()))
+            .chain(filter)
+    }
+
     /// The vars the sort in effect sets.
     fn sort_vars(&self) -> impl Iterator<Item = (&String, &String)> {
         let vars = self.active_sort_by().and_then(|by| match by {
@@ -484,11 +507,11 @@ impl View {
     }
 
     /// The environment for the view's commands: its vars as it was opened,
-    /// with what the sort in effect sets, and the filter.
+    /// with what has been set since, and what the sort in effect sets.
     pub(crate) fn env(&self) -> Vec<(String, String)> {
         let mut env = self.vars.clone();
-        if let Some(name) = self.filter_var() {
-            set_var(&mut env, name, &self.filter);
+        for (name, value) in self.changes() {
+            set_var(&mut env, name, value);
         }
         for (name, value) in self.sort_vars() {
             set_var(&mut env, name, value);
@@ -496,18 +519,19 @@ impl View {
         env
     }
 
-    /// What it was opened with, but for the filter, which is as it is now.
+    /// What it was opened with, and what has been set since but by the sort.
     pub(crate) fn args_now(&self) -> Vec<(String, String)> {
         let mut args = self.args.clone();
-        if let Some(name) = self.filter_var() {
-            set_var(&mut args, name, &self.filter);
-            args.sort();
+        for (name, value) in self.changes() {
+            set_var(&mut args, name, value);
         }
+        args.sort();
         args
     }
 
     /// The values that stand in for the view's vars in an expression: what it
-    /// was opened with, and what the sort and the filter have set since.
+    /// was opened with, and what actions, the filter, and the sort have set
+    /// since.
     pub(crate) fn current_args(&self) -> Vec<(String, String)> {
         let mut args = self.args_now();
         for (name, value) in self.sort_vars() {
