@@ -164,8 +164,9 @@ pub struct App {
     auto_widths: RefCell<(String, Vec<usize>)>,
     /// Mistakes in element expressions, found while preparing rows.
     pub(crate) reports: crate::expr::Reports,
-    /// The item under the cursor, and since when.
-    cursor: Option<(String, Instant)>,
+    /// The item the cursor is on, if it's shown, and since when, which is what
+    /// `CURSOR_REST` is counted from.
+    resting_on: Option<(String, Instant)>,
     /// An item whose refresh was asked for, so it needn't wait for the cursor.
     requested: Option<String>,
     /// Background actions waiting for a turn.
@@ -247,7 +248,7 @@ impl App {
             popups: Popups::default(),
             auto_widths: RefCell::default(),
             reports: crate::expr::Reports::default(),
-            cursor: None,
+            resting_on: None,
             requested: None,
             notice: None,
             redraw: true,
@@ -565,7 +566,7 @@ impl App {
             by(left);
         }
         if matches!(self.view.details_load, DetailsLoad::Current)
-            && let Some((_, since)) = &self.cursor
+            && let Some((_, since)) = &self.resting_on
             && let Some(left) = CURSOR_REST.checked_sub(since.elapsed())
         {
             by(left);
@@ -625,8 +626,8 @@ impl App {
     /// Start the next details commands, returning whether there were any to.
     fn start_details(&mut self) -> bool {
         let current = self.current_item().map(|item| item.id.clone());
-        if self.cursor.as_ref().map(|(id, _)| id) != current.as_ref() {
-            self.cursor = current.clone().map(|id| (id, Instant::now()));
+        if self.resting_on.as_ref().map(|(id, _)| id) != current.as_ref() {
+            self.resting_on = current.clone().map(|id| (id, Instant::now()));
         }
         // While rows are being waited for, those on screen may yet change.
         if self.view.details.is_none() || self.view.stale.is_empty() || self.loading() {
@@ -666,7 +667,7 @@ impl App {
                 indices
             }
             DetailsLoad::Current => {
-                let rested = self.cursor.as_ref().is_some_and(|(id, since)| {
+                let rested = self.resting_on.as_ref().is_some_and(|(id, since)| {
                     since.elapsed() >= CURSOR_REST || self.requested.as_ref() == Some(id)
                 });
                 match self.current_item() {

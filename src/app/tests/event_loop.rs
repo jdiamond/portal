@@ -123,11 +123,11 @@ fn leaving_is_only_timed_while_actions_are_queued() {
 fn a_cursor_that_has_not_rested_wakes_the_app_when_it_has() {
     let mut app = themed_app();
     app.view.details_load = DetailsLoad::Current;
-    app.cursor = Some(("alpha".into(), Instant::now()));
+    app.resting_on = Some(("alpha".into(), Instant::now()));
     let wait = app.next_wake().unwrap();
     assert!(wait <= CURSOR_REST, "{wait:?}");
 
-    app.cursor = Some(("alpha".into(), Instant::now() - CURSOR_REST * 2));
+    app.resting_on = Some(("alpha".into(), Instant::now() - CURSOR_REST * 2));
     assert_eq!(app.next_wake(), None);
 }
 
