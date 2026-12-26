@@ -174,21 +174,74 @@ stays a list) or as the text a command sees, and what an expression sees when
 there is no current item (`item` is `null` now, and an expression that reads it
 isn't run).
 
-### goto-other-file — Go to another view file
+### view-per-file — One view per file, named after the file
 
-A `goto` that leaves the file (and gives `repos` something to go up to with `h`,
-as `worktrees` goes up to it): it opens another view file, at its first view or at
-a named one, with arguments of its own, since nothing carries across. It uses the
-same history, loads fresh, and `[` comes back.
+A file holds several views now, and a view can only go to others in its file.
+Instead, a view is a file and its name is the file's. `repos.toml` becomes four
+files, and pressing `b` reads the branches view then. Startup still reads only
+the view it opens. Loading every file up front was considered and turned down:
+it does work nobody asked for.
 
-The address could follow HTML, so there is no second property: `#branches` is a
-view of this file, `repo` is a file's first view, and `repo#branches` is one view
-of another file. A bare name would then mean a file, not a view of this one, so
-decide whether `view` should write `#branches` from the start.
+What it simplifies:
 
-Also here: a key for the few files used most, such as `1` for `repos`. A view
-that exists only to be gone to can be hidden with `hidden = true` (see
-`hidden-views`).
+- "File" and "view" are one thing. The file's own label, the first visible view
+  in a file, and a file whose views are all hidden go away.
+- A name is enough for history, `view`, and `invalidates`, where each needs a
+  file and a view now (`Location`, `OpenFile`, `View::file`).
+- Any view can go to any other, and a global key can too, such as `1` for the
+  repositories.
+- Your `branches` file replaces the built-in one, by the rule files already have.
+  Now that takes a copy of all of `repos.toml`.
+- A view file drops the `views.NAME` from its tables: `[list]`, `[actions]`. In
+  `config.toml`, which speaks of many views, it stays `[views.NAME.list]`.
+
+What it costs: a view or a `with` that doesn't exist is found when its key is
+pressed, not at load. Tests can check the built-in views. Related views are no
+longer one file to hand to someone.
+
+Names are now shared by all views, so the built-in ones say what they are about:
+`git-repos`, `git-worktrees`, `git-branches`, and `git-commits`. Configs that say
+`default_view = "repos"` or `[views.repos]` have to change.
+
+To decide:
+
+- Which views the picker leaves out. The simplest is for `hidden = true` to mean
+  only that: the view opens by name, with `-v` or from another view. The three
+  views reached from the repositories set it, and a config can set or unset it
+  for any view. `Ctrl+H` in the picker already shows hidden ones. The
+  alternative is a second word, such as `secondary`, for a view meant to be
+  reached from another, to tell what its author left out from what the user hid.
+  It can't be worked out from the vars: those three have `repo = "."`, so they
+  work by themselves.
+- Where a view opened by a path looks for the views it names: probably beside
+  its own file, then where any name is looked for.
+- Whether the vars a view was opened with still carry over to the next one that
+  declares them. Between unrelated views the same name may mean something else,
+  so `with` could be the only way.
+- What to do about a `[views.NAME]` in the config that no file matches (see
+  `tweak-names`). File names tell, without reading the files.
+
+### details-manual — Load details only when asked
+
+`load = "manual"` in `[views.X.details]`, in place of `"current"`, which no
+built-in view uses. It is for details that are slow, limited, or not usually
+needed:
+
+- Listing a view loads none.
+- `r` loads the current row's.
+- `R` loads those of the matching rows: the ones on screen, then others as they
+  are scrolled to, as `"visible"` does.
+- An action with `refresh = "details"` loads those of the rows it ran on.
+- A reload refreshes only rows whose details were loaded before.
+
+So it is `"visible"`, except that a listed row isn't marked stale until something
+asks. With `"current"` go the timer for a resting cursor (`CURSOR_REST`,
+`resting_on`), `requested`, and the dimming of old values (`shows_old_details`
+and the `stale` theme class). `fetched` stays, to say what a reload refreshes.
+
+`repos` stays `"visible"`; `load = "manual"` in the config is how to try it
+there. Its status columns are blank until asked for, which an expression could
+say better (see `glyphs`).
 
 ### hint-config — Choose the hints and when they show
 
@@ -303,6 +356,9 @@ keeping in mind that pickers type-to-filter from an insert-mode-like state while
 normal mode does not. Low priority: hardcoded local keys are practical for now.
 
 ### tweak-names — Catch misspelled names in tweaks and global keys
+
+With `view-per-file`, a tweak's name can be checked against the names of the
+files, without reading them. What follows is how it stands until then.
 
 A `[views.NAME]` tweak that matches no view, and a global key naming an action no
 view has, do nothing and say nothing. Telling takes parsing the other view files,
