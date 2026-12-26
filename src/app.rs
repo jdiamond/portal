@@ -947,10 +947,9 @@ impl App {
 
     /// Open the error log for a list that failed, which can happen at any
     /// moment. At a prompt it would take the next key, so there the error only
-    /// waits in the log. Not at one that came with the view, though, or a view
-    /// that failed to list would only look empty.
+    /// waits in the log.
     fn show_list_failure(&mut self) {
-        if self.prompt.as_ref().is_none_or(Prompt::unasked) {
+        if self.prompt.is_none() {
             self.open_errors();
         }
     }
@@ -1285,10 +1284,6 @@ impl App {
         self.applied_filter = text.to_string();
         // Where the list command filters, a new filter is a new list.
         if self.view.filter_var().is_some() {
-            // This list is for what was typed, which may be only half of it.
-            if let Some(prompt) = &mut self.prompt {
-                prompt.set_unasked(false);
-            }
             let filter = self.applied_filter.clone();
             self.relist_with(|view| view.set_filter(&filter));
         } else {
@@ -1707,12 +1702,8 @@ impl App {
 
     /// A view has just been opened, rather than gone back to.
     fn prompt_for_opened_view(&mut self) {
-        if self.config.default_mode != DefaultMode::Filter {
-            return;
-        }
-        self.open_filter_prompt();
-        if let Some(prompt) = &mut self.prompt {
-            prompt.set_unasked(true);
+        if self.config.default_mode == DefaultMode::Filter {
+            self.open_filter_prompt();
         }
     }
 

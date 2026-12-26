@@ -1383,8 +1383,7 @@ The filter prompt then opens whenever a view is opened, at startup included,
 holding the filter the view was opened with. It works as it does after `=`:
 `Enter` keeps the filter and gives the action keys back, and `Esc` clears it.
 Going [back or forward](#switching-views) returns to a view as you left it, so it
-opens no prompt there. Where a view fails to list, the error log still opens in
-front of the prompt. It is one setting for every view.
+opens no prompt there. It is one setting for every view.
 
 ### When the filter applies
 

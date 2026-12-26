@@ -113,50 +113,12 @@ async fn a_single_startup_match_still_runs_without_the_prompt_in_the_way() {
 }
 
 #[tokio::test]
-async fn a_view_that_fails_to_list_opens_the_log_over_its_prompt() {
+async fn a_view_that_fails_to_list_leaves_the_typing_alone() {
     let (mut app, temp) = filtering_app(FILTER, "", None);
     flag(&temp, "fail");
     open(&mut app).await;
-    assert!(app.error_log().is_some());
-
-    press(&mut app, KeyCode::Esc);
-    assert!(app.error_log().is_none(), "the log had the key");
-    assert_eq!(app.typed(), Some(""));
-}
-
-#[tokio::test]
-async fn a_view_that_cannot_start_listing_opens_the_log_over_its_prompt() {
-    let config = Config::from_str(
-        r#"
-default_mode = "filter"
-[views.v.list]
-command = "true"
-[views.w.vars]
-q = "a"
-[views.w.list]
-command = "\u0000"
-filter_var = "q"
-"#,
-    )
-    .unwrap();
-    let mut app = App::new(config, None, None);
-    open(&mut app).await;
-
-    go_to(&mut app, "w");
-
-    assert!(app.error_log().is_some());
-    assert_eq!(app.typed(), Some("a"));
-}
-
-#[tokio::test]
-async fn a_typed_filter_that_fails_leaves_the_typing_alone() {
-    let (mut app, temp) = filtering_app(&format!("{FILTER}\nfilter_debounce = 0"), "", None);
-    open(&mut app).await;
-    flag(&temp, "fail");
-
-    type_keys(&mut app, "a");
-    listed(&mut app).await;
 
     assert!(app.error_log().is_none());
-    assert_eq!((app.errors.len(), app.typed()), (1, Some("a")));
+    assert_eq!((app.errors.len(), app.typed()), (1, Some("")));
+    assert!(app.view.list_failed);
 }

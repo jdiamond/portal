@@ -359,9 +359,8 @@ list and four popups.
 
 - `type-to-filter` — `default_mode = "filter"` in `config.toml` opens the filter
   prompt whenever a view is opened, but not on going back to one; `normal` is the
-  default. A list that fails to load still opens the error log over such a
-  prompt. Pickers are unchanged: a normal mode in them would need its own ways to
-  start typing and to close, for little gain.
+  default. Pickers are unchanged: a normal mode in them would need its own ways
+  to start typing and to close, for little gain.
 - `paste` — Portal asks for bracketed paste, so pasted text is no longer keys: a
   pasted line break closed the filter prompt and ran the rest as list keys. It
   goes into the prompt or a picker's query as one line, and elsewhere is dropped.
