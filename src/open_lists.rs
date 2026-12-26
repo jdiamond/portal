@@ -34,7 +34,8 @@ pub(crate) struct OpenLists {
     /// The view on screen, which is never among the others.
     shown: List,
     /// The rest: those opened without values, and those opened with some that
-    /// history still leads to or that are still running an action.
+    /// history still led to, or that were still running an action, when a new
+    /// place was last visited.
     others: Vec<List>,
     /// The view files read so far, by view name, which are kept for the
     /// session.
@@ -208,14 +209,14 @@ impl OpenLists {
 
     /// Let go of the views opened with values that history no longer leads to,
     /// which stops what they were running. A view still running an action is
-    /// kept until it's done, so it can say how it went.
+    /// kept, so it can say how it went, until the first visit after it's done.
+    /// Visiting has just cleared `forward`, so only `back` leads anywhere.
     fn prune(&mut self) {
-        let (back, forward) = (&self.back, &self.forward);
         self.others.retain(|list| {
             let view = list.view();
             view.args.is_empty()
                 || !view.actions_running.is_empty()
-                || back.iter().chain(forward).any(|at| *at == view.location())
+                || self.back.contains(&view.location())
         });
     }
 
