@@ -190,9 +190,11 @@ async fn a_reload_that_cant_start_is_told_after_the_action_that_asked_for_it() {
     app.view = unstartable(&app, "v");
     app.view.action_tx.send(failed_and_reloading(true)).unwrap();
 
+    // The second takes in what the reload it asked for had to say.
+    app.drain_status();
     app.drain_status();
 
-    let start = "starting the view list command";
+    let start = "starting the view list command: nul byte found in provided data";
     assert_eq!(names(&app), [("action", "no"), ("v", start)]);
     assert!(app.popups.error_log().is_some(), "as for any failed list");
 }

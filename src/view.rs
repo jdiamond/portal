@@ -661,8 +661,9 @@ impl View {
     }
 
     /// Run the list command, stopping it if it's running already, along with
-    /// the details commands of the last list. Actions carry on.
-    pub(crate) fn start_listing(&mut self) -> Result<()> {
+    /// the details commands of the last list. Actions carry on. A command that
+    /// can't be started says so as one that failed does, with `ListFinished`.
+    pub(crate) fn start_listing(&mut self) {
         self.details_running.clear();
         self.begin_listing();
         self.operations_done_at = None;
@@ -680,12 +681,13 @@ impl View {
         self.status_rx = Some(rx);
         let (tx, rx) = updates::channel(&self.wake);
         self.list_rx = Some(rx);
-        if let Err(error) = self.start_list(tx) {
-            self.finish_listing(false);
-            return Err(error);
+        match self.start_list(tx.clone()) {
+            Ok(()) => self.score_active_sort(),
+            Err(error) => {
+                let error = Some(format!("{error:#}"));
+                let _ = tx.send(StatusUpdate::ListFinished { error });
+            }
         }
-        self.score_active_sort();
-        Ok(())
     }
 
     /// Prepare for the list command to run again. An empty view fills as items

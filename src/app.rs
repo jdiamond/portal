@@ -715,11 +715,7 @@ impl App {
     /// with the cursor, until the new list takes its place, which it does at its
     /// first row where the rows were listed for other vars.
     fn load_view(&mut self) {
-        let name = self.view.config.name.clone();
-        if let Err(error) = self.view.start_listing() {
-            self.show_list_failure();
-            self.push_error(name, error.to_string());
-        }
+        self.view.start_listing();
         if self.view.items.is_empty() {
             self.rows.forget_cursor();
         }
@@ -1443,8 +1439,6 @@ impl App {
 
     /// Do what the open prompt, a filter's or a search's, says to.
     fn follow_prompt(&mut self, outcome: PromptOutcome, filter: bool) {
-        // `Enter` and clearing close a filter prompt before the filter changes,
-        // so that a list which can't start may open the error log.
         match outcome {
             PromptOutcome::Cancelled if filter => {
                 self.prompt = None;

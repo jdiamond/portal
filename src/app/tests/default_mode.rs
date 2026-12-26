@@ -124,3 +124,27 @@ async fn a_view_that_fails_to_list_leaves_the_typing_alone() {
     assert_eq!((app.errors.len(), app.typed()), (1, Some("")));
     assert!(app.view.list_failed);
 }
+
+#[tokio::test]
+async fn a_view_gone_to_whose_list_cant_start_leaves_the_typing_alone_too() {
+    let config = Config::with_views(
+        "default_mode = \"filter\"\n",
+        &[
+            (
+                "first",
+                "[list]\ncommand = \"true\"\n[actions]\naway = { view = \"broken\" }\n",
+            ),
+            // Nothing can be started with a NUL in its command.
+            ("broken", "[list]\ncommand = \"\\u0000\"\n"),
+        ],
+    )
+    .unwrap();
+    let mut app = App::new(config, None, None);
+    leave_prompt(&mut app);
+
+    run_named(&mut app, "away");
+    app.drain_status();
+
+    assert!(app.error_log().is_none());
+    assert_eq!((app.errors.len(), app.typed()), (1, Some("")));
+}

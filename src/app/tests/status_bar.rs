@@ -135,6 +135,7 @@ async fn a_list_that_cant_start_leaves_a_prompt_alone_too() {
 
     app.prompt = None;
     filter_by(&mut app, "b\0");
+    app.drain_status();
     assert!(app.error_log().is_some());
 }
 

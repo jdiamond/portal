@@ -947,6 +947,7 @@ async fn a_list_that_cant_start_as_the_prompt_closes_opens_the_log() {
         assert!(app.error_log().is_none());
 
         press_all(&mut app, &keys);
+        app.drain_status();
 
         assert!(app.error_log().is_some(), "{keys:?}");
     }
