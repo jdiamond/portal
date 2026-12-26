@@ -195,8 +195,9 @@ In order, each its own change:
 1. A var keeps the type of its default (see `cel-uniform`). Now a value from
    `with` or a sort is text to an expression, so a toggle would fail the second
    time, as `!` takes no text. A value that doesn't fit the type is an error.
-2. `title-format`, so that a view can say what is in effect.
-3. `set` itself.
+2. `status-counts`, so that the title is only text.
+3. `title-format`, so that a view can say what is in effect.
+4. `set` itself.
 
 Decided:
 
@@ -283,15 +284,32 @@ same facts, so define them once. The hints are one piece of a bar (see `bars`).
 
 Read the two lists of each bar from config (see `bars`). Nobody needs it yet.
 
+### status-counts — Move the title's counts to the status bar
+
+The title packs the view's name, the counts, `outdated`, and how many rows are
+selected into one text, and the position in the status bar repeats some of it. The
+title keeps the name, and the rest goes to the right of the status bar:
+
+| When | Right end of the status bar |
+|---|---|
+| No filter | `3 of 32` |
+| Filtering | `3 of 12 · 32 total` |
+| Rows selected | `5 selected │ 3 of 12 · 32 total` |
+| Nothing matches | `0 · 32 total` |
+| An empty list | `0` |
+| Rows are outdated | `3 of 12 outdated` |
+
+Where the list command filters there is no total to give. Without room, `total`
+goes first and then the position. How many are selected, and how many of those are
+hidden, is a piece of its own that stays longer than both, as it says that an
+action may run on more than the current row. Counts beside the filter, as
+`Filter: abc (12 of 32)`, were turned down: two pieces saying `x of y` would mean
+different things.
+
 ### position-later — Decide the rest after using the position
 
-The status bar says `168 of 257` at its right end. Open until it has been used:
-
-- Whether the title still needs its count. Both say how many rows are shown, and
-  only the title says how many there are behind a filter, how many are selected,
-  and that there are none. The position also goes when the status bar is short
-  of room, and the title's counts never do.
-- Whether the end needs more than equal numbers, such as `end` or another style.
+Whether the end of the list needs more than equal numbers in `257 of 257`, such as
+`end` or another style.
 
 The alternative is a line under the last row, in lists too long for the screen:
 `↓ 89 more`, `loading more…`, or `end`. It is nearer to where you look, but it
@@ -314,15 +332,13 @@ title = '{"Directories: " + absolute(vars.root) + (vars.hidden ? " (with hidden)
 
 Portal stops adding what a view was opened with by itself, as it can't know which
 values matter or how to say them. The built-in views that are given values get a
-`title` each. One too long is cut at its end, with `…`: which part matters most is
-the view's business too.
+`title` each. It is plain text, after `status-counts`, and only the sort shares
+the bar with it. One too long is cut at its start, in every view, so a title ends
+with what is most particular to it.
 
-The counts, `outdated`, and the sort stay Portal's own pieces beside it. Whether
-the count belongs there at all is in `position-later`.
-
-Later, if wanted: the room there is for the title as a variable of the expression,
-with functions to shorten text to it, and counts over the items (see
-`item-counts`).
+Later, if wanted: which end to cut, or the room there is for the title as a
+variable of the expression, with functions to shorten text to it; and counts over
+the items (see `item-counts`).
 
 ### translations — Portal's own words in other languages
 
