@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Result, bail};
 use tokio::process::Command;
+use tokio::sync::Semaphore;
 
 use crate::item::Item;
 use crate::process;
@@ -14,8 +15,6 @@ use crate::view::{Invalidation, StatusUpdate, parse_details};
 
 /// Max concurrent per-item details commands.
 pub(crate) const DETAILS_CONCURRENCY: usize = 8;
-/// Max concurrent background action commands.
-pub(crate) const ACTION_CONCURRENCY: usize = 4;
 
 /// One item's background action, with its placeholders already filled in.
 pub(crate) struct ActionTarget {
@@ -30,52 +29,55 @@ pub(crate) struct ActionTarget {
 }
 
 /// Run each target's action, reporting how it went. These run to completion
-/// even if the view is reloaded, since they may be changing things. `queued`
-/// counts those still waiting for a turn, which leaving Portal would drop.
+/// even if the view is reloaded, since they may be changing things. They start
+/// in the order given, each holding one of the action's `turns`. `queued` counts
+/// those still waiting for a turn, which leaving Portal would drop.
 pub(crate) fn spawn_action_workers(
     targets: Vec<ActionTarget>,
     tx: UpdateSender,
     refresh_details: bool,
     reload: bool,
     invalidates: Option<Invalidation>,
-    concurrency: usize,
+    turns: Arc<Semaphore>,
     queued: &Arc<AtomicUsize>,
 ) {
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
     queued.fetch_add(targets.len(), Ordering::Relaxed);
     // How many are still to finish, so that the last one can say to reload.
     let unfinished = Arc::new(AtomicUsize::new(targets.len()));
-    for target in targets {
-        let tx = tx.clone();
-        let sem = semaphore.clone();
-        let queued = queued.clone();
-        let unfinished = unfinished.clone();
-        let invalidates = invalidates.clone();
-
-        tokio::spawn(async move {
-            let Ok(_permit) = sem.acquire().await else {
+    let queued = queued.clone();
+    // One task asks for the turns, one row at a time, since tasks asking each
+    // for itself would be served in whatever order they happened to start.
+    tokio::spawn(async move {
+        for target in targets {
+            let Ok(permit) = turns.clone().acquire_owned().await else {
                 return;
             };
             queued.fetch_sub(1, Ordering::Relaxed);
             // The count is on screen while leaving is being confirmed.
             tx.wake();
-            let id = target.id.clone();
-            let name = target.item_name.clone();
-            let error = run_action(target)
-                .await
-                .err()
-                .map(|error| format!("{error:#}"));
-            let last = unfinished.fetch_sub(1, Ordering::Relaxed) == 1;
-            let _ = tx.send(StatusUpdate::ActionFinished {
-                id,
-                name,
-                error,
-                refresh_details,
-                reload: reload && last,
-                invalidates: invalidates.filter(|_| last).map(Box::new),
+            let tx = tx.clone();
+            let unfinished = unfinished.clone();
+            let invalidates = invalidates.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let id = target.id.clone();
+                let name = target.item_name.clone();
+                let error = run_action(target)
+                    .await
+                    .err()
+                    .map(|error| format!("{error:#}"));
+                let last = unfinished.fetch_sub(1, Ordering::Relaxed) == 1;
+                let _ = tx.send(StatusUpdate::ActionFinished {
+                    id,
+                    name,
+                    error,
+                    refresh_details,
+                    reload: reload && last,
+                    invalidates: invalidates.filter(|_| last).map(Box::new),
+                });
             });
-        });
-    }
+        }
+    });
 }
 
 async fn run_action(target: ActionTarget) -> Result<()> {
@@ -116,7 +118,7 @@ pub(crate) fn spawn_details_workers(
     tx: UpdateSender,
     concurrency: usize,
 ) {
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
+    let semaphore = Arc::new(Semaphore::new(concurrency));
     for target in targets {
         let tx = tx.clone();
         let sem = semaphore.clone();

@@ -1140,22 +1140,47 @@ fn deleting_a_branch_asks_and_says_when_it_forces() {
     let ActionConfig::Shell(command) = &view.actions["delete"] else {
         panic!("`delete` runs a command");
     };
-    let ask = |name: &str| {
+    let ask = |name: &str, count: usize| {
         let mut item = Item::new(rows[name]["id"].as_str().unwrap());
         for (field, value) in rows[name].as_object().unwrap() {
             item.set_value(field, value.clone());
         }
         Argument::question(command.confirm.as_ref().expect("it asks"), "confirm")
             .unwrap()
-            .ask(Some(&item), &view.vars, &[], 1)
+            .ask(Some(&item), &view.vars, &[], count)
             .unwrap()
     };
 
-    assert_eq!(ask("merged"), "Delete branch merged, if it is merged?");
+    assert_eq!(ask("merged", 1), "Delete branch merged, if it is merged?");
     assert_eq!(
-        ask("gone"),
+        ask("gone", 1),
         "Delete branch gone, forcing it, since its remote is gone?"
     );
+    assert_eq!(
+        ask("merged", 3),
+        "Delete 3 branches, if they are merged, forcing those whose remote is gone?"
+    );
+}
+
+#[test]
+fn only_fetching_and_pulling_run_several_at_once() {
+    // What writes `.git/config` is left at one at a time.
+    for (view, names, written) in [
+        (
+            view(),
+            &["fetch", "fetch_all", "pull", "pull_all"][..],
+            Some(4),
+        ),
+        (branches_view(), &["delete"], None),
+        (worktrees_view(), &["remove", "remove_branch"], None),
+    ] {
+        for name in names {
+            let ActionConfig::Shell(command) = &view.actions[*name] else {
+                panic!("`{name}` runs a command");
+            };
+            assert_eq!(command.parallel.written(), written, "{name}");
+        }
+    }
 }
 
 #[test]
@@ -1219,7 +1244,7 @@ fn list_views_omits_hidden_files_and_builtins() {
 }
 
 #[test]
-fn only_fetch_pull_and_upgrade_run_on_the_selected_rows() {
+fn only_fetch_pull_upgrade_and_deleting_branches_run_on_selected_rows() {
     let temp = tempfile::tempdir().unwrap();
     let config_path = temp.path().join("config.toml");
     std::fs::write(&config_path, "").unwrap();
@@ -1238,7 +1263,10 @@ fn only_fetch_pull_and_upgrade_run_on_the_selected_rows() {
         names.sort();
         names
     };
-    assert_eq!(selected("repos"), ["repos.fetch", "repos.pull"]);
+    assert_eq!(
+        selected("repos"),
+        ["branches.delete", "repos.fetch", "repos.pull"]
+    );
     assert_eq!(selected("brew"), ["brew.upgrade"]);
     assert_eq!(selected("npm-global"), ["npm-global.upgrade"]);
     assert!(selected("dirs").is_empty());

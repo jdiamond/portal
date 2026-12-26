@@ -14,8 +14,8 @@ use ratatui::layout::Constraint;
 
 use crate::expr::{Argument, Element};
 use crate::keymap::{
-    ActionConfig, CommandConfig, CopyConfig, GotoConfig, KeyBindingConfig, Refresh, RunOn,
-    ShellMode, parse_action, parse_key,
+    ActionConfig, CommandConfig, CopyConfig, GotoConfig, KeyBindingConfig, Parallel, Refresh,
+    RunOn, ShellMode, parse_action, parse_key,
 };
 
 #[derive(Debug, Default)]
@@ -1104,10 +1104,11 @@ impl Config {
                     refresh,
                     run_on,
                     pause,
+                    parallel,
                     ..
                 } = binding
                 {
-                    validate_action(mode, *refresh, *run_on, *pause, &path)?;
+                    validate_action(mode, *refresh, *run_on, *pause, parallel, &path)?;
                 }
             }
         }
@@ -1164,9 +1165,10 @@ impl Config {
                             refresh,
                             run_on,
                             pause,
+                            parallel,
                             ..
                         } = command;
-                        validate_action(mode, *refresh, *run_on, *pause, &path)?;
+                        validate_action(mode, *refresh, *run_on, *pause, parallel, &path)?;
                         validate_question(command, &path)?;
                         validate_invalidates(command, views, &path)?;
                         if command.refresh == Refresh::Details && view.details.is_none() {
@@ -1190,11 +1192,12 @@ impl Config {
                 refresh,
                 run_on,
                 pause,
+                parallel,
                 ..
             } = binding
             {
                 let path = format!("keybindings.{key}");
-                validate_action(mode, *refresh, *run_on, *pause, &path)?;
+                validate_action(mode, *refresh, *run_on, *pause, parallel, &path)?;
             }
         }
         Ok(())
@@ -1642,10 +1645,17 @@ fn validate_action(
     refresh: Refresh,
     run_on: RunOn,
     pause: bool,
+    parallel: &Parallel,
     name: &str,
 ) -> Result<()> {
     if pause && *mode != ShellMode::Foreground {
         anyhow::bail!("{name}: only a command in the foreground can `pause`");
+    }
+    if parallel.written().is_some() && *mode != ShellMode::Background {
+        anyhow::bail!("{name}: only a command in the background can have `parallel`");
+    }
+    if parallel.written() == Some(0) {
+        anyhow::bail!("{name}: `parallel` can't be 0, or nothing would run");
     }
     if refresh != Refresh::None && *mode == ShellMode::Handoff {
         anyhow::bail!("{name}: a handoff quits Portal, so it cannot refresh");
@@ -3352,6 +3362,64 @@ act = {action}
     }
 
     #[test]
+    fn only_a_command_in_the_background_takes_parallel_and_never_0() {
+        let load = |settings: &str| {
+            Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
+                .map_err(|error| format!("{error:#}"))
+        };
+        let action = |settings: &str| {
+            let toml = format!("[views.v.actions]\nact = {{ run = \"x\"{settings} }}");
+            load(&toml).map(|config| shell(&config.views[0].actions["act"]).parallel.written())
+        };
+        assert_eq!(action(""), Ok(None));
+        let background = |n: &str| action(&format!(", mode = \"background\", parallel = {n}"));
+        assert_eq!(background("1"), Ok(Some(1)));
+        // More than there can be turns for is as good as no limit.
+        assert!(background("9223372036854775807").is_ok());
+
+        let inline =
+            "[views.v.keybindings]\nz = { shell = \"x\", mode = \"background\", parallel = 2 }";
+        let config = load(inline).unwrap();
+        let binding = &config.views[0].keybindings["z"];
+        assert!(matches!(
+            crate::keymap::parse_action(binding, &IndexMap::new()),
+            Some(crate::keymap::Action::Shell { parallel, .. }) if parallel.written() == Some(2)
+        ));
+
+        for settings in [
+            "mode = \"foreground\", parallel = 1",
+            "mode = \"handoff\", parallel = 1",
+            "mode = \"background\", parallel = 0",
+        ] {
+            for (toml, path) in [
+                (
+                    format!("[views.v.actions]\nact = {{ run = \"x\", {settings} }}"),
+                    "views.v.actions.act",
+                ),
+                (
+                    format!("[views.v.keybindings]\nz = {{ shell = \"x\", {settings} }}"),
+                    "views.v.keybindings.z",
+                ),
+                (
+                    format!("[keybindings]\nz = {{ shell = \"x\", {settings} }}"),
+                    "keybindings.z",
+                ),
+            ] {
+                let error = load(&toml).unwrap_err();
+                assert!(
+                    error.contains(path) && error.contains("`parallel`"),
+                    "{error}"
+                );
+            }
+        }
+        for other in ["view = \"v\"", "copy = \"x\""] {
+            let toml = format!("[views.v.actions]\nact = {{ {other}, parallel = 1 }}");
+            let error = load(&toml).unwrap_err();
+            assert!(error.contains("`parallel`"), "{error}");
+        }
+    }
+
+    #[test]
     fn the_names_view_files_used_to_use_are_refused() {
         let load = |settings: &str| {
             Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
@@ -3807,7 +3875,11 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             let command = shell(&view.actions[name]);
             assert_eq!(command.mode, ShellMode::Background, "{name}");
             assert_eq!(command.refresh, Refresh::List, "{name}");
-            assert_eq!(command.run_on, RunOn::Current, "{name}");
+            let run_on = match name {
+                "delete" => RunOn::Selected,
+                _ => RunOn::Current,
+            };
+            assert_eq!(command.run_on, run_on, "{name}");
         }
         assert!(shell(&view.actions["delete"]).confirm.is_some());
         let invalidates = shell(&view.actions["switch"]).invalidates.as_ref();

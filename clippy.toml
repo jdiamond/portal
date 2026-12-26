@@ -1,0 +1,3 @@
+# `Action` is used in sets and as a key. Its `Parallel` holds a semaphore, which
+# neither equality nor the hash looks at.
+ignore-interior-mutability = ["portal::keymap::Parallel"]

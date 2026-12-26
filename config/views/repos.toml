@@ -208,11 +208,11 @@ width = "pct:7"
 [views.repos.actions]
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to directory" }
-fetch = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", run_on = "selected", refresh = "details", help = "Fetch selected repos" }
-fetch_all = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", run_on = "matching", refresh = "details", help = "Fetch shown repos" }
-pull = { run = 'git -C {{path}} pull --ff-only --quiet', mode = "background", run_on = "selected", refresh = "details", help = "Pull selected repos" }
+fetch = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", parallel = 4, run_on = "selected", refresh = "details", help = "Fetch selected repos" }
+fetch_all = { run = 'git -C {{path}} fetch --no-write-fetch-head --quiet', mode = "background", parallel = 4, run_on = "matching", refresh = "details", help = "Fetch shown repos" }
+pull = { run = 'git -C {{path}} pull --ff-only --quiet', mode = "background", parallel = 4, run_on = "selected", refresh = "details", help = "Pull selected repos" }
 # Pulling everything skips branches that have no upstream to pull from.
-pull_all = { run = 'git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", run_on = "matching", refresh = "details", help = "Pull shown repos" }
+pull_all = { run = 'git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/null 2>&1 || exit 0; git -C {{path}} pull --ff-only --quiet', mode = "background", parallel = 4, run_on = "matching", refresh = "details", help = "Pull shown repos" }
 lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "Open Lazygit" }
 yazi = { run = "yazi", mode = "foreground", refresh = "details", help = "Open Yazi" }
 # Goes to the `worktrees` view below, for this repository. `[` comes back.
@@ -675,13 +675,16 @@ up = { view = "repos", select = '{absolute(vars.repo)}', help = "List the reposi
 switch = { run = 'git -C "$repo" switch --quiet --no-guess -- {{name}}', mode = "background", refresh = "list", invalidates = { view = "repos", item = '{absolute(vars.repo)}' }, help = "Switch to branch" }
 # `git branch -d` refuses one that isn't merged into its upstream, or into
 # `HEAD` without one. A squash merge never looks merged, so a branch whose
-# remote is gone is deleted with `-D` instead.
-delete = { confirm = '''{"Delete branch " + item.name
-  + (item.remote == "gone" ? ", forcing it, since its remote is gone?" : ", if it is merged?")}''', run = '''
+# remote is gone is deleted with `-D` instead. Leave `parallel` unset: each
+# writes `.git/config`, and Git fails rather than wait while another does.
+delete = { confirm = '''{count > 1
+  ? "Delete " + string(count) + " branches, if they are merged, forcing those whose remote is gone?"
+  : "Delete branch " + item.name
+    + (item.remote == "gone" ? ", forcing it, since its remote is gone?" : ", if it is merged?")}''', run = '''
 flag=-d
 [ {{remote}} = gone ] && flag=-D
 git -C "$repo" branch --quiet "$flag" -- {{name}}
-''', mode = "background", refresh = "list", help = "Delete branch" }
+''', mode = "background", run_on = "selected", refresh = "list", help = "Delete selected branches" }
 fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }
 # The full name of the branch, so that a tag of the same name isn't taken.
 commits = { view = "commits", with = { repo = '{vars.repo}', rev = '{item.id}' }, help = "List its commits" }

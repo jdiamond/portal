@@ -184,7 +184,7 @@ A narrow terminal leaves out the columns on the right.
 | Key | Action in `branches` |
 |---|---|
 | `Enter` | Switch to the branch. Git refuses if changes would be lost or another worktree has it; `e` shows what it said |
-| `d` | Delete the branch, after asking. A branch whose remote is `gone` is deleted with `-D`; any other with `-d`, which refuses one that isn't merged into its upstream, or into `HEAD` if it has none, whatever the Merged column says |
+| `d` | Delete the [selected branches](#selecting-rows), or this one, after asking, one at a time. One that Git refuses doesn't stop the others. A branch whose remote is `gone` is deleted with `-D`; any other with `-d`, which refuses one that isn't merged into its upstream, or into `HEAD` if it has none, whatever the Merged column says |
 | `f` | Fetch, dropping the branches that were deleted on the remote |
 | `c` | Go to the branch's [commits](#commits) |
 | `w` | Go to the [worktrees](#worktrees) |
@@ -626,7 +626,7 @@ Actions are a view's own commands, or values to copy to the clipboard:
 ```toml
 [views.packages.actions]
 upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", pause = true, refresh = "list" }
-fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", run_on = "matching", refresh = "details" }
+fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", run_on = "matching", parallel = 4, refresh = "details" }
 
 [views.packages.keybindings]
 "u" = "upgrade"
@@ -671,6 +671,7 @@ run in the `path` directory when an item has one.
 |---|---|
 | `mode` | See [shell modes](#shell-modes) |
 | `pause = true` | Wait for `Enter` before returning, so what a foreground command printed can be read (default `false`; no other mode takes it) |
+| `parallel` | How many of the action's commands run at once in the background (default `1`, as with `xargs`, which is safe whatever the command does; no other mode takes it). The limit holds however many times the action is run, for as long as Portal runs. With `1`, one run's rows go in the order listed |
 | `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](#selecting-rows); or `"matching"`, every row the filter leaves, once [the whole list](#refreshing) is there. A handoff takes only `"current"` |
 | `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on |
 | `refresh = "details"` | Rerun details for the items it ran on |
@@ -699,9 +700,9 @@ order shown, or on the current row when none are selected:
 upgrade = { run = "brew upgrade {{name}}", run_on = "selected", refresh = "list" }
 ```
 
-Of the built-in views' actions, fetch and pull in `repos` and upgrading in
-`brew` and `npm-global` work this way. The rest, and `copy` and `view` actions,
-use the current row.
+Of the built-in views' actions, fetch and pull in `repos`, deleting in
+`branches`, and upgrading in `brew` and `npm-global` work this way. The rest,
+and `copy` and `view` actions, use the current row.
 
 - The selection stays through sorting, filtering, reloading, and running an
   action. A row that is no longer listed is dropped from it, and the status bar
@@ -1470,7 +1471,8 @@ p proto    # launch portal pre-filtered to "proto"
 ## Design
 
 - **Rust** + **Ratatui** TUI, with **tokio** running the view commands (each batch runs
-  up to 8 details or 4 actions at once)
+  up to 8 details at once, and one command of each background action unless its
+  `parallel` says more)
 - No built-in data sources: listing, status, sorting scores, and actions are
   shell commands
 - **TOML** config at `~/.config/portal/config.toml`

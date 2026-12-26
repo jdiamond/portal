@@ -341,3 +341,176 @@ fn enter_or_ctrl_c_or_the_end_of_input_ends_the_wait() {
     assert_eq!(left(b"\x03more"), 4);
     assert_eq!(left(b"q"), 0);
 }
+
+/// A view of rows c, a, and b whose actions log each row they start on, then
+/// wait to be let go, so that a test can count what is running.
+fn gated_app() -> (App, tempfile::TempDir) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().display();
+    // Ends too if the test fails and takes its directory with it.
+    let wait = format!("while [ -d {dir} ] && [ ! -e {dir}/gate ]; do sleep 0.01; done");
+    let config = Config::from_str(&format!(
+        r#"
+[views.v.vars]
+x = "one"
+
+[views.v.list]
+command = "printf 'c\\na\\nb\\n'"
+
+[views.v.actions]
+one = {{ run = "echo {{{{id}}}} >> {dir}/one; {wait}", mode = "background", run_on = "matching" }}
+two = {{ run = "echo {{{{id}}}} >> {dir}/two; {wait}", mode = "background", run_on = "matching", parallel = 2 }}
+again = {{ view = "v", with = {{ x = "two" }} }}
+
+[views.v.keybindings]
+"1" = "one"
+"2" = "two"
+"g" = "again"
+"i" = {{ shell = "echo {{{{id}}}} >> {dir}/inline; {wait}", mode = "background", run_on = "matching", parallel = 1 }}
+"#
+    ))
+    .unwrap();
+    (App::new(config, None, None), temp)
+}
+
+fn logged(temp: &tempfile::TempDir, name: &str) -> Vec<String> {
+    std::fs::read_to_string(temp.path().join(name))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Wait for this many rows to have started, then say how many are waiting.
+async fn waiting_once_started(
+    app: &mut App,
+    temp: &tempfile::TempDir,
+    name: &str,
+    started: usize,
+) -> usize {
+    drain_until(app, |_| logged(temp, name).len() >= started).await;
+    assert_eq!(logged(temp, name).len(), started);
+    app.queued_actions.load(Ordering::Relaxed)
+}
+
+/// Let every command finish, in this view and any left behind.
+async fn let_go(app: &mut App, temp: &tempfile::TempDir) {
+    flag(temp, "gate");
+    drain_until(app, |app| {
+        std::iter::once(&app.view)
+            .chain(&app.other_views)
+            .all(|view| !view.is_busy())
+    })
+    .await;
+    assert_eq!(app.queued_actions.load(Ordering::Relaxed), 0);
+    assert!(app.errors.is_empty(), "got: {:?}", app.errors);
+}
+
+#[tokio::test]
+async fn an_action_runs_only_as_many_at_once_as_its_parallel_says() {
+    let (mut app, temp) = gated_app();
+    finish_list(&mut app).await;
+
+    press(&mut app, KeyCode::Char('2'));
+
+    assert_eq!(waiting_once_started(&mut app, &temp, "two", 2).await, 1);
+    let_go(&mut app, &temp).await;
+    assert_eq!(logged(&temp, "two").len(), 3);
+}
+
+#[tokio::test]
+async fn one_at_a_time_set_or_not_goes_in_the_order_listed() {
+    for (key, name) in [('1', "one"), ('i', "inline")] {
+        let (mut app, temp) = gated_app();
+        finish_list(&mut app).await;
+
+        press(&mut app, KeyCode::Char(key));
+        let_go(&mut app, &temp).await;
+
+        assert_eq!(logged(&temp, name), ["c", "a", "b"]);
+    }
+}
+
+#[tokio::test]
+async fn a_second_run_waits_for_the_same_turns() {
+    for (key, name) in [('1', "one"), ('i', "inline")] {
+        let (mut app, temp) = gated_app();
+        finish_list(&mut app).await;
+
+        press(&mut app, KeyCode::Char(key));
+        press(&mut app, KeyCode::Char(key));
+
+        assert_eq!(waiting_once_started(&mut app, &temp, name, 1).await, 5);
+        let_go(&mut app, &temp).await;
+        assert_eq!(logged(&temp, name).len(), 6);
+    }
+}
+
+#[tokio::test]
+async fn an_actions_limit_holds_across_listing_again_and_other_views() {
+    for (key, name) in [('1', "one"), ('i', "inline")] {
+        let (mut app, temp) = gated_app();
+        finish_list(&mut app).await;
+        press(&mut app, KeyCode::Char(key));
+        assert_eq!(waiting_once_started(&mut app, &temp, name, 1).await, 2);
+
+        // The same view with other vars is a view of its own.
+        press(&mut app, KeyCode::Char('g'));
+        finish_list(&mut app).await;
+        assert!(!app.view.is_busy());
+        press(&mut app, KeyCode::Char(key));
+
+        assert_eq!(waiting_once_started(&mut app, &temp, name, 1).await, 5);
+        let_go(&mut app, &temp).await;
+    }
+}
+
+#[tokio::test]
+async fn each_action_has_a_limit_of_its_own() {
+    let (mut app, temp) = gated_app();
+    finish_list(&mut app).await;
+
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Char('i'));
+
+    assert_eq!(waiting_once_started(&mut app, &temp, "one", 1).await, 4);
+    assert_eq!(waiting_once_started(&mut app, &temp, "inline", 1).await, 4);
+    let_go(&mut app, &temp).await;
+}
+
+#[tokio::test]
+async fn a_selected_row_that_fails_does_not_stop_the_others() {
+    let temp = tempfile::tempdir().unwrap();
+    let log = temp.path().join("log");
+    let config = Config::from_str(&format!(
+        r#"
+[views.v.list]
+command = "printf 'c\\na\\nb\\n'"
+
+[views.v.actions]
+delete = {{ run = "echo {{{{id}}}} >> {}; [ {{{{id}}}} != c ] || {{ echo refused >&2; exit 1; }}", mode = "background", run_on = "selected", confirm = '{{string(count) + " rows?"}}' }}
+
+[views.v.keybindings]
+"d" = "delete"
+"s" = "toggle_select"
+"n" = "navigate_down"
+"#,
+        log.display()
+    ))
+    .unwrap();
+    let mut app = App::new(config, None, None);
+    finish_list(&mut app).await;
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Char('n'));
+    }
+
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(app.take_question(), "3 rows?");
+    press(&mut app, KeyCode::Char('d'));
+    press(&mut app, KeyCode::Char('y'));
+
+    drain_until(&mut app, |app| !app.view.is_busy()).await;
+    assert_eq!(logged(&temp, "log"), ["c", "a", "b"]);
+    assert_eq!(app.errors, [("c".to_string(), "refused".to_string())]);
+}

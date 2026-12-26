@@ -777,7 +777,7 @@ impl App {
             action.refresh == Refresh::Details,
             action.refresh == Refresh::List,
             invalidation,
-            workers::ACTION_CONCURRENCY,
+            action.parallel.turns(),
             &self.queued_actions,
         );
     }
@@ -1763,6 +1763,7 @@ impl App {
                 run_on,
                 confirm,
                 pause,
+                parallel,
                 invalidates,
                 help,
             } => self.run_command(&CommandConfig {
@@ -1772,6 +1773,7 @@ impl App {
                 run_on,
                 confirm,
                 pause,
+                parallel,
                 invalidates,
                 help,
             }),

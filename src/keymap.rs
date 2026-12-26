@@ -1,9 +1,12 @@
 /// Keybinding configuration: parse yazi-style key notation, build action maps.
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indexmap::IndexMap;
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 
 use crate::menu::MenuGroup;
 
@@ -153,11 +156,78 @@ pub enum Action {
         confirm: Option<String>,
         /// Whether to wait for `Enter` before leaving what it printed.
         pause: bool,
+        /// How many of its commands run at once.
+        parallel: Parallel,
         /// What it makes stale in another view.
         invalidates: Option<Invalidates>,
         /// Label in the action picker; falls back to `command` if absent.
         help: Option<String>,
     },
+}
+
+/// How many of an action's commands run at once when nothing says. One, as with
+/// `xargs`, is safe whatever the command does; more is for its author to ask.
+const DEFAULT_PARALLEL: usize = 1;
+
+/// How many of a background action's commands may run at once, and the turns
+/// they take to do it.
+///
+/// Clones share the turns, and an action is cloned from the config to wherever
+/// it is used, so it has one limit however often and from wherever it is run.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "usize")]
+pub struct Parallel {
+    /// The number, if one is written.
+    written: Option<usize>,
+    turns: Arc<Semaphore>,
+}
+
+impl Parallel {
+    fn new(written: Option<usize>) -> Self {
+        let permits = written.unwrap_or(DEFAULT_PARALLEL);
+        Self {
+            written,
+            turns: Arc::new(Semaphore::new(permits.min(Semaphore::MAX_PERMITS))),
+        }
+    }
+
+    /// The number, if one is written.
+    pub fn written(&self) -> Option<usize> {
+        self.written
+    }
+
+    /// What a command must hold a permit of while it runs.
+    pub(crate) fn turns(&self) -> Arc<Semaphore> {
+        self.turns.clone()
+    }
+}
+
+impl From<usize> for Parallel {
+    fn from(written: usize) -> Self {
+        Self::new(Some(written))
+    }
+}
+
+impl Default for Parallel {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+// Which actions are the same is a matter of what they say, not of whose turn it
+// is.
+impl PartialEq for Parallel {
+    fn eq(&self, other: &Self) -> bool {
+        self.written == other.written
+    }
+}
+
+impl Eq for Parallel {}
+
+impl Hash for Parallel {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.written.hash(state);
+    }
 }
 
 /// What an action changes in a view of the same file: some of its rows, or all
@@ -195,6 +265,10 @@ pub struct CommandConfig {
     /// still on screen. Only for the foreground.
     #[serde(default)]
     pub pause: bool,
+    /// How many of its commands run at once, however many times it is run.
+    /// Only for the background.
+    #[serde(default)]
+    pub parallel: Parallel,
     /// What it changes in another view of the file, which is to run its commands
     /// again for those rows the next time they're on screen.
     #[serde(default)]
@@ -289,6 +363,7 @@ struct RawAction {
     run_on: Option<RunOn>,
     confirm: Option<Question>,
     pause: Option<bool>,
+    parallel: Option<Parallel>,
     invalidates: Option<Invalidates>,
     help: Option<String>,
     view: Option<String>,
@@ -308,6 +383,7 @@ impl TryFrom<RawAction> for ActionConfig {
             run_on,
             confirm,
             pause,
+            parallel,
             invalidates,
             help,
             view,
@@ -341,6 +417,7 @@ impl TryFrom<RawAction> for ActionConfig {
                     run_on: run_on.unwrap_or_default(),
                     confirm: confirm.map(Question::text).transpose()?.flatten(),
                     pause: pause.unwrap_or_default(),
+                    parallel: parallel.unwrap_or_default(),
                     invalidates,
                     help,
                 }))
@@ -351,10 +428,11 @@ impl TryFrom<RawAction> for ActionConfig {
                     || run_on.is_some()
                     || confirm.is_some()
                     || pause.is_some()
+                    || parallel.is_some()
                     || invalidates.is_some()
                 {
                     return Err(
-                        "`mode`, `refresh`, `run_on`, `confirm`, `pause`, and `invalidates` are for an action that runs a command"
+                        "`mode`, `refresh`, `run_on`, `confirm`, `pause`, `parallel`, and `invalidates` are for an action that runs a command"
                             .into(),
                     );
                 }
@@ -371,12 +449,13 @@ impl TryFrom<RawAction> for ActionConfig {
                     || run_on.is_some()
                     || confirm.is_some()
                     || pause.is_some()
+                    || parallel.is_some()
                     || invalidates.is_some()
                     || with.is_some()
                     || select.is_some()
                 {
                     return Err(
-                        "`mode`, `refresh`, `run_on`, `confirm`, `pause`, `invalidates`, `with`, and `select` are not for an action that copies a value"
+                        "`mode`, `refresh`, `run_on`, `confirm`, `pause`, `parallel`, `invalidates`, `with`, and `select` are not for an action that copies a value"
                             .into(),
                     );
                 }
@@ -397,6 +476,7 @@ impl From<&ActionConfig> for Action {
                 run_on: command.run_on,
                 confirm: command.confirm.clone(),
                 pause: command.pause,
+                parallel: command.parallel.clone(),
                 invalidates: command.invalidates.clone(),
                 help: command.help.clone(),
             },
@@ -429,6 +509,8 @@ pub enum KeyBindingConfig {
         run_on: RunOn,
         #[serde(default)]
         pause: bool,
+        #[serde(default)]
+        parallel: Parallel,
     },
 }
 
@@ -604,6 +686,7 @@ pub fn parse_action(
             refresh,
             run_on,
             pause,
+            parallel,
         } => Some(Action::Shell {
             command: shell.clone(),
             mode: *mode,
@@ -611,6 +694,7 @@ pub fn parse_action(
             run_on: *run_on,
             confirm: None,
             pause: *pause,
+            parallel: parallel.clone(),
             invalidates: None,
             help: None,
         }),
@@ -692,6 +776,7 @@ impl Action {
                 run_on: _,
                 confirm: _,
                 pause: _,
+                parallel: _,
                 invalidates: _,
                 help,
             } => {
@@ -952,6 +1037,7 @@ mod tests {
             refresh: Refresh::None,
             run_on: RunOn::Current,
             pause: false,
+            parallel: Parallel::default(),
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -962,6 +1048,7 @@ mod tests {
                 run_on: RunOn::Current,
                 confirm: None,
                 pause: false,
+                parallel: Parallel::default(),
                 invalidates: None,
                 help: None,
             })
@@ -976,6 +1063,7 @@ mod tests {
             refresh: Refresh::None,
             run_on: RunOn::Current,
             pause: false,
+            parallel: Parallel::default(),
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -986,6 +1074,7 @@ mod tests {
                 run_on: RunOn::Current,
                 confirm: None,
                 pause: false,
+                parallel: Parallel::default(),
                 invalidates: None,
                 help: None,
             })
@@ -1000,6 +1089,7 @@ mod tests {
             refresh: Refresh::None,
             run_on: RunOn::Current,
             pause: false,
+            parallel: Parallel::default(),
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -1010,6 +1100,7 @@ mod tests {
                 run_on: RunOn::Current,
                 confirm: None,
                 pause: false,
+                parallel: Parallel::default(),
                 invalidates: None,
                 help: None,
             })
@@ -1028,6 +1119,7 @@ mod tests {
                 run_on: RunOn::Current,
                 confirm: None,
                 pause: false,
+                parallel: Parallel::default(),
                 invalidates: None,
                 help: None,
             }),
@@ -1042,6 +1134,7 @@ mod tests {
                 run_on: RunOn::Current,
                 confirm: None,
                 pause: false,
+                parallel: Parallel::default(),
                 invalidates: None,
                 help: None,
             })
