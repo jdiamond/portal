@@ -342,7 +342,7 @@ async fn read_ahead(app: &mut App) {
 }
 
 /// The processes of the last `ENDLESS_WITH_CHILD`: its own, and its child.
-fn list_processes(temp: &tempfile::TempDir) -> Vec<i32> {
+pub(super) fn list_processes(temp: &tempfile::TempDir) -> Vec<i32> {
     let processes = std::fs::read_to_string(temp.path().join("processes")).unwrap();
     processes
         .split_whitespace()
@@ -350,7 +350,7 @@ fn list_processes(temp: &tempfile::TempDir) -> Vec<i32> {
         .collect()
 }
 
-async fn ended(app: &mut App, processes: Vec<i32>) {
+pub(super) async fn ended(app: &mut App, processes: Vec<i32>) {
     drain_until(app, |_| !processes.iter().any(|&process| alive(process))).await;
 }
 

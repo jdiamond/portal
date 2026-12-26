@@ -254,29 +254,6 @@ width decides which of them fit, so resizing never undoes a choice. A column
 shown only *below* some width would allow a shorter form of others; wait for a
 view that wants it.
 
-### steady-rows — Don't move rows while a view first loads
-
-A sorted or filtered view draws rows as they are listed, each in its place, so
-better ones push the others down, and when scores come after the list, all of it
-is reordered. Seen in `git-repos` with many repositories. Measured at startup
-with 600: about 20 changes of order in 5 ms, and with scores 300 ms late, 36 of
-the 42 rows on screen replaced at once, after details had been run for 27 rows
-that were then pushed off. A list in the order it's printed only grows at the end,
-so it can go on showing rows at once.
-
-To decide:
-
-- **Wait until the list and the scores are there**, then draw once. Probably the
-  simpler one: no clock, and a reload already keeps the old rows until the new
-  list is whole. A slow command means an empty screen with only the status bar to
-  say it's loading, and `clear`, which stops a list, should then show what came.
-- **Wait, but no longer than some 200 ms** from the first row. Something slow
-  shows what there is, and rows can still move then. It takes one more deadline
-  among those the event loop already sleeps until.
-
-In both, details wait too, so that none run for rows about to leave the screen.
-Look at whether a filter typed while the list loads needs the same.
-
 ### hint-config — Choose the hints and when they show
 
 The line along the bottom shows a fixed set of hints, read from the live keymap.
@@ -418,8 +395,6 @@ its own change that leaves everything working:
    and `forward`, which are only right together.
 7. Optional: the theme in use and the one to go back to as a `ThemeChoice`, and
    pickers as functions that return an `ActionMenu`.
-
-`steady-rows` would now be a change to `List`, and to how `Rows` places them.
 
 Looked at and left alone: `dispatch_action`, which reads as a table; `Popups`,
 `Prompt`, `ActionMenu`, `Rows`, and how `View` replaces a list; `config.rs` and
@@ -945,6 +920,11 @@ for each view that sends copies of its rows.
   wherever it happened. A view come back to is exactly as it was left. Rows that
   arrive off screen are placed when it's next shown: placing them as they come
   made a million sorted rows take 3.3 s to read while away, in place of 0.5 s
+- `steady-rows` — a view with no rows that Portal sorts, or filters from the
+  start, shows none until the list and the scores are there, then draws once; a
+  list in the order it's printed still shows rows as they come. There is no timer
+  or maximum wait: `Esc` shows what has come. Rows are placed out of sight as
+  they arrive, since placing a million at once held up the keys for some 265 ms.
 
 ## Rejected (don't re-litigate)
 

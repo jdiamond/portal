@@ -458,6 +458,14 @@ impl View {
         self.rows_env != self.env()
     }
 
+    /// Whether Portal puts the rows in an order other than the one they're
+    /// printed in.
+    pub(crate) fn sorts_rows(&self) -> bool {
+        self.active_sort
+            .and_then(|sort| self.config.sorts.get_index(sort))
+            .is_some_and(|(_, sort)| sort.is_local())
+    }
+
     /// What a person sees the sort in effect called.
     pub fn sort_label(&self) -> Option<&str> {
         let (name, sort) = self.config.sorts.get_index(self.active_sort?)?;
@@ -481,12 +489,11 @@ impl View {
     /// Run the score command of the sort in effect, unless its scores are
     /// already current. Any other sort's command is cancelled.
     pub(crate) fn score_active_sort(&mut self) {
-        if let Some((sort, task)) = &self.scoring {
+        if let Some((sort, _)) = &self.scoring {
             if Some(*sort) == self.active_sort {
                 return;
             }
-            task.abort();
-            self.scoring = None;
+            self.cancel_scoring();
         }
         let Some(active) = self.active_sort else {
             return;
@@ -517,10 +524,16 @@ impl View {
     /// Forget which scores are current. They still order the list until the
     /// next run replaces them.
     pub(crate) fn expire_scores(&mut self) {
+        self.cancel_scoring();
+        self.scored.clear();
+    }
+
+    /// Stop the score command, if one is running. What it may have sent already
+    /// is ignored.
+    pub(crate) fn cancel_scoring(&mut self) {
         if let Some((_, task)) = self.scoring.take() {
             task.abort();
         }
-        self.scored.clear();
     }
 
     /// The name of the sort whose score command is running.
@@ -889,8 +902,10 @@ impl View {
             outcome.received = true;
             match update {
                 StatusUpdate::Scores { sort, result } => {
-                    if self.scoring.as_ref().is_some_and(|(run, _)| *run == sort) {
-                        self.scoring = None;
+                    // A run that was cancelled may have sent its scores first,
+                    // and they mustn't reorder the rows now.
+                    if self.scoring.take_if(|(run, _)| *run == sort).is_none() {
+                        continue;
                     }
                     match result {
                         Ok(scores) => {
@@ -1656,9 +1671,11 @@ width = "fill"
         assert_eq!(view.run_failed, Some(true));
     }
 
-    #[test]
-    fn scores_are_reported_and_kept() {
+    #[tokio::test]
+    async fn scores_are_reported_and_kept() {
         let (mut view, _list, status) = reporting_view();
+        let running = || Some((0, tokio::spawn(async {}).abort_handle()));
+        view.scoring = running();
         let scores = HashMap::from([("a".to_string(), 1.0)]);
         status
             .send(StatusUpdate::Scores {
@@ -1673,6 +1690,7 @@ width = "fill"
         assert_eq!(view.scores.get(&0), Some(&scores));
         assert!(view.scored.contains(&0));
 
+        view.scoring = running();
         status
             .send(StatusUpdate::Scores {
                 sort: 0,
@@ -1684,6 +1702,19 @@ width = "fill"
 
         assert!(!outcome.reorder);
         assert_eq!(outcome.errors, [error("v", "sort `used`: no")]);
+
+        // No run is current now, as after one is cancelled.
+        status
+            .send(StatusUpdate::Scores {
+                sort: 0,
+                result: Ok(HashMap::new()),
+            })
+            .unwrap();
+
+        let outcome = view.take_updates();
+
+        assert!(!outcome.reorder);
+        assert_eq!(view.scores.get(&0), Some(&scores));
     }
 
     #[test]

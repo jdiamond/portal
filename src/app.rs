@@ -251,6 +251,7 @@ impl App {
         if self.jump_to_only_match() {
             return Ok(());
         }
+        self.list.hold_back();
 
         let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
         // Before `ratatui::init`, whose panic hook restores what it set and then
@@ -485,6 +486,8 @@ impl App {
             // Each item listed wakes this.
             wake.woken().await;
             self.drain_status();
+            // Nothing is on screen, so these can't be seen to move.
+            self.list.place_held();
         }
     }
 

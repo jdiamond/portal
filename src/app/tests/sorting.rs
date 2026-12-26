@@ -1,3 +1,4 @@
+use super::loading::{ended, list_processes};
 use super::*;
 use crate::commands::shell_quote;
 
@@ -963,4 +964,195 @@ async fn a_score_command_runs_once_per_switch_with_the_vars_in_effect() {
     sort_by(&mut app, "used");
     drain_until(&mut app, settled).await;
     assert_eq!(scored(), " plain\n plain\ndown given\n");
+}
+
+/// Prints two rows out of order, then the rest once `hold` is gone.
+const OUT_OF_ORDER: &str =
+    r#"echo c; echo a; while [ -e "$dir/hold" ]; do sleep 0.01; done; echo b"#;
+
+/// Prints all its rows out of order at once.
+const UNSORTED: &str = r#"printf 'c\na\nb\n'"#;
+
+/// Sorts by name from the start.
+const BY_NAME: &str = r#"default_sort = "name"
+sorts.name = { field = "name" }"#;
+
+/// Sorts from the start by scores that come once `scores` is gone, which
+/// order the rows `b`, `c`, `a`. The command leaves its process behind to be
+/// asked after. It has a sort by name besides.
+const BY_SCORE: &str = r#"default_sort = "used"
+sorts.used = { score = 'echo $$ > "$dir/processes"; while [ -e "$dir/scores" ]; do sleep 0.01; done; printf "1 a\n3 b\n2 c\n"', order = "desc" }
+sorts.name = { field = "name" }"#;
+
+/// An app whose list has ended while its scores are still to come.
+async fn awaiting_scores() -> (App, tempfile::TempDir) {
+    let (mut app, temp) = list_app_with(UNSORTED, BY_SCORE, "");
+    flag(&temp, "scores");
+    app.list.load();
+    drain_until(&mut app, |app| {
+        !app.list.view().listing && temp.path().join("processes").exists()
+    })
+    .await;
+    (app, temp)
+}
+
+#[tokio::test]
+async fn a_sorted_view_shows_no_rows_until_its_list_has_ended() {
+    let details = format!("{BY_NAME}\ndetails = {{ command = 'echo {{}}' }}");
+    let (mut app, temp) = list_app_with(OUT_OF_ORDER, &details, "");
+    flag(&temp, "hold");
+    app.list.load();
+    loaded(&mut app, 2).await;
+    assert!(shown(&app).is_empty());
+    assert!(app.list.view().details_running.is_empty());
+    assert!(app.activity().unwrap().ends_with("Loading v... (2 found)"));
+    assert!(screen(&mut app).contains("Loading v..."));
+
+    // Listing an empty view again waits just the same.
+    app.dispatch_action(Action::Reload);
+    loaded(&mut app, 2).await;
+    assert!(shown(&app).is_empty());
+
+    unflag(&temp, "hold");
+    listed(&mut app).await;
+    assert_eq!(shown(&app), ["a", "b", "c"]);
+    assert_eq!(current(&app), "a");
+    assert!(!app.list.loading());
+}
+
+#[tokio::test]
+async fn a_view_sorted_by_scores_shows_no_rows_until_they_are_in() {
+    let (mut app, temp) = awaiting_scores().await;
+    assert!(shown(&app).is_empty());
+    assert!(app.list.loading());
+    assert!(screen(&mut app).contains("Loading v..."));
+    type_keys(&mut app, "/a");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.live_notice(), Some("No match below in 0 loaded rows"));
+
+    unflag(&temp, "scores");
+    drain_until(&mut app, |app| !app.list.loading()).await;
+    assert_eq!(shown(&app), ["b", "c", "a"]);
+    assert_eq!(current(&app), "b");
+}
+
+#[tokio::test]
+async fn scores_that_come_before_the_list_has_ended_show_nothing_yet() {
+    let (mut app, temp) = list_app_with(OUT_OF_ORDER, BY_SCORE, "");
+    flag(&temp, "hold");
+    app.list.load();
+    drain_until(&mut app, |app| {
+        app.list.view().loaded() == 2 && app.list.view().scoring.is_none()
+    })
+    .await;
+    assert!(shown(&app).is_empty());
+
+    unflag(&temp, "hold");
+    listed(&mut app).await;
+    assert_eq!(shown(&app), ["b", "c", "a"]);
+}
+
+#[tokio::test]
+async fn leaving_the_sort_while_waiting_shows_what_has_come_and_another_sort_waits() {
+    let (mut app, temp) = list_app_with(OUT_OF_ORDER, BY_SCORE, "");
+    flag(&temp, "hold");
+    flag(&temp, "scores");
+    app.list.load();
+    loaded(&mut app, 2).await;
+
+    sort_by(&mut app, "name");
+    app.drain_status();
+    assert!(shown(&app).is_empty());
+
+    app.list.apply_sort(None);
+    assert_eq!(shown(&app), ["c", "a"]);
+}
+
+#[tokio::test]
+async fn a_sort_that_needs_no_scores_shows_a_list_that_has_ended() {
+    let (mut app, _temp) = awaiting_scores().await;
+    sort_by(&mut app, "name");
+    assert_eq!(shown(&app), ["a", "b", "c"]);
+    assert!(!app.list.loading());
+}
+
+#[tokio::test]
+async fn escape_while_a_sorted_list_loads_shows_what_has_come_in_order() {
+    let (mut app, temp) = list_app_with(OUT_OF_ORDER, BY_NAME, "");
+    flag(&temp, "hold");
+    app.list.load();
+    loaded(&mut app, 2).await;
+
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(shown(&app), ["a", "c"]);
+    assert_eq!(title_of(&app), "v · 2+");
+    assert!(!app.list.loading());
+}
+
+#[tokio::test]
+async fn escape_while_scores_are_awaited_gives_up_on_them() {
+    let (mut app, temp) = awaiting_scores().await;
+    let scoring = list_processes(&temp);
+
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(shown(&app), ["c", "a", "b"]);
+    assert_eq!(app.list.view().scoring_name(), None);
+    assert!(!app.list.loading());
+    ended(&mut app, scoring).await;
+    assert_eq!(shown(&app), ["c", "a", "b"]);
+}
+
+#[tokio::test]
+async fn escape_before_the_list_and_the_scores_are_in_gives_up_on_both() {
+    let (mut app, temp) = list_app_with(OUT_OF_ORDER, BY_SCORE, "");
+    flag(&temp, "hold");
+    flag(&temp, "scores");
+    app.list.load();
+    loaded(&mut app, 2).await;
+
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(shown(&app), ["c", "a"]);
+    assert_eq!(app.list.view().scoring_name(), None);
+    assert!(!app.list.loading());
+}
+
+#[tokio::test]
+async fn a_sorted_list_that_fails_part_way_shows_what_it_printed() {
+    let (mut app, _temp) = list_app_with("echo c; echo a; exit 1", BY_NAME, "");
+    app.list.load();
+    listed(&mut app).await;
+    assert_eq!(shown(&app), ["a", "c"]);
+    assert_eq!(app.errors.len(), 1);
+}
+
+#[tokio::test]
+async fn a_row_to_select_is_kept_while_scores_are_awaited() {
+    let (mut app, temp) = list_app_with(UNSORTED, BY_SCORE, "");
+    flag(&temp, "scores");
+    app.list.select("c".into());
+    app.list.load();
+    listed(&mut app).await;
+
+    unflag(&temp, "scores");
+    drain_until(&mut app, |app| !app.list.loading()).await;
+    assert_eq!(current(&app), "c");
+}
+
+#[tokio::test]
+async fn a_view_left_while_waiting_goes_on_waiting_or_is_ready_on_return() {
+    let (mut app, temp) = list_app_with(OUT_OF_ORDER, BY_NAME, "");
+    flag(&temp, "hold");
+    app.list.load();
+    loaded(&mut app, 2).await;
+
+    run_named(&mut app, "away");
+    app.go_back();
+    app.drain_status();
+    assert!(shown(&app).is_empty());
+
+    run_named(&mut app, "away");
+    unflag(&temp, "hold");
+    drain_until(&mut app, |app| app.lists().all(|list| !list.view().listing)).await;
+    app.go_back();
+    assert_eq!(shown(&app), ["a", "b", "c"]);
 }

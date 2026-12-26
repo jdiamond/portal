@@ -401,6 +401,14 @@ list command runs again, as for a reload, a
 with no score or field value go last, in the order they were listed. A view
 without sorts keeps the order they were listed in.
 
+A view with no rows yet that has a `field` or `score` sort in effect shows none
+until the list command has ended, and the score command too, so that rows don't
+move once they're on screen. A slow command therefore leaves the view empty,
+though [`Esc`](using-portal.md#stopping-a-list-thats-loading) shows what has come.
+Without such a sort, rows show as they are printed, as they do with a `vars`
+sort, which includes every [lazy list](#reading-a-long-list-as-you-scroll). Rows
+already showing stay through a reload, and are reordered when new scores arrive.
+
 While filtering, the best matches come first and the sort settles ties. Where
 the [list command filters](#letting-the-list-command-filter), the sort alone
 orders the rows.

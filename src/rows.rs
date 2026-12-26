@@ -39,6 +39,11 @@ impl Rows {
         &self.order
     }
 
+    /// Whether no item has been placed, shown or not, since the last `clear`.
+    pub(crate) fn is_blank(&self) -> bool {
+        self.matches.is_empty()
+    }
+
     /// Whether an item is among those shown.
     pub(crate) fn contains(&self, index: usize) -> bool {
         self.matches.get(index).is_some_and(Option::is_some)
@@ -168,6 +173,14 @@ impl Rows {
     pub(crate) fn clear(&mut self) {
         self.order.clear();
         self.matches.clear();
+        self.found.set(None);
+    }
+
+    /// Take over the items placed in `other`, which is left blank. The cursor
+    /// is this one's still.
+    pub(crate) fn take_placed(&mut self, other: &mut Rows) {
+        self.order = std::mem::take(&mut other.order);
+        self.matches = std::mem::take(&mut other.matches);
         self.found.set(None);
     }
 

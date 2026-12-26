@@ -135,6 +135,15 @@ this way. `F` and `P` in `git-repos` are `"matching"` actions. The rest, and `co
   stop.
 - Each view has its own selection, which `[` and `]` bring back with it.
 
+## While a view first loads
+
+Rows show as the list command prints them in a view that keeps the order they're
+printed in. A view that Portal sorts, or filters from the start, as with
+`portal foo`, shows none until the list has ended and any
+[scores](writing-views.md#sorting) are in, and then all at once. Placing rows as
+they came would move them under you as better ones arrived. The status bar says
+`Loading` meanwhile, and `Esc` shows what there is.
+
 ## Stopping a list that's loading
 
 While the status bar says Portal is loading, `Esc` (`clear`) stops it, and does
@@ -145,6 +154,11 @@ on whether the new ones have taken their place yet:
 - If the old rows are still on screen, the new list is dropped, its command and
   all, and they stay as they were, `outdated` if they were.
 - Otherwise the rows read stay, and the title keeps its `+`.
+
+Rows that were [waiting to show](#while-a-view-first-loads) show now, sorted as
+far as can be. Scores still to come are given up on and their command stopped,
+so nothing reorders the rows later. With the list already ended, that is all
+`Esc` does.
 
 A stopped list stays stopped, however far you scroll, until you ask for more
 with `G`, a reload, or a new filter or `vars` sort. Its command isn't killed, so

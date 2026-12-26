@@ -1136,3 +1136,73 @@ async fn a_row_moved_to_at_the_prompt_is_kept_as_better_matches_stream_in() {
         assert_eq!(current(&app), if moved { "xab" } else { "ab" });
     }
 }
+
+/// Prints two matches of `ab`, then the best one once `go` is there.
+const BEST_LAST: &str =
+    r#"echo xab; echo xxab; while [ ! -e "$dir/go" ]; do sleep 0.01; done; echo ab"#;
+
+#[tokio::test]
+async fn a_list_filtered_from_the_start_shows_no_rows_until_it_has_ended() {
+    let (mut app, temp) = list_app_with(BEST_LAST, "", "");
+    app.list.start_with_filter("ab".into());
+    app.list.load();
+    loaded(&mut app, 2).await;
+    assert!(shown(&app).is_empty());
+    assert!(app.list.loading());
+
+    // Another filter still ranks them.
+    filter_by(&mut app, "xab");
+    assert!(shown(&app).is_empty());
+
+    filter_by(&mut app, "ab");
+    flag(&temp, "go");
+    listed(&mut app).await;
+    assert_eq!(shown(&app), ["ab", "xab", "xxab"]);
+}
+
+#[tokio::test]
+async fn clearing_the_filter_of_an_unsorted_list_shows_what_has_come() {
+    let (mut app, _temp) = list_app_with(BEST_LAST, "", "");
+    app.list.start_with_filter("ab".into());
+    app.list.load();
+    loaded(&mut app, 2).await;
+
+    app.list.clear_filter();
+    assert_eq!(shown(&app), ["xab", "xxab"]);
+}
+
+#[tokio::test]
+async fn a_filter_typed_while_an_unsorted_list_loads_hides_no_rows() {
+    let (mut app, _temp) = list_app_with(BEST_LAST, "", "");
+    app.list.load();
+    loaded(&mut app, 2).await;
+
+    type_keys(&mut app, "=ab");
+    assert_eq!(shown(&app), ["xab", "xxab"]);
+}
+
+#[tokio::test]
+async fn a_filter_typed_or_cleared_while_a_sorted_view_waits_shows_no_rows() {
+    let sort = "default_sort = \"name\"\nsorts.name = { field = \"name\" }";
+    let (mut app, _temp) = list_app_with(BEST_LAST, sort, "");
+    app.list.load();
+    loaded(&mut app, 2).await;
+
+    type_keys(&mut app, "=ab");
+    assert!(shown(&app).is_empty());
+    press(&mut app, KeyCode::Enter);
+    app.list.clear_filter();
+    assert!(shown(&app).is_empty());
+}
+
+#[tokio::test]
+async fn a_filter_typed_before_an_unsorted_lists_first_row_holds_nothing_back() {
+    let list = r#"while [ ! -e "$dir/go" ]; do sleep 0.01; done; echo ab; sleep 5"#;
+    let (mut app, temp) = list_app_with(list, "", "");
+    app.list.load();
+
+    type_keys(&mut app, "=ab");
+    flag(&temp, "go");
+    loaded(&mut app, 1).await;
+    assert_eq!(shown(&app), ["ab"]);
+}

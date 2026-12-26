@@ -453,3 +453,31 @@ async fn a_startup_filter_acts_on_a_lazy_list_with_one_match() {
         assert_eq!(app.jump_to_only_match(), jumps, "{list}");
     }
 }
+
+/// Sorts by scores that are slow to come.
+const SLOW_SCORES: &str = r#"default_action = "enter"
+default_sort = "used"
+sorts.used = { score = "sleep 5" }"#;
+
+#[tokio::test]
+async fn a_single_startup_match_is_jumped_to_without_waiting_for_scores() {
+    let (mut app, temp) = startup_app("printf 'alpha\\nbeta\\n'", Some("beta"), "", SLOW_SCORES);
+    app.list.load();
+    app.await_direct_jump().await;
+
+    assert!(app.jump_to_only_match());
+    let script = std::fs::read_to_string(temp.path().join("handoff")).unwrap();
+    assert!(script.contains("ITEM='beta'"), "got: {script}");
+}
+
+#[tokio::test]
+async fn several_startup_matches_of_a_sorted_view_are_still_waited_for() {
+    let (mut app, _temp) = startup_app("printf 'alpha\\nalps\\n'", Some("al"), "", SLOW_SCORES);
+    app.list.load();
+    app.await_direct_jump().await;
+    assert!(!app.jump_to_only_match());
+    app.list.hold_back();
+
+    assert!(shown(&app).is_empty());
+    assert!(app.list.loading());
+}
