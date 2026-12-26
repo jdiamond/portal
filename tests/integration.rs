@@ -273,8 +273,19 @@ fn the_built_in_views_that_are_handed_values_show_the_full_path_in_their_titles(
     }
     let commits = commits_view();
     assert_eq!(
-        title(&commits, &[("repo", "/code"), ("rev", "refs/heads/x")]),
-        "Commits: /code, refs/heads/x"
+        title(&commits, &[("repo", "/code"), ("rev", "v1.0")]),
+        "Commits: /code, v1.0"
+    );
+    assert_eq!(
+        title(
+            &commits,
+            &[
+                ("repo", "/code"),
+                ("rev", "refs/heads/x"),
+                ("rev_name", "x")
+            ]
+        ),
+        "Commits: /code, x"
     );
     assert_eq!(
         title(&commits, &[("repo", "/code"), ("rev", "HEAD")]),

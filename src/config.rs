@@ -4005,6 +4005,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             panic!("`commits` goes to a view");
         };
         assert_eq!(commits.with["rev"].source(), "{item.id}");
+        assert_eq!(commits.with["rev_name"].source(), "{item.name}");
         assert_eq!(named("git-commits").vars["rev"].as_str(), Some("HEAD"));
         for name in ["switch", "delete", "fetch"] {
             let command = shell(&view.actions[name]);

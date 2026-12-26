@@ -127,11 +127,12 @@ title bar shows its full path.
 
 `c` on a repository in `git-repos`, or on a worktree in `git-worktrees`, goes
 here: the history of its `HEAD`, newest first. From
-[`git-branches`](#git-branches) it is the history of that branch; the `rev` var says what to list, `HEAD` unless set. It is a
+[`git-branches`](#git-branches) it is the history of that branch; the `rev` var
+says what to list, `HEAD` unless set. It is a
 [lazy list](writing-views.md#reading-a-long-list-as-you-scroll), so it opens at once however
 long the history is. Branch and tag names come before the subject. A narrow
 terminal leaves out the author and age. The title bar shows the repository's full
-path, and after it the `rev` unless that is `HEAD`.
+path, and after it the branch, or the `rev` unless that is `HEAD`.
 
 | Key | Action in `git-commits` |
 |---|---|

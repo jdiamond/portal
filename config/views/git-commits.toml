@@ -2,7 +2,7 @@
 # far as you scroll, so that it opens at once however long it is. Git does the
 # filtering and sorting.
 label = "Commits"
-title = '{"Commits: " + absolute(vars.repo) + (vars.rev == "HEAD" ? "" : ", " + vars.rev)}'
+title = '{"Commits: " + absolute(vars.repo) + (vars.rev_name != "" ? ", " + vars.rev_name : vars.rev == "HEAD" ? "" : ", " + vars.rev)}'
 hidden = true
 empty = "No commits yet"
 default_action = "show"
@@ -15,6 +15,8 @@ default_sort = "newest"
 repo = "."
 # What to list the history of. Going here from `git-branches` sets it.
 rev = "HEAD"
+# What the title calls it, where that is shorter than `rev`.
+rev_name = ""
 # The filter, and what a sort adds to `git log`.
 grep = ""
 direction = ""

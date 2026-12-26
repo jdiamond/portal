@@ -293,8 +293,9 @@ a given field set, as a piece of a bar (see `bars`).
 
 ### title-fit — Choose how a long title fits
 
-A title too long is cut at its start (see `title-format` under Done). Later, if
-wanted: which end to cut, or the room there is for the title as a variable of the
+A title too long is cut at its start (see `title-format` under Done), so at 40
+columns a path often leaves no room for what the view is. A function that writes
+the home directory as `~` would help most. Later, if wanted: which end to cut, or the room there is for the title as a variable of the
 expression, with functions to shorten text to it; and counts over the items (see
 `item-counts`).
 

@@ -170,7 +170,7 @@ git -C "$repo" branch --quiet "$flag" -- {{name}}
 ''', mode = "background", run_on = "selected", refresh = "list", help = "Delete selected branches" }
 fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }
 # The full name of the branch, so that a tag of the same name isn't taken.
-commits = { view = "git-commits", with = { repo = '{vars.repo}', rev = '{item.id}' }, help = "List its commits" }
+commits = { view = "git-commits", with = { repo = '{vars.repo}', rev = '{item.id}', rev_name = '{item.name}' }, help = "List its commits" }
 worktrees = { view = "git-worktrees", with = { repo = '{vars.repo}' }, help = "List the worktrees" }
 copy = { copy = '{item.name}', help = "Copy name" }
 
