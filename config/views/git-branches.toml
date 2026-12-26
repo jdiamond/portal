@@ -1,0 +1,182 @@
+# The `git-branches` view: the local branches of one repository, with what helps to
+# tell whether each can go, and switching to one. Like `git-worktrees`, it lists
+# from local refs only, so run `fetch` first.
+label = "Branches"
+hidden = true
+empty = "No branches"
+default_action = "switch"
+default_sort = "newest"
+search_fields = ["name"]
+
+[vars]
+# The repository to list. `.` is where Portal started, and going here from
+# `git-repos` or `git-worktrees` sets it.
+repo = "."
+
+# One row per local branch. `remote` and `merged` mean what they do in
+# `git-worktrees`.
+#
+# There can be hundreds of branches, so Git is asked about all of them at once,
+# and `jq` puts the answers together.
+[list]
+format = "jsonl"
+key_field = "id"
+command = '''
+# The directory all worktrees of the repository share, which is what a bare
+# repository is.
+common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || {
+  echo "$repo is not a Git repository" >&2
+  exit 1
+}
+
+# What a branch is compared with to say whether it has been merged.
+base=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)
+if [ -z "$base" ]; then
+  for candidate in origin/main origin/master main master; do
+    if git -C "$repo" rev-parse -q --verify "$candidate^{commit}" >/dev/null 2>&1; then
+      base=$candidate
+      break
+    fi
+  done
+fi
+
+# Each line says what it is about first: `R` a branch on a remote, `B` that there
+# is something to have merged into, `M` a merged branch, and `H` a local one.
+# No branch name can hold the separator. The worktree's path is last, since a
+# path can hold anything.
+remotes=$(git -C "$repo" for-each-ref --format='R%1f%(refname:lstrip=3)' refs/remotes) || exit 1
+merged=
+if [ -n "$base" ] && git -C "$repo" rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1; then
+  merged=$(echo B; git -C "$repo" for-each-ref --merged="$base" --format='M%1f%(refname)' refs/heads) || exit 1
+fi
+heads=$(git -C "$repo" for-each-ref \
+  --format='H%1f%(HEAD)%1f%(refname)%1f%(upstream)%1f%(upstream:track)%1f%(committerdate:unix)%1f%(committerdate:relative)%1f%(worktreepath)' \
+  refs/heads) || exit 1
+
+printf '%s\n' "$remotes" "$merged" "$heads" | jq -Rnc --arg common "$common" '
+  def count($word): [capture($word + " (?<n>[0-9]+)").n | tonumber] | first // null;
+  foreach (inputs | split("\u001f")) as $line (
+    {remote: {}, merged: {}, base: false};
+    if $line[0] == "R" then .remote[$line[1]] = true
+    elif $line[0] == "B" then .base = true
+    elif $line[0] == "M" then .merged[$line[1]] = true
+    else . end;
+    select($line[0] == "H")
+    | . as $known
+    | $line[1:] as [$head, $ref, $upstream, $track, $committed, $age]
+    | ($line[7:] | join("\u001f")) as $at
+    | ($ref | ltrimstr("refs/heads/")) as $name
+    # A bare repository has its `HEAD` there, which is not checking it out.
+    | (if $at == $common then "" else $at end) as $path
+    | ($head == "*" and $at != $common) as $current
+    | ($upstream | startswith("refs/remotes/")) as $tracks
+    | ($track | count("ahead")) as $ahead
+    | ($track | count("behind")) as $behind
+    | {id: $ref, name: $name, current: $current,
+       remote: (if $tracks then (if $track == "[gone]" then "gone" else "tracking" end)
+                elif $known.remote[$name] then "pushed"
+                else "local" end),
+       ahead: $ahead, behind: $behind,
+       even: ($upstream != "" and $track == ""),
+       merged: (if $known.base then $known.merged[$ref] == true else null end),
+       age: $age, committed: ($committed | tonumber? // null),
+       worktree: (if $current or $path == "" then null else $path | split("/") | last end),
+       worktree_path: (if $path == "" then null else $path end)}
+  )
+'
+'''
+
+[sorts.newest]
+label = "newest first"
+field = "committed"
+order = "desc"
+
+[sorts.name]
+field = "name"
+
+[sorts.oldest]
+label = "oldest first"
+field = "committed"
+order = "asc"
+
+[table]
+show_header = true
+# The branch keeps 20 columns, so in a narrow terminal the last ones go.
+column_spacing = 1
+
+# `*` is the branch checked out in the repository listed.
+[[table.columns]]
+header = "Branch"
+width = "min:20"
+elements = [
+  { selector = "current", format = '{value == true ? "*" : " "}', class = "accent" },
+  { selector = "name" },
+]
+
+[[table.columns]]
+header = "Remote"
+selector = "remote"
+class = '{value == "gone" ? "success" : value == "local" ? "warning" : "muted"}'
+width = 8
+
+# A count is `null` when it is zero or there is no upstream.
+[[table.columns]]
+header = "Ahead/Behind"
+width = "pct:15"
+elements = [
+  { selector = "ahead", format = '{value != null ? "↑" + string(value) : ""}', class = "warning" },
+  { selector = "behind", format = '{value != null ? "↓" + string(value) : ""}', class = "error" },
+  { selector = "even", format = '{value == true ? "—" : ""}', class = "muted" },
+]
+
+[[table.columns]]
+header = "Merged"
+selector = "merged"
+format = '{value == true ? "merged" : ""}'
+class = "success"
+width = 6
+
+[[table.columns]]
+header = "Last commit"
+selector = "age"
+class = "muted"
+width = "pct:18"
+
+# Another worktree that has the branch checked out, by its directory's name.
+[[table.columns]]
+header = "Worktree"
+selector = "worktree"
+class = "info"
+width = "pct:10"
+
+[actions]
+up = { view = "git-repos", select = '{absolute(vars.repo)}', help = "List the repositories" }
+# Git refuses where changes would be lost or another worktree has the branch,
+# and what it says is the error to read (`e`). `--no-guess` keeps a name that is
+# gone from being made again from a remote's.
+switch = { run = 'git -C "$repo" switch --quiet --no-guess -- {{name}}', mode = "background", refresh = "list", invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Switch to branch" }
+# `git branch -d` refuses one that isn't merged into its upstream, or into
+# `HEAD` without one. A squash merge never looks merged, so a branch whose
+# remote is gone is deleted with `-D` instead. Leave `background_limit` unset:
+# each writes `.git/config`, and Git fails rather than wait while another does.
+delete = { confirm = '''{count > 1
+  ? "Delete " + string(count) + " branches, if they are merged, forcing those whose remote is gone?"
+  : "Delete branch " + item.name
+    + (item.remote == "gone" ? ", forcing it, since its remote is gone?" : ", if it is merged?")}''', run = '''
+flag=-d
+[ {{remote}} = gone ] && flag=-D
+git -C "$repo" branch --quiet "$flag" -- {{name}}
+''', mode = "background", run_on = "selected", refresh = "list", help = "Delete selected branches" }
+fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }
+# The full name of the branch, so that a tag of the same name isn't taken.
+commits = { view = "git-commits", with = { repo = '{vars.repo}', rev = '{item.id}' }, help = "List its commits" }
+worktrees = { view = "git-worktrees", with = { repo = '{vars.repo}' }, help = "List the worktrees" }
+copy = { copy = '{item.name}', help = "Copy name" }
+
+[keybindings]
+"h" = "up"
+"d" = "delete"
+"f" = "fetch"
+"c" = "commits"
+"w" = "worktrees"
+"y" = "copy"

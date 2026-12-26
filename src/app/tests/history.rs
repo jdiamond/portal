@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn back_and_forward_restore_each_view_as_it_was_left() {
-    let (_temp, mut app) = app_with(BOUND, &[("git", "branches"), ("other", "other")]);
+    let (_temp, mut app) = app_with(BOUND, &["branches", "other"]);
     for id in ["one", "two", "three"] {
         app.view.upsert_item(Item::new(id));
     }
@@ -44,53 +44,77 @@ async fn back_and_forward_restore_each_view_as_it_was_left() {
 }
 
 /// A file whose first view lists repositories and can go to views about one.
-const REPOS: &str = r#"
-[views.repos.list]
-command = "true"
-[views.repos.actions]
-branches = { view = "branches", with = { repo = '{item.path}' }, help = "Its branches" }
-bare = { view = "tags" }
-[views.repos.keybindings]
-"b" = "branches"
-"t" = "bare"
-
-[views.branches.list]
-command = "true"
-[views.branches.vars]
-repo = "."
-untouched = "x"
-[views.branches.actions]
-commits = { view = "commits" }
-other = { view = "elsewhere" }
-up = { view = "branches", with = { repo = '{vars.repo + "/.."}' } }
-pin = { view = "commits", with = { repo = "/pinned" } }
-[views.branches.keybindings]
-"c" = "commits"
-"o" = "other"
-"u" = "up"
-"p" = "pin"
-
-[views.commits.list]
-command = "true"
-[views.commits.vars]
-repo = "."
-
-[views.elsewhere.list]
-command = "true"
-
-[views.tags.list]
-command = "true"
-
+const REPOS: (&str, &[(&str, &str)]) = (
+    r#"
 [keybindings]
 "j" = "navigate_down"
 "[" = "back"
 "]" = "forward"
 "a" = "action_menu"
-"#;
+"#,
+    &[
+        (
+            "repos",
+            r#"
+[list]
+command = "true"
+[actions]
+branches = { view = "branches", with = { repo = '{item.path}' }, help = "Its branches" }
+bare = { view = "tags" }
+[keybindings]
+"b" = "branches"
+"t" = "bare"
+"#,
+        ),
+        (
+            "branches",
+            r#"
+[list]
+command = "true"
+[vars]
+repo = "."
+untouched = "x"
+[actions]
+commits = { view = "commits" }
+other = { view = "elsewhere" }
+up = { view = "branches", with = { repo = '{vars.repo + "/.."}' } }
+pin = { view = "commits", with = { repo = "/pinned" } }
+[keybindings]
+"c" = "commits"
+"o" = "other"
+"u" = "up"
+"p" = "pin"
+"#,
+        ),
+        (
+            "commits",
+            r#"
+[list]
+command = "true"
+[vars]
+repo = "."
+"#,
+        ),
+        (
+            "elsewhere",
+            r#"
+[list]
+command = "true"
+"#,
+        ),
+        (
+            "tags",
+            r#"
+[list]
+command = "true"
+"#,
+        ),
+    ],
+);
 
 /// An app on `REPOS`, listing these repositories by path.
 fn app_on_repos(paths: &[&str]) -> App {
-    let mut app = App::new(Config::from_str(REPOS).unwrap(), None, None);
+    let mut app = App::new(Config::with_views(REPOS.0, REPOS.1).unwrap(), None, None);
     for path in paths {
         let mut item = Item::new(*path);
         item.set_value("path", serde_json::Value::String((*path).into()));
@@ -236,15 +260,12 @@ async fn a_goto_can_hand_over_text_as_it_is() {
 }
 
 #[tokio::test]
-async fn values_carry_to_the_views_that_declare_them_and_no_others() {
+async fn nothing_carries_to_another_view_but_what_the_goto_passes() {
     let mut app = app_on_repos(&["/code/one"]);
     press_all(&mut app, &[KeyCode::Char('b'), KeyCode::Char('c')]);
-    assert_eq!(app.view.config.name, "commits");
-    assert_eq!(args(&app), [("repo", "/code/one")]);
 
-    press_all(&mut app, &[KeyCode::Char('['), KeyCode::Char('o')]);
-    assert_eq!(app.view.config.name, "elsewhere");
-    assert!(app.view.args.is_empty(), "it declares no `repo` to fill");
+    assert_eq!(app.view.config.name, "commits");
+    assert!(app.view.args.is_empty(), "it has a `repo`, at its default");
 }
 
 #[tokio::test]
@@ -313,31 +334,47 @@ async fn views_opened_with_values_are_let_go_once_history_forgets_them() {
 }
 
 /// A file whose first view can go to a list of letters, with the cursor on one.
-const LETTERS: &str = r#"
-[views.repos.list]
+const LETTERS: (&str, &[(&str, &str)]) = (
+    "",
+    &[
+        (
+            "repos",
+            r#"
+[list]
 command = "true"
-[views.repos.actions]
+[actions]
 at_c = { view = "letters", select = "c" }
 at_item = { view = "letters", select = '{item.path}' }
 at_none = { view = "letters", select = '{item.nothing}' }
 at_nowhere = { view = "letters", select = "zzz" }
 at_root = { view = "letters", select = '{absolute(vars.where)}' }
-[views.repos.vars]
+[vars]
 where = "/a/b/../c"
-[views.repos.keybindings]
+[keybindings]
 "c" = "at_c"
 "i" = "at_item"
 "n" = "at_none"
 "z" = "at_nowhere"
 "r" = "at_root"
-
-[views.letters.list]
+"#,
+        ),
+        (
+            "letters",
+            r#"
+[list]
 command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
-"#;
+"#,
+        ),
+    ],
+);
 
 /// An app on `LETTERS`, with one repository to select from.
 fn app_on_letters() -> App {
-    let mut app = App::new(Config::from_str(LETTERS).unwrap(), None, None);
+    let mut app = App::new(
+        Config::with_views(LETTERS.0, LETTERS.1).unwrap(),
+        None,
+        None,
+    );
     let mut item = Item::new("/code/one");
     item.set_value("path", serde_json::Value::String("d".into()));
     app.view.upsert_item(item);
@@ -466,7 +503,6 @@ async fn going_to_what_is_already_on_screen_goes_nowhere() {
     listed(&mut app).await;
     let history = app.back.len();
 
-    go_to(&mut app, "v", &[]);
     go_to(&mut app, "v", &[("q", "c")]);
     assert_eq!(app.back.len(), history);
     assert!(!app.view.listing, "not listed again");

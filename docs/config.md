@@ -8,22 +8,22 @@ To change a view without editing its file, say only what differs. In
 `config.toml`:
 
 ```toml
-[views.repos.vars]
+[views.git-repos.vars]
 roots = ["~/src"]
 
-[views.repos.actions]
+[views.git-repos.actions]
 lazygit = false             # remove an action and its keys
 
-[views.repos.actions.pull]
+[views.git-repos.actions.pull]
 help = "Fast-forward"       # change one setting of an action
 
-[views.repos.keybindings]
+[views.git-repos.keybindings]
 "g" = "fetch"               # add a key
 "P" = false                 # turn one off here
 ```
 
-These apply when the file you open has a view of that name. Otherwise they are
-neither used nor checked, since the view may be in another file, so check the
+Each `[views.NAME]` table is laid over the view of that name when its file is
+read. One that matches no view is neither used nor checked, so check the
 spelling if a change seems to do nothing.
 
 - Tables merge key by key. Other values, including lists (such as
@@ -36,8 +36,9 @@ spelling if a change seems to do nothing.
   doesn't bind it. A key of a removed action is only no longer the view's, so a
   global binding of it applies.
 - A tweak can set the vars a view declares, and can't add one.
-- `hidden = true` hides a view; `hidden = false` unhides a hidden view through
-  an overlay. To hide a built-in, set it in `config.toml`:
+- `hidden = true` leaves a view out of the view picker and `--list-views`, and
+  `hidden = false` puts a hidden one back. To hide a built-in, set it in
+  `config.toml`:
 
   ```toml
   [views.npm-global]
@@ -62,13 +63,12 @@ leaves it open: a key for one closes it and does that, `Enter` for the default
 action included. `Esc`, `Ctrl+C`, and `?` close it. Keys for anything not
 shown do nothing, even a key bound straight to the default action.
 
-There are two levels, with the same syntax. A view's `[views.NAME.keybindings]` apply
-only while it is on screen and take precedence over the global `[keybindings]`,
-which belong in `config.toml`. A global key can name a built-in action such as
+There are two levels, with the same syntax. A view's `[keybindings]`, or
+`[views.NAME.keybindings]` in `config.toml`, apply only while it is on screen
+and take precedence over the global `[keybindings]`, which belong in
+`config.toml`. A global key can name a built-in action such as
 `quit` or an action of the view on screen, or hold an action of its own, written
-as in a view's [actions](actions.md#actions). A view key can do the same, and
-only there can an action of its own name another view, with `view` or
-`invalidates`.
+as in a view's [actions](actions.md#actions). A view key can do the same.
 `false` in place of any of these turns a key off: in a view, a global key
 too.
 
@@ -179,7 +179,6 @@ right, or nothing there when unsorted. A view sets its own words with `label`,
 and a sort with its own `label`. Without one, the name is shown:
 
 ```toml
-[views.repos]
 label = "Repositories"
 ```
 
@@ -190,7 +189,7 @@ changes its own in its `[table]`:
 ```toml
 border = "rounded"          # "full", "rounded", "top" (the default) or "none"
 
-[views.repos.table]
+[views.git-repos.table]
 border = "none"
 ```
 
@@ -200,7 +199,6 @@ where the rows would be: it is loading, its listing failed or was stopped,
 what that last one means with `empty`, in plain text:
 
 ```toml
-[views.brew]
 empty = "Everything is up to date"
 ```
 

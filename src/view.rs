@@ -102,7 +102,7 @@ pub(crate) struct UpdateOutcome {
     /// What went wrong: the name of the item, view, or action, and the message.
     pub errors: Vec<(String, String)>,
     /// What actions made stale in other views, and of which file.
-    pub invalidations: Vec<(String, Invalidation)>,
+    pub invalidations: Vec<Invalidation>,
 }
 
 /// What to restore on returning to a view.
@@ -128,19 +128,16 @@ pub(crate) struct Sought {
 /// What an item's elements show: for each column, for each of its elements.
 pub(crate) type Cells = Arc<Vec<Vec<Rendered>>>;
 
-/// A view of a file, and the values it was opened with for some of its vars:
+/// A view, and the values it was opened with for some of its vars:
 /// what history keeps, and what tells one instance of a view from another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Location {
-    pub file: String,
     pub view: String,
     /// Sorted by var name.
     pub args: Vec<(String, String)>,
 }
 
 pub struct View {
-    /// The view file it came from.
-    pub file: String,
     /// The values it was opened with, which stand in for its vars' defaults.
     pub(crate) args: Vec<(String, String)>,
     /// The row to put the cursor on once the list has it. Dropped when the
@@ -326,7 +323,6 @@ impl View {
             scored: HashSet::new(),
             scoring: None,
             vars,
-            file: String::new(),
             args,
             sought: None,
             reload_on_return: false,
@@ -389,7 +385,6 @@ impl View {
     /// Which view this is, and what it was opened with.
     pub(crate) fn location(&self) -> Location {
         Location {
-            file: self.file.clone(),
             view: self.config.name.clone(),
             args: self.args.clone(),
         }
@@ -441,9 +436,7 @@ impl View {
     }
 
     /// What it was opened with, but for the filter, which is as it is now.
-    /// This is what goes on to other views: what a sort sets stays with the
-    /// sort.
-    pub(crate) fn carried_args(&self) -> Vec<(String, String)> {
+    pub(crate) fn args_now(&self) -> Vec<(String, String)> {
         let mut args = self.args.clone();
         if let (Some(name), Some(value)) = (self.filter_var(), self.filter_value()) {
             set_var(&mut args, name, value);
@@ -455,7 +448,7 @@ impl View {
     /// The values that stand in for the view's vars in an expression: what it
     /// was opened with, and what the sort and the filter have set since.
     pub(crate) fn current_args(&self) -> Vec<(String, String)> {
-        let mut args = self.carried_args();
+        let mut args = self.args_now();
         for (name, value) in self.sort_vars() {
             set_var(&mut args, name, value);
         }
@@ -948,9 +941,7 @@ impl View {
                 } => {
                     outcome.reload |= reload;
                     if let Some(invalidation) = invalidates {
-                        outcome
-                            .invalidations
-                            .push((self.file.clone(), *invalidation));
+                        outcome.invalidations.push(*invalidation);
                     }
                     finish(&mut self.actions_running, &id);
                     if let Some(message) = error {
@@ -1150,14 +1141,17 @@ mod tests {
 
     #[tokio::test]
     async fn command_view_turns_output_lines_into_items() {
-        let config = Config::from_str(
-            r#"
-[views.plain]
-[views.plain.list]
+        let config = Config::with_views(
+            "",
+            &[(
+                "plain",
+                r#"
+[list]
 command = "printf 'alpha\\nbeta\\n'"
-[views.plain.table]
+[table]
 show_header = false
 "#,
+            )],
         )
         .unwrap();
         let mut view = View::from_config(config.active_view());
@@ -1175,8 +1169,11 @@ show_header = false
     #[tokio::test]
     async fn text_that_isnt_utf8_is_listed_and_scored_with_the_bytes_replaced() {
         let command = "printf '1 J\\366rg\\n2 next\\n'";
-        let config =
-            Config::from_str(&format!("[views.v.list]\ncommand = '''{command}'''\n")).unwrap();
+        let config = Config::with_views(
+            "",
+            &[("v", &format!("[list]\ncommand = '''{command}'''\n"))],
+        )
+        .unwrap();
         let mut view = View::from_config(config.active_view());
 
         view.load_items().await.unwrap();
@@ -1189,12 +1186,15 @@ show_header = false
 
     #[tokio::test]
     async fn command_view_reports_nonzero_exit_and_stderr() {
-        let config = Config::from_str(
-            r#"
-[views.broken]
-[views.broken.list]
+        let config = Config::with_views(
+            "",
+            &[(
+                "broken",
+                r#"
+[list]
 command = "echo list-failed >&2; exit 1"
 "#,
+            )],
         )
         .unwrap();
         let mut view = View::from_config(config.active_view());
@@ -1206,14 +1206,19 @@ command = "echo list-failed >&2; exit 1"
 
     #[tokio::test]
     async fn command_view_rejects_a_list_line_over_the_limit() {
-        let config = Config::from_str(&format!(
-            r#"
-[views.big]
-[views.big.list]
+        let config = Config::with_views(
+            "",
+            &[(
+                "big",
+                &format!(
+                    r#"
+[list]
 command = '''awk 'BEGIN {{ for (i = 0; i < {limit}; i++) printf("%c", 97) }}' '''
 "#,
-            limit = process::LINE_LIMIT + 1
-        ))
+                    limit = process::LINE_LIMIT + 1
+                ),
+            )],
+        )
         .unwrap();
         let mut view = View::from_config(config.active_view());
 
@@ -1224,14 +1229,10 @@ command = '''awk 'BEGIN {{ for (i = 0; i < {limit}; i++) printf("%c", 97) }}' ''
 
     #[tokio::test]
     async fn list_error_keeps_only_the_tail_of_stderr() {
-        let config = Config::from_str(&format!(
-            r#"
-[views.noisy]
-[views.noisy.list]
+        let config = Config::with_views("", &[("noisy", &format!(r#"
+[list]
 command = '''awk 'BEGIN {{ printf("START") > "/dev/stderr"; for (i = 0; i < {}; i++) printf("x") > "/dev/stderr"; printf("TAIL") > "/dev/stderr"; exit 1 }}' '''
-"#,
-            process::STDERR_LIMIT * 2
-        ))
+"#, process::STDERR_LIMIT * 2))])
         .unwrap();
         let mut view = View::from_config(config.active_view());
 
@@ -1266,8 +1267,8 @@ command = '''awk 'BEGIN {{ printf("START") > "/dev/stderr"; for (i = 0; i < {}; 
                 "line 1: it has no `id`",
             ),
         ] {
-            let config = format!("[views.v.list]\ncommand = '''{command}'''\n{format}\n");
-            let config = Config::from_str(&config).unwrap();
+            let config = format!("[list]\ncommand = '''{command}'''\n{format}\n");
+            let config = Config::with_views("", &[("v", &config)]).unwrap();
             let mut view = View::from_config(config.active_view());
 
             let error = view.load_items().await.unwrap_err().to_string();
@@ -1291,15 +1292,18 @@ command = '''awk 'BEGIN {{ printf("START") > "/dev/stderr"; for (i = 0; i < {}; 
 
     #[tokio::test]
     async fn tsv_view_uses_list_fields_and_upserts_complete_rows() {
-        let config = Config::from_str(
-            r#"
-[views.packages]
-[views.packages.list]
+        let config = Config::with_views(
+            "",
+            &[(
+                "packages",
+                r#"
+[list]
 command = "printf 'p1\\tPortal\\t7\\np1\\tPortal\\t\\np2\\tOther\\t3\\n'"
 format = "tsv"
 fields = ["id", "name", "downloads"]
 key_field = "id"
 "#,
+            )],
         )
         .unwrap();
         let mut view = View::from_config(config.active_view());
@@ -1320,15 +1324,12 @@ key_field = "id"
 
     #[tokio::test]
     async fn jsonl_view_merges_patches_by_key_and_clears_null_fields() {
-        let config = Config::from_str(
-            r#"
-[views.packages]
-[views.packages.list]
+        let config = Config::with_views("", &[("packages", r#"
+[list]
 command = '''printf '%s\n' '{"id":"a","name":"Alpha","downloads":12,"ready":false}' '{"id":"a","downloads":null}' '{"id":"b","name":"Beta"}' '{"id":"c","downloads":4}' '''
 format = "jsonl"
 key_field = "id"
-"#,
-        )
+"#)])
         .unwrap();
         let mut view = View::from_config(config.active_view());
 
@@ -1348,18 +1349,23 @@ key_field = "id"
     }
     /// A view with one column that shows `selector`.
     fn column_view(selector: &str) -> View {
-        let config = Config::from_str(&format!(
-            r#"
-[views.cells]
-[views.cells.list]
+        let config = Config::with_views(
+            "",
+            &[(
+                "cells",
+                &format!(
+                    r#"
+[list]
 command = "true"
-[views.cells.table]
+[table]
 show_header = false
-[[views.cells.table.columns]]
+[[table.columns]]
 selector = '{selector}'
 width = "fill"
 "#
-        ))
+                ),
+            )],
+        )
         .unwrap();
         View::from_config(config.active_view())
     }
@@ -1404,8 +1410,12 @@ width = "fill"
 
     #[test]
     fn a_row_listed_after_the_new_list_took_over_keeps_what_was_known() {
-        let config = Config::from_str(
-            "[views.v.vars]\nq = \"\"\n[views.v.list]\ncommand = \"true\"\nfilter_var = \"q\"\n",
+        let config = Config::with_views(
+            "",
+            &[(
+                "v",
+                "[vars]\nq = \"\"\n[list]\ncommand = \"true\"\nfilter_var = \"q\"\n",
+            )],
         )
         .unwrap();
         let mut view = View::from_config(config.active_view());
@@ -1433,8 +1443,12 @@ width = "fill"
 
     #[test]
     fn a_row_that_left_a_manual_view_comes_back_unasked_for() {
-        let config = Config::from_str(
-            "[views.v.list]\ncommand = \"true\"\n[views.v.details]\ncommand = \"true\"\nload = \"manual\"\n",
+        let config = Config::with_views(
+            "",
+            &[(
+                "v",
+                "[list]\ncommand = \"true\"\n[details]\ncommand = \"true\"\nload = \"manual\"\n",
+            )],
         )
         .unwrap();
         let mut view = View::from_config(config.active_view());
@@ -1454,8 +1468,12 @@ width = "fill"
 
     #[test]
     fn a_visible_view_records_nothing_as_asked_for() {
-        let config = Config::from_str(
-            "[views.v.list]\ncommand = \"true\"\n[views.v.details]\ncommand = \"true\"\n",
+        let config = Config::with_views(
+            "",
+            &[(
+                "v",
+                "[list]\ncommand = \"true\"\n[details]\ncommand = \"true\"\n",
+            )],
         )
         .unwrap();
         let mut view = View::from_config(config.active_view());
@@ -1507,13 +1525,9 @@ width = "fill"
     /// A view with details and a sort by score, and the sending ends of the
     /// channels its listing and its details and scores report on. Nothing runs.
     fn reporting_view() -> (View, UpdateSender, UpdateSender) {
-        let config = Config::from_str(
-            "[views.v.list]\ncommand = \"true\"\n[views.v.details]\ncommand = \"true\"\n\
-             [views.v.sorts.used]\nscore = \"true\"\n",
-        )
+        let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n[details]\ncommand = \"true\"\n[sorts.used]\nscore = \"true\"\n")])
         .unwrap();
         let mut view = View::from_config(config.active_view());
-        view.file = "file.toml".into();
         let (list, rx) = updates::channel(&view.wake);
         view.list_rx = Some(rx);
         let (status, rx) = updates::channel(&view.wake);
@@ -1681,7 +1695,7 @@ width = "fill"
 
         assert!(outcome.received && outcome.reload);
         assert_eq!(outcome.errors, [error("a's name", "no")]);
-        assert_eq!(outcome.invalidations, [("file.toml".into(), invalidation)]);
+        assert_eq!(outcome.invalidations, [invalidation]);
         assert!(view.stale.contains("a"));
         assert_eq!(view.actions_running.get("a"), Some(&1));
 

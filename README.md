@@ -48,7 +48,7 @@ function this defines. It runs `portal` and passes its arguments on. See
 ```bash
 p            # your default view
 p stickr     # one match jumps straight there; several open the list
-p -v repos   # another view, by name
+p -v git-repos # another view, by name
 ```
 
 With no config, Portal shows the [`dirs`](config/views/dirs.toml) view: every
@@ -72,13 +72,12 @@ something useful. Save this as `~/.config/portal/views/hosts.toml`, then run
 in your SSH config:
 
 ```toml
-[views.hosts]
 default_action = "connect"
 
-[views.hosts.list]
+[list]
 command = '''awk '$1 == "Host" && $2 !~ /[*?]/ { print $2 }' "$HOME/.ssh/config"'''
 
-[views.hosts.actions]
+[actions]
 connect = { run = "ssh {{name}}", mode = "handoff" }
 ```
 
@@ -89,15 +88,15 @@ view of SSH hosts, see the built-in
 
 ## Built-in views
 
-These views are built in, so `portal -v repos` works as it is. To change one,
+These views are built in, so `portal -v git-repos` works as it is. To change one,
 copy its file from [`config/views/`](config/views/) to
 `~/.config/portal/views/`, where your copy replaces the built-in one and doesn't
 change when Portal is updated. For example:
 
 ```sh
 mkdir -p ~/.config/portal/views
-curl -fsSL https://raw.githubusercontent.com/jdiamond/portal/main/config/views/repos.toml \
-  -o ~/.config/portal/views/repos.toml
+curl -fsSL https://raw.githubusercontent.com/jdiamond/portal/main/config/views/git-repos.toml \
+  -o ~/.config/portal/views/git-repos.toml
 ```
 
 Read a view before you use it: it's a shell script with a few columns around it.
@@ -105,15 +104,16 @@ Read a view before you use it: it's a shell script with a few columns around it.
 | View | Lists | Needs |
 |---|---|---|
 | [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one | Optional: `zoxide`, without which there's no frecency order |
-| [`repos`](config/views/repos.toml) | Repositories and their Git status, `w` goes to a repository's worktrees, `b` to its branches, and `c` to its commits | `git`, `jq`. Optional: `zoxide` for frecency order, `lazygit` for `l`, `yazi` for `y` |
+| [`git-repos`](config/views/git-repos.toml) | Repositories and their Git status, `w` goes to a repository's worktrees, `b` to its branches, and `c` to its commits | `git`, `jq`. Optional: `zoxide` for frecency order, `lazygit` for `l`, `yazi` for `y` |
+| [`git-worktrees`](config/views/git-worktrees.toml), [`git-branches`](config/views/git-branches.toml), [`git-commits`](config/views/git-commits.toml) | A repository's worktrees, branches, and history, reached from `git-repos`. Hidden from the view picker | `git` |
 | [`npm-global`](config/views/npm-global.toml) | Outdated global npm packages, upgraded with `u` | `npm`, `jq` |
 | [`brew`](config/views/brew.toml) | Outdated Homebrew formulae and casks: `u` upgrades the selected ones, `U` all, `o` opens release notes | `brew`, `jq` |
 | [`ssh`](config/views/ssh.toml) | Hosts named in your SSH config and the files it includes: `Enter` connects, `y` copies the name. No host is contacted before that | `ssh`, `jq` |
 
 ## Documentation
 
-- [Built-in views](docs/built-in-views.md): the keys and columns of `repos`,
-  `dirs`, and the views reached from `repos`.
+- [Built-in views](docs/built-in-views.md): the keys and columns of
+  `git-repos`, `dirs`, and the views reached from `git-repos`.
 - [Using Portal](docs/using-portal.md): switching views, searching, selecting
   rows, the bars, and shell integration.
 - [Writing views](docs/writing-views.md): view files, list commands, details,
@@ -132,4 +132,4 @@ Read a view before you use it: it's a shell script with a few columns around it.
   included
 - **TOML** config at `~/.config/portal/config.toml`
 - No daemon and no hidden state
-- `repos` leaves pushing and diffing changes to lazygit (`l` key)
+- `git-repos` leaves pushing and diffing changes to lazygit (`l` key)

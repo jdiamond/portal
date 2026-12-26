@@ -2,8 +2,8 @@
 
 Rust + Ratatui terminal UI for views defined in TOML: shell commands say what the
 items are, what to show about them, and what you can do with them. The built-in
-views are in `config/`, and `repos` (local directories and their Git status) is
-just one of them.
+views are in `config/`, and `git-repos` (local repositories and their Git
+status) is just one of them.
 
 - Portal runs a command only for something the user is looking at or asked to
   refresh.

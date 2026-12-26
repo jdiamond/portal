@@ -225,12 +225,12 @@ pub struct CommandConfig {
     /// How many of its commands run at once, however many times it is run. No
     /// effect outside the background.
     pub background_limit: BackgroundLimit,
-    /// What it changes in another view of the file, which is to run its commands
+    /// What it changes in another view, which is to run its commands
     /// again for those rows the next time they're on screen.
     pub invalidates: Option<Invalidates>,
 }
 
-/// Where an action takes you: another view of the same file.
+/// Where an action takes you: another view.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GotoConfig {
     pub view: String,
@@ -268,7 +268,7 @@ pub struct ActionConfig {
 pub enum Does {
     /// Run a shell command.
     Run(CommandConfig),
-    /// Open another view of the file.
+    /// Open another view.
     Goto(GotoConfig),
     /// Copy text to the clipboard, worked out from the current item.
     Copy(Argument),
@@ -280,15 +280,6 @@ impl ActionConfig {
         match &self.does {
             Does::Run(_) | Does::Copy(_) => true,
             Does::Goto(goto) => goto.needs_item(),
-        }
-    }
-
-    /// Whether it says something about another view of its file.
-    pub fn names_a_view(&self) -> bool {
-        match &self.does {
-            Does::Run(command) => command.invalidates.is_some(),
-            Does::Goto(_) => true,
-            Does::Copy(_) => false,
         }
     }
 

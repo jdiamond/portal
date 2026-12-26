@@ -68,10 +68,7 @@ async fn a_search_opened_before_any_row_returns_to_the_top() {
     for undo in [KeyCode::Char('z'), KeyCode::Backspace, KeyCode::Esc] {
         let temp = tempfile::tempdir().unwrap();
         let go = temp.path().join("go");
-        let config = Config::from_str(&format!(
-                "[views.v.list]\ncommand = \"while [ ! -e '{}' ]; do sleep 0.01; done; printf 'ant\\\\nbat\\\\nbee\\\\n'\"\n",
-                go.display()
-            ))
+        let config = Config::with_views("", &[("v", &format!("[list]\ncommand = \"while [ ! -e '{}' ]; do sleep 0.01; done; printf 'ant\\\\nbat\\\\nbee\\\\n'\"\n", go.display()))])
             .unwrap();
         let mut app = App::new(config, None, None);
         app.load_view();
@@ -97,12 +94,7 @@ async fn a_search_returns_to_the_row_selected_after_it_opened() {
         for undo in [&[KeyCode::Char('z'), KeyCode::Esc][..], &[KeyCode::Esc]] {
             let temp = tempfile::tempdir().unwrap();
             let go = temp.path().join("go");
-            let config = Config::from_str(&format!(
-                "[views.v.list]\ncommand = \"for i in {before}; do echo $i; done; \
-                     while [ ! -e '{}' ]; do sleep 0.01; done; \
-                     for i in {after}; do echo $i; done\"\n",
-                go.display()
-            ))
+            let config = Config::with_views("", &[("v", &format!("[list]\ncommand = \"for i in {before}; do echo $i; done; while [ ! -e '{}' ]; do sleep 0.01; done; for i in {after}; do echo $i; done\"\n", go.display()))])
             .unwrap();
             let mut app = App::new(config, None, None);
             app.view.sought = Some(Sought {
@@ -246,7 +238,7 @@ async fn switching_views_keeps_the_search_direction() {
     for name in ["a", "b"] {
         std::fs::write(
             temp.path().join(format!("views/{name}.toml")),
-            format!("[views.{name}.list]\ncommand = \"true\"\n"),
+            "[list]\ncommand = \"true\"\n",
         )
         .unwrap();
     }

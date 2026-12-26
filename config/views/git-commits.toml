@@ -1,0 +1,105 @@
+# The `git-commits` view: the history of `HEAD`, or of what `rev` names, read only as
+# far as you scroll, so that it opens at once however long it is. Git does the
+# filtering and sorting.
+label = "Commits"
+hidden = true
+empty = "No commits yet"
+default_action = "show"
+# `s` never goes back to unsorted, so newest first is a sort too.
+default_sort = "newest"
+
+[vars]
+# The repository to list. `.` is where Portal started, and going here from
+# `git-repos` or `git-worktrees` sets it.
+repo = "."
+# What to list the history of. Going here from `git-branches` sets it.
+rev = "HEAD"
+# The filter, and what a sort adds to `git log`.
+grep = ""
+direction = ""
+
+# The options override settings of yours that would change what is printed. The
+# filter is plain text found anywhere in the commit message, ignoring case.
+# Fields are split at a NUL, which no commit can hold, so nothing in a subject or
+# a name is taken for the end of it. `name` is what a commit is called wherever
+# Portal names one, so it's the short hash, and `id` is the full one.
+[list]
+lazy = true
+filter_var = "grep"
+format = "tsv"
+delimiter = "\u0000"
+fields = ["id", "name", "author", "age", "refs", "subject"]
+key_field = "id"
+command = '''
+git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || {
+  echo "$repo is not a Git repository" >&2
+  exit 1
+}
+# Without a commit there is nothing to list. Anything else that names none is a
+# mistake, such as a branch that has since been deleted.
+git -C "$repo" rev-parse -q --verify "$rev^{commit}" >/dev/null || {
+  [ "$rev" = HEAD ] && exit 0
+  echo "$rev is not a commit in $repo" >&2
+  exit 1
+}
+
+# `exec` leaves one process waiting, rather than a shell and Git.
+exec git -C "$repo" log $direction \
+  --fixed-strings --regexp-ignore-case ${grep:+--grep="$grep"} \
+  --no-color --no-show-signature --encoding=UTF-8 --decorate=short \
+  --decorate-refs-exclude=HEAD --decorate-refs-exclude='refs/remotes/*/HEAD' \
+  --format='%H%x00%h%x00%aN%x00%cr%x00%D%x00%s' "$rev" --
+'''
+
+# `direction` is left unquoted above, so that when empty it is no argument.
+[sorts.newest]
+label = "newest first"
+vars = { direction = "" }
+
+# Git reads the whole history before it prints the oldest commit.
+[sorts.oldest]
+label = "oldest first"
+vars = { direction = "--reverse" }
+
+[table]
+show_header = true
+# The subject keeps 30 columns, so in a narrow terminal the author and age go.
+column_spacing = 1
+
+[[table.columns]]
+header = "Commit"
+selector = "name"
+class = "muted"
+width = "auto"
+
+# Branches and tags come first, as in `git log --oneline`, and take no room
+# where there are none.
+[[table.columns]]
+header = "Subject"
+width = "min:30"
+elements = [
+  { selector = "refs", format = '{value != null ? "(" + truncate(value, 24) + ")" : ""}', class = "info" },
+  { selector = "subject" },
+]
+
+[[table.columns]]
+header = "Author"
+selector = "author"
+width = "pct:15"
+
+[[table.columns]]
+header = "Age"
+selector = "age"
+class = "muted"
+width = "pct:16"
+
+[actions]
+up = { view = "git-repos", select = '{absolute(vars.repo)}', help = "List the repositories" }
+# In your pager. Git's default one, and delta, quit where the commit fits on the
+# screen; this tells `less` not to. A pager you set up to do that still does.
+show = { run = 'LESS="${LESS-R} -+F" DELTA_PAGER="${DELTA_PAGER-less -R -+F}" git -C "$repo" show {{id}} --', mode = "foreground", help = "Show commit" }
+copy = { copy = '{item.id}', help = "Copy hash" }
+
+[keybindings]
+"h" = "up"
+"y" = "copy"

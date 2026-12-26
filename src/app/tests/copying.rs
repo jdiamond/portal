@@ -1,36 +1,39 @@
 use super::*;
 
 fn copy_app() -> (App, Arc<std::sync::Mutex<Vec<String>>>) {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.copying]
+[keybindings]
+"<Enter>" = "default_action"
+"a" = "action_menu"
+"?" = "help"
+"#,
+        &[(
+            "copying",
+            r#"
 default_action = "copy_branch"
 
-[views.copying.vars]
+[vars]
 prefix = "refs/heads/"
 
-[views.copying.list]
+[list]
 command = "printf 'alpha\\n'"
 
-[views.copying.actions]
+[actions]
 copy_branch = { copy = '{vars.prefix + item.branch}', help = "Copy branch" }
 copy_literal = { copy = "main" }
 copy_number = { copy = '{item.count + 1}' }
 copy_missing = { copy = '{item.nothing}' }
 copy_list = { copy = '{item.tags}' }
 
-[views.copying.keybindings]
+[keybindings]
 "y" = "copy_branch"
 "l" = "copy_literal"
 "n" = "copy_number"
 "m" = "copy_missing"
 "t" = "copy_list"
-
-[keybindings]
-"<Enter>" = "default_action"
-"a" = "action_menu"
-"?" = "help"
 "#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -168,17 +171,20 @@ async fn a_copy_action_is_in_the_item_picker_with_its_help_and_keys() {
 
 #[tokio::test]
 async fn a_copy_default_action_does_not_run_from_the_startup_filter() {
-    let config = Config::from_str(
-        r#"
-[views.v]
+    let config = Config::with_views(
+        "",
+        &[(
+            "v",
+            r#"
 default_action = "copy_branch"
 
-[views.v.list]
+[list]
 command = """printf 'alpha\\n'"""
 
-[views.v.actions]
+[actions]
 copy_branch = { copy = '{item.id}' }
 "#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, Some("alpha".into()));

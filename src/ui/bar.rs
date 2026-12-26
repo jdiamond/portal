@@ -846,8 +846,9 @@ mod tests {
 
     #[test]
     fn hints_are_muted_and_the_rest_of_the_status_bar_is_not() {
-        let config = Config::from_str(
-            "[views.v.list]\ncommand = \"true\"\n[keybindings]\n\"q\" = \"quit\"\n",
+        let config = Config::with_views(
+            "[keybindings]\n\"q\" = \"quit\"\n",
+            &[("v", "[list]\ncommand = \"true\"\n")],
         )
         .unwrap();
         let mut hinted = App::new(config, None, None);
@@ -872,8 +873,9 @@ mod tests {
 
     /// An app with these errors, `e` showing them.
     fn failed(errors: &[(&str, &str)]) -> App {
-        let config = Config::from_str(
-            "[views.v.list]\ncommand = \"true\"\n[keybindings]\n\"e\" = \"show_errors\"\n",
+        let config = Config::with_views(
+            "[keybindings]\n\"e\" = \"show_errors\"\n",
+            &[("v", "[list]\ncommand = \"true\"\n")],
         )
         .unwrap();
         let mut app = App::new(config, None, None);
@@ -927,9 +929,9 @@ mod tests {
         let at = |width| hints.within(width).map(|(_, text)| text);
         // `e` is the only key this config binds, and it has no hint.
         assert_eq!(at(80), None);
-        let config = Config::from_str(
-            "[views.v.list]\ncommand = \"true\"\n\
-             [keybindings]\n\"/\" = \"search\"\n\"q\" = \"quit\"\n",
+        let config = Config::with_views(
+            "[keybindings]\n\"/\" = \"search\"\n\"q\" = \"quit\"\n",
+            &[("v", "[list]\ncommand = \"true\"\n")],
         )
         .unwrap();
         let hints = piece(&App::new(config, None, None), Slot::Hints).unwrap();
@@ -941,9 +943,12 @@ mod tests {
 
     #[test]
     fn moving_the_filter_to_the_title_bar_takes_only_a_change_of_list() {
-        let config = Config::from_str(
-            "border = \"full\"\n[views.v.list]\ncommand = \"true\"\n\
-             [views.v.sorts.name]\nfield = \"name\"\n",
+        let config = Config::with_views(
+            "border = \"full\"\n",
+            &[(
+                "v",
+                "[list]\ncommand = \"true\"\n[sorts.name]\nfield = \"name\"\n",
+            )],
         )
         .unwrap();
         let mut app = App::new(config, None, None);

@@ -10,40 +10,53 @@ fn names_app(lines: &str, format: &str) -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().display();
     std::fs::write(temp.path().join("list"), lines).unwrap();
-    let config = Config::from_str(&format!(
-        r#"{defaults}
-[views.v]
+    let config = Config::with_views(
+        &format!(
+            r#"{defaults}
+"#,
+            defaults = include_str!("../../../config/defaults.toml")
+        ),
+        &[
+            (
+                "v",
+                &format!(
+                    r#"
 default_sort = "name"
 
-[views.v.list]
+[list]
 {format}
 command = """while [ -e '{dir}/hold' ]; do sleep 0.01; done; cat '{dir}/list'"""
 
-[views.v.sorts.name]
+[sorts.name]
 field = "name"
-[views.v.sorts.reversed]
+[sorts.reversed]
 field = "name"
 order = "desc"
 
-[views.v.actions]
+[actions]
 each = {{ run = "true", mode = "background", run_on = "selected" }}
 away = {{ view = "w" }}
 
-[views.v.keybindings]
+[keybindings]
 "b" = "each"
 "l" = "away"
-
-[views.w]
+"#
+                ),
+            ),
+            (
+                "w",
+                r#"
 default_sort = "name"
 
-[views.w.list]
+[list]
 command = "printf 'y\\nz\\nx\\n'"
 
-[views.w.sorts.name]
+[sorts.name]
 field = "name"
 "#,
-        defaults = include_str!("../../../config/defaults.toml"),
-    ))
+            ),
+        ],
+    )
     .unwrap();
     (App::new(config, None, None), temp)
 }

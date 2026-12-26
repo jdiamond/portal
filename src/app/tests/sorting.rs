@@ -192,26 +192,31 @@ async fn the_sort_picker_has_no_current_marker_when_unsorted_and_applies_the_cho
 async fn choosing_the_sort_in_effect_does_not_rerun_its_score_command() {
     let temp = tempfile::tempdir().unwrap();
     let runs = temp.path().join("runs");
-    let config = Config::from_str(&format!(
+    let config = Config::with_views(
         r#"
-[views.v]
-default_sort = "used"
-
-[views.v.list]
-command = "printf 'beta\\nalpha\\n'"
-
-[views.v.sorts.name]
-field = "name"
-
-[views.v.sorts.used]
-score = "echo run >> {}; printf '1 beta\\n9 alpha\\n'"
-order = "desc"
-
 [keybindings]
 "S" = "select_sort"
 "#,
-        shell_quote(&runs.display().to_string())
-    ))
+        &[(
+            "v",
+            &format!(
+                r#"
+default_sort = "used"
+
+[list]
+command = "printf 'beta\\nalpha\\n'"
+
+[sorts.name]
+field = "name"
+
+[sorts.used]
+score = "echo run >> {}; printf '1 beta\\n9 alpha\\n'"
+order = "desc"
+"#,
+                shell_quote(&runs.display().to_string())
+            ),
+        )],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;
@@ -238,27 +243,30 @@ order = "desc"
 
 #[tokio::test]
 async fn unsort_clears_the_sort_cancels_scores_and_restores_the_listed_order() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v]
-default_sort = "name"
-
-[views.v.list]
-command = """printf 'beta\\ncharlie\\nalpha\\n'"""
-
-[views.v.sorts.name]
-field = "name"
-
-[views.v.sorts.used]
-score = "sleep 30; printf '1 beta\\n9 alpha\\n'"
-order = "desc"
-
 [keybindings]
 "s" = "next_sort"
 "S" = "select_sort"
 "u" = "unsort"
 "j" = "navigate_down"
 "#,
+        &[(
+            "v",
+            r#"
+default_sort = "name"
+
+[list]
+command = """printf 'beta\\ncharlie\\nalpha\\n'"""
+
+[sorts.name]
+field = "name"
+
+[sorts.used]
+score = "sleep 30; printf '1 beta\\n9 alpha\\n'"
+order = "desc"
+"#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -298,29 +306,32 @@ order = "desc"
 
 #[tokio::test]
 async fn blank_sort_labels_fall_back_to_the_stable_name() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v]
-default_sort = "spaces"
-
-[views.v.list]
-command = """printf 'alpha\\n'"""
-
-[views.v.sorts.empty]
-field = "name"
-label = ""
-
-[views.v.sorts.spaces]
-field = "name"
-label = "   "
-
-[views.v.sorts.named]
-field = "name"
-label = "A to Z"
-
 [keybindings]
 "S" = "select_sort"
 "#,
+        &[(
+            "v",
+            r#"
+default_sort = "spaces"
+
+[list]
+command = """printf 'alpha\\n'"""
+
+[sorts.empty]
+field = "name"
+label = ""
+
+[sorts.spaces]
+field = "name"
+label = "   "
+
+[sorts.named]
+field = "name"
+label = "A to Z"
+"#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -340,27 +351,30 @@ label = "A to Z"
 
 #[tokio::test]
 async fn the_sort_picker_chooses_by_stable_name_when_labels_are_the_same() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v]
+[keybindings]
+"S" = "select_sort"
+"#,
+        &[(
+            "v",
+            r#"
 default_sort = "first"
 
-[views.v.list]
+[list]
 command = """printf 'beta\\nalpha\\n'"""
 
-[views.v.sorts.first]
+[sorts.first]
 label = "Same"
 field = "name"
 order = "asc"
 
-[views.v.sorts.second]
+[sorts.second]
 label = "Same"
 field = "name"
 order = "desc"
-
-[keybindings]
-"S" = "select_sort"
 "#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -381,15 +395,19 @@ order = "desc"
 
 #[tokio::test]
 async fn s_and_capital_s_with_no_sorts_say_so_and_do_nothing() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v.list]
-command = """printf 'beta\\ncharlie\\nalpha\\n'"""
-
 [keybindings]
 "s" = "next_sort"
 "S" = "select_sort"
 "#,
+        &[(
+            "v",
+            r#"
+[list]
+command = """printf 'beta\\ncharlie\\nalpha\\n'"""
+"#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -412,17 +430,20 @@ command = """printf 'beta\\ncharlie\\nalpha\\n'"""
 
 #[tokio::test]
 async fn a_failing_score_command_is_reported_and_keeps_the_listed_order() {
-    let config = Config::from_str(
-        r#"
-[views.v]
+    let config = Config::with_views(
+        "",
+        &[(
+            "v",
+            r#"
 default_sort = "used"
 
-[views.v.list]
+[list]
 command = """printf 'beta\\nalpha\\n'"""
 
-[views.v.sorts.used]
+[sorts.used]
 score = "echo broken >&2; exit 3"
 "#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -459,42 +480,53 @@ done
 fn sorting_app(view: &str, list: &str) -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().display();
-    let config = Config::from_str(&format!(
+    let config = Config::with_views(
         r#"
-[views.v]
+[keybindings]
+"s" = "next_sort"
+"S" = "select_sort"
+"u" = "unsort"
+"=" = "filter"
+"<Esc>" = "clear"
+"#,
+        &[
+            (
+                "v",
+                &format!(
+                    r#"
 {view}
 
-[views.v.vars]
+[vars]
 order = ""
 q = ""
 tag = "plain"
 dir = "{dir}"
 
-[views.v.list]
+[list]
 {list}
 command = '''{SORTING_LIST}'''
 
-[views.v.sorts.up]
+[sorts.up]
 vars = {{ order = "up", tag = "upward" }}
 
-[views.v.sorts.down]
+[sorts.down]
 vars = {{ order = "down" }}
 label = "Z to A"
 
-[views.v.sorts.name]
+[sorts.name]
 field = "name"
 
-[views.v.sorts.reversed]
+[sorts.reversed]
 field = "name"
 order = "desc"
 
-[views.v.sorts.used]
+[sorts.used]
 score = 'echo "$order $tag" >> "$dir/scores"; printf "3 cat\n2 ant\n1 bee\n"'
 
-[views.v.sorts."also down"]
+[sorts."also down"]
 vars = {{ order = "down" }}
 
-[views.v.actions]
+[actions]
 each = {{ run = 'echo {{{{name}}}} >> "$dir/ran"', mode = "background", run_on = "matching" }}
 one = {{ run = 'echo "$order" >> "$dir/ran"', mode = "background" }}
 ask = {{ run = 'true', confirm = '{{vars.order + "/" + vars.tag}}' }}
@@ -503,22 +535,22 @@ there = {{ view = "v", with = {{ order = "down" }} }}
 away = {{ view = "w" }}
 hand = {{ view = "w", with = {{ got = '{{vars.order}}' }} }}
 opened = {{ view = "v", with = {{ order = "down", tag = "given" }} }}
-
-[views.w.vars]
+"#
+                ),
+            ),
+            (
+                "w",
+                r#"
+[vars]
 order = "w"
 got = ""
 
-[views.w.list]
+[list]
 command = 'echo "$order:$got"'
-
-[keybindings]
-"s" = "next_sort"
-"S" = "select_sort"
-"u" = "unsort"
-"=" = "filter"
-"<Esc>" = "clear"
-"#
-    ))
+"#,
+            ),
+        ],
+    )
     .unwrap();
     let app = App::new(config, None, None);
     (app, temp)
@@ -664,7 +696,7 @@ async fn expressions_read_what_the_sort_set_and_other_views_dont_get_it() {
 }
 
 #[tokio::test]
-async fn what_a_view_was_opened_with_goes_on_whatever_the_sort_sets() {
+async fn what_a_view_was_opened_with_is_kept_whatever_the_sort_sets() {
     let (mut app, _temp) = sorting_app("", "");
     open(&mut app).await;
     run_named(&mut app, "opened");
@@ -674,12 +706,13 @@ async fn what_a_view_was_opened_with_goes_on_whatever_the_sort_sets() {
     assert_eq!(title_of(&app), "v: down, given · 3");
 
     run_named(&mut app, "away");
-    assert_eq!(app.view.args, [("order".to_string(), "down".to_string())]);
+    assert!(app.view.args.is_empty(), "nothing carries over");
     listed(&mut app).await;
 
     // The sort is no part of which view it is.
     app.go_back();
-    run_named(&mut app, "again");
+    assert_eq!(app.view.args[0], ("order".to_string(), "down".to_string()));
+    run_named(&mut app, "opened");
     assert_eq!(sort_name(&app), Some("up"));
     assert_eq!(app.back.len(), 1, "it went nowhere");
 }

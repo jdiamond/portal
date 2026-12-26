@@ -27,6 +27,7 @@ mod startup;
 mod status_bar;
 mod themes;
 mod view_picker;
+mod views;
 mod waiting;
 
 impl App {
@@ -95,10 +96,13 @@ impl App {
 }
 
 fn app_with_repos(names: &[(&str, &str)]) -> App {
-    let config = Config::from_str(concat!(
+    let config = Config::with_views(
         include_str!("../../config/defaults.toml"),
-        include_str!("../../config/views/repos.toml")
-    ))
+        &[(
+            "git-repos",
+            include_str!("../../config/views/git-repos.toml"),
+        )],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
     for (name, path_str) in names {
@@ -126,29 +130,34 @@ async fn wait_for_lists(app: &mut App) {
 
 /// A view with a sort by a field and one by a command's scores.
 fn sorted_app(extra: &str) -> App {
-    let config = Config::from_str(&format!(
+    let config = Config::with_views(
         r#"
-[views.v]
-{extra}
-
-[views.v.list]
-command = """printf 'beta\\ncharlie\\nalpha\\n'"""
-
-[views.v.sorts.name]
-label = "A to Z"
-field = "name"
-
-[views.v.sorts.used]
-label = "Popular"
-score = "printf '1 beta\\n9 alpha\\n'"
-order = "desc"
-
 [keybindings]
 "s" = "next_sort"
 "S" = "select_sort"
 "u" = "unsort"
+"#,
+        &[(
+            "v",
+            &format!(
+                r#"
+{extra}
+
+[list]
+command = """printf 'beta\\ncharlie\\nalpha\\n'"""
+
+[sorts.name]
+label = "A to Z"
+field = "name"
+
+[sorts.used]
+label = "Popular"
+score = "printf '1 beta\\n9 alpha\\n'"
+order = "desc"
 "#
-    ))
+            ),
+        )],
+    )
     .unwrap();
     App::new(config, None, None)
 }
@@ -165,22 +174,28 @@ fn file_app(lines: &str) -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     let list = temp.path().join("list");
     std::fs::write(&list, lines).unwrap();
-    let config = Config::from_str(&format!(
-        r#"
-[views.v.list]
+    let config = Config::with_views(
+        "",
+        &[(
+            "v",
+            &format!(
+                r#"
+[list]
 command = """cat '{}'"""
 
-[views.v.details]
+[details]
 command = """printf '{{"seen":"%s"}}' {{{{id}}}}"""
 
-[views.v.actions]
+[actions]
 fail = {{ run = "sleep 0.2; echo broke >&2; exit 1", mode = "background" }}
 
-[views.v.keybindings]
+[keybindings]
 "x" = "fail"
 "#,
-        list.display()
-    ))
+                list.display()
+            ),
+        )],
+    )
     .unwrap();
     (App::new(config, None, None), temp)
 }
@@ -218,32 +233,39 @@ fn details_app_with(
     extra: &str,
 ) -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
-    let config = Config::from_str(&format!(
-        r#"
-[views.listed]
-default_action = "enter"
-
-[views.listed.list]
-command = '''{list}'''
-
-[views.listed.details]
-command = '''{details}'''
-
-[views.listed.table]
-show_header = false
-
-[[views.listed.table.columns]]
-elements = [{{ selector = "name" }}, {{ selector = "branch" }}]
-width = "fill"
-
-[views.listed.actions]
-enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
-
+    let config = Config::with_views(
+        &format!(
+            r#"
 [keybindings]
 "<Enter>" = "default_action"
 {extra}
 "#
-    ))
+        ),
+        &[(
+            "listed",
+            &format!(
+                r#"
+default_action = "enter"
+
+[list]
+command = '''{list}'''
+
+[details]
+command = '''{details}'''
+
+[table]
+show_header = false
+
+[[table.columns]]
+elements = [{{ selector = "name" }}, {{ selector = "branch" }}]
+width = "fill"
+
+[actions]
+enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
+"#
+            ),
+        )],
+    )
     .unwrap();
     let handoff = temp.path().join("handoff");
     let app = App::new(config, Some(handoff), filter.map(str::to_string));
@@ -287,29 +309,34 @@ async fn drain_until(app: &mut App, done: impl Fn(&App) -> bool) {
 /// A view of one package with three actions.
 fn menu_app(default: &str) -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
-    let config = Config::from_str(&format!(
+    let config = Config::with_views(
         r#"
-[views.pkgs]
-{default}
-
-[views.pkgs.list]
-command = "printf 'alpha\\n'"
-
-[views.pkgs.actions]
-upgrade = {{ run = 'echo up {{{{id}}}}', mode = "handoff", help = "Upgrade" }}
-remove = {{ run = 'echo rm {{{{id}}}}', mode = "handoff" }}
-remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", run_on = "matching" }}
-
-[views.pkgs.keybindings]
-"u" = "upgrade"
-"U" = "remove_all"
-
 [keybindings]
 "<Enter>" = "default_action"
 "a" = "action_menu"
 "<S-Enter>" = "action_menu"
+"#,
+        &[(
+            "pkgs",
+            &format!(
+                r#"
+{default}
+
+[list]
+command = "printf 'alpha\\n'"
+
+[actions]
+upgrade = {{ run = 'echo up {{{{id}}}}', mode = "handoff", help = "Upgrade" }}
+remove = {{ run = 'echo rm {{{{id}}}}', mode = "handoff" }}
+remove_all = {{ run = 'echo rm {{{{id}}}}', mode = "background", run_on = "matching" }}
+
+[keybindings]
+"u" = "upgrade"
+"U" = "remove_all"
 "#
-    ))
+            ),
+        )],
+    )
     .unwrap();
     let app = App::new(config, Some(temp.path().join("handoff")), None);
     (app, temp)
@@ -357,21 +384,27 @@ fn cycle_to_tab(app: &mut App, label: &str) {
 /// action that is on `z` too.
 async fn help_app() -> App {
     let defaults = include_str!("../../config/defaults.toml");
-    let config = Config::from_str(&format!(
-        r#"{defaults}
-[views.v]
+    let config = Config::with_views(
+        &format!(
+            r#"{defaults}
+"#
+        ),
+        &[(
+            "v",
+            r#"
 default_action = "open"
 
-[views.v.list]
+[list]
 command = "printf 'alpha\\nbeta\\n'"
 
-[views.v.actions]
-open = {{ run = "echo {{{{id}}}}" }}
+[actions]
+open = { run = "echo {{id}}" }
 
-[views.v.keybindings]
+[keybindings]
 "z" = "open"
-"#
-    ))
+"#,
+        )],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;
@@ -405,15 +438,13 @@ fn recording_clipboard() -> (Box<dyn Clipboard>, Arc<std::sync::Mutex<Vec<String
     )
 }
 
-/// A config folder with these view files, loaded.
-fn app_with(config: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, App) {
+/// A config folder holding views of these names, each listing its own name,
+/// loaded.
+fn app_with(config: &str, views: &[&str]) -> (tempfile::TempDir, App) {
     let temp = tempfile::tempdir().unwrap();
     std::fs::create_dir(temp.path().join("views")).unwrap();
-    for (name, views) in files {
-        let toml: String = views
-            .split_whitespace()
-            .map(|view| format!("[views.{view}.list]\ncommand = \"printf {view}\"\n"))
-            .collect();
+    for name in views {
+        let toml = format!("[list]\ncommand = \"printf {name}\"\n");
         std::fs::write(temp.path().join(format!("views/{name}.toml")), toml).unwrap();
     }
     let path = temp.path().join("config.toml");
@@ -434,7 +465,7 @@ fn ctrl(app: &mut App, c: char) {
 
 /// Settings for the tests of keys that act on the filter and views.
 const BOUND: &str = r#"
-default_view = "git"
+default_view = "branches"
 [keybindings]
 "j" = "navigate_down"
 "q" = "quit"
@@ -448,11 +479,14 @@ default_view = "git"
 /// An app using the embedded defaults over a simple list of named items.
 fn searchable_app(names: &[&str]) -> App {
     // `?` searches backward only where it's bound to, which it isn't by default.
-    let config = Config::from_str(&format!(
-        "{}\n[views.v.list]\ncommand = \"true\"\n",
-        include_str!("../../config/defaults.toml")
-            .replace("\"?\" = \"help\"", "\"?\" = \"search_backward\"")
-    ))
+    let config = Config::with_views(
+        &format!(
+            "{}\n",
+            include_str!("../../config/defaults.toml")
+                .replace("\"?\" = \"help\"", "\"?\" = \"search_backward\"")
+        ),
+        &[("v", "[list]\ncommand = \"true\"\n")],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
     for name in names {
@@ -491,22 +525,33 @@ done
 fn filtering_app(global: &str, default: &str, initial: Option<&str>) -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().display();
-    let config = Config::from_str(&format!(
-        r#"
+    let config = Config::with_views(
+        &format!(
+            r#"
 {global}
 
-[views.v]
+[keybindings]
+"=" = "filter"
+"/" = "search"
+"<Esc>" = "clear"
+"#
+        ),
+        &[
+            (
+                "v",
+                &format!(
+                    r#"
 default_action = "open"
 
-[views.v.vars]
+[vars]
 q = "{default}"
 dir = "{dir}"
 
-[views.v.list]
+[list]
 filter_var = "q"
 command = '''{FILTERING_LIST}'''
 
-[views.v.actions]
+[actions]
 open = {{ run = 'echo {{{{name}}}}', mode = "handoff" }}
 each = {{ run = 'echo {{{{name}}}} >> "$dir/ran"', mode = "background", run_on = "matching" }}
 one = {{ run = 'echo {{{{name}}}} >> "$dir/ran"', mode = "background" }}
@@ -514,22 +559,24 @@ marked = {{ run = 'echo {{{{name}}}} >> "$dir/ran"', mode = "background", run_on
 ask = {{ run = 'true', confirm = '{{"q is " + vars.q}}' }}
 away = {{ view = "w" }}
 narrow = {{ view = "v", with = {{ q = "b" }} }}
-
-[views.w.vars]
+"#
+                ),
+            ),
+            (
+                "w",
+                r#"
+[vars]
 q = "w"
 
-[views.w.list]
+[list]
 command = 'echo "$q"'
 
-[views.w.actions]
-narrow = {{ view = "v", with = {{ q = "b" }} }}
-
-[keybindings]
-"=" = "filter"
-"/" = "search"
-"<Esc>" = "clear"
-"#
-    ))
+[actions]
+narrow = { view = "v", with = { q = "b" } }
+"#,
+            ),
+        ],
+    )
     .unwrap();
     let handoff = temp.path().join("handoff");
     let app = App::new(config, Some(handoff), initial.map(str::to_string));
@@ -633,38 +680,7 @@ seq 11 1000; touch "$dir/printed""#;
 fn list_app_with(list: &str, view: &str, keys: &str) -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().display();
-    let config = Config::from_str(&format!(
-            r#"
-[views.v]
-{view}
-
-[views.v.vars]
-dir = "{dir}"
-q = ""
-order = ""
-
-[views.v.list]
-{keys}
-command = """
-echo "[$q$order]" >> "$dir/runs"
-{list}
-"""
-
-[views.v.sorts.vars]
-vars = {{ order = "down" }}
-
-[views.v.actions]
-each = {{ run = 'true', mode = "background", run_on = "matching" }}
-remove = {{ run = 'while [ -e "$dir/busy" ]; do sleep 0.01; done; echo {{{{name}}}} >> "$dir/gone"', mode = "background", run_on = "selected", refresh = "list" }}
-one = {{ run = 'true', mode = "background" }}
-away = {{ view = "w" }}
-
-[views.w.list]
-command = "echo w"
-
-[views.w.actions]
-back = {{ view = "v", select = "300" }}
-
+    let config = Config::with_views(r#"
 [keybindings]
 "=" = "filter"
 "/" = "search"
@@ -676,8 +692,36 @@ back = {{ view = "v", select = "300" }}
 "g" = "jump_top"
 "<Space>" = "toggle_select"
 "<Esc>" = "clear"
-"#
-        ))
+"#, &[("v", &format!(r#"
+{view}
+
+[vars]
+dir = "{dir}"
+q = ""
+order = ""
+
+[list]
+{keys}
+command = """
+echo "[$q$order]" >> "$dir/runs"
+{list}
+"""
+
+[sorts.vars]
+vars = {{ order = "down" }}
+
+[actions]
+each = {{ run = 'true', mode = "background", run_on = "matching" }}
+remove = {{ run = 'while [ -e "$dir/busy" ]; do sleep 0.01; done; echo {{{{name}}}} >> "$dir/gone"', mode = "background", run_on = "selected", refresh = "list" }}
+one = {{ run = 'true', mode = "background" }}
+away = {{ view = "w" }}
+"#)), ("w", r#"
+[list]
+command = "echo w"
+
+[actions]
+back = { view = "v", select = "300" }
+"#)])
         .unwrap();
     let app = App::new(config, None, None);
     // Ten rows fit, so a lazy view wants forty at first.
@@ -713,23 +757,29 @@ async fn finished(app: &mut App) {
     drain_until(app, |app| app.view.actions_running.is_empty()).await;
 }
 
-const ASKING: &str = r#"
-[views.pk.list]
+const ASKING: (&str, &[(&str, &str)]) = (
+    "",
+    &[(
+        "pk",
+        r#"
+[list]
 command = "true"
-[views.pk.actions]
+[actions]
 drop = { run = "echo gone {{name}}", mode = "foreground", confirm = '{"Drop " + item.name + "?"}' }
 sweep = { run = "echo {{name}}", mode = "background", run_on = "matching", confirm = '{"Sweep " + string(count) + " items?"}' }
 plain = { run = "echo {{name}}", mode = "foreground" }
 vague = { run = "echo {{name}}", mode = "foreground", confirm = '{item.nothing}' }
-[views.pk.keybindings]
+[keybindings]
 "d" = "drop"
 "s" = "sweep"
 "p" = "plain"
 "v" = "vague"
-"#;
+"#,
+    )],
+);
 
 fn asking_app(names: &[&str]) -> App {
-    let mut app = App::new(Config::from_str(ASKING).unwrap(), None, None);
+    let mut app = App::new(Config::with_views(ASKING.0, ASKING.1).unwrap(), None, None);
     for name in names {
         let mut item = Item::new(*name);
         item.set_value("name", serde_json::Value::String((*name).into()));
@@ -779,21 +829,20 @@ fn selecting_app(names: &[&str]) -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     let log = temp.path().join("log").display().to_string();
     let listed = temp.path().join("listed").display().to_string();
-    let config = Config::from_str(&format!(
-            r#"{defaults}
-[views.v]
+    let config = Config::with_views(&format!(r#"{defaults}
+"#, defaults = include_str!("../../config/defaults.toml")), &[("v", &format!(r#"
 default_sort = "name"
 
-[views.v.list]
+[list]
 command = "echo listed >> '{listed}'; printf 'alpha\\nbravo\\ncharlie\\ndelta\\n'"
 
-[views.v.sorts.name]
+[sorts.name]
 field = "name"
-[views.v.sorts.back]
+[sorts.back]
 field = "name"
 order = "desc"
 
-[views.v.actions]
+[actions]
 up = {{ run = "echo {{{{name}}}} >> '{log}'", mode = "foreground", run_on = "selected", refresh = "list" }}
 bg = {{ run = "echo {{{{name}}}} >> '{log}'", mode = "background", run_on = "selected" }}
 one = {{ run = "echo {{{{name}}}} >> '{log}'", mode = "foreground" }}
@@ -805,7 +854,7 @@ signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} !=
 waits = {{ run = "[ {{{{name}}}} != bravo ]", run_on = "selected", foreground_pause = true }}
 quits = {{ run = "[ {{{{name}}}} != bravo ] || kill -INT $$", run_on = "selected", foreground_pause = true }}
 
-[views.v.keybindings]
+[keybindings]
 "u" = "up"
 "b" = "bg"
 "o" = "one"
@@ -816,9 +865,7 @@ quits = {{ run = "[ {{{{name}}}} != bravo ] || kill -INT $$", run_on = "selected
 "p" = "signals"
 "w" = "waits"
 "z" = "quits"
-"#,
-            defaults = include_str!("../../config/defaults.toml"),
-        ))
+"#))])
         .unwrap();
     let mut app = App::new(config, None, None);
     for name in names {

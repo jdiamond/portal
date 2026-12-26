@@ -1,4 +1,4 @@
-//! Runs the shell commands of the embedded `repos` and `dirs` views against real git
+//! Runs the shell commands of the embedded Git and `dirs` views against real git
 //! repositories in a temporary home directory, and those of `ssh` against real ssh
 //! reading a temporary config.
 
@@ -153,43 +153,27 @@ fn loaded(config: &str) -> ViewConfig {
     Arc::unwrap_or_clone(config.active_view())
 }
 
-/// The repo view, listing repositories in the places a test creates them.
+/// The `git-repos` view, listing repositories in the places a test creates them.
 fn view() -> ViewConfig {
     loaded(
         r#"
-default_view = "repos"
-[views.repos.vars]
+default_view = "git-repos"
+[views.git-repos.vars]
 roots = ["~/code", "~/dotfiles"]
 "#,
     )
 }
 
-/// The `worktrees` view of the `repos` file.
 fn worktrees_view() -> ViewConfig {
-    repos_file_view("worktrees")
+    loaded("default_view = \"git-worktrees\"")
 }
 
-/// The `branches` view of the `repos` file.
 fn branches_view() -> ViewConfig {
-    repos_file_view("branches")
+    loaded("default_view = \"git-branches\"")
 }
 
-/// The `commits` view of the `repos` file.
 fn commits_view() -> ViewConfig {
-    repos_file_view("commits")
-}
-
-/// One of the views of the `repos` file.
-fn repos_file_view(name: &str) -> ViewConfig {
-    let temp = tempfile::tempdir().unwrap();
-    let config_path = temp.path().join("config.toml");
-    std::fs::write(&config_path, "").unwrap();
-    let (_, views, _) = Config::load_view(Some(config_path), None)
-        .unwrap()
-        .open("repos")
-        .unwrap();
-    let view = views.into_iter().find(|view| view.name == name).unwrap();
-    Arc::unwrap_or_clone(view)
+    loaded("default_view = \"git-commits\"")
 }
 
 /// A command with each `{{field}}` filled from an item, quoted as Portal does.
@@ -321,7 +305,7 @@ fn the_repo_view_lists_git_repos_under_home_by_default() {
     home.repo("Desktop/ignored");
     home.repo(".nvm/ignored");
     std::fs::create_dir(home.path("work/plain")).unwrap();
-    let view = loaded("default_view = \"repos\"");
+    let view = loaded("default_view = \"git-repos\"");
 
     let output = home.sh_in(&home.path("work"), &view.list.command, &view);
     let rows: Vec<Value> = output
@@ -1239,14 +1223,10 @@ fn list_views_omits_hidden_files_and_builtins() {
     let temp = tempfile::tempdir().unwrap();
     let views = temp.path().join("views");
     std::fs::create_dir(&views).unwrap();
-    std::fs::write(
-        views.join("visible.toml"),
-        "[views.visible.list]\ncommand = \"true\"\n",
-    )
-    .unwrap();
+    std::fs::write(views.join("visible.toml"), "[list]\ncommand = \"true\"\n").unwrap();
     std::fs::write(
         views.join("hidden.toml"),
-        "[views.hidden]\nhidden = true\n[views.hidden.list]\ncommand = \"true\"\n",
+        "hidden = true\n[list]\ncommand = \"true\"\n",
     )
     .unwrap();
     let config = temp.path().join("config.toml");
@@ -1278,23 +1258,21 @@ fn only_fetch_pull_upgrade_and_deleting_branches_run_on_selected_rows() {
     let config_path = temp.path().join("config.toml");
     std::fs::write(&config_path, "").unwrap();
     let config = Config::load_view(Some(config_path), None).unwrap();
-    let selected = |file: &str| {
-        let (_, views, _) = config.open(file).unwrap();
+    let selected = |name: &str| {
+        let view = config.open(name).unwrap();
         let mut names: Vec<String> = Vec::new();
-        for view in &views {
-            for (name, action) in &view.actions {
-                if matches!(&action.does, Does::Run(command) if command.run_on == RunOn::Selected) {
-                    names.push(format!("{}.{name}", view.name));
-                }
+        for (name, action) in &view.actions {
+            if matches!(&action.does, Does::Run(command) if command.run_on == RunOn::Selected) {
+                names.push(format!("{}.{name}", view.name));
             }
         }
         names.sort();
         names
     };
-    assert_eq!(
-        selected("repos"),
-        ["branches.delete", "repos.fetch", "repos.pull"]
-    );
+    assert_eq!(selected("git-repos"), ["git-repos.fetch", "git-repos.pull"]);
+    assert_eq!(selected("git-branches"), ["git-branches.delete"]);
+    assert!(selected("git-worktrees").is_empty());
+    assert!(selected("git-commits").is_empty());
     assert_eq!(selected("brew"), ["brew.upgrade"]);
     assert_eq!(selected("npm-global"), ["npm-global.upgrade"]);
     assert!(selected("dirs").is_empty());

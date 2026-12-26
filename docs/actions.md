@@ -5,11 +5,11 @@ What a view lets you do with its items, and what happens when you do.
 Actions are a view's own commands, or values to copy to the clipboard:
 
 ```toml
-[views.packages.actions]
+[actions]
 upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", foreground_pause = true, refresh = "list" }
 fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", run_on = "matching", background_limit = 4, refresh = "details" }
 
-[views.packages.keybindings]
+[keybindings]
 "u" = "upgrade"
 "F" = "fetch_all"
 ```
@@ -39,8 +39,8 @@ in terminals that can tell it apart from `Enter`, such as Ghostty, kitty, and
 WezTerm; tmux needs `extended-keys` set up for it.
 
 Actions belong to their view. If several views need the same command, define it
-in each view's `[views.NAME.actions]`, or add it to each view through a
-`[views.NAME]` overlay in `config.toml`.
+in each view's `[actions]`, or add it to each view through a `[views.NAME]`
+table in `config.toml`.
 
 `{{field}}` is replaced with the current item's field, here and in `details`.
 Values arrive already shell-quoted, so don't put quotes around a placeholder,
@@ -97,11 +97,11 @@ CEL expression in curlies, like a `with` value, seeing `item` and the view's
 `vars` as a `with` value does:
 
 ```toml
-[views.worktrees.actions]
+[actions]
 copy_branch = { copy = '{item.branch}', help = "Copy branch" }
 copy_head = { copy = '{item.head}' }
 
-[views.worktrees.keybindings]
+[keybindings]
 "y" = "copy_branch"
 ```
 
@@ -142,26 +142,30 @@ reported and the action doesn't run.
 A tweak in `config.toml` turns a question off for an action that has one:
 
 ```toml
-[views.worktrees.actions.remove]
+[views.git-worktrees.actions.remove]
 confirm = false
 ```
 
 ## Going to another view
 
-An action with a `view` and no `run` opens another view of the same file, and
-`with` hands it values from the current item:
+An action with a `view` and no `run` opens the view of that name, and `with`
+hands it values from the current item. In a `repos.toml`:
 
 ```toml
-[views.repos.actions]
+[actions]
 branches = { view = "branches", with = { repo = '{item.path}' }, help = "List its branches" }
 
-[views.repos.keybindings]
+[keybindings]
 "b" = "branches"
+```
 
-[views.branches.vars]
+and in `branches.toml` beside it:
+
+```toml
+[vars]
 repo = "."      # what it lists when opened on its own
 
-[views.branches.list]
+[list]
 command = 'git -C "$repo" branch --format "%(refname:short)"'
 ```
 
@@ -194,19 +198,19 @@ up = { view = "dirs", with = { root = '{absolute(vars.root + "/..")}' }, select 
 An item the view doesn't list, or a `select` that comes to `null`, only leaves
 the cursor at the top. Moving the cursor before the item arrives keeps it where
 you put it. The view's own
-`vars` are its parameters, with defaults for when nothing is passed. Loading
-checks that `view` is in the same file, that `with` sets only vars it declares,
-and that the expressions compile. Values come only from these, never from a
-prompt.
+`vars` are its parameters, with defaults for when nothing is passed, and values
+come only from these, never from a prompt. Loading checks that the expressions
+compile. The view you name isn't read until you go to it, so that it exists, and
+declares each var in `with`, is checked then. If not, the
+[error log](using-portal.md#the-error-log) says why, and you stay where you are.
 
 - The view is listed afresh each time. `[` goes back to where you were, with
   your filter, search, and cursor, and `]` forward again, and neither runs
   anything.
 - The title bar says what the view was opened with, as `Branches: ~/code/portal`,
   shortening the start of it when there isn't room.
-- A view opened this way passes the values it has on to the views it goes to
-  that declare the same vars, so a `commits` view reached from `branches` is
-  still about the same repository. `with` replaces any of them.
+- A view gets only what `with` hands it, and its defaults for the rest. To keep
+  being about the same repository, say so: `with = { repo = '{vars.repo}' }`.
 - An action without `with` needs no current item, so it can go to a view that
   isn't about one.
 
@@ -217,7 +221,7 @@ changed something says what it changed with `invalidates`; see below.
 
 ## Invalidating another view
 
-An action that changes something shown in another view of the file says which
+An action that changes something shown in another view says which
 rows with `invalidates`:
 
 ```toml
@@ -230,8 +234,8 @@ again the next time they're on screen, in every instance of the view that is
 open, however it was reached. Here the `Trees` count of a repository is right
 when you go back after removing one of its worktrees. In a view with
 [`load = "manual"`](writing-views.md#refreshing), only rows whose details were
-asked for before run again. `view` is a view of the same file, checked when the
-config loads. `item` is literal text or an
+asked for before run again. `view` is the name of a view; one that isn't open
+has nothing to run again, and isn't read. `item` is literal text or an
 expression like a `with` value, over `item`, the item the action ran on, and
 `vars`, the vars of the view it ran in, and gives one ID or a list of them. A
 background action on several items names the rows of all of them, and it
@@ -247,10 +251,9 @@ A view can set `default_action`, the semantic default that the built-in
 `default_action` key binding runs (`<Enter>` by default):
 
 ```toml
-[views.repos]
 default_action = "open"
 
-[views.repos.actions.open]
+[actions.open]
 run = "cd -- {{path}}"      # always cd, even if zoxide is installed
 mode = "handoff"
 ```
@@ -261,7 +264,6 @@ a view with no actions does nothing.
 A view can also name the action a single startup filter match runs:
 
 ```toml
-[views.repos]
 startup_single_match_action = "open"   # optional; false disables
 ```
 

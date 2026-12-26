@@ -5,21 +5,19 @@ shell.
 
 ## Switching views
 
-Press `v` to open another view: type to narrow the list by label or file name,
-move with the arrow keys, and press `Enter`. It lists every view file found and
-the built-in ones by label, and opens the file by its name. The picker's tabs
-split them into **Yours**, **Built-in**, and **All** (the default). `Tab` goes
-to the next tab and `Shift+Tab` to the previous one, wrapping around. Switching
-tabs keeps the typed query, narrows the new tab's entries by it, and resets the
-selection to the top match. Each entry says whether it is yours or built in,
-and shows the file name when that differs from the label. A file of yours with
-a built-in's name replaces the built-in: it appears under **Yours** and
-**All**, and the built-in no longer appears under **Built-in**. Hidden files
-stay out of all three tabs until you press `Ctrl+H` to show hidden; with it on,
-they appear in the tabs that apply to them with a `hidden` note beside the
-label. The toggle starts off each time the picker opens and keeps its state
-while you switch tabs. Another view of the file you're in is reached by an
-action that [goes to it](actions.md#going-to-another-view).
+Press `v` to open another view: type to narrow the list by label or name, move
+with the arrow keys, and press `Enter`. It lists every view in your view files
+and the built-in ones by label. The picker's tabs split them into **Yours**,
+**Built-in**, and **All** (the default). `Tab` goes to the next tab and
+`Shift+Tab` to the previous one, wrapping around. Switching tabs keeps the typed
+query, narrows the new tab's entries by it, and resets the selection to the top
+match. Each entry says whether it is yours or built in, and shows the view's
+name when that differs from the label. A file of yours with a built-in's name
+replaces the built-in: it appears under **Yours** and **All**, and the built-in
+no longer appears under **Built-in**. Hidden views stay out of all three tabs
+until you press `Ctrl+H` to show hidden; with it on, they appear in the tabs
+that apply to them with a `hidden` note beside the label. The toggle starts off
+each time the picker opens and keeps its state while you switch tabs.
 
 A view runs its commands the first time you show it, and keeps its results while
 you're elsewhere.
@@ -112,13 +110,13 @@ An action with `run_on = "selected"` runs once for each selected row, in the
 order shown, or on the current row when none are selected:
 
 ```toml
-[views.brew.actions]
+[actions]
 upgrade = { run = "brew upgrade {{name}}", run_on = "selected", refresh = "list" }
 ```
 
-Of the built-in views' actions, fetch and pull in `repos` (`f` and `p`),
-deleting in `branches`, and upgrading in `brew` and `npm-global` (`u`) work this
-way. `F` and `P` in `repos` are `"matching"` actions. The rest, and `copy` and
+Of the built-in views' actions, fetch and pull in `git-repos` (`f` and `p`),
+deleting in `git-branches`, and upgrading in `brew` and `npm-global` (`u`) work
+this way. `F` and `P` in `git-repos` are `"matching"` actions. The rest, and `copy` and
 `view` actions, use the current row.
 
 - The selection stays through sorting, filtering, reloading, and running an

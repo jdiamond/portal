@@ -8,17 +8,15 @@ fn removing_app() -> (App, tempfile::TempDir) {
     std::fs::write(temp.path().join("list"), "ant\nbee\ncat\ndog\n").unwrap();
     std::fs::write(temp.path().join("gone"), "").unwrap();
     let dir = temp.path().display();
-    let config = Config::from_str(&format!(
-            r#"
-[views.v.list]
+    let config = Config::with_views("", &[("v", &format!(r#"
+[list]
 command = "grep -vxFf '{dir}/gone' '{dir}/list'"
 
-[views.v.actions]
+[actions]
 remove = {{ run = """echo "$ITEM" >> '{dir}/gone'""", mode = "background", run_on = "selected", refresh = "list" }}
 touch = {{ run = "true", mode = "background", refresh = "list" }}
 wait = {{ run = """while [ -e '{dir}/hold' ]; do sleep 0.01; done""", mode = "background" }}
-"#
-        ))
+"#))])
         .unwrap();
     (App::new(config, None, None), temp)
 }
@@ -269,21 +267,33 @@ fn a_reload_keeps_the_selection_of_the_rows_still_listed() {
 
 #[tokio::test]
 async fn each_view_has_its_own_selection_and_keeps_it() {
-    let config = Config::from_str(&format!(
-        r#"{defaults}
-[views.one]
-[views.one.list]
+    let config = Config::with_views(
+        &format!(
+            r#"{defaults}
+"#,
+            defaults = include_str!("../../../config/defaults.toml")
+        ),
+        &[
+            (
+                "one",
+                r#"
+[list]
 command = "printf 'a\\nb\\n'"
-[views.one.actions]
-on = {{ view = "two" }}
-[views.one.keybindings]
+[actions]
+on = { view = "two" }
+[keybindings]
 "l" = "on"
-[views.two]
-[views.two.list]
+"#,
+            ),
+            (
+                "two",
+                r#"
+[list]
 command = "printf 'a\\nb\\n'"
 "#,
-        defaults = include_str!("../../../config/defaults.toml"),
-    ))
+            ),
+        ],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
     app.load_view();
@@ -366,20 +376,26 @@ fn ctrl_c_stops_the_rest_even_when_the_command_carries_on() {
 
 #[test]
 fn details_are_refreshed_for_the_rows_that_ran() {
-    let config = Config::from_str(&format!(
-        r#"{defaults}
-[views.v]
-[views.v.list]
+    let config = Config::with_views(
+        &format!(
+            r#"{defaults}
+"#,
+            defaults = include_str!("../../../config/defaults.toml")
+        ),
+        &[(
+            "v",
+            r#"
+[list]
 command = "true"
-[views.v.details]
+[details]
 command = "true"
-[views.v.actions]
-up = {{ run = "[ {{{{name}}}} != b ] || kill -INT $$", run_on = "selected", refresh = "details" }}
-[views.v.keybindings]
+[actions]
+up = { run = "[ {{name}} != b ] || kill -INT $$", run_on = "selected", refresh = "details" }
+[keybindings]
 "u" = "up"
 "#,
-        defaults = include_str!("../../../config/defaults.toml"),
-    ))
+        )],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
     for id in ["a", "b", "c"] {
@@ -402,22 +418,19 @@ up = {{ run = "[ {{{{name}}}} != b ] || kill -INT $$", run_on = "selected", refr
 fn a_command_whose_reader_quit_counts_as_a_success() {
     let temp = tempfile::tempdir().unwrap();
     let log = temp.path().join("log").display().to_string();
-    let config = Config::from_str(&format!(
-            r#"{defaults}
-[views.v]
-[views.v.list]
+    let config = Config::with_views(&format!(r#"{defaults}
+"#, defaults = include_str!("../../../config/defaults.toml")), &[("v", &format!(r#"
+[list]
 command = "true"
-[views.v.details]
+[details]
 command = "true"
-[views.v.actions]
+[actions]
 up = {{ run = "echo {{{{name}}}} >> '{log}'; case {{{{name}}}} in a) kill -PIPE $$ ;; b) exit 141 ;; c) exit 1 ;; esac", run_on = "selected", refresh = "details" }}
 mark = {{ run = "kill -PIPE $$", invalidates = {{ view = "v", item = '{{item.name}}' }} }}
-[views.v.keybindings]
+[keybindings]
 "u" = "up"
 "m" = "mark"
-"#,
-            defaults = include_str!("../../../config/defaults.toml"),
-        ))
+"#))])
         .unwrap();
     let mut app = App::new(config, None, None);
     for id in ["a", "b", "c", "d"] {

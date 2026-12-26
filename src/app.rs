@@ -25,8 +25,8 @@ use rustix::termios::{QueueSelector, tcflush};
 
 use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::config::{
-    Config, DEFAULT_THEME, DefaultMode, DetailsLoad, FilterOn, ViewConfig, ViewOrigin,
-    ViewStartupAction,
+    Config, DEFAULT_THEME, DefaultMode, DetailsLoad, FilterOn, ViewConfig, ViewEntry, ViewOrigin,
+    ViewStartupAction, declared_vars,
 };
 use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
@@ -96,18 +96,6 @@ struct Ran {
     foreground_pause: bool,
 }
 
-/// A view file that has been opened, which any of its views can be shown from.
-struct OpenFile {
-    name: String,
-    /// What the view picker shows for the file.
-    label: String,
-    /// Whether the file is yours or built in.
-    origin: ViewOrigin,
-    /// Its views, in the order written, including hidden ones. The first
-    /// visible view is the one that opens; hidden views remain for `goto`.
-    views: Vec<Arc<ViewConfig>>,
-}
-
 // ── App ───────────────────────────────────────────────────────────────
 
 pub struct App {
@@ -122,7 +110,8 @@ pub struct App {
     /// The views kept besides the one on screen: each opened view as it was
     /// left, and whatever history leads back to.
     other_views: Vec<View>,
-    open_files: Vec<OpenFile>,
+    /// The views read so far, by name, which are kept for the session.
+    configs: HashMap<String, Arc<ViewConfig>>,
     /// Where to return to, most recent last, and where `back` returned from.
     back: Vec<Location>,
     forward: Vec<Location>,
@@ -180,14 +169,9 @@ impl App {
         let theme_name = config.theme_name().to_string();
         let theme_from_cli = config.theme_from_cli;
         let theme = Theme::resolve(&config.themes, &theme_name);
-        let open_file = OpenFile::new(
-            &config.file,
-            config.views.clone(),
-            config.file_label.clone(),
-            config.file_origin,
-        );
-        let mut view = View::opened(config.active_view(), Wake::default(), Vec::new());
-        view.file = config.file.clone();
+        let first = config.active_view();
+        let configs = HashMap::from([(first.name.clone(), first.clone())]);
+        let mut view = View::opened(first, Wake::default(), Vec::new());
         let keymap = keymap_for_view(&config, &view);
         // A startup filter is in effect from the start, whenever typed ones are.
         // Where the list command filters, it's told before it first runs, and
@@ -209,7 +193,7 @@ impl App {
             theme_before_picker: None,
             view,
             other_views: Vec::new(),
-            open_files: vec![open_file],
+            configs,
             back: Vec::new(),
             forward: Vec::new(),
             applied_filter,
@@ -822,8 +806,7 @@ impl App {
             }
         }
         if let Some(invalidation) = ran.invalidation {
-            let file = self.view.file.clone();
-            self.invalidate(&file, invalidation);
+            self.invalidate(invalidation);
         }
         if let Some(left) = ran.interrupted {
             let message = match left {
@@ -1123,8 +1106,8 @@ impl App {
         if reload {
             self.load_view();
         }
-        for (file, invalidation) in invalidations {
-            self.invalidate(&file, invalidation);
+        for invalidation in invalidations {
+            self.invalidate(invalidation);
         }
         // Where the cursor is now, and what has been found, say how far to read.
         self.want_rows();
@@ -1187,10 +1170,11 @@ impl App {
         }))
     }
 
-    /// Make stale what an action changed in the views of its file, wherever
-    /// they are: the rows to run again, or the whole list.
-    fn invalidate(&mut self, file: &str, invalidation: Invalidation) {
-        let named = |view: &View| view.file == file && view.config.name == invalidation.view;
+    /// Make stale what an action changed in a view, wherever it is open: the
+    /// rows to run again, or the whole list. A view that isn't open has nothing
+    /// stale, so its file isn't read.
+    fn invalidate(&mut self, invalidation: Invalidation) {
+        let named = |view: &View| view.config.name == invalidation.view;
         let rows = |view: &mut View, ids: &[String]| {
             let indices: Vec<usize> = ids.iter().filter_map(|id| view.index_of(id)).collect();
             view.mark_outdated(indices);
@@ -2043,35 +2027,40 @@ impl App {
 
     /// Offer every view there is to open, by label, narrowed by typing. Tabs
     /// split your files from the built-ins, with all of them showing by default.
-    /// Hidden files appear only when the show-hidden toggle is on.
+    /// Hidden views appear only when the show-hidden toggle is on.
     fn open_view_picker(&mut self) {
-        let mut views: BTreeMap<String, (String, ViewOrigin, bool)> =
-            match self.config.available_entries() {
-                Ok(entries) => entries
-                    .into_iter()
-                    .map(|entry| (entry.name, (entry.label, entry.origin, entry.hidden)))
-                    .collect(),
-                Err(error) => return self.report("views".into(), error),
+        let mut views: BTreeMap<String, ViewEntry> = match self.config.available_entries() {
+            Ok(entries) => entries
+                .into_iter()
+                .map(|entry| (entry.name.clone(), entry))
+                .collect(),
+            Err(error) => return self.report("views".into(), error),
+        };
+        // A view already read is shown as it was read, and one opened by its
+        // path is listed too, to get back to it.
+        for view in self.configs.values() {
+            let entry = ViewEntry {
+                name: view.name.clone(),
+                label: view.display_label().to_string(),
+                origin: view.origin,
+                hidden: view.hidden,
             };
-        // A file opened by its path is listed too, to get back to it.
-        for file in &self.open_files {
-            let hidden = file.views.iter().all(|view| view.hidden);
-            views.insert(file.name.clone(), (file.label.clone(), file.origin, hidden));
+            views.insert(entry.name.clone(), entry);
         }
 
-        let current = self.view.file.clone();
+        let current = self.view.config.name.clone();
         let entries: Vec<MenuEntry> = views
-            .into_iter()
-            .map(|(name, (label, origin, hidden))| MenuEntry {
-                keys: if name == current {
+            .into_values()
+            .map(|view| MenuEntry {
+                keys: if view.name == current {
                     "(current)".into()
                 } else {
                     String::new()
                 },
-                target: MenuTarget::View(name),
-                label,
-                group: Some(MenuGroup::Origin(origin)),
-                hidden,
+                label: view.label,
+                group: Some(MenuGroup::Origin(view.origin)),
+                hidden: view.hidden,
+                target: MenuTarget::View(view.name),
             })
             .collect();
         let selected = entries
@@ -2209,80 +2198,50 @@ impl App {
         self.theme_name = name.to_string();
     }
 
-    /// Show a view file's first visible view, loading the file the first time.
+    /// A view's config, reading its file the first time.
+    fn view_config(&mut self, name: &str) -> anyhow::Result<Arc<ViewConfig>> {
+        if let Some(config) = self.configs.get(name) {
+            return Ok(config.clone());
+        }
+        let config = self.config.open(name)?;
+        self.configs.insert(name.to_string(), config.clone());
+        Ok(config)
+    }
+
+    /// Show a view, as chosen in the picker.
     fn open_view(&mut self, name: &str) {
-        let file = match self.open_files.iter().find(|file| file.name == name) {
-            Some(file) => file.name.clone(),
-            None => {
-                let origin = self.config.origin_of(name).unwrap_or(ViewOrigin::Yours);
-                match self.config.open(name) {
-                    Ok((file, configs, label)) => {
-                        if !configs.iter().any(|view| !view.hidden) {
-                            return self.report(
-                                file.clone(),
-                                anyhow::anyhow!("every view in view file `{file}` is hidden"),
-                            );
-                        }
-                        if !self.open_files.iter().any(|open| open.name == file) {
-                            self.open_files
-                                .push(OpenFile::new(&file, configs, label, origin));
-                        }
-                        file
-                    }
-                    Err(error) => return self.report(name.into(), error),
-                }
-            }
-        };
-        let first = match self.open_file(&file).first_visible() {
-            Some(view) => view.name.clone(),
-            None => {
-                return self.report(
-                    file.clone(),
-                    anyhow::anyhow!("every view in view file `{file}` is hidden"),
-                );
-            }
-        };
+        if let Err(error) = self.view_config(name) {
+            return self.report(name.into(), error);
+        }
         let target = Location {
-            file,
-            view: first,
+            view: name.to_string(),
             args: Vec::new(),
         };
         self.visit(target, false, None);
     }
 
-    /// An opened file, by name. Every location names one.
-    fn open_file(&self, name: &str) -> &OpenFile {
-        self.open_files
-            .iter()
-            .find(|file| file.name == name)
-            .expect("a location's file is open")
-    }
-
-    /// Open another view of this file, with values worked out from the current
-    /// item and this view's vars, and the cursor on the item `select` names.
+    /// Open another view, with values worked out from the current item and this
+    /// view's vars, and the cursor on the item `select` names.
     fn goto(&mut self, goto: &GotoConfig) {
         let GotoConfig { view, with, select } = goto;
-        let file = self.view.file.clone();
-        let Some(target) = self
-            .open_file(&file)
-            .views
-            .iter()
-            .find(|candidate| candidate.name == *view)
-        else {
-            return self.report(view.clone(), anyhow::anyhow!("there is no view `{view}`"));
-        };
-        // What this view was opened with carries over to the ones it declares.
-        let carried = self.view.carried_args();
-        let opened_with = |var: &str| self.view.args.iter().any(|(name, _)| name == var);
-        let mut args: BTreeMap<String, String> = carried
-            .iter()
-            .filter(|(var, _)| opened_with(var) && target.vars.contains_key(var))
-            .cloned()
-            .collect();
         let item = self.current_item().cloned();
         if item.is_none() && goto.needs_item() {
             return;
         }
+        let target = match self.view_config(view) {
+            Ok(target) => target,
+            Err(error) => return self.report(view.clone(), error),
+        };
+        if let Some(var) = with.keys().find(|var| !target.vars.contains_key(*var)) {
+            let vars = declared_vars(&target);
+            return self.report(
+                view.clone(),
+                anyhow::anyhow!(
+                    "with.{var}: view `{view}` has no var `{var}`; its vars are {vars}"
+                ),
+            );
+        }
+        let mut args = BTreeMap::new();
         let (own, current) = (&self.view.config.vars, self.view.current_args());
         let value = |argument: &Argument| argument.evaluate_optional(item.as_ref(), own, &current);
         for (var, argument) in with {
@@ -2307,7 +2266,6 @@ impl App {
             }
         };
         let target = Location {
-            file,
             view: view.to_string(),
             args: args.into_iter().collect(),
         };
@@ -2321,7 +2279,7 @@ impl App {
         let here = self.view.location();
         // What's on screen: the view as opened, but with the filter it has now.
         let current = Location {
-            args: self.view.carried_args(),
+            args: self.view.args_now(),
             ..here.clone()
         };
         if target == current {
@@ -2382,19 +2340,12 @@ impl App {
 
     /// A view as it is when first opened, without its commands run.
     fn instantiate(&self, location: &Location) -> Option<View> {
-        let config = self
-            .open_files
-            .iter()
-            .find(|file| file.name == location.file)?
-            .views
-            .iter()
-            .find(|view| view.name == location.view)?;
-        let mut view = View::opened(
+        let config = self.configs.get(&location.view)?;
+        let view = View::opened(
             config.clone(),
             self.view.wake.clone(),
             location.args.clone(),
         );
-        view.file = location.file.clone();
         Some(view)
     }
 
@@ -2763,22 +2714,6 @@ fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, Hash
         keymap::build_keymap(&config.keybindings, &view.config.actions),
         keymap::build_keymap(&view.config.keybindings, &view.config.actions),
     )
-}
-
-impl OpenFile {
-    fn new(name: &str, views: Vec<Arc<ViewConfig>>, label: String, origin: ViewOrigin) -> Self {
-        Self {
-            name: name.into(),
-            label,
-            origin,
-            views,
-        }
-    }
-
-    /// The view that opens normally, skipping hidden ones.
-    fn first_visible(&self) -> Option<&Arc<ViewConfig>> {
-        self.views.iter().find(|view| !view.hidden)
-    }
 }
 
 /// The keys in effect for a view: its own take precedence over global ones.

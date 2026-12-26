@@ -2,17 +2,20 @@ use super::*;
 
 #[tokio::test]
 async fn only_a_handoff_default_action_runs_from_the_startup_filter() {
-    let config = Config::from_str(
-        r#"
-[views.v]
+    let config = Config::with_views(
+        "",
+        &[(
+            "v",
+            r#"
 default_action = "change"
 
-[views.v.list]
+[list]
 command = """printf 'alpha\\n'"""
 
-[views.v.actions]
+[actions]
 change = { run = "exit 0" }
 "#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, Some("alpha".into()));
@@ -95,27 +98,34 @@ fn startup_app(
     view: &str,
 ) -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
-    let config = Config::from_str(&format!(
-        r#"
+    let config = Config::with_views(
+        &format!(
+            r#"
 {top}
-
-[views.v]
-{view}
-
-[views.v.list]
-command = '''{list}'''
-
-[views.v.actions]
-enter = {{ run = 'echo enter {{{{id}}}}', mode = "handoff" }}
-other = {{ run = 'echo other {{{{id}}}}', mode = "handoff" }}
-asked = {{ run = 'echo asked {{{{id}}}}', mode = "handoff", confirm = "really?" }}
-stay = {{ run = 'echo stay {{{{id}}}}' }}
 
 [keybindings]
 "<Enter>" = "default_action"
 "=" = "filter"
 "#
-    ))
+        ),
+        &[(
+            "v",
+            &format!(
+                r#"
+{view}
+
+[list]
+command = '''{list}'''
+
+[actions]
+enter = {{ run = 'echo enter {{{{id}}}}', mode = "handoff" }}
+other = {{ run = 'echo other {{{{id}}}}', mode = "handoff" }}
+asked = {{ run = 'echo asked {{{{id}}}}', mode = "handoff", confirm = "really?" }}
+stay = {{ run = 'echo stay {{{{id}}}}' }}
+"#
+            ),
+        )],
+    )
     .unwrap();
     let handoff = temp.path().join("handoff");
     (
@@ -127,19 +137,22 @@ stay = {{ run = 'echo stay {{{{id}}}}' }}
 #[tokio::test]
 async fn run_runs_a_per_view_startup_action_that_names_a_view_action() {
     let temp = tempfile::tempdir().unwrap();
-    let config = Config::from_str(
-        r#"
-[views.v]
+    let config = Config::with_views(
+        "",
+        &[(
+            "v",
+            r#"
 default_action = "enter"
 startup_single_match_action = "open"
 
-[views.v.list]
+[list]
 command = "printf 'alpha\\nbeta\\n'"
 
-[views.v.actions]
+[actions]
 enter = { run = 'echo enter {{id}}', mode = "handoff" }
 open = { run = 'echo open {{id}}', mode = "handoff" }
 "#,
+        )],
     )
     .unwrap();
     let handoff = temp.path().join("handoff");
@@ -413,12 +426,7 @@ async fn filtering_later_never_runs_an_action() {
 async fn a_startup_filter_acts_on_a_lazy_list_with_one_match() {
     for (list, jumps) in [(r#"echo "$q""#, true), (r#"echo "$q"; echo again"#, false)] {
         let temp = tempfile::tempdir().unwrap();
-        let config = Config::from_str(&format!(
-            "[views.v]\ndefault_action = \"go\"\n\
-                 [views.v.vars]\nq = \"\"\n\
-                 [views.v.list]\nlazy = true\nfilter_var = \"q\"\ncommand = '{list}'\n\
-                 [views.v.actions]\ngo = {{ run = \"true\", mode = \"handoff\" }}\n"
-        ))
+        let config = Config::with_views("", &[("v", &format!("default_action = \"go\"\n[vars]\nq = \"\"\n[list]\nlazy = true\nfilter_var = \"q\"\ncommand = '{list}'\n[actions]\ngo = {{ run = \"true\", mode = \"handoff\" }}\n"))])
         .unwrap();
         let handoff = Some(temp.path().join("handoff"));
         let mut app = App::new(config, handoff, Some("500".into()));

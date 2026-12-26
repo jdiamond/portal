@@ -1,6 +1,5 @@
 # The `dirs` view: every directory below the one you started Portal in. Hidden
 # directories are left out.
-[views.dirs]
 label = "Directories"
 empty = "No directories to list here"
 default_action = "open"
@@ -11,11 +10,11 @@ search_fields = ["name"]
 # goes into the current directory, which sets it. `skip` names other
 # directories to leave out, with everything in them. A name leaves out every
 # directory called that; `~/name` leaves out only that one.
-[views.dirs.vars]
+[vars]
 root = "."
 skip = ["node_modules", "target", "~/Library"]
 
-[views.dirs.list]
+[list]
 format = "tsv"
 fields = ["id", "name"]
 key_field = "id"
@@ -47,16 +46,16 @@ done | awk -v root="${root%/}/" '{ print $0 "\t" substr($0, length(root) + 1); f
 '''
 
 # `s` cycles through these. `frecency` puts the directories you use most first.
-[views.dirs.sorts.name]
+[sorts.name]
 field = "name"
 
 # Without zoxide nothing is scored, and the list keeps its order.
-[views.dirs.sorts.frecency]
+[sorts.frecency]
 label = "most used"
 score = 'command -v zoxide >/dev/null || exit 0; zoxide query --list --score'
 order = "desc"
 
-[views.dirs.actions]
+[actions]
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi', mode = "handoff", help = "Go to directory" }
 # The same view again, below the current directory. `[` comes back.
@@ -66,6 +65,6 @@ into = { view = "dirs", with = { root = '{item.id}' }, help = "List the director
 # nothing in it, and `absolute` works out `..` so that the title stays short.
 up = { view = "dirs", with = { root = '{absolute(vars.root + "/..")}' }, select = '{absolute(vars.root)}', help = "List the directories above" }
 
-[views.dirs.keybindings]
+[keybindings]
 "h" = "up"
 "l" = "into"

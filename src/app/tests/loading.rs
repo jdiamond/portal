@@ -67,23 +67,27 @@ fn selection_stays_on_top_while_items_stream_in_until_moved() {
 
 #[tokio::test]
 async fn view_vars_reach_the_list_details_and_actions() {
-    let config = Config::from_str(
-        r#"
-[views.listed.vars]
+    let config = Config::with_views(
+        "",
+        &[(
+            "listed",
+            r#"
+[vars]
 greeting = "hello"
 
-[views.listed.list]
+[list]
 command = 'echo "$greeting"'
 
-[views.listed.details]
+[details]
 command = 'printf "{\"branch\":\"%s\"}" "$greeting"'
 
-[views.listed.actions]
+[actions]
 say = { run = 'echo "$greeting" >&2; exit 1', mode = "background" }
 
-[views.listed.keybindings]
+[keybindings]
 "s" = "say"
 "#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -104,11 +108,13 @@ async fn reload_lists_a_command_view_items_again() {
     let temp = tempfile::tempdir().unwrap();
     let version_file = temp.path().join("version");
     std::fs::write(&version_file, "v1\n").unwrap();
-    let config = Config::from_str(&format!(
-        "[views.version.list]\ncommand = \"cat {}\"\n\
-             [keybindings]\n\"L\" = \"reload\"\n",
-        version_file.display()
-    ))
+    let config = Config::with_views(
+        "[keybindings]\n\"L\" = \"reload\"\n",
+        &[(
+            "version",
+            &format!("[list]\ncommand = \"cat {}\"\n", version_file.display()),
+        )],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
 
@@ -129,25 +135,39 @@ async fn a_view_loads_when_first_shown_and_keeps_its_results() {
     let temp = tempfile::tempdir().unwrap();
     let runs = temp.path().join("runs");
     let list = |name: &str| format!("echo {name} >> '{}'; echo {name}", runs.display());
-    let config = Config::from_str(&format!(
+    let config = Config::with_views(
         r#"
-[views.alpha.list]
-command = """{}"""
-[views.alpha.actions]
-to_beta = {{ view = "beta" }}
-[views.alpha.keybindings]
-"b" = "to_beta"
-
-[views.beta.list]
-command = """{}"""
-
 [keybindings]
 "[" = "back"
 "]" = "forward"
 "#,
-        list("alpha"),
-        list("beta"),
-    ))
+        &[
+            (
+                "alpha",
+                &format!(
+                    r#"
+[list]
+command = """{}"""
+[actions]
+to_beta = {{ view = "beta" }}
+[keybindings]
+"b" = "to_beta"
+"#,
+                    list("alpha")
+                ),
+            ),
+            (
+                "beta",
+                &format!(
+                    r#"
+[list]
+command = """{}"""
+"#,
+                    list("beta")
+                ),
+            ),
+        ],
+    )
     .unwrap();
     let ran = || std::fs::read_to_string(&runs).unwrap();
     let mut app = App::new(config, None, None);
@@ -173,21 +193,29 @@ command = """{}"""
 
 #[test]
 fn worker_updates_are_scoped_to_their_view() {
-    let config = Config::from_str(
-        r#"
-[views.alpha]
-[views.alpha.list]
-command = "true"
-
-[views.beta]
-[views.beta.list]
+    let config = Config::with_views(
+        "",
+        &[
+            (
+                "alpha",
+                r#"
+[list]
 command = "true"
 "#,
+            ),
+            (
+                "beta",
+                r#"
+[list]
+command = "true"
+"#,
+            ),
+        ],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
+    app.view_config("beta").unwrap();
     let beta = Location {
-        file: app.view.file.clone(),
         view: "beta".into(),
         args: Vec::new(),
     };
@@ -216,19 +244,16 @@ command = "true"
 #[tokio::test]
 async fn rows_are_only_part_of_a_list_until_one_ends_without_failing() {
     let temp = tempfile::tempdir().unwrap();
-    let config = Config::from_str(&format!(
-            r#"
-[views.v.vars]
+    let config = Config::with_views("", &[("v", &format!(r#"
+[vars]
 dir = "{}"
 
-[views.v.list]
+[list]
 command = 'echo ant; while [ -e "$dir/hold" ]; do sleep 0.01; done; [ ! -e "$dir/fail" ] || exit 1; echo bee'
 
-[views.v.actions]
+[actions]
 each = {{ run = 'true', mode = "background", run_on = "matching" }}
-"#,
-            temp.path().display()
-        ))
+"#, temp.path().display()))])
         .unwrap();
     let mut app = App::new(config, None, None);
     flag(&temp, "hold");
@@ -1461,12 +1486,15 @@ async fn a_lazy_list_that_fails_later_on_keeps_its_rows_and_says_so() {
 
 #[tokio::test]
 async fn a_field_a_new_list_leaves_out_stays_until_it_is_null() {
-    let config = Config::from_str(
-        r#"
-[views.v.vars]
+    let config = Config::with_views(
+        "",
+        &[(
+            "v",
+            r#"
+[vars]
 q = ""
 
-[views.v.list]
+[list]
 filter_var = "q"
 format = "jsonl"
 key_field = "id"
@@ -1478,6 +1506,7 @@ case $q in
 esac
 '''
 "#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -1491,9 +1520,13 @@ esac
 
 #[tokio::test]
 async fn what_another_view_sends_leaves_the_rows_on_screen_alone() {
-    let source = "[views.v.list]\ncommand = \"true\"\n[views.v.sorts.used]\nscore = \"true\"\n";
-    let config = Config::from_str(source).unwrap();
-    let mut app = App::new(Config::from_str(source).unwrap(), None, None);
+    let source = "[list]\ncommand = \"true\"\n[sorts.used]\nscore = \"true\"\n";
+    let config = Config::with_views("", &[("v", source)]).unwrap();
+    let mut app = App::new(
+        Config::with_views("", &[("v", source)]).unwrap(),
+        None,
+        None,
+    );
     let mut other = View::opened(config.active_view(), app.view.wake.clone(), Vec::new());
     other.upsert_item(Item::new("old"));
     other.begin_listing();
@@ -1532,8 +1565,12 @@ async fn what_another_view_sends_leaves_the_rows_on_screen_alone() {
 
 #[tokio::test]
 async fn a_move_since_counts_before_a_new_list_is_judged_long_enough() {
-    let config = Config::from_str(
-        "[views.v.vars]\nq = \"\"\n[views.v.list]\nfilter_var = \"q\"\ncommand = \"true\"\nlazy = true\n",
+    let config = Config::with_views(
+        "",
+        &[(
+            "v",
+            "[vars]\nq = \"\"\n[list]\nfilter_var = \"q\"\ncommand = \"true\"\nlazy = true\n",
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);

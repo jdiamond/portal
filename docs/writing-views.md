@@ -4,22 +4,19 @@ How a view file says what to list and what to show about each item.
 
 ## View files
 
-A view file is TOML holding one or more `[views.NAME]` tables, plus an optional
-top-level `label` for the file. Its file name is what you open it by:
-`views/git.toml` in your config folder is `portal -v git`. Portal reads one view
-file at a time. The view picker shows the file's top-level `label`, else its
-first view's `label`, else its file name; a blank label counts as unset.
+A view file is TOML that describes one view. The file's name is the view's:
+`views/hosts.toml` in your config folder is `portal -v hosts`. The view picker
+shows its `label`, else its name; a blank label counts as unset.
 
-A file with several views is a set of related ones, such as a list of
-repositories and the worktrees of one. Portal shows the first visible one, and
-the others are reached by an action that
-[goes to a view](actions.md#going-to-another-view). A view can be hidden with
-`hidden = true`, false by default. Hidden views stay out of the view picker and
-normal opening, while an action that goes to a view can still reach one. When
-every view in a file is hidden, the file is hidden too; a partly hidden file
-opens on its first visible view, and opening an all-hidden file reports that
-every view in it is hidden. Quote a name that has spaces:
-`[views."git dirs".list]`.
+Portal reads a view's file when you first go to it, and keeps what it read until
+it exits. The exception is the view picker, which reads them all for their
+labels.
+
+An action can [go to another view](actions.md#going-to-another-view) by name,
+such as from a list of repositories to the worktrees of one. A view that only
+makes sense when it's reached that way can set `hidden = true`, false by
+default. That leaves it out of the view picker and `--list-views`; it still opens
+by name, with `-v` or `default_view`, and from another view.
 
 ```toml
 # ~/.config/portal/config.toml
@@ -30,7 +27,8 @@ view_files = ["views/*.toml", "~/work/portal/*.toml"]
 `view_files` says where to look, and is `["views/*.toml"]` if you don't set it.
 Paths are relative to the config file, and a `*` matches within one file or
 directory name. When two files have the same name, the first one found wins, and
-any of them wins over a built-in view.
+any of them wins over a built-in view. So your own `git-branches.toml` is where
+the built-in `git-repos` goes for branches.
 
 A path opens a file that isn't in those places:
 
@@ -39,13 +37,17 @@ portal -v path/to/view.toml
 alias deploys='portal -v "$HOME/.config/portal/adhoc/deploys.toml"'
 ```
 
+For that run, the file's folder is looked in first for the views it names, ahead
+of `view_files` and the built-in views, so a set of related files can be kept
+together anywhere. The view picker doesn't list that folder.
+
 `--config PATH` uses another config file. The global keys are in
 [`config/defaults.toml`](../config/defaults.toml). Those, the built-in views, and
 the built-in [themes](config.md#theme) are embedded in the binary, so editing them in
 this repository takes effect after `just install`.
 
 Portal doesn't start with a setting it doesn't understand: it says which one and
-where. A view file opened later is checked then, and its mistakes go to the
+where. A view file read later is checked then, and its mistakes go to the
 [error log](using-portal.md#the-error-log).
 
 ## Variables
@@ -55,10 +57,10 @@ commands, and for its foreground and background actions. A var that is a list
 arrives as one entry per line:
 
 ```toml
-[views.hello.vars]
+[vars]
 names = ["ada", "grace"]
 
-[views.hello.list]
+[list]
 command = 'printf "%s\n" "$names"'
 ```
 
@@ -75,13 +77,12 @@ A view's list command is a shell command that prints its items. In the default
 `lines` format, each non-empty stdout line becomes an item's ID and name:
 
 ```toml
-[views.git-dirs]
 default_action = "open"
 
-[views.git-dirs.actions]
+[actions]
 open = { run = "cd -- {{name}}", mode = "handoff" }
 
-[views.git-dirs.list]
+[list]
 command = '''
 find "$HOME" -maxdepth 4 \
   \( -path "$HOME/Library" \
@@ -93,10 +94,10 @@ find "$HOME" -maxdepth 4 \
   sed 's#/.git$##'
 '''
 
-[views.git-dirs.table]
+[table]
 show_header = false
 
-[[views.git-dirs.table.columns]]
+[[table.columns]]
 selector = "name"
 width = "fill"
 ```
@@ -123,7 +124,7 @@ identity field, while JSONL carries field names in each object and needs only
 the identity field.
 
 ```toml
-[views.packages.list]
+[list]
 command = "my-package-query"
 format = "tsv"
 fields = ["id", "name", "current", "latest"]
@@ -145,11 +146,11 @@ long to read when its view opens. Portal can't filter or sort what it hasn't
 read, so the list command does both:
 
 ```toml
-[views.log.vars]
+[vars]
 grep = ""
 direction = ""
 
-[views.log.list]
+[list]
 lazy = true
 filter_var = "grep"
 command = 'git log $direction ${grep:+--grep="$grep"} --format=%h%x09%s'
@@ -157,7 +158,7 @@ format = "tsv"
 fields = ["id", "subject"]
 key_field = "id"
 
-[views.log.sorts.oldest]
+[sorts.oldest]
 vars = { direction = "--reverse" }
 ```
 
@@ -167,7 +168,7 @@ names the var that gets whatever you type, and a
 [sort's `vars`](#letting-the-list-command-sort) says what each var gets. A lazy
 view without `filter_var`, or with a `field` or `score` sort, is an error.
 
-The built-in [`commits`](built-in-views.md#commits) view is one, in full.
+The built-in [`git-commits`](built-in-views.md#git-commits) view is one, in full.
 
 Nothing is sent to the command, which needs no paging of its own. When Portal
 stops reading, the pipe between them fills and the command waits, as with
@@ -202,10 +203,10 @@ For a list too big to filter in memory, or a source that searches better than a
 fuzzy match, `filter_var` names a var the filter text is written to:
 
 ```toml
-[views.log.vars]
+[vars]
 grep = ""
 
-[views.log.list]
+[list]
 filter_var = "grep"
 command = 'git log ${grep:+--grep="$grep"} --format=%h%x09%s'
 format = "tsv"
@@ -257,10 +258,10 @@ list command prints the items, and an optional `details` command then runs once
 per item to add fields:
 
 ```toml
-[views.branches.list]
+[list]
 command = 'ls -d "$HOME"/code/*'
 
-[views.branches.details]
+[details]
 command = '''
 branch=$(git -C {{id}} branch --show-current 2>/dev/null)
 jq -cn --arg branch "$branch" '{branch: $branch}'
@@ -274,7 +275,7 @@ Details run several at a time, and only while the view is on screen. `load`
 says which items get them:
 
 ```toml
-[views.repos.details]
+[details]
 load = "manual"
 ```
 
@@ -285,8 +286,8 @@ load = "manual"
 | `"all"` | Every row, those on screen first |
 
 `"manual"` is for details that are slow, limited, such as by an API's rate
-limit, or not usually needed. It works on a built-in view too: put the two lines
-above in `config.toml` to try it on `repos`.
+limit, or not usually needed. It works on a built-in view too: to try it on
+`git-repos`, put that line under `[views.git-repos.details]` in `config.toml`.
 
 A field details haven't reported yet reads as `null`, so a row shows nothing
 for it until its details arrive, unless an expression says otherwise (see
@@ -361,13 +362,12 @@ a `score` command prints, or `vars` for a
 [list command that sorts](#letting-the-list-command-sort):
 
 ```toml
-[views.repos]
 default_sort = "frecency"   # without it, the view starts unsorted
 
-[views.repos.sorts.name]
+[sorts.name]
 field = "name"
 
-[views.repos.sorts.frecency]
+[sorts.frecency]
 label = "most used"         # what the title bar and picker say; the name if unset
 score = "command -v zoxide >/dev/null || exit 0; zoxide query --list --score"
 order = "desc"              # for field and score; the default is "asc"
@@ -407,16 +407,16 @@ For a list too long to sort in memory, or an order only its source knows, a sort
 can set `vars` and run the list command again:
 
 ```toml
-[views.log.vars]
+[vars]
 direction = ""
 
-[views.log.list]
+[list]
 command = 'git log $direction --format=%h%x09%s'
 format = "tsv"
 fields = ["id", "subject"]
 key_field = "id"
 
-[views.log.sorts.oldest]
+[sorts.oldest]
 vars = { direction = "--reverse" }
 ```
 
@@ -448,14 +448,14 @@ A column shows either one element, written in the column itself, or several in
 turns it into text, and a `class` that styles it:
 
 ```toml
-[[views.repos.table.columns]]
+[[table.columns]]
 header = "Branch"
 selector = "branch"
 format = '{value != null ? value : "..."}'
 class = '{value == "main" ? "success" : ""}'
 width = "pct:20"
 
-[[views.repos.table.columns]]
+[[table.columns]]
 header = "Ahead/Behind"
 width = "pct:12"
 elements = [
@@ -515,6 +515,6 @@ Columns are two cells apart. A view changes that with `column_spacing`, which
 needs no copy of its columns:
 
 ```toml
-[views.repos.table]
+[table]
 column_spacing = 1
 ```

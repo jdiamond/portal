@@ -37,14 +37,19 @@ async fn enter_without_a_default_action_opens_the_menu() {
 
 #[tokio::test]
 async fn a_view_without_actions_opens_the_action_picker_on_all_with_reload_in_view() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v.list]
-command = "echo alpha"
 [keybindings]
 "<Enter>" = "default_action"
 "a" = "action_menu"
 "#,
+        &[(
+            "v",
+            r#"
+[list]
+command = "echo alpha"
+"#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -185,18 +190,22 @@ async fn the_action_picker_tabs_split_item_view_global_and_all_in_order() {
 
 #[test]
 fn the_action_picker_keeps_the_refresh_key_hint_at_40_columns() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v.list]
-command = "true"
-
-[views.v.details]
-command = "true"
-
 [keybindings]
 "a" = "action_menu"
 "R" = "refresh"
 "#,
+        &[(
+            "v",
+            r#"
+[list]
+command = "true"
+
+[details]
+command = "true"
+"#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -249,21 +258,25 @@ command = "true"
 
 #[tokio::test]
 async fn the_view_tab_hides_refresh_entries_without_details_and_shows_them_with_details() {
-    for (details, expect_refresh) in [
-        ("", false),
-        ("[views.v.details]\ncommand = \"true\"\n", true),
-    ] {
-        let config = Config::from_str(&format!(
+    for (details, expect_refresh) in [("", false), ("[details]\ncommand = \"true\"\n", true)] {
+        let config = Config::with_views(
             r#"
-[views.v.list]
-command = "echo alpha"
-{details}
 [keybindings]
 "a" = "action_menu"
 "r" = "refresh_current"
 "R" = "refresh"
+"#,
+            &[(
+                "v",
+                &format!(
+                    r#"
+[list]
+command = "echo alpha"
+{details}
 "#
-        ))
+                ),
+            )],
+        )
         .unwrap();
         let mut app = App::new(config, None, None);
         finish_list(&mut app).await;
@@ -296,21 +309,24 @@ async fn a_then_enter_runs_the_default_item_action() {
 
 #[tokio::test]
 async fn an_empty_list_opens_the_action_picker_on_all_without_item_actions() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.empty]
-label = "Empty View"
-
-[views.empty.list]
-command = "true"
-
-[views.empty.actions]
-open = { run = "true", help = "Open" }
-
 [keybindings]
 "a" = "action_menu"
 "l" = { run = "lazygit" }
 "#,
+        &[(
+            "empty",
+            r#"
+label = "Empty View"
+
+[list]
+command = "true"
+
+[actions]
+open = { run = "true", help = "Open" }
+"#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -374,22 +390,25 @@ async fn cycling_action_picker_tabs_keeps_the_query_and_resets_selection() {
 
 #[tokio::test]
 async fn unsort_is_offered_in_view_with_no_key_and_runs_from_the_picker() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v]
-default_sort = "name"
-
-[views.v.list]
-command = "printf 'beta\\nalpha\\n'"
-
-[views.v.sorts.name]
-field = "name"
-
 [keybindings]
 "a" = "action_menu"
 "s" = "next_sort"
 "S" = "select_sort"
 "#,
+        &[(
+            "v",
+            r#"
+default_sort = "name"
+
+[list]
+command = "printf 'beta\\nalpha\\n'"
+
+[sorts.name]
+field = "name"
+"#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -422,14 +441,8 @@ field = "name"
 
 #[test]
 fn built_in_action_picker_entries_show_keys_from_the_live_keymap() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v.list]
-command = "true"
-
-[views.v.details]
-command = "true"
-
 [keybindings]
 "a" = "action_menu"
 "v" = "select_view"
@@ -441,6 +454,16 @@ command = "true"
 "r" = "refresh_current"
 "R" = "refresh"
 "#,
+        &[(
+            "v",
+            r#"
+[list]
+command = "true"
+
+[details]
+command = "true"
+"#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -496,16 +519,22 @@ async fn reload_in_the_view_tab_runs_from_the_picker() {
     let temp = tempfile::tempdir().unwrap();
     let list = temp.path().join("list");
     std::fs::write(&list, "one\n").unwrap();
-    let config = Config::from_str(&format!(
+    let config = Config::with_views(
         r#"
-[views.v.list]
-command = "cat '{}'"
-
 [keybindings]
 "a" = "action_menu"
 "#,
-        list.display()
-    ))
+        &[(
+            "v",
+            &format!(
+                r#"
+[list]
+command = "cat '{}'"
+"#,
+                list.display()
+            ),
+        )],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;
@@ -539,21 +568,25 @@ async fn a_global_action_runs_from_the_action_picker() {
 
 #[tokio::test]
 async fn another_picker_opened_from_the_action_picker_replaces_it_cleanly() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v.list]
-command = "printf 'beta\\nalpha\\n'"
-
-[views.v.sorts.name]
-label = "A to Z"
-field = "name"
-
 [keybindings]
 "a" = "action_menu"
 "v" = "select_view"
 "t" = "select_theme"
 "S" = "select_sort"
 "#,
+        &[(
+            "v",
+            r#"
+[list]
+command = "printf 'beta\\nalpha\\n'"
+
+[sorts.name]
+label = "A to Z"
+field = "name"
+"#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -642,13 +675,17 @@ async fn escape_closes_the_menu_without_running_anything() {
 
 #[tokio::test]
 async fn every_built_in_is_listed_except_the_two_the_picker_covers() {
-    let config = Config::from_str(
-        r#"
-[views.v.list]
+    let config = Config::with_views(
+        "",
+        &[(
+            "v",
+            r#"
+[list]
 command = "echo alpha"
-[views.v.details]
+[details]
 command = "true"
 "#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -676,38 +713,52 @@ command = "true"
 /// view whose own keys add to and override those.
 fn every_kind_of_key(default: &str) -> App {
     let defaults = include_str!("../../../config/defaults.toml");
-    let config = Config::from_str(&format!(
-        r#"{defaults}
+    let config = Config::with_views(
+        &format!(
+            r#"
+{defaults}
 "x" = "open"
 "l" = {{ run = "lazygit" }}
 "O" = {{ run = "open .", mode = "background" }}
 "<C-o>" = {{ run = "open .", mode = "background" }}
 "m" = {{ run = "echo one\necho two" }}
-
-[views.v]
+"#
+        ),
+        &[
+            (
+                "v",
+                &format!(
+                    r#"
 {default}
 
-[views.v.list]
+[list]
 command = "echo alpha"
 
-[views.v.details]
+[details]
 command = "true"
 
-[views.v.actions]
+[actions]
 up = {{ view = "w", help = "Go up" }}
 open = {{ run = "true", mode = "handoff" }}
 
-[views.v.keybindings]
+[keybindings]
 "h" = "up"
 "o" = "open"
 "q" = "open"
 "L" = "reload"
 "s" = {{ run = "echo view" }}
-
-[views.w.list]
-command = "true"
 "#
-    ))
+                ),
+            ),
+            (
+                "w",
+                r#"
+[list]
+command = "true"
+"#,
+            ),
+        ],
+    )
     .unwrap();
     App::new(config, None, None)
 }
@@ -796,38 +847,49 @@ async fn moving_searching_and_filtering_run_from_the_picker() {
 fn going_app() -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("list"), "").unwrap();
-    let config = Config::from_str(&format!(
+    let config = Config::with_views(
         r#"
-[views.v]
+[keybindings]
+"<Enter>" = "default_action"
+"#,
+        &[
+            (
+                "v",
+                &format!(
+                    r#"
 default_action = "up"
 
-[views.v.vars]
+[vars]
 at = "here"
 
-[views.v.list]
+[list]
 command = """cat '{}'"""
 
-[views.v.actions]
+[actions]
 open = {{ run = "true" }}
 name = {{ copy = "text" }}
 into = {{ view = "w", with = {{ of = "{{item.id}}" }} }}
 find = {{ view = "w", select = "{{item.id}}" }}
 up = {{ view = "w", with = {{ of = "{{vars.at}}" }}, select = "x", help = "Go up" }}
 
-[views.v.keybindings]
+[keybindings]
 "h" = "up"
-
-[views.w.vars]
+"#,
+                    temp.path().join("list").display()
+                ),
+            ),
+            (
+                "w",
+                r#"
+[vars]
 of = ""
 
-[views.w.list]
+[list]
 command = "true"
-
-[keybindings]
-"<Enter>" = "default_action"
 "#,
-        temp.path().join("list").display()
-    ))
+            ),
+        ],
+    )
     .unwrap();
     (App::new(config, None, None), temp)
 }

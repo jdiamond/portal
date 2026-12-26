@@ -140,7 +140,7 @@ mod tests {
         fs::write(&config_path, "default_view = \"mine.toml\"\n").unwrap();
         fs::write(
             tmp.path().join("mine.toml"),
-            format!("[views.mine.list]\ncommand = \"{command}\"\n"),
+            format!("[list]\ncommand = \"{command}\"\n"),
         )
         .unwrap();
         config::Config::load(Some(config_path)).unwrap()
@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn listing_a_lazy_view_reads_all_of_it() {
         let config = listing(
-            "seq 1000 | grep \\\"$q\\\"\"\nlazy = true\nfilter_var = \"q\"\n[views.mine.vars]\nq = \"\" #\"",
+            "seq 1000 | grep \\\"$q\\\"\"\nlazy = true\nfilter_var = \"q\"\n[vars]\nq = \"\" #\"",
         );
         assert_eq!(run_list(&config, "").unwrap().len(), 1000);
         assert_eq!(run_list(&config, "1000").unwrap(), ["1000"]);
@@ -179,7 +179,7 @@ mod tests {
         fs::write(
             tmp.path().join("mine.toml"),
             format!(
-                "[views.mine.vars]\nq = \"start\"\n[views.mine.list]\nfilter_var = \"q\"\n\
+                "[vars]\nq = \"start\"\n[list]\nfilter_var = \"q\"\n\
                  command = '''echo \"[$q]\" >> \"{}\"; printf 'alpha\\nbeta\\n''''\n",
                 log.display()
             ),
@@ -203,9 +203,9 @@ mod tests {
         fs::write(
             tmp.path().join("mine.toml"),
             format!(
-                "[views.mine]\ndefault_sort = \"oldest\"\n[views.mine.vars]\norder = \"\"\n\
-                 [views.mine.sorts.oldest]\nvars = {{ order = \"-r\" }}\n\
-                 [views.mine.list]\n\
+                "default_sort = \"oldest\"\n[vars]\norder = \"\"\n\
+                 [sorts.oldest]\nvars = {{ order = \"-r\" }}\n\
+                 [list]\n\
                  command = '''echo \"[$order]\" >> \"{}\"; printf 'alpha\\nbeta\\n' | sort $order'''\n",
                 log.display()
             ),

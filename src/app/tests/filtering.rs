@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn the_filter_is_cleared_by_its_binding_and_quit_only_quits() {
-    let (_temp, mut app) = app_with(BOUND, &[("git", "branches")]);
+    let (_temp, mut app) = app_with(BOUND, &["branches"]);
     let keys = [KeyCode::Char('='), KeyCode::Char('q'), KeyCode::Char('x')];
 
     press_all(&mut app, &keys);
@@ -102,13 +102,16 @@ fn filter_ignores_path() {
 
 #[test]
 fn filter_searches_all_view_configured_fields() {
-    let config = Config::from_str(
-        r#"
-[views.packages]
+    let config = Config::with_views(
+        "",
+        &[(
+            "packages",
+            r#"
 search_fields = ["name", "publisher"]
-[views.packages.list]
+[list]
 command = "printf package"
 "#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -532,19 +535,24 @@ async fn a_view_opened_with_a_filter_follows_what_the_var_holds_now() {
     assert_eq!((app.filter_text(), shown(&app)), ("b", vec!["bee"]));
     assert_eq!(filters(&temp), ["[]", "[b]", "[c]", "[b]"]);
 
-    // What it was opened with carries on as it is now.
+    // Back returns with the filter as it is now, and none of it goes along.
     filter_by(&mut app, "c");
     run_named(&mut app, "away");
-    assert_eq!(app.view.args, [("q".to_string(), "c".to_string())]);
+    assert!(app.view.args.is_empty());
+    app.go_back();
+    assert_eq!(app.filter_text(), "c");
 }
 
 /// An app on a view of `ant`, `bee`, and `cat`, with these lines of
 /// `config.toml` and of the view.
 pub(super) fn timed_app(global: &str, view: &str) -> App {
-    let config = Config::from_str(&format!(
-        "{global}\n{}\n[views.v]\n{view}\n[views.v.list]\ncommand = \"true\"\n",
-        include_str!("../../../config/defaults.toml").replace("filter_on = \"change\"\n", ""),
-    ))
+    let config = Config::with_views(
+        &format!(
+            "{global}\n{}\n",
+            include_str!("../../../config/defaults.toml").replace("filter_on = \"change\"\n", "")
+        ),
+        &[("v", &format!("{view}\n[list]\ncommand = \"true\"\n"))],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
     for name in ["ant", "bee", "cat"] {
@@ -616,7 +624,7 @@ fn each_level_of_settings_overrides_the_ones_below() {
         std::fs::create_dir(dir.path().join("views")).unwrap();
         std::fs::write(
             dir.path().join("views/v.toml"),
-            format!("[views.v]\n{file}\n[views.v.list]\ncommand = \"true\"\n"),
+            format!("{file}\n[list]\ncommand = \"true\"\n"),
         )
         .unwrap();
         let path = dir.path().join("config.toml");
@@ -658,9 +666,10 @@ fn bad_filter_settings_are_refused_and_name_the_setting() {
         ("", "filter_on = true", "filter_on"),
         ("", "filter_debounce = \"1s\"", "filter_debounce"),
     ] {
-        let error = Config::from_str(&format!(
-            "{global}\n[views.v]\n{view}\n[views.v.list]\ncommand = \"true\"\n"
-        ))
+        let error = Config::with_views(
+            &format!("{global}\n"),
+            &[("v", &format!("{view}\n[list]\ncommand = \"true\"\n"))],
+        )
         .unwrap_err();
         assert!(format!("{error:#}").contains(name), "{error:#}");
     }
@@ -765,8 +774,8 @@ async fn enter_and_escape_end_a_debounce_at_once() {
 #[tokio::test(start_paused = true)]
 async fn leaving_a_view_drops_the_filter_waiting_to_apply() {
     let (_temp, mut app) = app_with(
-        "default_view = \"git\"\nfilter_debounce = 500\n",
-        &[("git", "branches worktrees"), ("other", "other")],
+        "default_view = \"branches\"\nfilter_debounce = 500\n",
+        &["branches", "other"],
     );
     type_keys(&mut app, "=zz");
     app.open_view("other");
@@ -779,11 +788,7 @@ async fn leaving_a_view_drops_the_filter_waiting_to_apply() {
 #[tokio::test]
 async fn a_startup_filter_applies_at_once_in_every_mode() {
     for global in ["filter_on = \"enter\"", "filter_debounce = 60000"] {
-        let config = Config::from_str(&format!(
-            "{global}\n[views.v]\ndefault_action = \"go\"\n\
-                 [views.v.list]\ncommand = \"echo ant; echo bee\"\n\
-                 [views.v.actions.go]\nrun = \"true\"\nmode = \"handoff\"\n"
-        ))
+        let config = Config::with_views(&format!("{global}\n"), &[("v", "default_action = \"go\"\n[list]\ncommand = \"echo ant; echo bee\"\n[actions.go]\nrun = \"true\"\nmode = \"handoff\"\n")])
         .unwrap();
         let mut app = App::new(config, None, Some("be".into()));
         app.load_view();
@@ -929,11 +934,7 @@ fn reopening_the_filter_prompt_types_at_the_end_of_the_filter() {
 /// An app whose list command can never be started, for the NUL in it, with `a`
 /// as its filter.
 fn unstartable_app() -> App {
-    let config = Config::from_str(&format!(
-        "{}\n[views.v]\nfilter_on = \"enter\"\n[views.v.vars]\nq = \"a\"\n\
-         [views.v.list]\ncommand = \"\\u0000\"\nfilter_var = \"q\"\n",
-        include_str!("../../../config/defaults.toml")
-    ))
+    let config = Config::with_views(&format!("{}\n", include_str!("../../../config/defaults.toml")), &[("v", "filter_on = \"enter\"\n[vars]\nq = \"a\"\n[list]\ncommand = \"\\u0000\"\nfilter_var = \"q\"\n")])
     .unwrap();
     App::new(config, None, None)
 }

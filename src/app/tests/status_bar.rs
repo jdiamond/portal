@@ -163,11 +163,7 @@ async fn the_sign_of_an_error_is_never_cut_off() {
 
 /// A themed app with `e` showing errors and these keys besides.
 fn barred_app(settings: &str) -> App {
-    let config = Config::from_str(&format!(
-        "{settings}\n[views.v.list]\ncommand = \"true\"\n\
-             [keybindings]\n\"e\" = \"show_errors\"\n\"q\" = \"quit\"\n\
-             \"/\" = \"search\"\n\"=\" = \"filter\"\n"
-    ))
+    let config = Config::with_views(&format!("{settings}\n[keybindings]\n\"e\" = \"show_errors\"\n\"q\" = \"quit\"\n\"/\" = \"search\"\n\"=\" = \"filter\"\n"), &[("v", "[list]\ncommand = \"true\"\n")])
     .unwrap();
     App::new(config, None, None)
 }
@@ -314,10 +310,10 @@ fn an_error_at_a_prompt_takes_only_the_room_of_its_count() {
 
 #[test]
 fn the_idle_line_at_40_columns_starts_with_help() {
-    let config = Config::from_str(&format!(
-        "{}\n[views.v.list]\ncommand = \"true\"\n",
-        include_str!("../../../config/defaults.toml")
-    ))
+    let config = Config::with_views(
+        &format!("{}\n", include_str!("../../../config/defaults.toml")),
+        &[("v", "[list]\ncommand = \"true\"\n")],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
     assert_eq!(
@@ -485,18 +481,24 @@ async fn rows_an_action_removed_are_not_said_to_be_lost() {
     let list = temp.path().join("list");
     std::fs::write(&list, "ant\nbee\ncat\ndog\n").unwrap();
     let dir = temp.path().display();
-    let config = Config::from_str(&format!(
-        r#"
-[views.v.list]
+    let config = Config::with_views(
+        "",
+        &[(
+            "v",
+            &format!(
+                r#"
+[list]
 command = "cat '{dir}/list'"
 
-[views.v.actions.remove]
+[actions.remove]
 run = """cd '{dir}' && grep -vx "$ITEM" list > "$ITEM" && mv "$ITEM" list"""
 mode = "background"
 run_on = "selected"
 refresh = "list"
 "#
-    ))
+            ),
+        )],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;

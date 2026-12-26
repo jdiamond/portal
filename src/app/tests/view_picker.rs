@@ -1,16 +1,13 @@
 use super::*;
 
 #[tokio::test]
-async fn the_picker_opens_another_file_at_its_first_view() {
-    let (_temp, mut app) = app_with(
-        "default_view = \"git\"\n",
-        &[("git", "branches worktrees"), ("other", "other")],
-    );
+async fn the_picker_opens_another_view() {
+    let (_temp, mut app) = app_with("default_view = \"branches\"\n", &["branches", "other"]);
     assert_eq!(app.view.config.name, "branches");
 
     press_all(&mut app, &[KeyCode::Char('v')]);
     let menu = app.menu().unwrap();
-    assert_eq!(menu.visible()[menu.selected].label, "git");
+    assert_eq!(menu.visible()[menu.selected].label, "branches");
     press_all(
         &mut app,
         &[KeyCode::Char('o'), KeyCode::Char('t'), KeyCode::Enter],
@@ -21,7 +18,13 @@ async fn the_picker_opens_another_file_at_its_first_view() {
     press_all(&mut app, &[KeyCode::Char('v')]);
     press_all(
         &mut app,
-        &[KeyCode::Char('g'), KeyCode::Char('i'), KeyCode::Enter],
+        &[
+            KeyCode::Char('b'),
+            KeyCode::Char('r'),
+            KeyCode::Char('a'),
+            KeyCode::Char('n'),
+            KeyCode::Enter,
+        ],
     );
     assert_eq!(app.view.config.name, "branches");
 
@@ -30,7 +33,7 @@ async fn the_picker_opens_another_file_at_its_first_view() {
 }
 
 #[tokio::test]
-async fn the_view_picker_shows_file_labels_and_opens_by_file_name() {
+async fn the_view_picker_shows_labels_and_opens_by_name() {
     let temp = tempfile::tempdir().unwrap();
     let views = temp.path().join("views");
     std::fs::create_dir(&views).unwrap();
@@ -39,20 +42,14 @@ async fn the_view_picker_shows_file_labels_and_opens_by_file_name() {
     };
     write(
         "alpha",
-        "label = \"Alpha File\"\n\
-             [views.alpha]\nlabel = \"First View\"\n\
-             [views.alpha.list]\ncommand = \"true\"\n",
+        "label = \"Alpha File\"\n[list]\ncommand = \"true\"\n",
     );
     write(
         "beta",
-        "[views.beta]\nlabel = \"Beta View\"\n\
-             [views.beta.list]\ncommand = \"true\"\n",
+        "label = \"Beta View\"\n[list]\ncommand = \"true\"\n",
     );
-    write("plain", "[views.plain.list]\ncommand = \"true\"\n");
-    write(
-        "blank",
-        "label = \"   \"\n[views.blank.list]\ncommand = \"true\"\n",
-    );
+    write("plain", "[list]\ncommand = \"true\"\n");
+    write("blank", "label = \"   \"\n[list]\ncommand = \"true\"\n");
     write("broken", "not toml [");
     let config_path = temp.path().join("config.toml");
     std::fs::write(&config_path, "default_view = \"alpha\"\n").unwrap();
@@ -74,15 +71,15 @@ async fn the_view_picker_shows_file_labels_and_opens_by_file_name() {
             "Outdated Homebrew packages",
             "broken",
             "Directories",
+            "Repositories",
             "Outdated global npm packages",
             "plain",
-            "Repositories",
             "SSH hosts"
         ]
     );
-    assert_eq!(menu.selected, 0, "the current file is selected by name");
+    assert_eq!(menu.selected, 0, "the current view is selected by name");
 
-    // Filtering matches the label or the file name; choosing opens by name.
+    // Filtering matches the label or the name; choosing opens by name.
     type_keys(&mut app, "Beta");
     let menu = app.menu().unwrap();
     assert_eq!(menu.visible().len(), 1);
@@ -90,9 +87,8 @@ async fn the_view_picker_shows_file_labels_and_opens_by_file_name() {
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
     assert_eq!(app.view.config.name, "beta");
-    assert_eq!(app.view.file, "beta");
 
-    // A broken file falls back to its name in the picker.
+    // A broken file's view falls back to its name in the picker.
     press(&mut app, KeyCode::Char('v'));
     type_keys(&mut app, "broken");
     let menu = app.menu().unwrap();
@@ -101,26 +97,26 @@ async fn the_view_picker_shows_file_labels_and_opens_by_file_name() {
 }
 
 #[tokio::test]
-async fn the_view_picker_filters_by_label_or_file_name() {
+async fn the_view_picker_filters_by_label_or_name() {
     let temp = tempfile::tempdir().unwrap();
     let views = temp.path().join("views");
     std::fs::create_dir(&views).unwrap();
     std::fs::write(
-        views.join("git.toml"),
-        "label = \"Branches\"\n[views.git.list]\ncommand = \"true\"\n",
+        views.join("mine.toml"),
+        "label = \"Branches\"\n[list]\ncommand = \"true\"\n",
     )
     .unwrap();
     let config_path = temp.path().join("config.toml");
-    std::fs::write(&config_path, "default_view = \"git\"\n").unwrap();
+    std::fs::write(&config_path, "default_view = \"mine\"\n").unwrap();
     let mut app = App::new(Config::load(Some(config_path)).unwrap(), None, None);
 
     press(&mut app, KeyCode::Char('v'));
-    type_keys(&mut app, "git");
+    type_keys(&mut app, "mine");
     let menu = app.menu().unwrap();
     let visible = menu.visible();
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].label, "Branches");
-    assert!(matches!(&visible[0].target, MenuTarget::View(name) if name == "git"));
+    assert!(matches!(&visible[0].target, MenuTarget::View(name) if name == "mine"));
 
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('v'));
@@ -129,11 +125,11 @@ async fn the_view_picker_filters_by_label_or_file_name() {
     let visible = menu.visible();
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].label, "Branches");
-    assert!(matches!(&visible[0].target, MenuTarget::View(name) if name == "git"));
+    assert!(matches!(&visible[0].target, MenuTarget::View(name) if name == "mine"));
 }
 
 #[tokio::test]
-async fn the_view_picker_shows_the_label_of_a_file_opened_by_path() {
+async fn the_view_picker_shows_the_label_of_a_view_opened_by_path() {
     let temp = tempfile::tempdir().unwrap();
     let elsewhere = temp.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
@@ -142,7 +138,7 @@ async fn the_view_picker_shows_the_label_of_a_file_opened_by_path() {
     let view_path = elsewhere.join("custom.toml");
     std::fs::write(
         &view_path,
-        "label = \"Path File\"\n[views.custom.list]\ncommand = \"true\"\n",
+        "label = \"Path File\"\n[list]\ncommand = \"true\"\n",
     )
     .unwrap();
     let config = Config::load_view(Some(config_path), Some(view_path.to_str().unwrap())).unwrap();
@@ -203,14 +199,11 @@ fn picker_names(entries: &[(String, String, ViewOrigin)]) -> Vec<&str> {
 fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
     let (_temp, mut app) = picker_app(
         &[
-            (
-                "git",
-                "label = \"Branches\"\n[views.git.list]\ncommand = \"true\"\n",
-            ),
-            ("plain", "[views.plain.list]\ncommand = \"true\"\n"),
+            ("git", "label = \"Branches\"\n[list]\ncommand = \"true\"\n"),
+            ("plain", "[list]\ncommand = \"true\"\n"),
             (
                 "dirs",
-                "label = \"My Directories\"\n[views.dirs.list]\ncommand = \"true\"\n",
+                "label = \"My Directories\"\n[list]\ncommand = \"true\"\n",
             ),
         ],
         "git",
@@ -225,7 +218,15 @@ fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
     let all = picker_entries(&app);
     assert_eq!(
         picker_names(&all),
-        ["brew", "dirs", "git", "npm-global", "plain", "repos", "ssh"]
+        [
+            "brew",
+            "dirs",
+            "git",
+            "git-repos",
+            "npm-global",
+            "plain",
+            "ssh"
+        ]
     );
     let entry = |name: &str| {
         all.iter()
@@ -240,7 +241,7 @@ fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
         ViewOrigin::Yours,
         "your file replaces the built-in"
     );
-    assert_eq!(entry("repos").2, ViewOrigin::Builtin);
+    assert_eq!(entry("git-repos").2, ViewOrigin::Builtin);
 
     press(&mut app, KeyCode::Tab);
     assert_eq!(
@@ -261,7 +262,7 @@ fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
     let builtin = picker_entries(&app);
     assert_eq!(
         picker_names(&builtin),
-        ["brew", "npm-global", "repos", "ssh"],
+        ["brew", "git-repos", "npm-global", "ssh"],
         "the shadowed built-in is not listed"
     );
     assert!(
@@ -295,7 +296,7 @@ fn switching_view_picker_tabs_keeps_the_query_and_resets_selection() {
     let (_temp, mut app) = picker_app(
         &[(
             "reports",
-            "label = \"Reports\"\n[views.reports.list]\ncommand = \"true\"\n",
+            "label = \"Reports\"\n[list]\ncommand = \"true\"\n",
         )],
         "reports",
     );
@@ -309,7 +310,7 @@ fn switching_view_picker_tabs_keeps_the_query_and_resets_selection() {
     let names = picker_names(&entries);
     assert_eq!(names.len(), 2, "both Reports and Repositories match");
     assert!(names.contains(&"reports"));
-    assert!(names.contains(&"repos"));
+    assert!(names.contains(&"git-repos"));
 
     press(&mut app, KeyCode::Down);
     assert_eq!(app.menu().unwrap().selected, 1);
@@ -334,18 +335,15 @@ fn switching_view_picker_tabs_keeps_the_query_and_resets_selection() {
     assert_eq!(menu.active_tab, 1);
     assert_eq!(menu.query, "repo");
     assert_eq!(menu.selected, 0);
-    assert_eq!(picker_names(&picker_entries(&app)), ["repos"]);
+    assert_eq!(picker_names(&picker_entries(&app)), ["git-repos"]);
 }
 
 #[test]
 fn the_view_picker_shows_its_source_and_stable_name_when_they_differ() {
     let (_temp, mut app) = picker_app(
         &[
-            (
-                "git",
-                "label = \"Branches\"\n[views.git.list]\ncommand = \"true\"\n",
-            ),
-            ("plain", "[views.plain.list]\ncommand = \"true\"\n"),
+            ("git", "label = \"Branches\"\n[list]\ncommand = \"true\"\n"),
+            ("plain", "[list]\ncommand = \"true\"\n"),
         ],
         "dirs",
     );
@@ -364,7 +362,7 @@ fn the_view_picker_shows_its_source_and_stable_name_when_they_differ() {
         ["yours"],
         "the stable name isn't repeated when it is the label"
     );
-    assert_eq!(notes("repos"), ["built-in", "repos"]);
+    assert_eq!(notes("git-repos"), ["built-in", "git-repos"]);
     assert_eq!(notes("dirs"), ["built-in", "dirs", "(current)"]);
 
     use ratatui::Terminal;
@@ -386,7 +384,7 @@ fn the_view_picker_shows_its_source_and_stable_name_when_they_differ() {
     assert!(wide.contains("Built-in"), "{wide}");
     assert!(wide.contains("[All]"), "the active tab is marked: {wide}");
     assert!(wide.contains("yours · git"), "{wide}");
-    assert!(wide.contains("built-in · repos"), "{wide}");
+    assert!(wide.contains("built-in · git-repos"), "{wide}");
     assert!(
         wide.contains("Outdated Homebrew packages  built-in · brew"),
         "a long label and its notes fit: {wide}"
@@ -407,14 +405,8 @@ fn the_view_picker_shows_its_source_and_stable_name_when_they_differ() {
 async fn the_view_picker_opens_by_stable_name_from_a_tab() {
     let (_temp, mut app) = picker_app(
         &[
-            (
-                "git",
-                "label = \"Branches\"\n[views.git.list]\ncommand = \"true\"\n",
-            ),
-            (
-                "notes",
-                "label = \"Notes\"\n[views.notes.list]\ncommand = \"true\"\n",
-            ),
+            ("git", "label = \"Branches\"\n[list]\ncommand = \"true\"\n"),
+            ("notes", "label = \"Notes\"\n[list]\ncommand = \"true\"\n"),
         ],
         "notes",
     );
@@ -430,7 +422,7 @@ async fn the_view_picker_opens_by_stable_name_from_a_tab() {
 
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.view.file, "git");
+    assert_eq!(app.view.config.name, "git");
 }
 
 #[tokio::test]
@@ -459,7 +451,7 @@ async fn only_the_view_and_action_pickers_have_tabs() {
 
 #[tokio::test]
 async fn a_view_that_cannot_open_is_reported() {
-    let (temp, mut app) = app_with("default_view = \"git\"\n", &[("git", "branches")]);
+    let (temp, mut app) = app_with("default_view = \"branches\"\n", &["branches"]);
     std::fs::write(temp.path().join("views/broken.toml"), "not toml [").unwrap();
 
     press_all(
@@ -474,65 +466,39 @@ async fn a_view_that_cannot_open_is_reported() {
 }
 
 #[tokio::test]
-async fn a_file_opens_on_its_first_visible_view_and_goto_reaches_hidden_ones() {
+async fn going_to_a_view_reaches_a_hidden_one() {
     let (_temp, mut app) = picker_app(
         &[
             (
-                "mixed",
-                "label = \"Mixed File\"\n\
-                     [views.secret]\nhidden = true\n\
-                     [views.secret.list]\ncommand = \"true\"\n\
-                     [views.shown]\nlabel = \"Shown\"\n\
-                     [views.shown.list]\ncommand = \"true\"\n\
-                     [views.shown.actions]\npeek = { view = \"secret\" }\n\
-                     [views.shown.keybindings]\n\"p\" = \"peek\"\n",
+                "shown",
+                "[list]\ncommand = \"true\"\n\
+                 [actions]\npeek = { view = \"secret\" }\n\
+                 [keybindings]\n\"p\" = \"peek\"\n",
             ),
-            ("other", "[views.other.list]\ncommand = \"true\"\n"),
+            ("secret", "hidden = true\n[list]\ncommand = \"true\"\n"),
         ],
-        "mixed",
+        "shown",
     );
 
-    assert_eq!(
-        app.view.config.name, "shown",
-        "starts on the first visible view"
-    );
     press(&mut app, KeyCode::Char('p'));
-    assert_eq!(app.view.config.name, "secret", "goto reaches a hidden view");
+    assert_eq!(app.view.config.name, "secret");
 
     press(&mut app, KeyCode::Char('['));
     assert_eq!(app.view.config.name, "shown");
-    app.open_view("other");
-    assert_eq!(app.view.config.name, "other");
-    app.open_view("mixed");
-    assert_eq!(
-        app.view.config.name, "shown",
-        "an already-open file also opens on its first visible view"
-    );
+    app.open_view("secret");
+    assert_eq!(app.view.config.name, "secret");
+    assert!(app.errors.is_empty(), "{:?}", app.errors);
 }
 
-#[test]
-fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
+#[tokio::test]
+async fn the_view_picker_toggles_hidden_views_with_ctrl_h_across_tabs() {
     let temp = tempfile::tempdir().unwrap();
     let views = temp.path().join("views");
     std::fs::create_dir(&views).unwrap();
-    std::fs::write(
-        views.join("visible.toml"),
-        "[views.visible.list]\ncommand = \"true\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        views.join("mixed.toml"),
-        "label = \"Mixed File\"\n\
-             [views.secret]\nhidden = true\n\
-             [views.secret.list]\ncommand = \"true\"\n\
-             [views.shown]\n[views.shown.list]\ncommand = \"true\"\n",
-    )
-    .unwrap();
+    std::fs::write(views.join("visible.toml"), "[list]\ncommand = \"true\"\n").unwrap();
     std::fs::write(
         views.join("secret.toml"),
-        "label = \"Secret File\"\n\
-             [views.secret]\nhidden = true\n\
-             [views.secret.list]\ncommand = \"true\"\n",
+        "label = \"Secret File\"\nhidden = true\n[list]\ncommand = \"true\"\n",
     )
     .unwrap();
     let config_path = temp.path().join("config.toml");
@@ -554,7 +520,7 @@ fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
     );
     let entries = picker_entries(&app);
     let names = picker_names(&entries);
-    assert!(names.contains(&"mixed"), "a partly hidden file is listed");
+    assert!(names.contains(&"visible"));
     assert!(!names.contains(&"secret"));
     assert!(!names.contains(&"npm-global"));
 
@@ -579,7 +545,7 @@ fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
     type_keys(&mut app, "secret");
     assert!(
         app.menu().unwrap().visible().is_empty(),
-        "hidden files stay out even when the query matches"
+        "hidden views stay out even when the query matches"
     );
 
     ctrl(&mut app, 'h');
@@ -676,9 +642,6 @@ fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
     type_keys(&mut app, "secret");
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.view.config.name, "visible");
-    assert!(app.error_log().is_some());
-    let (_, message) = app.errors.back().unwrap();
-    assert!(message.contains("every view"), "{message}");
-    assert!(message.contains("hidden"), "{message}");
+    assert_eq!(app.view.config.name, "secret", "a hidden view still opens");
+    assert!(app.errors.is_empty(), "{:?}", app.errors);
 }

@@ -6,21 +6,27 @@ fn logging_app(load: &str, lines: &str) -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("list"), lines).unwrap();
     let dir = temp.path().display();
-    let config = Config::from_str(&format!(
+    let config = Config::with_views(
         r#"
-[views.v.list]
-command = """cat '{dir}/list'"""
-
-[views.v.details]
-command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
-{load}
-
 [keybindings]
 "r" = "refresh_current"
 "R" = "refresh"
 "G" = "jump_bottom"
+"#,
+        &[(
+            "v",
+            &format!(
+                r#"
+[list]
+command = """cat '{dir}/list'"""
+
+[details]
+command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
+{load}
 "#
-    ))
+            ),
+        )],
+    )
     .unwrap();
     (App::new(config, None, None), temp)
 }
@@ -203,14 +209,10 @@ async fn another_view_refreshes_only_the_manual_rows_that_were_asked_for() {
     fetched(&temp);
 
     let ids = ["a", "b", "c", "d"].map(str::to_string);
-    let file = app.view.file.clone();
-    app.invalidate(
-        &file,
-        Invalidation {
-            view: "v".into(),
-            items: Some(ids.to_vec()),
-        },
-    );
+    app.invalidate(Invalidation {
+        view: "v".into(),
+        items: Some(ids.to_vec()),
+    });
     let mut stale: Vec<_> = app.view.stale.iter().cloned().collect();
     stale.sort();
 
@@ -288,19 +290,23 @@ async fn details_run_only_a_few_at_a_time() {
 
 #[test]
 fn refresh_keys_stay_refresh_without_details() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v.list]
-command = "true"
-
-[views.v.keybindings]
-"x" = "refresh_current"
-"y" = "refresh"
-
 [keybindings]
 "r" = "refresh_current"
 "R" = "refresh"
 "#,
+        &[(
+            "v",
+            r#"
+[list]
+command = "true"
+
+[keybindings]
+"x" = "refresh_current"
+"y" = "refresh"
+"#,
+        )],
     )
     .unwrap();
     let app = App::new(config, None, None);
@@ -323,18 +329,24 @@ async fn refresh_keys_do_nothing_on_a_view_without_details() {
     let temp = tempfile::tempdir().unwrap();
     let list = temp.path().join("list");
     std::fs::write(&list, "one\n").unwrap();
-    let config = Config::from_str(&format!(
+    let config = Config::with_views(
         r#"
-[views.v.list]
-command = "cat '{}'"
-
 [keybindings]
 "r" = "refresh_current"
 "R" = "refresh"
 "G" = "jump_bottom"
 "#,
-        list.display()
-    ))
+        &[(
+            "v",
+            &format!(
+                r#"
+[list]
+command = "cat '{}'"
+"#,
+                list.display()
+            ),
+        )],
+    )
     .unwrap();
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;

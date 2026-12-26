@@ -3,14 +3,13 @@
 #
 # `ssh -G` only reads the config, but as connecting does, it runs the command of
 # a `Match exec` line, and with `CanonicalizeHostname` it may ask DNS.
-[views.ssh]
 label = "SSH hosts"
 empty = "No hosts in your SSH config"
 default_action = "connect"
 # The other fields come from details, which only rows you look at have.
 search_fields = ["name"]
 
-[views.ssh.list]
+[list]
 command = '''
 # ssh says which files it reads, so `Include` isn't reimplemented here. The name
 # asked about is arbitrary.
@@ -30,7 +29,7 @@ printf '%s\n' "$log" | tr -d '\r' | sed -n 's/^debug1: Reading configuration dat
 '''
 
 # What ssh would use to connect, which only it can work out from the config.
-[views.ssh.details]
+[details]
 command = '''
 config=$(ssh -G -- {{id}}) || exit
 printf '%s\n' "$config" | jq -Rnc '
@@ -38,33 +37,33 @@ printf '%s\n' "$config" | jq -Rnc '
 '
 '''
 
-[views.ssh.table]
+[table]
 show_header = true
 
-[[views.ssh.table.columns]]
+[[table.columns]]
 header = "Host"
 selector = "name"
 width = "auto"
 
-[[views.ssh.table.columns]]
+[[table.columns]]
 header = "Address"
 selector = "hostname"
 width = "auto"
 
-[[views.ssh.table.columns]]
+[[table.columns]]
 header = "User"
 selector = "user"
 width = "auto"
 
 # Blank for the usual port, so that an unusual one stands out.
-[[views.ssh.table.columns]]
+[[table.columns]]
 header = "Port"
 selector = "port"
 format = '{value == "22" ? "" : value}'
 class = "muted"
 width = "auto"
 
-[views.ssh.actions]
+[actions]
 # ssh passes on the status of the last remote command, which is no failure to
 # connect. It keeps 255 for its own errors, and only then is there a message to
 # read before going back.
@@ -78,5 +77,5 @@ fi
 ''', mode = "foreground", help = "Connect" }
 copy = { copy = '{item.name}', help = "Copy name" }
 
-[views.ssh.keybindings]
+[keybindings]
 "y" = "copy"

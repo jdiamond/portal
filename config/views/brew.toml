@@ -2,13 +2,12 @@
 #
 # `brew outdated` brings Homebrew up to date first, as it does for any command
 # that needs current versions, so listing can take a moment.
-[views.brew]
 label = "Outdated Homebrew packages"
 empty = "Everything is up to date"
 search_fields = ["name"]
 default_action = "release_notes"
 
-[views.brew.list]
+[list]
 format = "jsonl"
 key_field = "id"
 command = '''
@@ -61,39 +60,39 @@ rows=$(jq -cn \
 printf '%s\n' "$rows" | jq -sc 'sort_by(.name)[]'
 '''
 
-[views.brew.table]
+[table]
 show_header = true
 
-[[views.brew.table.columns]]
+[[table.columns]]
 header = "Package"
 selector = "name"
 width = "auto"
 
-[[views.brew.table.columns]]
+[[table.columns]]
 header = "Type"
 selector = "type"
 class = "muted"
 width = "auto"
 
-[[views.brew.table.columns]]
+[[table.columns]]
 header = "Current"
 selector = "current"
 width = "auto"
 
-[[views.brew.table.columns]]
+[[table.columns]]
 header = "Latest"
 selector = "latest"
 width = "auto"
 
 # The version a formula was pinned at with `brew pin`, which `brew upgrade`
 # then leaves alone. Empty for the usual unpinned package.
-[[views.brew.table.columns]]
+[[table.columns]]
 header = "Pinned at"
 selector = "pinned_at"
 class = "warning"
 width = "auto"
 
-[views.brew.actions]
+[actions]
 # Opens the package's GitHub releases page if it has one, and its home page if
 # not. Homebrew has no release notes of its own to open.
 release_notes = { run = '''
@@ -108,7 +107,7 @@ if command -v open >/dev/null; then open "$url"; else xdg-open "$url"; fi
 upgrade = { run = "brew upgrade --{{type}} {{name}}", mode = "foreground", foreground_pause = true, run_on = "selected", refresh = "list", help = "Upgrade selected packages" }
 upgrade_all = { run = "brew upgrade", mode = "foreground", foreground_pause = true, refresh = "list", help = "Upgrade every outdated package" }
 
-[views.brew.keybindings]
+[keybindings]
 "o" = "release_notes"
 "u" = "upgrade"
 "U" = "upgrade_all"

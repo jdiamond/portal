@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn long_error_with_multibyte_characters_truncates_without_panicking() {
-    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
     app.push_error("v".into(), format!("{}é{}", "a".repeat(38), "b".repeat(10)));
 
@@ -50,9 +50,11 @@ async fn a_failed_background_action_says_how_to_see_the_log() {
 
 #[test]
 fn c_clears_the_error_log_and_closes_the_popup() {
-    let config =
-        Config::from_str("[views.v.list]\ncommand = \"true\"\n[keybindings]\n\"c\" = \"quit\"\n")
-            .unwrap();
+    let config = Config::with_views(
+        "[keybindings]\n\"c\" = \"quit\"\n",
+        &[("v", "[list]\ncommand = \"true\"\n")],
+    )
+    .unwrap();
     let mut app = App::new(config, None, None);
     app.push_error("v".into(), "first".into());
     app.push_error("v".into(), "second".into());
@@ -105,9 +107,11 @@ async fn asking_for_an_empty_error_log_says_there_are_none() {
 
 #[test]
 fn c_outside_the_error_popup_keeps_its_binding_and_errors() {
-    let config =
-        Config::from_str("[views.v.list]\ncommand = \"true\"\n[keybindings]\n\"c\" = \"quit\"\n")
-            .unwrap();
+    let config = Config::with_views(
+        "[keybindings]\n\"c\" = \"quit\"\n",
+        &[("v", "[list]\ncommand = \"true\"\n")],
+    )
+    .unwrap();
     let mut app = App::new(config, None, None);
     app.push_error("v".into(), "broke".into());
 
@@ -119,7 +123,7 @@ fn c_outside_the_error_popup_keeps_its_binding_and_errors() {
 
 #[test]
 fn a_long_error_shows_its_first_line_and_keeps_the_hint() {
-    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
     app.keymap
         .insert(keymap::parse_key("e").unwrap(), Action::ShowErrors);
@@ -132,7 +136,7 @@ fn a_long_error_shows_its_first_line_and_keeps_the_hint() {
 
 #[test]
 fn the_error_hint_follows_the_key_for_the_log() {
-    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
     app.push_error("v".into(), "broke".into());
 
@@ -165,10 +169,8 @@ fn failed_and_reloading(reload: bool) -> StatusUpdate {
 /// A view whose list command can't be started, its filter holding what no
 /// environment can.
 fn unstartable(app: &App, name: &str) -> View {
-    let config = Config::from_str(&format!(
-        "[views.{name}.vars]\nq = \"\"\n[views.{name}.list]\nfilter_var = \"q\"\ncommand = \"true\"\n"
-    ))
-    .unwrap();
+    let view = "[vars]\nq = \"\"\n[list]\nfilter_var = \"q\"\ncommand = \"true\"\n";
+    let config = Config::with_views("", &[(name, view)]).unwrap();
     let mut view = View::opened(config.active_view(), app.view.wake.clone(), Vec::new());
     view.set_filter("\0");
     view
@@ -183,7 +185,7 @@ fn names(app: &App) -> Vec<(&str, &str)> {
 
 #[tokio::test]
 async fn a_reload_that_cant_start_is_told_after_the_action_that_asked_for_it() {
-    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
     app.view = unstartable(&app, "v");
     app.view.action_tx.send(failed_and_reloading(true)).unwrap();
@@ -197,7 +199,7 @@ async fn a_reload_that_cant_start_is_told_after_the_action_that_asked_for_it() {
 
 #[tokio::test]
 async fn another_views_reload_is_told_with_the_rest_of_what_it_says() {
-    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
     for (name, reload) in [("first", true), ("second", false)] {
         let view = unstartable(&app, name);
@@ -216,7 +218,7 @@ async fn another_views_reload_is_told_with_the_rest_of_what_it_says() {
 
 #[tokio::test]
 async fn a_list_that_fails_off_screen_opens_the_log() {
-    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
     let mut other = unstartable(&app, "other");
     let (tx, rx) = updates::channel(&app.view.wake);

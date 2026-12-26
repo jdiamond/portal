@@ -33,7 +33,7 @@ pub struct MenuEntry {
     pub target: MenuTarget,
     /// Which tab or scope an entry belongs to, when the menu has tabs.
     pub group: Option<MenuGroup>,
-    /// Whether this is a view file whose views are all hidden.
+    /// Whether this is a hidden view.
     pub hidden: bool,
 }
 
@@ -83,7 +83,7 @@ pub enum MenuTarget {
     /// A built-in action, a view's action, or a command bound to a key,
     /// dispatched the same way as a keybinding.
     Action(Action),
-    /// Open a view file.
+    /// Open a view.
     View(String),
     /// Use a theme.
     Theme(String),

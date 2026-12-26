@@ -2,21 +2,34 @@ use super::*;
 
 /// A view of rows with details, and a second one whose actions change
 /// something about the rows of the first.
-const INVALIDATING: &str = r#"
-[views.repos.list]
+const INVALIDATING: (&str, &[(&str, &str)]) = (
+    r#"
+[keybindings]
+"j" = "navigate_down"
+"[" = "back"
+"#,
+    &[
+        (
+            "repos",
+            r#"
+[list]
 command = "true"
-[views.repos.details]
+[details]
 command = "true"
-[views.repos.actions]
+[actions]
 go = { view = "tags", with = { repo = '{item.id}' } }
-[views.repos.keybindings]
+[keybindings]
 "g" = "go"
-
-[views.tags.list]
+"#,
+        ),
+        (
+            "tags",
+            r#"
+[list]
 command = "true"
-[views.tags.vars]
+[vars]
 repo = "."
-[views.tags.actions]
+[actions]
 rows = { run = "true", mode = "background", invalidates = { view = "repos", item = '{vars.repo}' } }
 every = { run = "true", mode = "background", run_on = "matching", invalidates = { view = "repos", item = '{item.id}' } }
 several = { run = "true", mode = "background", invalidates = { view = "repos", item = '{[vars.repo, "one"]}' } }
@@ -25,7 +38,7 @@ slow = { run = "sleep 0.3", mode = "background", invalidates = { view = "repos" 
 looked = { run = "true", mode = "background" }
 nothing = { run = "true", mode = "background", invalidates = { view = "repos", item = '{item.nothing}' } }
 ask = { run = "true", mode = "foreground", invalidates = { view = "repos", item = '{vars.repo}' } }
-[views.tags.keybindings]
+[keybindings]
 "r" = "rows"
 "e" = "every"
 "s" = "several"
@@ -34,16 +47,19 @@ ask = { run = "true", mode = "foreground", invalidates = { view = "repos", item 
 "l" = "looked"
 "n" = "nothing"
 "a" = "ask"
-
-[keybindings]
-"j" = "navigate_down"
-"[" = "back"
-"#;
+"#,
+        ),
+    ],
+);
 
 /// An app in the second view, opened for the second repository, with two
 /// rows of its own.
 fn invalidating_app() -> App {
-    let mut app = App::new(Config::from_str(INVALIDATING).unwrap(), None, None);
+    let mut app = App::new(
+        Config::with_views(INVALIDATING.0, INVALIDATING.1).unwrap(),
+        None,
+        None,
+    );
     for id in ["one", "two", "three"] {
         app.view.upsert_item(Item::new(id));
     }
@@ -199,16 +215,22 @@ fn files_app(temp: &tempfile::TempDir, action: &str) -> App {
         dir.display(),
         temp.path().join("runs").display().to_string(),
     );
-    let config = Config::from_str(&format!(
-        r#"
-[views.files.list]
+    let config = Config::with_views(
+        "",
+        &[(
+            "files",
+            &format!(
+                r#"
+[list]
 command = "echo run >> '{log}'; ls '{dir}'"
-[views.files.actions]
+[actions]
 drop = {{ run = "{action}", mode = "background", refresh = "list", run_on = "matching" }}
-[views.files.keybindings]
+[keybindings]
 "x" = "drop"
 "#
-    ))
+            ),
+        )],
+    )
     .unwrap();
     App::new(config, None, None)
 }
@@ -255,7 +277,11 @@ async fn a_failed_action_still_lists_again_and_says_what_went_wrong() {
 
 #[tokio::test]
 async fn rows_made_stale_stay_so_when_the_same_news_lists_the_view_again() {
-    let mut app = App::new(Config::from_str(INVALIDATING).unwrap(), None, None);
+    let mut app = App::new(
+        Config::with_views(INVALIDATING.0, INVALIDATING.1).unwrap(),
+        None,
+        None,
+    );
     app.view.upsert_item(Item::new("one"));
     app.view
         .action_tx

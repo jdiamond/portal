@@ -20,25 +20,29 @@ const SIZES: [usize; 3] = [100, 1_000, 10_000];
 const REPEATS: usize = 25;
 
 /// The columns of the shipped `repos` view: nine elements across five columns.
-const COLUMNS: &str = r#"
-[views.perf.list]
+const COLUMNS: (&str, &[(&str, &str)]) = (
+    "",
+    &[(
+        "perf",
+        r#"
+[list]
 command = "true"
 
-[views.perf.table]
+[table]
 show_header = true
 
-[[views.perf.table.columns]]
+[[table.columns]]
 header = "Name"
 selector = "name"
 width = "auto"
 
-[[views.perf.table.columns]]
+[[table.columns]]
 header = "Branch"
 selector = "branch"
 format = '{value != null ? value : "..."}'
 width = "pct:20"
 
-[[views.perf.table.columns]]
+[[table.columns]]
 header = "Ahead/Behind"
 width = "pct:12"
 elements = [
@@ -47,7 +51,7 @@ elements = [
   { selector = "even", format = '{value == true ? "—" : ""}', class = "muted" },
 ]
 
-[[views.perf.table.columns]]
+[[table.columns]]
 header = "Dirty"
 joiner = ""
 width = "pct:8"
@@ -58,16 +62,22 @@ elements = [
   { selector = "conflict", format = '{value == true ? "!" : ""}', class = "critical" },
 ]
 
-[[views.perf.table.columns]]
+[[table.columns]]
 header = "Stash"
 selector = "stash"
 class = "info"
 width = "pct:8"
-"#;
+"#,
+    )],
+);
 
 /// An app showing `count` repositories whose details have all arrived.
 fn app_with(count: usize) -> App {
-    let mut app = App::new(Config::from_str(COLUMNS).unwrap(), None, None);
+    let mut app = App::new(
+        Config::with_views(COLUMNS.0, COLUMNS.1).unwrap(),
+        None,
+        None,
+    );
     for i in 0..count {
         let mut item = Item::new(format!("id{i}"));
         item.set_value("name", serde_json::json!(format!("owner/repo-{i}")));
@@ -197,13 +207,13 @@ async fn reading() {
     const ROWS: usize = 1_000_000;
     let config = format!(
         r#"
-[views.perf.list]
+[list]
 command = '''awk "BEGIN {{ for (i = 0; i < {ROWS}; i++) printf \"%07x\tPerson %d\tfix the thing in part %d\n\", i, (i * 7919) % 20011, i }}"'''
 format = "tsv"
 fields = ["id", "author", "name"]
 key_field = "id"
 
-[views.perf.sorts.author]
+[sorts.author]
 field = "author"
 "#
     );
@@ -226,7 +236,11 @@ field = "author"
         "longest pause"
     );
     for (name, ask) in asks {
-        let mut app = App::new(Config::from_str(&config).unwrap(), None, None);
+        let mut app = App::new(
+            Config::with_views("", &[("perf", &config)]).unwrap(),
+            None,
+            None,
+        );
         let mut terminal = Terminal::new(TestBackend::new(120, 50)).unwrap();
         app.load_view();
         let start = Instant::now();

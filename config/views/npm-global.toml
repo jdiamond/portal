@@ -1,10 +1,9 @@
 # The `npm-global` view: outdated global npm packages. Requires npm and jq.
-[views.npm-global]
 label = "Outdated global npm packages"
 empty = "Everything is up to date"
 search_fields = ["name"]
 
-[views.npm-global.list]
+[list]
 format = "jsonl"
 key_field = "id"
 command = '''
@@ -37,31 +36,31 @@ printf '%s\n' "$out" | jq -c '
 '
 '''
 
-[views.npm-global.table]
+[table]
 show_header = true
 
-[[views.npm-global.table.columns]]
+[[table.columns]]
 header = "Package"
 selector = "name"
 width = "auto"
 
-[[views.npm-global.table.columns]]
+[[table.columns]]
 header = "Current"
 selector = "current"
 width = "auto"
 
-[[views.npm-global.table.columns]]
+[[table.columns]]
 header = "Wanted"
 selector = "wanted"
 width = "auto"
 
-[[views.npm-global.table.columns]]
+[[table.columns]]
 header = "Latest"
 selector = "latest"
 width = "auto"
 
-[views.npm-global.actions]
+[actions]
 upgrade = { run = "npm install --global {{name}}@latest", mode = "foreground", foreground_pause = true, run_on = "selected", refresh = "list", help = "Upgrade to latest" }
 
-[views.npm-global.keybindings]
+[keybindings]
 "u" = "upgrade"

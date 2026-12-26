@@ -162,7 +162,7 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     fn make_app(filtering: bool, filter: &str) -> App {
-        let config = Config::from_str("[views.repos.list]\ncommand = \"true\"\n").unwrap();
+        let config = Config::with_views("", &[("repos", "[list]\ncommand = \"true\"\n")]).unwrap();
         let mut app = App::new(config, None, None);
         app.set_filter(filter);
         if filtering {
@@ -195,25 +195,31 @@ mod tests {
 
     /// The header line of a view with two content-sized columns.
     fn header_line(table: &str) -> String {
-        let config = Config::from_str(&format!(
-            r#"
-[views.v.list]
+        let config = Config::with_views(
+            "",
+            &[(
+                "v",
+                &format!(
+                    r#"
+[list]
 command = "true"
 
-[views.v.table]
+[table]
 {table}
 
-[[views.v.table.columns]]
+[[table.columns]]
 header = "One"
 selector = "name"
 width = "auto"
 
-[[views.v.table.columns]]
+[[table.columns]]
 header = "Two"
 selector = "name"
 width = "auto"
 "#
-        ))
+                ),
+            )],
+        )
         .unwrap();
         let mut app = App::new(config, None, None);
         app.view.items.push(crate::item::Item::new("x"));
@@ -235,18 +241,22 @@ width = "auto"
 
     #[test]
     fn a_failing_expression_shows_a_marker_and_one_error_however_often_it_draws() {
-        let config = Config::from_str(
-            r#"
-[views.v.list]
+        let config = Config::with_views(
+            "",
+            &[(
+                "v",
+                r#"
+[list]
 command = "true"
 
-[views.v.table]
+[table]
 show_header = false
 
-[[views.v.table.columns]]
+[[table.columns]]
 selector = "{item.count + 1}"
 width = "fill"
 "#,
+            )],
         )
         .unwrap();
         let mut app = App::new(config, None, None);
@@ -274,24 +284,28 @@ width = "fill"
 
     /// An app listing these names, in a table of two auto columns with headers.
     fn named_app(names: &[String]) -> App {
-        let config = Config::from_str(
-            r#"
-[views.v.list]
+        let config = Config::with_views(
+            "",
+            &[(
+                "v",
+                r#"
+[list]
 command = "true"
 
-[views.v.table]
+[table]
 border = "none"
 
-[[views.v.table.columns]]
+[[table.columns]]
 header = "One"
 selector = "name"
 width = "auto"
 
-[[views.v.table.columns]]
+[[table.columns]]
 header = "Two"
 selector = "name"
 width = "auto"
 "#,
+            )],
         )
         .unwrap();
         let mut app = App::new(config, None, None);
@@ -402,11 +416,13 @@ width = "auto"
         let setting = border
             .map(|b| format!("border = \"{b}\"\n"))
             .unwrap_or_default();
-        let config = Config::from_str(&format!(
-            "{setting}[views.things]\nlabel = \"Things\"\ndefault_sort = \"name\"\n\
-             [views.things.list]\ncommand = \"true\"\n\
-             [views.things.sorts.name]\nfield = \"name\"\nlabel = \"A to Z\"\n"
-        ))
+        let config = Config::with_views(
+            &format!("{setting}[views.things]\nlabel = \"Things\"\ndefault_sort = \"name\"\n"),
+            &[(
+                "things",
+                "[list]\ncommand = \"true\"\n[sorts.name]\nfield = \"name\"\nlabel = \"A to Z\"\n",
+            )],
+        )
         .unwrap();
         let mut app = App::new(config, None, None);
         for name in ["a", "b", "c", "d", "e", "f"] {
@@ -449,8 +465,11 @@ width = "auto"
 
     #[test]
     fn without_sides_the_current_row_runs_to_the_edge() {
-        let config =
-            Config::from_str("border = \"top\"\n[views.v.list]\ncommand = \"true\"\n").unwrap();
+        let config = Config::with_views(
+            "border = \"top\"\n",
+            &[("v", "[list]\ncommand = \"true\"\n")],
+        )
+        .unwrap();
         let mut app = App::new(config, None, None);
         let mut item = crate::item::Item::new("a");
         item.set_value("name", serde_json::Value::String("a".into()));
@@ -467,8 +486,12 @@ width = "auto"
 
     #[test]
     fn a_views_table_can_set_its_own_border() {
-        let config = Config::from_str(
-            "border = \"top\"\n[views.v.list]\ncommand = \"true\"\n[views.v.table]\nborder = \"none\"\n",
+        let config = Config::with_views(
+            "border = \"top\"\n",
+            &[(
+                "v",
+                "[list]\ncommand = \"true\"\n[table]\nborder = \"none\"\n",
+            )],
         )
         .unwrap();
         assert_eq!(App::new(config, None, None).border(), Border::None);
@@ -478,8 +501,12 @@ width = "auto"
     fn the_title_bar_calls_a_view_by_its_name_unless_it_has_a_label() {
         let app = make_app(false, "");
         assert_eq!(title(&app, 0), "repos · 0");
-        let config = Config::from_str(
-            "[views.repos]\nlabel = \"Repositories\"\n[views.repos.list]\ncommand = \"true\"\n",
+        let config = Config::with_views(
+            "",
+            &[(
+                "repos",
+                "label = \"Repositories\"\n[list]\ncommand = \"true\"\n",
+            )],
         )
         .unwrap();
         assert_eq!(title(&App::new(config, None, None), 0), "Repositories · 0");
@@ -487,12 +514,7 @@ width = "auto"
 
     #[test]
     fn a_sort_is_called_by_its_name_unless_it_has_a_label() {
-        let config = Config::from_str(
-            "[views.v]\ndefault_sort = \"name\"\n\
-             [views.v.list]\ncommand = \"true\"\n\
-             [views.v.sorts.name]\nfield = \"name\"\n\
-             [views.v.sorts.used]\nscore = \"x\"\nlabel = \"most used\"\n",
-        )
+        let config = Config::with_views("", &[("v", "default_sort = \"name\"\n[list]\ncommand = \"true\"\n[sorts.name]\nfield = \"name\"\n[sorts.used]\nscore = \"x\"\nlabel = \"most used\"\n")])
         .unwrap();
         let mut app = App::new(config, None, None);
         assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: name"));
@@ -511,12 +533,7 @@ width = "auto"
 
     #[test]
     fn a_blank_sort_label_falls_back_to_the_name_in_the_title_bar() {
-        let config = Config::from_str(
-            "[views.v]\ndefault_sort = \"empty\"\n\
-             [views.v.list]\ncommand = \"true\"\n\
-             [views.v.sorts.empty]\nfield = \"name\"\nlabel = \"\"\n\
-             [views.v.sorts.spaces]\nfield = \"name\"\nlabel = \"   \"\n",
-        )
+        let config = Config::with_views("", &[("v", "default_sort = \"empty\"\n[list]\ncommand = \"true\"\n[sorts.empty]\nfield = \"name\"\nlabel = \"\"\n[sorts.spaces]\nfield = \"name\"\nlabel = \"   \"\n")])
         .unwrap();
         let mut app = App::new(config, None, None);
         assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: empty"));
@@ -526,11 +543,7 @@ width = "auto"
 
     #[test]
     fn an_unsorted_view_leaves_the_right_of_the_title_bar_empty() {
-        let config = Config::from_str(
-            "border = \"top\"\n[views.things]\nlabel = \"Things\"\n\
-             [views.things.list]\ncommand = \"true\"\n\
-             [views.things.sorts.name]\nfield = \"name\"\nlabel = \"A to Z\"\n",
-        )
+        let config = Config::with_views("border = \"top\"\n", &[("things", "label = \"Things\"\n[list]\ncommand = \"true\"\n[sorts.name]\nfield = \"name\"\nlabel = \"A to Z\"\n")])
         .unwrap();
         let mut app = App::new(config, None, None);
         assert_eq!(ui::bar::sort_title(&app), None);
@@ -582,8 +595,11 @@ width = "auto"
 
     #[test]
     fn a_box_marks_selected_rows_in_its_padding_so_nothing_moves() {
-        let config =
-            Config::from_str("border = \"full\"\n[views.v.list]\ncommand = \"true\"\n").unwrap();
+        let config = Config::with_views(
+            "border = \"full\"\n",
+            &[("v", "[list]\ncommand = \"true\"\n")],
+        )
+        .unwrap();
         let mut app = App::new(config, None, None);
         for id in ["a", "b"] {
             let mut item = crate::item::Item::new(id);
@@ -602,11 +618,7 @@ width = "auto"
 
     #[test]
     fn at_40_columns_the_sort_never_cuts_into_the_counts() {
-        let config = Config::from_str(
-            "border = \"rounded\"\n[views.v.vars]\norder = \"\"\n\
-             [views.v.list]\ncommand = \"true\"\n\
-             [views.v.sorts.newest]\nvars = { order = \"new\" }\nlabel = \"newest first\"\n",
-        )
+        let config = Config::with_views("border = \"rounded\"\n", &[("v", "[vars]\norder = \"\"\n[list]\ncommand = \"true\"\n[sorts.newest]\nvars = { order = \"new\" }\nlabel = \"newest first\"\n")])
         .unwrap();
         let mut app = App::new(config, None, None);
         for i in 0..23456 {
@@ -645,11 +657,7 @@ width = "auto"
 
     #[test]
     fn at_40_columns_what_is_selected_stays_in_the_title() {
-        let config = Config::from_str(
-            "[views.v]\nlabel = \"Outdated Homebrew packages\"\ndefault_sort = \"name\"\n\
-             [views.v.list]\ncommand = \"true\"\n\
-             [views.v.sorts.name]\nfield = \"name\"\nlabel = \"most used\"\n",
-        )
+        let config = Config::with_views("", &[("v", "label = \"Outdated Homebrew packages\"\ndefault_sort = \"name\"\n[list]\ncommand = \"true\"\n[sorts.name]\nfield = \"name\"\nlabel = \"most used\"\n")])
         .unwrap();
         let mut app = App::new(config, None, None);
         for i in 0..12 {

@@ -34,19 +34,18 @@ Ctrl+click as a right click, so nothing should depend on either.
 
 ### named-filters — More than one filter, by name
 
-Low priority: `commits` does well enough with one filter, and an author's name is
+Low priority: `git-commits` does well enough with one filter, and an author's name is
 what it would want next. Filters would be declared like sorts, each going to a
 var or, where Portal does the filtering, to fields. `text_filter` names the one
 that gets plain text, and `filter_var` and perhaps `search_fields` would go away:
 
 ```toml
-[views.commits]
 text_filter = "message"
 
-[views.commits.filters.message]
+[filters.message]
 var = "grep"
 
-[views.commits.filters.author]
+[filters.author]
 var = "author"
 ```
 
@@ -123,7 +122,7 @@ over the list, for things like `git show` or `npm view`. It isn't a preview pane
 - It scrolls as the error log does (see `popup-scroll`): wrap the text to the
   popup's width, keeping the colors, and give `Scroll` the lines. Keep the wrapped
   lines until the width changes, rather than wrapping at every draw.
-- In `commits`, `Enter` would open it, and the pager would move to another key.
+- In `git-commits`, `Enter` would open it, and the pager would move to another key.
 
 ### output-search — Search what a command printed
 
@@ -142,8 +141,7 @@ Each on its own, when someone needs it:
 
 - A target chosen per item, such as a viewer by extension: `view` as an
   expression, like `with`, reading the item's fields. A key names one action, so
-  the action has to choose. A literal is still checked at load; an expression
-  can't be.
+  the action has to choose.
 - A way to set a view's vars from the command line for one run.
 - `when`, to say that an action doesn't apply to some rows.
 - Prompting for a value, typing a path to open, say (see `source-prompts`).
@@ -174,54 +172,6 @@ stays a list) or as the text a command sees, and what an expression sees when
 there is no current item (`item` is `null` now, and an expression that reads it
 isn't run).
 
-### view-per-file — One view per file, named after the file
-
-A file holds several views now, and a view can only go to others in its file.
-Instead, a view is a file and its name is the file's. `repos.toml` becomes four
-files, and pressing `b` reads the branches view then. Startup still reads only
-the view it opens. Loading every file up front was considered and turned down:
-it does work nobody asked for.
-
-What it simplifies:
-
-- "File" and "view" are one thing. The file's own label, the first visible view
-  in a file, and a file whose views are all hidden go away.
-- A name is enough for history, `view`, and `invalidates`, where each needs a
-  file and a view now (`Location`, `OpenFile`, `View::file`).
-- Any view can go to any other, and a global key can too, such as `1` for the
-  repositories.
-- Your `branches` file replaces the built-in one, by the rule files already have.
-  Now that takes a copy of all of `repos.toml`.
-- A view file drops the `views.NAME` from its tables: `[list]`, `[actions]`. In
-  `config.toml`, which speaks of many views, it stays `[views.NAME.list]`.
-
-What it costs: a view or a `with` that doesn't exist is found when its key is
-pressed, not at load. Tests can check the built-in views. Related views are no
-longer one file to hand to someone.
-
-Names are now shared by all views, so the built-in ones say what they are about:
-`git-repos`, `git-worktrees`, `git-branches`, and `git-commits`. Configs that say
-`default_view = "repos"` or `[views.repos]` have to change.
-
-`hidden = true` comes to mean only that the picker and `--list-views` leave a view
-out. It opens by name, with `-v` or from another view, where now it can't be
-opened by itself. The three views reached from the repositories set it, and a
-config can set or unset it for any view. `Ctrl+H` in the picker already shows
-hidden ones. A second word, such as `secondary`, for what an author left out as
-opposed to what the user hid, was considered and isn't needed.
-
-Decided:
-
-- A view opened by a path looks for the views it names beside its own file, then
-  where any name is looked for: `view_files`, in order, then the built-in views.
-  A folder of related views then works without being in `view_files`.
-- The vars a view was opened with don't carry over to the next one. Between
-  unrelated views the same name may mean something else, so `with` is the only
-  way. No built-in view relies on carrying: each says what it passes.
-- A `[views.NAME]` in the config that no file matches is still ignored without a
-  word. File names could tell, but one config is shared between machines that
-  don't have the same view files, and there it would complain at every start.
-
 ### switch-var — An action that changes one of the view's vars
 
 An action, so that it can have a key and is in the action picker, that moves a var
@@ -231,7 +181,7 @@ knows nothing of what it means. A sort with `vars` can do this now, but then it
 isn't a sort, and takes the place of one. One way to write it:
 
 ```toml
-[views.files.actions]
+[actions]
 show = { switch = "show", values = ["all", "files", "dirs"], help = "Files, directories, or both" }
 ```
 
@@ -334,9 +284,9 @@ details still on the way both read as `null`, so a blank can't tell them apart.
 
 ### worktrees-more — More about worktrees
 
-`repos` counts a repository's worktrees and `w` lists them (see `goto`). Later,
+`git-repos` counts a repository's worktrees and `w` lists them (see `goto`). Later,
 maybe mark a repository whose branch is checked out in a worktree elsewhere, and
-leave linked worktrees out of `repos`, where they show as rows of their own.
+leave linked worktrees out of `git-repos`, where they show as rows of their own.
 
 ### source-prompts — A list command that asks for input
 
@@ -364,8 +314,8 @@ normal mode does not. Low priority: hardcoded local keys are practical for now.
 ### tweak-names — Catch misspelled action names in global keys
 
 A global key naming an action no view has does nothing and says nothing. Telling
-takes parsing every view file, though only when a name misses the opened one. Low
-priority, and maybe not worth it. A `[views.NAME]` tweak that matches no view
+takes reading every view file, which only the picker does now. Low priority, and
+maybe not worth it. A `[views.NAME]` tweak that matches no view
 stays ignored on purpose (see `view-per-file`).
 
 ### flaky-ctrl-c-test — A Ctrl+C test that fails on a busy machine
@@ -869,6 +819,19 @@ list and four popups.
   refreshes only rows asked for before. It replaced `"current"`, which no
   built-in view used, and took the resting-cursor timer and the `stale` theme
   class with it. `repos` stays `"visible"`
+- `view-per-file` — a view file is one view, named after the file, so "file" and
+  "view" are one thing and `view` and `invalidates` can name any view, a global
+  key's too. Its file is read when it's first gone to, not all of them at
+  startup, which would be work nobody asked for; so a view or a `with` that
+  doesn't exist is found when its key is pressed. `repos.toml` became
+  `git-repos`, `git-worktrees`, `git-branches`, and `git-commits`, since names
+  are now shared by all views. `hidden` means only that the picker and
+  `--list-views` leave a view out, and no second word for that was needed. A file
+  opened by path has its folder looked in first, for that run. Only `with` goes
+  from one view to the next, since a var of the same name may mean something else
+  elsewhere. A `[views.NAME]` in the config that matches no view stays ignored
+  without a word: one config is shared between machines that don't have the same
+  view files
 
 ## Rejected (don't re-litigate)
 

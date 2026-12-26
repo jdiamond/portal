@@ -1,8 +1,8 @@
 //! Config loading from `~/.config/portal/config.toml`.
 //!
-//! Views are `[views.NAME]` tables in view files, and Portal opens one file at
-//! a time. The config is laid over it: a later definition of a view merges into
-//! the earlier one.
+//! A view file is one view, named after the file, and Portal reads a view's file
+//! when it's first gone to. The config's `[views.NAME]` table is laid over it: a
+//! later definition of a view merges into the earlier one.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,15 +22,8 @@ use crate::ui::theme::{parse_color, parse_style};
 
 #[derive(Debug, Default)]
 pub struct Config {
-    /// The views in the file Portal starts on, in the order written.
-    pub views: Vec<Arc<ViewConfig>>,
-    /// That file's name.
-    pub file: String,
-    /// What the opened view file is called in lists; its name when it has no
-    /// label.
-    pub file_label: String,
-    /// Whether the opened view file is yours or built in.
-    pub file_origin: ViewOrigin,
+    /// The view Portal starts on.
+    pub view: Option<Arc<ViewConfig>>,
     pub keybindings: HashMap<String, KeyBindingConfig>,
     /// The theme to use; `default` when none is chosen.
     pub theme: Option<String>,
@@ -59,6 +52,10 @@ pub struct Config {
     /// the config, merged by name.
     pub themes: BTreeMap<String, ThemeDef>,
     library: Library,
+    /// The directory a test's view files are in, kept for as long as they may
+    /// be read.
+    #[cfg(test)]
+    view_dir: Option<Arc<tempfile::TempDir>>,
 }
 
 /// How a table is framed.
@@ -101,17 +98,16 @@ pub enum DefaultMode {
 /// What a theme without a name is called.
 pub const DEFAULT_THEME: &str = "default";
 
-/// A view file there is to open.
+/// A view there is to open.
 #[derive(Debug, Clone)]
 pub struct ViewEntry {
     pub name: String,
     pub label: String,
     pub origin: ViewOrigin,
-    /// Whether all of its views are hidden.
     pub hidden: bool,
 }
 
-/// Whether a view file is one of yours or ships with Portal.
+/// Whether a view is one of yours or ships with Portal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ViewOrigin {
     #[default]
@@ -265,9 +261,12 @@ fn merge_themes(
     }
 }
 
-/// Where view files are found, and what to lay over the one that's opened.
+/// Where view files are found, and what to lay over each.
 #[derive(Debug, Default)]
 struct Library {
+    /// The folder of a view opened by its path, which is looked in first, so
+    /// that related views work from there, and a name means one view.
+    beside: Option<PathBuf>,
     /// Paths and globs, relative to `directory`.
     entries: Vec<String>,
     directory: PathBuf,
@@ -285,10 +284,10 @@ struct ConfigFile {
     /// `None` means [`DEFAULT_VIEW_FILES`].
     #[serde(default)]
     view_files: Option<Vec<String>>,
-    /// The view file to start on. `None` means [`DEFAULT_VIEW`].
+    /// The view to start on. `None` means [`DEFAULT_VIEW`].
     #[serde(default)]
     default_view: Option<String>,
-    /// Changes to the views of whichever file is opened.
+    /// Changes to views, by name.
     #[serde(default)]
     views: Option<toml::Value>,
     #[serde(default)]
@@ -334,14 +333,26 @@ struct Builtin {
 }
 
 /// Views that ship with Portal. A view file of the same name replaces one.
-const BUILTIN_VIEWS: [Builtin; 5] = [
+const BUILTIN_VIEWS: [Builtin; 8] = [
     Builtin {
         name: "dirs",
         contents: include_str!("../config/views/dirs.toml"),
     },
     Builtin {
-        name: "repos",
-        contents: include_str!("../config/views/repos.toml"),
+        name: "git-repos",
+        contents: include_str!("../config/views/git-repos.toml"),
+    },
+    Builtin {
+        name: "git-worktrees",
+        contents: include_str!("../config/views/git-worktrees.toml"),
+    },
+    Builtin {
+        name: "git-branches",
+        contents: include_str!("../config/views/git-branches.toml"),
+    },
+    Builtin {
+        name: "git-commits",
+        contents: include_str!("../config/views/git-commits.toml"),
     },
     Builtin {
         name: "npm-global",
@@ -358,12 +369,9 @@ const BUILTIN_VIEWS: [Builtin; 5] = [
 ];
 
 /// The view file behind a built-in view.
-fn builtin_view(name: &str) -> Result<&'static str> {
-    if let Some(view) = BUILTIN_VIEWS.iter().find(|view| view.name == name) {
-        return Ok(view.contents);
-    }
-    let names = BUILTIN_VIEWS.map(|view| view.name).join(", ");
-    anyhow::bail!("there is no built-in view `{name}`; the built-ins are {names}");
+fn builtin_view(name: &str) -> Option<&'static str> {
+    let view = BUILTIN_VIEWS.iter().find(|view| view.name == name)?;
+    Some(view.contents)
 }
 
 /// A view's `startup_single_match_action`: an action name, or `false` to turn
@@ -425,7 +433,7 @@ impl<'de> Deserialize<'de> for ViewStartupAction {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ViewConfig {
-    /// Taken from the `[views.NAME]` header.
+    /// The name of the view's file.
     pub name: String,
     /// What a person sees the view called, in the title bar and in lists; its
     /// name when unset.
@@ -435,8 +443,8 @@ pub struct ViewConfig {
     /// place of Portal's own words.
     #[serde(default)]
     pub empty: Option<String>,
-    /// Whether the view is left out of the view picker and normal opening;
-    /// `goto` still reaches it. A file whose views are all hidden is hidden too.
+    /// Whether the view is left out of the view picker and `--list-views`. It
+    /// still opens by name.
     #[serde(default)]
     pub hidden: bool,
     /// Settings passed to the view's commands as environment variables.
@@ -480,6 +488,9 @@ pub struct ViewConfig {
     /// What Portal tells the view's commands about itself.
     #[serde(skip)]
     pub portal_env: Vec<(String, String)>,
+    /// Whether its file is yours or built in.
+    #[serde(skip)]
+    pub origin: ViewOrigin,
 }
 
 /// One ordering of a view's items.
@@ -976,14 +987,9 @@ impl ColumnAlign {
 }
 
 impl Config {
-    /// The view Portal starts on: the file's first visible view. Loading
-    /// guarantees there is one.
+    /// The view Portal starts on. Loading guarantees there is one.
     pub fn active_view(&self) -> Arc<ViewConfig> {
-        self.views
-            .iter()
-            .find(|view| !view.hidden)
-            .cloned()
-            .expect("a loaded config has a visible view")
+        self.view.clone().expect("a loaded config has a view")
     }
 
     #[cfg(test)]
@@ -991,8 +997,8 @@ impl Config {
         Self::load_view(path_override, None)
     }
 
-    /// Read the config, and open the view file named here, or else the
-    /// config's `default_view`.
+    /// Read the config, and open the view named here, or else the config's
+    /// `default_view`.
     pub fn load_view(path_override: Option<PathBuf>, view: Option<&str>) -> Result<Self> {
         let mut config = Config::from_str(include_str!("../config/defaults.toml"))?;
 
@@ -1015,8 +1021,8 @@ impl Config {
             Some(_) => anyhow::bail!("{}: define views as `[views.NAME]` tables", path.display()),
             None => toml::Table::new(),
         };
-        // Tweaks are read only with a file that has their view, but one that
-        // isn't a table can't be a view's in any file.
+        // Tweaks are read only with their view, but one that isn't a table
+        // can't be any view's.
         if let Some((name, _)) = tweaks.iter().find(|(_, view)| !view.is_table()) {
             anyhow::bail!("{}: `views.{name}` must be a table", path.display());
         }
@@ -1050,30 +1056,24 @@ impl Config {
             }
         });
         config.library = Library {
+            beside: None,
             entries: entries.unwrap_or_else(|| DEFAULT_VIEW_FILES.map(String::from).to_vec()),
             directory,
             tweaks,
             tweaks_origin: path.display().to_string(),
             portal_env: portal_env(&path)?,
         };
-        config.check_globals()?;
         config.check_theme()?;
 
         let view = view.or(default_view.as_deref()).unwrap_or(DEFAULT_VIEW);
-        let (file, views, label) = config.open(view)?;
-        if !views.iter().any(|view| !view.hidden) {
-            anyhow::bail!("every view in view file `{file}` is hidden");
-        }
-        let origin = config.origin_of(view)?;
-        config.file = file;
-        config.views = views;
-        config.file_label = label;
-        config.file_origin = origin;
+        config.view = Some(match is_path(view) {
+            true => config.open_path(view)?,
+            false => config.open(view)?,
+        });
         Ok(config)
     }
 
-    /// The names that can be opened: every visible view file found, and the
-    /// visible built-ins.
+    /// The names that can be listed: every view found that isn't hidden.
     pub fn available(&self) -> Result<Vec<String>> {
         Ok(self
             .available_entries()?
@@ -1083,120 +1083,82 @@ impl Config {
             .collect())
     }
 
-    /// Whether a view file, named or by path, is yours or built in.
-    pub fn origin_of(&self, view: &str) -> Result<ViewOrigin> {
-        if is_path(view) {
-            return Ok(ViewOrigin::Yours);
-        }
-        let yours = self
-            .library
-            .files()?
-            .iter()
-            .any(|path| file_name(path) == Some(view));
-        Ok(if yours {
-            ViewOrigin::Yours
-        } else {
-            ViewOrigin::Builtin
-        })
-    }
-
-    /// Every view file there is, sorted by name, including files whose views
-    /// are all hidden. A file of yours with a built-in's name replaces the
-    /// built-in, so the name appears once and counts as yours. The view picker
-    /// lists hidden files when its show-hidden toggle is on; normal resolution
-    /// leaves them out.
+    /// Every view there is, sorted by name, hidden ones included. This reads
+    /// them all, so it's only for listing them. A file of yours with a
+    /// built-in's name replaces the built-in, so the name appears once and
+    /// counts as yours.
     pub fn available_entries(&self) -> Result<Vec<ViewEntry>> {
-        let files = self.library.files()?;
-        let yours: HashSet<String> = files
-            .iter()
-            .filter_map(|path| file_name(path))
-            .map(str::to_string)
-            .collect();
-        let mut names: BTreeSet<String> = yours.iter().cloned().collect();
-        names.extend(BUILTIN_VIEWS.map(|view| view.name.to_string()));
-        Ok(names
+        Ok(self
+            .library
+            .names()?
             .into_iter()
-            .map(|name| {
-                let origin = if yours.contains(&name) {
-                    ViewOrigin::Yours
-                } else {
-                    ViewOrigin::Builtin
-                };
-                let (label, hidden) = match self.open(&name) {
-                    Ok((_, views, label)) => {
-                        let hidden = !views.is_empty() && views.iter().all(|view| view.hidden);
-                        (label, hidden)
-                    }
-                    Err(_) => (name.clone(), false),
-                };
-                ViewEntry {
+            .map(|name| match self.open(&name) {
+                Ok(view) => ViewEntry {
+                    label: view.display_label().to_string(),
+                    origin: view.origin,
+                    hidden: view.hidden,
                     name,
-                    label,
-                    origin,
-                    hidden,
-                }
+                },
+                // Listed anyway, so that opening it says what's wrong.
+                Err(_) => ViewEntry {
+                    label: name.clone(),
+                    origin: match self.library.path_of(&name) {
+                        Ok(None) => ViewOrigin::Builtin,
+                        _ => ViewOrigin::Yours,
+                    },
+                    hidden: false,
+                    name,
+                },
             })
             .collect())
     }
 
-    /// Load one view file, by its name or by a path to it. Returns its name, its
-    /// views, in the order written, and the label the file goes by: its
-    /// top-level `label`, else its first view's `label`, else its name.
-    pub fn open(&self, view: &str) -> Result<(String, Vec<Arc<ViewConfig>>, String)> {
-        let files = self.library.files()?;
-        let (name, base) = if is_path(view) {
-            let path = expand_home(view, Path::new(""))?;
-            let name = file_name(&path)
-                .with_context(|| format!("{view} doesn't name a view file"))?
-                .to_string();
-            (name, read_view_file(&path)?)
-        } else {
-            let base = match files.iter().find(|path| file_name(path) == Some(view)) {
-                Some(path) => read_view_file(path)?,
-                None => match builtin_view(view) {
-                    Ok(contents) => parse_view_file(contents, &format!("builtin:{view}"))?,
-                    Err(_) => anyhow::bail!(
-                        "there is no view `{view}`; the views are {}",
-                        self.available()?.join(", ")
-                    ),
-                },
-            };
-            (view.to_string(), base)
+    /// Read a view, by its name.
+    pub fn open(&self, name: &str) -> Result<Arc<ViewConfig>> {
+        let (layer, origin) = match self.library.path_of(name)? {
+            Some(path) => (read_view_file(&path)?, ViewOrigin::Yours),
+            None => match builtin_view(name) {
+                Some(contents) => (
+                    parse_view_file(contents, &format!("builtin:{name}"))?,
+                    ViewOrigin::Builtin,
+                ),
+                None => anyhow::bail!(
+                    "there is no view `{name}`; the views are {}",
+                    listed(&self.library.names()?)
+                ),
+            },
         };
+        self.view_from(name, layer, origin)
+    }
 
-        let file_label = base.label.clone().filter(|label| !label.trim().is_empty());
-        let mut layers = vec![base];
-        // Tweaks in the config are for whichever file has the view they name.
-        let present: HashSet<&String> = layers.iter().flat_map(|l| l.views.keys()).collect();
-        let tweaks: toml::Table = self
-            .library
-            .tweaks
-            .iter()
-            .filter(|(name, _)| present.contains(name))
-            .map(|(name, view)| (name.clone(), view.clone()))
-            .collect();
-        if !tweaks.is_empty() {
+    /// Read the view in the file at a path, and look beside it for the others
+    /// from now on.
+    fn open_path(&mut self, view: &str) -> Result<Arc<ViewConfig>> {
+        let path = expand_home(view, Path::new(""))?;
+        let name = file_name(&path).with_context(|| format!("{view} doesn't name a view file"))?;
+        let layer = read_view_file(&path)?;
+        self.library.beside = path.parent().map(Path::to_path_buf);
+        self.view_from(name, layer, ViewOrigin::Yours)
+    }
+
+    /// A view as its file has it, with the config's tweaks of it.
+    fn view_from(&self, name: &str, file: Layer, origin: ViewOrigin) -> Result<Arc<ViewConfig>> {
+        let mut layers = vec![file];
+        if let Some(tweak) = self.library.tweaks.get(name) {
+            let tweaks_origin = &self.library.tweaks_origin;
+            let toml::Value::Table(view) = tweak else {
+                anyhow::bail!("{tweaks_origin}: `views.{name}` must be a table");
+            };
             layers.push(Layer {
-                views: tweaks,
-                label: None,
-                origin: self.library.tweaks_origin.clone(),
+                view: view.clone(),
+                origin: tweaks_origin.clone(),
             });
         }
-
-        let mut views = build_views(layers)?;
-        let label = file_label
-            .or_else(|| {
-                views
-                    .first()
-                    .and_then(|view| view.label.clone())
-                    .filter(|label| !label.trim().is_empty())
-            })
-            .unwrap_or_else(|| name.clone());
-        for view in &mut views {
-            view.portal_env = self.library.portal_env.clone();
-        }
-        self.check_views(&views)?;
-        Ok((name, views.into_iter().map(Arc::new).collect(), label))
+        let mut view = build_view(name, layers)?;
+        view.portal_env = self.library.portal_env.clone();
+        view.origin = origin;
+        check_view(&view)?;
+        Ok(Arc::new(view))
     }
 
     /// Lay the config file's global settings over these.
@@ -1277,8 +1239,15 @@ impl Config {
     /// A config on its own, with the built-in themes, but without the embedded
     /// defaults or view files.
     pub(crate) fn from_str(s: &str) -> Result<Self> {
-        let mut file: ConfigFile = parse_toml(s)?;
-        let inline = file.views.take();
+        let file: ConfigFile = parse_toml(s)?;
+        anyhow::ensure!(
+            file.views.is_none(),
+            "`views` are only tweaks of view files"
+        );
+        Config::from_file(file)
+    }
+
+    fn from_file(file: ConfigFile) -> Result<Self> {
         let themes = file.themes.clone();
         let mut config = Config {
             themes: builtin_themes(),
@@ -1286,145 +1255,141 @@ impl Config {
         };
         config.apply(file)?;
         check_styles("config", &themes, &config.themes)?;
-        if let Some(views) = inline {
-            let views = build_views(vec![Layer::new(views, "config".into())?])?;
-            config.check_views(&views)?;
-            config.views = views.into_iter().map(Arc::new).collect();
-        }
-        if let Some(view) = config.views.first() {
-            config.file_label = view.display_label().to_string();
-        }
-        config.check_globals()?;
         config.check_theme()?;
         Ok(config)
     }
 
-    /// The default action must exist, and every view key must be a real key
-    /// that leads to an action of the view or a built-in. Checked once all
-    /// layers are merged.
-    fn check_view_references(&self, views: &[ViewConfig]) -> Result<()> {
-        for view in views {
-            if let Some(name) = &view.default_action
-                && !view.actions.contains_key(name)
-            {
-                anyhow::bail!(
-                    "views.{}.default_action: there is no action named `{name}`",
-                    view.name
-                );
-            }
-            if let Some(ViewStartupAction::Action(name)) = &view.startup_single_match_action
-                && !view.actions.contains_key(name)
-            {
-                anyhow::bail!(
-                    "views.{}.startup_single_match_action: there is no action named `{name}`",
-                    view.name
-                );
-            }
-            for (key, binding) in &view.keybindings {
-                let path = format!("views.{}.keybindings.{key}", view.name);
-                match binding {
-                    KeyBindingConfig::Named(name)
-                        if parse_action(binding, &view.actions).is_none() =>
-                    {
-                        anyhow::bail!(
-                            "{path}: there is no action named `{name}`; name a built-in action or one of the view's, which are {}",
-                            listed(view.actions.keys())
-                        );
-                    }
-                    KeyBindingConfig::Inline(action) => check_action(action, view, views, &path)?,
-                    KeyBindingConfig::Named(_) | KeyBindingConfig::Off => {}
-                }
-            }
+    /// The same, with view files of these names and contents, the first of
+    /// which is opened.
+    #[cfg(test)]
+    pub(crate) fn with_views(config: &str, views: &[(&str, &str)]) -> Result<Self> {
+        let mut file: ConfigFile = parse_toml(config)?;
+        let tweaks = file.views.take();
+        let mut config = Config::from_file(file)?;
+        if let Some(toml::Value::Table(tweaks)) = tweaks {
+            config.library.tweaks = tweaks;
+            config.library.tweaks_origin = "config".to_string();
         }
-        Ok(())
-    }
-
-    /// Hard errors in a view file: refuse it rather than render lies.
-    fn check_views(&self, views: &[ViewConfig]) -> Result<()> {
-        for view in views {
-            if view.name.trim().is_empty() {
-                anyhow::bail!("views need non-empty names");
-            }
-            view.env()?;
-            for (name, sort) in &view.sorts {
-                validate_sort(sort, view, &format!("views.{}.sorts.{name}", view.name))?;
-            }
-            if let Some(name) = &view.default_sort
-                && !view.sorts.contains_key(name)
-            {
-                anyhow::bail!(
-                    "views.{}.default_sort: there is no sort named `{name}`",
-                    view.name
-                );
-            }
-            validate_filter_var(view)?;
-            validate_lazy(view)?;
-            if let Some(details) = &view.details
-                && details.command.trim().is_empty()
-            {
-                anyhow::bail!("view `{}`: `details.command` cannot be empty", view.name);
-            }
-            let mut search_fields = HashSet::new();
-            for field in &view.search_fields {
-                if field.trim().is_empty() || !search_fields.insert(field) {
-                    anyhow::bail!(
-                        "view `{}`: search fields must be non-empty and unique",
-                        view.name
-                    );
-                }
-            }
-            for (name, action) in &view.actions {
-                let path = format!("views.{}.actions.{name}", view.name);
-                if name.trim().is_empty() {
-                    anyhow::bail!("view `{}`: actions need non-empty names", view.name);
-                }
-                check_action(action, view, views, &path)?;
-            }
-            validate_table(&view.table, &format!("views.{}.table", view.name))?;
+        let directory = tempfile::tempdir()?;
+        for (name, contents) in views {
+            std::fs::write(directory.path().join(format!("{name}.toml")), contents)?;
         }
-        self.check_view_references(views)
-    }
-
-    /// Hard config errors: fail at startup rather than render lies.
-    fn check_globals(&self) -> Result<()> {
-        for (key, binding) in &self.keybindings {
-            // These are for every view, and which others there are is up to each.
-            if let KeyBindingConfig::Inline(action) = binding
-                && action.names_a_view()
-            {
-                anyhow::bail!(
-                    "keybindings.{key}: an action that names a view goes in that view's file"
-                );
-            }
-        }
-        Ok(())
+        config.library.beside = Some(directory.path().to_path_buf());
+        config.view_dir = Some(Arc::new(directory));
+        config.view = Some(config.open(views[0].0)?);
+        Ok(config)
     }
 }
 
-/// The `[views]` table of one file.
+/// Hard errors in a view: refuse it rather than render lies.
+fn check_view(view: &ViewConfig) -> Result<()> {
+    view.env()?;
+    for (name, sort) in &view.sorts {
+        validate_sort(sort, view, &format!("views.{}.sorts.{name}", view.name))?;
+    }
+    if let Some(name) = &view.default_sort
+        && !view.sorts.contains_key(name)
+    {
+        anyhow::bail!(
+            "views.{}.default_sort: there is no sort named `{name}`",
+            view.name
+        );
+    }
+    validate_filter_var(view)?;
+    validate_lazy(view)?;
+    if let Some(details) = &view.details
+        && details.command.trim().is_empty()
+    {
+        anyhow::bail!("view `{}`: `details.command` cannot be empty", view.name);
+    }
+    let mut search_fields = HashSet::new();
+    for field in &view.search_fields {
+        if field.trim().is_empty() || !search_fields.insert(field) {
+            anyhow::bail!(
+                "view `{}`: search fields must be non-empty and unique",
+                view.name
+            );
+        }
+    }
+    for (name, action) in &view.actions {
+        let path = format!("views.{}.actions.{name}", view.name);
+        if name.trim().is_empty() {
+            anyhow::bail!("view `{}`: actions need non-empty names", view.name);
+        }
+        check_action(action, view, &path)?;
+    }
+    validate_table(&view.table, &format!("views.{}.table", view.name))?;
+    check_view_references(view)
+}
+
+/// The default action must exist, and every view key must be a real key that
+/// leads to an action of the view or a built-in. Checked once all layers are
+/// merged.
+fn check_view_references(view: &ViewConfig) -> Result<()> {
+    if let Some(name) = &view.default_action
+        && !view.actions.contains_key(name)
+    {
+        anyhow::bail!(
+            "views.{}.default_action: there is no action named `{name}`",
+            view.name
+        );
+    }
+    if let Some(ViewStartupAction::Action(name)) = &view.startup_single_match_action
+        && !view.actions.contains_key(name)
+    {
+        anyhow::bail!(
+            "views.{}.startup_single_match_action: there is no action named `{name}`",
+            view.name
+        );
+    }
+    for (key, binding) in &view.keybindings {
+        let path = format!("views.{}.keybindings.{key}", view.name);
+        match binding {
+            KeyBindingConfig::Named(name) if parse_action(binding, &view.actions).is_none() => {
+                anyhow::bail!(
+                    "{path}: there is no action named `{name}`; name a built-in action or one of the view's, which are {}",
+                    listed(view.actions.keys())
+                );
+            }
+            KeyBindingConfig::Inline(action) => check_action(action, view, &path)?,
+            KeyBindingConfig::Named(_) | KeyBindingConfig::Off => {}
+        }
+    }
+    Ok(())
+}
+
+/// A view as one place has it: its file, or the config's tweak of it.
 #[derive(Debug)]
 struct Layer {
-    views: toml::Table,
-    /// The file's own top-level `label`, if it has one.
-    label: Option<String>,
-    /// The file or built-in it came from, for error messages and ordering.
+    view: toml::Table,
+    /// The file or built-in it came from, for error messages.
     origin: String,
 }
 
-impl Layer {
-    fn new(views: toml::Value, origin: String) -> Result<Self> {
-        match views {
-            toml::Value::Table(views) => Ok(Self {
-                views,
-                label: None,
-                origin,
-            }),
-            _ => anyhow::bail!("{origin}: define views as `[views.NAME]` tables"),
-        }
-    }
-}
-
 impl Library {
+    /// Your file for a view, if you have one.
+    fn path_of(&self, name: &str) -> Result<Option<PathBuf>> {
+        if let Some(beside) = &self.beside
+            && !name.contains('/')
+        {
+            let path = beside.join(format!("{name}.toml"));
+            if path.is_file() {
+                return Ok(Some(path));
+            }
+        }
+        let mut files = self.files()?.into_iter();
+        Ok(files.find(|path| file_name(path) == Some(name)))
+    }
+
+    /// The names of the views in `view_files` and the built-in ones. A folder
+    /// looked in beside a view isn't listed.
+    fn names(&self) -> Result<BTreeSet<String>> {
+        let files = self.files()?;
+        let yours = files.iter().filter_map(|path| file_name(path));
+        let builtin = BUILTIN_VIEWS.iter().map(|view| view.name);
+        Ok(yours.chain(builtin).map(str::to_string).collect())
+    }
+
     /// Every view file the entries match, in order.
     fn files(&self) -> Result<Vec<PathBuf>> {
         let mut files = Vec::new();
@@ -1473,109 +1438,65 @@ fn read_view_file(path: &std::path::Path) -> Result<Layer> {
     parse_view_file(&contents, &path.display().to_string())
 }
 
-/// A view file holds `[views.NAME]` tables, and maybe a top-level `label` for
-/// the file itself, and nothing else.
+/// A view file is the tables of one view.
 fn parse_view_file(contents: &str, origin: &str) -> Result<Layer> {
-    let mut file: toml::Table =
-        toml::from_str(contents).with_context(|| format!("parsing view config {origin}"))?;
-    let label = match file.remove("label") {
-        Some(toml::Value::String(label)) => Some(label),
-        Some(_) => anyhow::bail!("view config {origin}: `label` must be a string"),
-        None => None,
-    };
-    let views = file.remove("views");
-    if let Some(key) = file.keys().next() {
-        anyhow::bail!(
-            "view config {origin} holds only [views.NAME] tables and an optional top-level `label`, not `{key}`; bind keys in [views.NAME.keybindings]"
-        );
-    }
-    let Some(views) = views else {
-        anyhow::bail!("view config {origin} must define at least one [views.NAME] table");
-    };
-    let mut layer = Layer::new(views, origin.to_string())?;
-    if layer.views.is_empty() {
-        anyhow::bail!("view config {origin} must define at least one [views.NAME] table");
-    }
-    layer.label = label;
-    Ok(layer)
+    let view = toml::from_str(contents).with_context(|| format!("parsing view config {origin}"))?;
+    Ok(Layer {
+        view,
+        origin: origin.to_string(),
+    })
 }
 
-/// Merge the layers into views, in the order each name first appears.
-fn build_views(layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
-    let mut order: Vec<String> = Vec::new();
-    for name in layers.iter().flat_map(|layer| layer.views.keys()) {
-        if !order.contains(name) {
-            order.push(name.clone());
+/// Merge the layers into the view.
+fn build_view(name: &str, layers: Vec<Layer>) -> Result<ViewConfig> {
+    let mut merged: Option<toml::Table> = None;
+    let mut origins = Vec::new();
+    for Layer { view, origin } in layers {
+        if view.contains_key("name") {
+            anyhow::bail!(
+                "{origin}: `views.{name}` takes its name from its file, so remove `name`"
+            );
         }
-    }
-    let mut merged = toml::Table::new();
-    let mut origins: HashMap<String, Vec<String>> = HashMap::new();
-    for layer in layers {
-        for (name, view) in layer.views {
-            let toml::Value::Table(view) = view else {
-                anyhow::bail!("{}: `views.{name}` must be a table", layer.origin);
-            };
-            if view.contains_key("name") {
-                anyhow::bail!(
-                    "{}: `views.{name}` takes its name from the header, so remove `name`",
-                    layer.origin
-                );
+        if let Some(toml::Value::Table(keys)) = view.get("keybindings") {
+            check_keys(keys.keys(), &format!("views.{name}.keybindings"))
+                .with_context(|| origin.clone())?;
+            // The same key may have been written another way before.
+            if let Some(toml::Value::Table(bound)) =
+                merged.as_mut().and_then(|view| view.get_mut("keybindings"))
+            {
+                let new: Vec<_> = keys.keys().map(|key| parse_key(key)).collect();
+                bound.retain(|key, _| !new.contains(&parse_key(key)));
             }
-            if let Some(toml::Value::Table(keys)) = view.get("keybindings") {
-                check_keys(keys.keys(), &format!("views.{name}.keybindings"))
-                    .with_context(|| layer.origin.clone())?;
-                // The same key may have been written another way before.
-                if let Some(toml::Value::Table(existing)) = merged.get_mut(&name)
-                    && let Some(toml::Value::Table(bound)) = existing.get_mut("keybindings")
-                {
-                    let new: Vec<_> = keys.keys().map(|key| parse_key(key)).collect();
-                    bound.retain(|key, _| !new.contains(&parse_key(key)));
-                }
-            }
-            let existing = merged.get(&name).and_then(toml::Value::as_table);
-            check_changes(existing, &view, &format!("{}: views.{name}", layer.origin))?;
-            origins
-                .entry(name.clone())
-                .or_default()
-                .push(layer.origin.clone());
-            match merged.get_mut(&name) {
-                Some(toml::Value::Table(existing)) => merge_tables(existing, view),
-                _ => {
-                    merged.insert(name, toml::Value::Table(view));
-                }
-            }
+        }
+        check_changes(merged.as_ref(), &view, &format!("{origin}: views.{name}"))?;
+        origins.push(origin);
+        match &mut merged {
+            Some(merged) => merge_tables(merged, view),
+            None => merged = Some(view),
         }
     }
 
-    order
-        .into_iter()
-        .map(|name| {
-            let view = merged.remove(&name).expect("every name was merged");
-            let toml::Value::Table(mut view) = view else {
-                unreachable!("only tables are merged");
-            };
-            remove_disabled(&mut view);
-            let from = origins[&name].join(", ");
-            if !view.contains_key("list") {
-                anyhow::bail!("view `{name}` (from {from}) needs a `list.command`");
-            }
-            view.insert("name".into(), toml::Value::String(name.clone()));
-            let mut view: ViewConfig = serde_path_to_error::deserialize(toml::Value::Table(view))
-                .map_err(|error| {
-                    let path = error.path();
-                    anyhow::anyhow!("views.{name}.{path}: {}", error.inner().message())
-                })
-                .with_context(|| format!("view `{name}` (from {from})"))?;
-            if view.search_fields.is_empty() {
-                view.search_fields = vec!["name".into()];
-            }
-            view.empty.take_if(|empty| empty.trim().is_empty());
-            view.table
-                .compile(&format!("views.{name}.table"))
-                .with_context(|| format!("view `{name}` (from {from})"))?;
-            Ok(view)
+    let mut view = merged.unwrap_or_default();
+    remove_disabled(&mut view);
+    let from = origins.join(", ");
+    if !view.contains_key("list") {
+        anyhow::bail!("view `{name}` (from {from}) needs a `list.command`");
+    }
+    view.insert("name".into(), toml::Value::String(name.into()));
+    let mut view: ViewConfig = serde_path_to_error::deserialize(toml::Value::Table(view))
+        .map_err(|error| {
+            let path = error.path();
+            anyhow::anyhow!("views.{name}.{path}: {}", error.inner().message())
         })
-        .collect()
+        .with_context(|| format!("view `{name}` (from {from})"))?;
+    if view.search_fields.is_empty() {
+        view.search_fields = vec!["name".into()];
+    }
+    view.empty.take_if(|empty| empty.trim().is_empty());
+    view.table
+        .compile(&format!("views.{name}.table"))
+        .with_context(|| format!("view `{name}` (from {from})"))?;
+    Ok(view)
 }
 
 /// A layer can't remove an action or a sort that isn't there, and one that
@@ -1837,47 +1758,14 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
     })
 }
 
-/// What an action refers to must be there: a view it names is one of the same
-/// file, and what it sets are vars that view declares, so that what is passed has
-/// somewhere to go.
-fn check_action(
-    action: &ActionConfig,
-    view: &ViewConfig,
-    views: &[ViewConfig],
-    path: &str,
-) -> Result<()> {
-    let named = |name: &str, path: &str| {
-        views
-            .iter()
-            .find(|view| view.name == name)
-            .with_context(|| {
-                let names: Vec<&str> = views.iter().map(|view| view.name.as_str()).collect();
-                format!(
-                    "{path}: there is no view `{name}` in this file; the views are {}",
-                    names.join(", ")
-                )
-            })
-    };
-    match &action.does {
-        Does::Run(command) => {
-            if command.refresh == Refresh::Details && view.details.is_none() {
-                anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
-            }
-            if let Some(invalidates) = &command.invalidates {
-                named(&invalidates.view, &format!("{path}.invalidates"))?;
-            }
-        }
-        Does::Goto(goto) => {
-            let target = named(&goto.view, path)?;
-            if let Some(var) = goto.with.keys().find(|var| !target.vars.contains_key(*var)) {
-                anyhow::bail!(
-                    "{path}.with.{var}: view `{}` has no var `{var}`; its vars are {}",
-                    target.name,
-                    declared_vars(target)
-                );
-            }
-        }
-        Does::Copy(_) => {}
+/// What an action needs of its own view. Another view it names is checked when
+/// the action is used, since only reading that view's file would tell.
+fn check_action(action: &ActionConfig, view: &ViewConfig, path: &str) -> Result<()> {
+    if let Does::Run(command) = &action.does
+        && command.refresh == Refresh::Details
+        && view.details.is_none()
+    {
+        anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
     }
     Ok(())
 }
@@ -1942,7 +1830,7 @@ fn validate_sort(sort: &SortConfig, view: &ViewConfig, path: &str) -> Result<()>
 }
 
 /// The names of a view's vars, to say in an error.
-fn declared_vars(view: &ViewConfig) -> String {
+pub(crate) fn declared_vars(view: &ViewConfig) -> String {
     listed(view.vars.keys())
 }
 
@@ -2035,7 +1923,7 @@ mod tests {
     use super::*;
     use crate::keymap::{CommandConfig, RunOn, ShellMode};
 
-    /// What each view file is called.
+    /// What each view is called.
     fn labels(config: &Config) -> BTreeMap<String, String> {
         let entries = config.available_entries().unwrap().into_iter();
         entries.map(|entry| (entry.name, entry.label)).collect()
@@ -2102,19 +1990,25 @@ mode = "background"
 
     /// A view with one column, written as `column`.
     fn column_config(column: &str) -> Result<Config> {
-        Config::from_str(&format!(
-            r#"
-[views.repos.list]
+        Config::with_views(
+            "",
+            &[(
+                "repos",
+                &format!(
+                    r#"
+[list]
 command = "true"
 
-[views.repos.table]
+[table]
 show_header = false
 
-[[views.repos.table.columns]]
+[[table.columns]]
 width = "fill"
 {column}
 "#
-        ))
+                ),
+            )],
+        )
     }
 
     /// What a column's elements show for an item.
@@ -2134,7 +2028,8 @@ format = '{value != null ? "↑" + string(value) : ""}'
 class = "warning""#,
         )
         .unwrap();
-        let column = &config.views[0].table.columns[0];
+        let view = config.active_view();
+        let column = &view.table.columns[0];
         let mut item = crate::item::Item::new("a");
         item.set_value("ahead", serde_json::Value::from(2));
         assert_eq!(cell(column, &item), ["↑2"]);
@@ -2150,7 +2045,8 @@ elements = [
 ]"#,
         )
         .unwrap();
-        let column = &config.views[0].table.columns[0];
+        let view = config.active_view();
+        let column = &view.table.columns[0];
         assert_eq!(column.joiner.as_deref(), Some(""));
         let mut item = crate::item::Item::new("a");
         item.set_value("name", serde_json::Value::from("repo"));
@@ -2247,10 +2143,16 @@ value = "x""#,
     #[test]
     fn a_list_is_lazy_only_if_it_says_so() {
         let lazy = |list: &str| {
-            let config = Config::from_str(&format!(
-                "[views.v.vars]\nq = \"\"\n[views.v.list]\ncommand = \"true\"\nfilter_var = \"q\"\n{list}"
-            ));
-            config.unwrap().views[0].list.lazy
+            let config = Config::with_views(
+                "",
+                &[(
+                    "v",
+                    &format!(
+                        "[vars]\nq = \"\"\n[list]\ncommand = \"true\"\nfilter_var = \"q\"\n{list}\n"
+                    ),
+                )],
+            );
+            config.unwrap().active_view().list.lazy
         };
         assert!(!lazy(""));
         assert!(lazy("lazy = true"));
@@ -2260,9 +2162,7 @@ value = "x""#,
     fn a_lazy_view_leaves_filtering_and_sorting_to_its_list_command() {
         // The file as written is checked only with the config's tweaks on it.
         let load = |view: &str, tweak: &str| {
-            let base = format!(
-                "[views.v]\n[views.v.vars]\nq = \"\"\no = \"\"\n[views.v.list]\ncommand = \"true\"\n{view}"
-            );
+            let base = format!("[vars]\nq = \"\"\no = \"\"\n[list]\ncommand = \"true\"\n{view}");
             let (_temp, path) = config_with(
                 &format!("view_files = [\"v.toml\"]\ndefault_view = \"v\"\n{tweak}"),
                 &[("v.toml", base)],
@@ -2290,12 +2190,13 @@ value = "x""#,
         // A sort that takes every row.
         for source in ["field = \"name\"", "score = \"true\""] {
             let sort = format!("[views.v.sorts.big]\n{source}\n");
-            for (view, tweak) in [(format!("{lazy}{sort}"), ""), (lazy.to_string(), &sort)] {
+            let written = format!("{lazy}[sorts.big]\n{source}\n");
+            for (view, tweak) in [(written.clone(), ""), (lazy.to_string(), &sort)] {
                 let error = error(&view, tweak);
                 assert!(error.contains("views.v.sorts.big: "), "{error}");
                 assert!(error.contains("use `vars`, remove the sort"), "{error}");
             }
-            let view = format!("{lazy}{sort}");
+            let view = written;
             assert!(load(&view, "[views.v.sorts]\nbig = false\n").is_ok());
             assert!(load(&view, "[views.v.list]\nlazy = false\n").is_ok());
         }
@@ -2304,9 +2205,13 @@ value = "x""#,
     #[test]
     fn a_filter_var_must_be_a_var_of_the_view_that_holds_a_string() {
         let load = |vars: &str| {
-            Config::from_str(&format!(
-                "[views.v.vars]\n{vars}\n[views.v.list]\nfilter_var = \"grep\"\ncommand = \"true\"\n"
-            ))
+            Config::with_views(
+                "",
+                &[(
+                    "v",
+                    &format!("[vars]\n{vars}\n[list]\nfilter_var = \"grep\"\ncommand = \"true\"\n"),
+                )],
+            )
         };
         assert!(load("grep = \"\"").is_ok());
         assert!(load("grep = \"x\"").is_ok());
@@ -2326,16 +2231,14 @@ value = "x""#,
     #[test]
     fn validate_requires_header_when_show_header_on() {
         let toml = r#"
-[views.repos]
-
-[views.repos.list]
+[list]
 command = "true"
 
-[[views.repos.table.columns]]
+[[table.columns]]
 selector = "name"
 width = "fill"
 "#;
-        let result = Config::from_str(toml);
+        let result = Config::with_views("", &[("repos", toml)]);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("header"));
     }
@@ -2343,19 +2246,17 @@ width = "fill"
     #[test]
     fn validate_allows_missing_header_when_show_header_off() {
         let toml = r#"
-[views.repos]
-
-[views.repos.list]
+[list]
 command = "true"
 
-[views.repos.table]
+[table]
 show_header = false
 
-[[views.repos.table.columns]]
+[[table.columns]]
 selector = "name"
 width = "fill"
 "#;
-        assert!(Config::from_str(toml).is_ok());
+        assert!(Config::with_views("", &[("repos", toml)]).is_ok());
     }
 
     /// Write `contents` as `config.toml` in a new directory.
@@ -2366,17 +2267,14 @@ width = "fill"
         (temp, path)
     }
 
-    fn view_toml(name: &str) -> String {
-        format!("[views.{name}.list]\ncommand = \"true\"\n")
-    }
-
-    fn names(config: &Config) -> Vec<&str> {
-        config.views.iter().map(|view| view.name.as_str()).collect()
+    /// A view file that only lists.
+    fn view_toml() -> String {
+        "[list]\ncommand = \"true\"\n".into()
     }
 
     fn shipped(name: &str) -> ViewConfig {
         let layer = parse_view_file(super::builtin_view(name).unwrap(), name).unwrap();
-        build_views(vec![layer]).unwrap().remove(0)
+        build_view(name, vec![layer]).unwrap()
     }
 
     #[test]
@@ -2396,7 +2294,7 @@ width = "fill"
     #[test]
     fn repos_columns_show_details_as_they_arrive() {
         use serde_json::Value;
-        let columns = shipped("repos").table.columns;
+        let columns = shipped("git-repos").table.columns;
         let row = |item: &crate::item::Item| -> Vec<String> {
             columns
                 .iter()
@@ -2443,21 +2341,21 @@ width = "fill"
     }
 
     const BASE: &str = r#"
-[views.base.list]
+[list]
 command = "true"
 
-[views.base.details]
+[details]
 command = "true"
 
-[views.base.vars]
+[vars]
 roots = ["a", "b"]
 depth = 2
 
-[views.base.actions]
+[actions]
 pull = { run = "old", mode = "background", help = "Pull" }
 drop = { run = "drop" }
 
-[views.base.keybindings]
+[keybindings]
 "p" = "pull"
 "x" = "drop"
 "#;
@@ -2480,7 +2378,7 @@ run = "new"
 
         let config = Config::load(Some(path)).unwrap();
 
-        let view = &config.views[0];
+        let view = config.active_view();
         let pull = shell(&view.actions["pull"]);
         assert_eq!(
             (pull.run.as_str(), view.actions["pull"].help.as_deref()),
@@ -2518,7 +2416,7 @@ drop = false
 
         let config = Config::load(Some(path)).unwrap();
 
-        let view = &config.views[0];
+        let view = config.active_view();
         assert!(view.details.is_none());
         assert_eq!(view.actions.keys().collect::<Vec<_>>(), ["pull"]);
         let mut keys: Vec<_> = view.keybindings.keys().collect();
@@ -2538,13 +2436,14 @@ drop = false
 
         let config = Config::load(Some(path)).unwrap();
 
-        let keys = config.views[0].keybindings.keys().collect::<Vec<_>>();
+        let view = config.active_view();
+        let keys = view.keybindings.keys().collect::<Vec<_>>();
         assert_eq!(keys, ["p"]);
     }
 
     #[test]
     fn a_default_action_must_exist_and_goes_with_its_action() {
-        let base = format!("{BASE}[views.base]\ndefault_action = \"drop\"\n");
+        let base = format!("default_action = \"drop\"\n{BASE}");
         let load = |patch: &str| {
             let (_temp, path) = config_with(
                 &format!("view_files = [\"base.toml\"]\ndefault_view = \"base\"\n{patch}"),
@@ -2552,7 +2451,7 @@ drop = false
             );
             Config::load(Some(path))
         };
-        let default = |patch: &str| load(patch).unwrap().views[0].default_action.clone();
+        let default = |patch: &str| load(patch).unwrap().active_view().default_action.clone();
 
         assert_eq!(default("").as_deref(), Some("drop"));
         assert_eq!(default("[views.base.actions]\ndrop = false\n"), None);
@@ -2564,9 +2463,9 @@ drop = false
     #[test]
     fn a_sort_needs_one_source_of_order_and_can_be_removed() {
         let base = format!(
-            "{BASE}[views.base]\ndefault_sort = \"used\"\n\
-             [views.base.sorts.used]\nscore = \"scores\"\norder = \"desc\"\n\
-             [views.base.sorts.name]\nfield = \"name\"\n"
+            "default_sort = \"used\"\n{BASE}\
+             [sorts.used]\nscore = \"scores\"\norder = \"desc\"\n\
+             [sorts.name]\nfield = \"name\"\n"
         );
         let load = |patch: &str| {
             let (_temp, path) = config_with(
@@ -2578,8 +2477,11 @@ drop = false
         let error = |patch: &str| format!("{:#}", load(patch).unwrap_err());
 
         let config = load("[views.base.sorts]\nused = false\n").unwrap();
-        assert_eq!(config.views[0].sorts.keys().collect::<Vec<_>>(), ["name"]);
-        assert_eq!(config.views[0].default_sort, None);
+        assert_eq!(
+            config.active_view().sorts.keys().collect::<Vec<_>>(),
+            ["name"]
+        );
+        assert_eq!(config.active_view().default_sort, None);
 
         let both = error("[views.base.sorts.name]\nscore = \"x\"\n");
         assert!(both.contains("sorts.name"), "{both}");
@@ -2592,14 +2494,18 @@ drop = false
     #[test]
     fn a_sort_with_vars_sets_vars_the_view_declares_and_nothing_else() {
         let load = |sort: &str| {
-            Config::from_str(&format!(
-                "[views.v.vars]\ndirection = \"\"\ngrep = \"\"\n\
-                 [views.v.list]\ncommand = \"true\"\nfilter_var = \"grep\"\n\
-                 [views.v.sorts.oldest]\n{sort}\n"
-            ))
+            Config::with_views(
+                "",
+                &[(
+                    "v",
+                    &format!(
+                        "[vars]\ndirection = \"\"\ngrep = \"\"\n[list]\ncommand = \"true\"\nfilter_var = \"grep\"\n[sorts.oldest]\n{sort}\n"
+                    ),
+                )],
+            )
         };
         let config = load("vars = { direction = \"--reverse\" }").unwrap();
-        let SortBy::Vars(vars) = &config.views[0].sorts["oldest"].by else {
+        let SortBy::Vars(vars) = &config.active_view().sorts["oldest"].by else {
             panic!("sorts by vars");
         };
         assert_eq!(vars["direction"], "--reverse");
@@ -2661,10 +2567,10 @@ drop = false
     #[test]
     fn a_sort_with_vars_merges_and_is_removed_like_any_other() {
         let base = format!(
-            "{BASE}[views.base]\ndefault_sort = \"old\"\n\
-             [views.base.sorts.old]\nvars = {{ depth = \"1\" }}\n\
-             [views.base.sorts.name]\nfield = \"name\"\n\
-             [views.base.sorts.used]\nscore = \"scores\"\n"
+            "default_sort = \"old\"\n{BASE}\
+             [sorts.old]\nvars = {{ depth = \"1\" }}\n\
+             [sorts.name]\nfield = \"name\"\n\
+             [sorts.used]\nscore = \"scores\"\n"
         );
         let load = |patch: &str| {
             let (_temp, path) = config_with(
@@ -2675,17 +2581,17 @@ drop = false
         };
 
         let config = load("[views.base.sorts.old.vars]\nroots = \"c\"\n").unwrap();
-        let SortBy::Vars(vars) = &config.views[0].sorts["old"].by else {
+        let SortBy::Vars(vars) = &config.active_view().sorts["old"].by else {
             panic!("sorts by vars");
         };
         assert_eq!(vars.len(), 2, "vars merge key by key: {vars:?}");
 
         let config = load("[views.base.sorts]\nold = false\n").unwrap();
         assert_eq!(
-            config.views[0].sorts.keys().collect::<Vec<_>>(),
+            config.active_view().sorts.keys().collect::<Vec<_>>(),
             ["name", "used"]
         );
-        assert_eq!(config.views[0].default_sort, None);
+        assert_eq!(config.active_view().default_sort, None);
 
         // Merged, a sort has both, whichever two they are.
         for (sort, own) in [("name", "`field`"), ("used", "`score`")] {
@@ -2706,7 +2612,8 @@ drop = false
                 &format!("view_files = [\"base.toml\"]\ndefault_view = \"base\"\n{patch}"),
                 &[("base.toml", BASE.to_string())],
             );
-            Config::load(Some(path)).map(|config| config.views[0].details.clone().unwrap().load)
+            Config::load(Some(path))
+                .map(|config| config.active_view().details.clone().unwrap().load)
         };
 
         assert_eq!(load("").unwrap(), DetailsLoad::Visible);
@@ -2720,9 +2627,9 @@ drop = false
         }
     }
 
-    /// A view file whose one view runs `command`.
-    fn running(name: &str, command: &str) -> String {
-        format!("[views.{name}.list]\ncommand = \"{command}\"\n")
+    /// A view file that runs `command`.
+    fn running(command: &str) -> String {
+        format!("[list]\ncommand = \"{command}\"\n")
     }
 
     fn open(path: &Path, view: &str) -> Result<Config> {
@@ -2731,55 +2638,45 @@ drop = false
 
     #[test]
     fn a_tweak_can_turn_off_the_question_of_a_built_in_action() {
-        let (_temp, path) = config_dir("[views.worktrees.actions.remove]\nconfirm = false\n");
+        let (_temp, path) = config_dir("[views.git-worktrees.actions.remove]\nconfirm = false\n");
 
         let config = Config::load(Some(path)).unwrap();
-        let (_, views, _) = config.open("repos").unwrap();
-        let view = views.iter().find(|view| view.name == "worktrees").unwrap();
+        let view = config.open("git-worktrees").unwrap();
 
         assert_eq!(shell(&view.actions["remove"]).confirm, None);
         assert!(shell(&view.actions["remove_branch"]).confirm.is_some());
     }
 
     #[test]
-    fn views_keep_the_order_they_are_written_in() {
-        let file = view_toml("zebra") + &view_toml("apple");
-        let (_temp, path) = config_with("", &[("views/two.toml", file)]);
-
-        let config = open(&path, "two").unwrap();
-
-        assert_eq!(config.file, "two");
-        assert_eq!(names(&config), ["zebra", "apple"]);
-    }
-
-    #[test]
     fn mistakes_in_a_view_are_errors() {
         let error = |toml: &str| {
-            let (_temp, path) = config_dir(&format!("default_view = \"repos\"\n{toml}"));
+            let (_temp, path) = config_dir(&format!("default_view = \"git-repos\"\n{toml}"));
             format!("{:#}", Config::load(Some(path)).unwrap_err())
         };
 
-        let setting = error("[views.repos.keybinding]\n\"g\" = \"quit\"\n");
+        let setting = error("[views.git-repos.keybinding]\n\"g\" = \"quit\"\n");
         assert!(setting.contains("keybinding"), "{setting}");
         assert!(error("[[views]]\nname = \"old\"\n").contains("[views.NAME]"));
-        assert!(error("[views.repos]\nname = \"other\"\n").contains("header"));
-        assert!(error("[views.repos.vars]\nPATH = \"x\"\n").contains("vars.PATH"));
-        assert!(error("[views.repos.vars]\ndirs = { a = 1 }\n").contains("vars.dirs"));
+        assert!(error("[views.git-repos]\nname = \"other\"\n").contains("takes its name"));
+        assert!(error("[views.git-repos.vars]\nPATH = \"x\"\n").contains("vars.PATH"));
+        assert!(error("[views.git-repos.vars]\ndirs = { a = 1 }\n").contains("vars.dirs"));
     }
 
     #[test]
-    fn changes_in_the_config_apply_to_the_file_that_has_the_view() {
+    fn changes_in_the_config_apply_to_the_view_of_that_name() {
         let (_temp, path) = config_with(
             "[views.mine.list]\ncommand = \"changed\"\n",
-            &[("views/mine.toml", running("mine", "written"))],
+            &[("views/mine.toml", running("written"))],
         );
 
         assert_eq!(
-            open(&path, "mine").unwrap().views[0].list.command,
+            open(&path, "mine").unwrap().active_view().list.command,
             "changed"
         );
-        // It isn't added to other files, or an error there.
-        assert_eq!(names(&open(&path, "dirs").unwrap()), ["dirs"]);
+        // It isn't added to other views, or an error there.
+        let dirs = open(&path, "dirs").unwrap().active_view();
+        assert_eq!(dirs.name, "dirs");
+        assert_ne!(dirs.list.command, "changed");
     }
 
     #[test]
@@ -2867,14 +2764,10 @@ drop = false
 
     #[test]
     fn a_blank_sort_label_behaves_as_unset() {
-        let config = Config::from_str(
-            "[views.v.list]\ncommand = \"true\"\n\
-             [views.v.sorts.empty]\nfield = \"name\"\nlabel = \"\"\n\
-             [views.v.sorts.spaces]\nfield = \"name\"\nlabel = \"   \"\n\
-             [views.v.sorts.named]\nfield = \"name\"\nlabel = \"A to Z\"\n",
-        )
+        let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n[sorts.empty]\nfield = \"name\"\nlabel = \"\"\n[sorts.spaces]\nfield = \"name\"\nlabel = \"   \"\n[sorts.named]\nfield = \"name\"\nlabel = \"A to Z\"\n")])
         .unwrap();
-        let sorts = &config.views[0].sorts;
+        let view = config.active_view();
+        let sorts = &view.sorts;
         assert_eq!(sorts["empty"].display_label("empty"), "empty");
         assert_eq!(sorts["spaces"].display_label("spaces"), "spaces");
         assert_eq!(sorts["named"].display_label("named"), "A to Z");
@@ -3048,30 +2941,33 @@ drop = false
     fn an_empty_config_starts_on_dirs_whatever_is_installed() {
         let (_temp, path) = config_with(
             "[themes.default.classes]\nheader = \"red\"\n",
-            &[("views/aaa.toml", view_toml("aaa"))],
+            &[("views/aaa.toml", view_toml())],
         );
 
         let config = Config::load(Some(path)).unwrap();
 
-        assert_eq!(names(&config), ["dirs"]);
+        assert_eq!(config.active_view().name, "dirs");
         let default = &config.themes["default"].classes;
         assert_eq!(default["header"], "red");
         // The rest of the built-in theme is still there.
         assert_eq!(default["current"], "on 237");
         assert_eq!(
             config.available().unwrap(),
-            ["aaa", "brew", "dirs", "npm-global", "repos", "ssh"]
+            ["aaa", "brew", "dirs", "git-repos", "npm-global", "ssh"]
         );
     }
 
     #[test]
     fn a_view_file_replaces_the_built_in_of_the_same_name() {
-        let (_temp, path) = config_with("", &[("views/dirs.toml", running("dirs", "mine"))]);
+        let (_temp, path) = config_with("", &[("views/dirs.toml", running("mine"))]);
 
         let config = Config::load(Some(path)).unwrap();
 
-        assert_eq!(config.views[0].list.command, "mine");
-        assert!(config.views[0].sorts.is_empty(), "nothing is merged in");
+        assert_eq!(config.active_view().list.command, "mine");
+        assert!(
+            config.active_view().sorts.is_empty(),
+            "nothing is merged in"
+        );
     }
 
     #[test]
@@ -3079,8 +2975,8 @@ drop = false
         let (_temp, path) = config_with(
             "",
             &[
-                ("views/mine.toml", running("mine", "here")),
-                ("views/dirs.toml", running("dirs", "mine")),
+                ("views/mine.toml", running("here")),
+                ("views/dirs.toml", running("mine")),
             ],
         );
         let config = Config::load(Some(path)).unwrap();
@@ -3097,8 +2993,8 @@ drop = false
             ViewOrigin::Yours,
             "your file replaces the built-in"
         );
-        assert_eq!(entries["repos"], ViewOrigin::Builtin);
-        assert_eq!(entries.len(), 6, "a shadowed built-in appears once");
+        assert_eq!(entries["git-repos"], ViewOrigin::Builtin);
+        assert_eq!(entries.len(), 9, "a shadowed built-in appears once");
     }
 
     #[test]
@@ -3115,8 +3011,8 @@ drop = false
     fn what_an_empty_view_says_can_be_overridden_or_blanked_in_the_config() {
         let said = |tweak: &str| {
             let (_temp, path) = config_with(tweak, &[]);
-            let (_, views, _) = Config::load(Some(path)).unwrap().open("brew").unwrap();
-            views[0].empty.clone()
+            let view = Config::load(Some(path)).unwrap().open("brew").unwrap();
+            view.empty.clone()
         };
         assert_eq!(said("").as_deref(), Some("Everything is up to date"));
         assert_eq!(
@@ -3127,113 +3023,82 @@ drop = false
     }
 
     #[test]
-    fn a_view_file_label_is_its_top_level_label_else_its_first_views_else_its_name() {
+    fn a_view_is_listed_by_its_label_else_its_name() {
         let (_temp, path) = config_with(
             "",
             &[
                 (
-                    "views/top.toml",
-                    "label = \"Top File\"\n\
-                     [views.one]\nlabel = \"First View\"\n\
-                     [views.one.list]\ncommand = \"true\"\n"
-                        .into(),
+                    "views/labelled.toml",
+                    "label = \"Labelled\"\n".to_string() + &view_toml(),
                 ),
-                (
-                    "views/first.toml",
-                    "[views.one]\nlabel = \"First View\"\n\
-                     [views.one.list]\ncommand = \"true\"\n\
-                     [views.two]\nlabel = \"Second View\"\n\
-                     [views.two.list]\ncommand = \"true\"\n"
-                        .into(),
-                ),
-                ("views/plain.toml", view_toml("plain")),
+                ("views/plain.toml", view_toml()),
                 ("views/broken.toml", "not toml [".into()),
             ],
         );
         let config = Config::load(Some(path)).unwrap();
 
         let labels = labels(&config);
-        assert_eq!(labels["top"], "Top File");
-        assert_eq!(labels["first"], "First View");
+        assert_eq!(labels["labelled"], "Labelled");
         assert_eq!(labels["plain"], "plain");
         assert_eq!(labels["broken"], "broken", "a broken file keeps its name");
         assert_eq!(labels["dirs"], "Directories", "built-ins are read too");
-        assert_eq!(labels["repos"], "Repositories");
+        assert_eq!(labels["git-repos"], "Repositories");
     }
 
     #[test]
-    fn a_blank_view_file_label_behaves_as_unset() {
+    fn a_blank_view_label_behaves_as_unset() {
         let (_temp, path) = config_with(
             "",
             &[
                 (
-                    "views/top_blank.toml",
-                    "label = \"\"\n\
-                     [views.one]\nlabel = \"First\"\n\
-                     [views.one.list]\ncommand = \"true\"\n"
-                        .into(),
+                    "views/empty.toml",
+                    "label = \"\"\n".to_string() + &view_toml(),
                 ),
                 (
-                    "views/top_space.toml",
-                    "label = \"   \"\n\
-                     [views.one.list]\ncommand = \"true\"\n"
-                        .into(),
-                ),
-                (
-                    "views/view_blank.toml",
-                    "[views.one]\nlabel = \"  \"\n\
-                     [views.one.list]\ncommand = \"true\"\n"
-                        .into(),
+                    "views/spaces.toml",
+                    "label = \"   \"\n".to_string() + &view_toml(),
                 ),
             ],
         );
         let config = Config::load(Some(path)).unwrap();
 
         let labels = labels(&config);
-        assert_eq!(labels["top_blank"], "First");
-        assert_eq!(labels["top_space"], "top_space");
-        assert_eq!(labels["view_blank"], "view_blank");
+        assert_eq!(labels["empty"], "empty");
+        assert_eq!(labels["spaces"], "spaces");
     }
 
     #[test]
-    fn a_config_overlay_label_is_a_files_first_view_label() {
+    fn a_config_overlay_label_is_the_views_label() {
         let (_temp, path) = config_with(
             "[views.mine]\nlabel = \"Overlaid\"\n",
-            &[("views/mine.toml", view_toml("mine"))],
+            &[("views/mine.toml", view_toml())],
         );
         let config = Config::load(Some(path)).unwrap();
 
         let labels = labels(&config);
         assert_eq!(labels["mine"], "Overlaid");
-        assert_eq!(config.open("mine").unwrap().2, "Overlaid");
+        assert_eq!(config.open("mine").unwrap().display_label(), "Overlaid");
     }
 
     #[test]
-    fn a_top_level_label_must_be_text_and_other_top_level_keys_are_still_refused() {
-        let (_temp, path) = config_with(
-            "default_view = \"mine\"\n",
-            &[(
-                "views/mine.toml",
-                "label = 3\n[views.mine.list]\ncommand = \"true\"\n".into(),
-            )],
-        );
-        let error = format!("{:#}", Config::load(Some(path)).unwrap_err());
-        assert!(error.contains("`label` must be a string"), "{error}");
+    fn a_label_must_be_text_and_unknown_keys_are_refused() {
+        let error = |line: &str| {
+            let (_temp, path) = config_with(
+                "default_view = \"mine\"\n",
+                &[("views/mine.toml", format!("{line}\n{}", view_toml()))],
+            );
+            format!("{:#}", Config::load(Some(path)).unwrap_err())
+        };
 
-        let (_temp, path) = config_with(
-            "default_view = \"mine\"\n",
-            &[(
-                "views/mine.toml",
-                "other = \"x\"\n[views.mine.list]\ncommand = \"true\"\n".into(),
-            )],
-        );
-        let error = format!("{:#}", Config::load(Some(path)).unwrap_err());
-        assert!(error.contains("optional top-level `label`"), "{error}");
+        let label = error("label = 3");
+        assert!(label.contains("views.mine.label"), "{label}");
+        let other = error("other = \"x\"");
+        assert!(other.contains("unknown field `other`"), "{other}");
     }
 
     #[test]
     fn an_unknown_view_names_the_ones_there_are() {
-        let (_temp, path) = config_with("", &[("views/mine.toml", view_toml("mine"))]);
+        let (_temp, path) = config_with("", &[("views/mine.toml", view_toml())]);
 
         let error = format!("{:#}", open(&path, "nope").unwrap_err());
 
@@ -3245,23 +3110,52 @@ drop = false
 
     #[test]
     fn a_view_opens_by_path() {
-        let (temp, path) = config_with("", &[("elsewhere/adhoc.toml", running("one", "written"))]);
+        let (temp, path) = config_with("", &[("elsewhere/adhoc.toml", running("written"))]);
         let file = temp.path().join("elsewhere/adhoc.toml");
 
         let config = open(&path, file.to_str().unwrap()).unwrap();
 
-        assert_eq!(config.file, "adhoc");
-        assert_eq!(names(&config), ["one"]);
+        assert_eq!(config.active_view().name, "adhoc");
+        assert_eq!(config.active_view().list.command, "written");
+    }
+
+    #[test]
+    fn a_view_opened_by_path_finds_its_neighbors_before_any_other() {
+        let (temp, path) = config_with(
+            "",
+            &[
+                ("elsewhere/adhoc.toml", view_toml()),
+                ("elsewhere/git-branches.toml", running("beside")),
+                ("elsewhere/mine.toml", running("beside")),
+                ("views/mine.toml", running("listed")),
+                ("views/other.toml", running("listed")),
+            ],
+        );
+        let file = temp.path().join("elsewhere/adhoc.toml");
+
+        let config = open(&path, file.to_str().unwrap()).unwrap();
+
+        for (name, command) in [
+            ("git-branches", "beside"),
+            ("mine", "beside"),
+            ("other", "listed"),
+        ] {
+            assert_eq!(config.open(name).unwrap().list.command, command, "{name}");
+        }
+        // The folder isn't listed, so its other views don't turn up in lists.
+        let names = config.available().unwrap();
+        assert!(!names.contains(&"adhoc".to_string()), "{names:?}");
     }
 
     #[test]
     fn a_default_view_path_is_relative_to_the_config() {
         let (_temp, path) = config_with(
             "default_view = \"elsewhere/adhoc.toml\"\n",
-            &[("elsewhere/adhoc.toml", view_toml("adhoc"))],
+            &[("elsewhere/adhoc.toml", view_toml())],
         );
 
-        assert_eq!(names(&Config::load(Some(path)).unwrap()), ["adhoc"]);
+        let config = Config::load(Some(path)).unwrap();
+        assert_eq!(config.active_view().name, "adhoc");
     }
 
     #[test]
@@ -3269,26 +3163,26 @@ drop = false
         let (_temp, path) = config_with(
             "view_files = [\"mine/*.toml\", \"team/*.toml\", \"one.toml\"]\n",
             &[
-                ("mine/shared.toml", running("shared", "mine")),
-                ("team/shared.toml", running("shared", "team")),
-                ("team/deploys.toml", view_toml("deploys")),
-                ("views/unlisted.toml", view_toml("unlisted")),
-                ("one.toml", view_toml("one")),
+                ("mine/shared.toml", running("mine")),
+                ("team/shared.toml", running("team")),
+                ("team/deploys.toml", view_toml()),
+                ("views/unlisted.toml", view_toml()),
+                ("one.toml", view_toml()),
             ],
         );
 
         let config = open(&path, "shared").unwrap();
 
-        assert_eq!(config.views[0].list.command, "mine");
+        assert_eq!(config.active_view().list.command, "mine");
         assert_eq!(
             config.available().unwrap(),
             [
                 "brew",
                 "deploys",
                 "dirs",
+                "git-repos",
                 "npm-global",
                 "one",
-                "repos",
                 "shared",
                 "ssh"
             ]
@@ -3317,9 +3211,10 @@ drop = false
 
     #[test]
     fn a_view_without_a_table_shows_names() {
-        let config = Config::from_str(&view_toml("plain")).unwrap();
+        let config = Config::with_views("", &[("plain", &view_toml())]).unwrap();
 
-        let table = &config.views[0].table;
+        let view = config.active_view();
+        let table = &view.table;
         assert!(!table.show_header);
         let mut item = crate::item::Item::new("a");
         item.set_value("name", serde_json::Value::from("alpha"));
@@ -3336,40 +3231,29 @@ drop = false
 
     #[test]
     fn views_need_a_list_command() {
-        let error = Config::from_str("[views.empty]\n").unwrap_err();
+        let error = Config::with_views("", &[("empty", "")]).unwrap_err();
         assert!(error.to_string().contains("list.command"));
     }
 
     #[test]
     fn delimited_lists_require_a_schema_and_key() {
-        let missing_fields = r#"
-[views.packages]
-[views.packages.list]
-command = "printf item"
-format = "tsv"
-key_field = "id"
-"#;
-        assert!(format!("{:#}", Config::from_str(missing_fields).unwrap_err()).contains("fields"));
+        let error = |more: &str| {
+            let view = format!("[list]\ncommand = \"printf item\"\nformat = \"tsv\"\n{more}\n");
+            format!(
+                "{:#}",
+                Config::with_views("", &[("packages", &view)]).unwrap_err()
+            )
+        };
 
-        let missing_key = r#"
-[views.packages]
-[views.packages.list]
-command = "printf item"
-format = "tsv"
-fields = ["id", "name"]
-"#;
-        assert!(format!("{:#}", Config::from_str(missing_key).unwrap_err()).contains("key_field"));
+        assert!(error("key_field = \"id\"").contains("fields"));
+        assert!(error("fields = [\"id\", \"name\"]").contains("key_field"));
     }
 
     #[test]
     fn jsonl_lists_require_a_key_field() {
-        let toml = r#"
-[views.packages]
-[views.packages.list]
-command = "printf item"
-format = "jsonl"
-"#;
-        assert!(format!("{:#}", Config::from_str(toml).unwrap_err()).contains("key_field"));
+        let view = "[list]\ncommand = \"printf item\"\nformat = \"jsonl\"\n";
+        let error = Config::with_views("", &[("packages", view)]).unwrap_err();
+        assert!(format!("{error:#}").contains("key_field"));
     }
 
     #[test]
@@ -3415,8 +3299,8 @@ format = "jsonl"
 
     #[test]
     fn embedded_repo_view_defines_its_details_and_actions() {
-        let view = shipped("repos");
-        assert_eq!(view.name, "repos");
+        let view = shipped("git-repos");
+        assert_eq!(view.name, "git-repos");
         assert_eq!(view.list.format, jsonl_by("id"));
         assert_eq!(view.table.columns.len(), 6);
         assert!(view.details.is_some());
@@ -3432,11 +3316,15 @@ format = "jsonl"
     #[test]
     fn view_keys_can_name_a_view_action_or_a_built_in() {
         let config = |keys: &str| {
-            Config::from_str(&format!(
-                "[views.v.list]\ncommand = \"true\"\n\
-                 [views.v.actions]\nact = {{ run = \"x\" }}\n\
-                 [views.v.keybindings]\n{keys}\n"
-            ))
+            Config::with_views(
+                "",
+                &[(
+                    "v",
+                    &format!(
+                        "[list]\ncommand = \"true\"\n[actions]\nact = {{ run = \"x\" }}\n[keybindings]\n{keys}\n"
+                    ),
+                )],
+            )
         };
         assert!(config(r#""a" = "act""#).is_ok());
         assert!(config(r#""q" = "quit""#).is_ok());
@@ -3447,36 +3335,38 @@ format = "jsonl"
 
     #[test]
     fn view_files_cannot_change_global_settings() {
-        let temp = tempfile::tempdir().unwrap();
-        let file = temp.path().join("view.toml");
-        std::fs::write(
-            &file,
-            "[views.v.list]\ncommand = \"true\"\n[keybindings]\n\"q\" = \"help\"\n",
-        )
-        .unwrap();
-
-        let error = read_view_file(&file).unwrap_err();
-
-        assert!(format!("{error:#}").contains("keybindings"), "{error:#}");
+        for setting in ["border = \"full\"", "[themes.mine]\nlabel = \"x\""] {
+            let view = format!("{setting}\n{}", view_toml());
+            let error = Config::with_views("", &[("v", &view)]).unwrap_err();
+            let name = setting.trim_start_matches('[').split([' ', '.']).next();
+            assert!(
+                format!("{error:#}").contains(&format!("unknown field `{}`", name.unwrap())),
+                "{error:#}"
+            );
+        }
     }
 
     #[test]
     fn action_options_are_checked_against_the_view() {
         let config = |action: &str| {
-            Config::from_str(&format!(
-                r#"
-[views.listed]
-
-[views.listed.list]
+            Config::with_views(
+                "",
+                &[(
+                    "listed",
+                    &format!(
+                        r#"
+[list]
 command = "true"
 
-[views.listed.table]
+[table]
 show_header = false
 
-[views.listed.actions]
+[actions]
 act = {action}
 "#
-            ))
+                    ),
+                )],
+            )
         };
         let error = |action| format!("{:#}", config(action).unwrap_err());
 
@@ -3498,52 +3388,49 @@ act = {action}
 
     #[test]
     fn a_command_in_any_mode_takes_the_settings_of_every_mode() {
-        let load = |settings: &str| {
-            Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
-                .map(|_| ())
-                .map_err(|error| format!("{error:#}"))
+        let load = |config: &str, settings: &str| {
+            Config::with_views(
+                config,
+                &[("v", &format!("[list]\ncommand = \"true\"\n{settings}\n"))],
+            )
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}"))
         };
         for mode in ["foreground", "background", "handoff"] {
             let settings =
                 format!("mode = \"{mode}\", foreground_pause = true, background_limit = 4");
-            for toml in [
-                format!("[views.v.actions]\nact = {{ run = \"x\", {settings} }}"),
-                format!("[views.v.keybindings]\nz = {{ run = \"x\", {settings} }}"),
-                format!("[keybindings]\nz = {{ run = \"x\", {settings} }}"),
-            ] {
-                assert_eq!(load(&toml), Ok(()), "{toml}");
+            let action = format!("[actions]\nact = {{ run = \"x\", {settings} }}");
+            let key = format!("[keybindings]\nz = {{ run = \"x\", {settings} }}");
+            for (config, view) in [("", &action), ("", &key), (key.as_str(), &String::new())] {
+                assert_eq!(load(config, view), Ok(()), "{config}{view}");
             }
         }
         // More than there can be turns for is as good as no limit.
-        let huge = "[views.v.actions]\n\
+        let huge = "[actions]\n\
                     act = { run = \"x\", mode = \"background\", background_limit = 9223372036854775807 }";
-        assert_eq!(load(huge), Ok(()));
+        assert_eq!(load("", huge), Ok(()));
     }
 
     #[test]
     fn no_command_takes_a_background_limit_of_0() {
-        let load = |settings: &str| {
-            Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
-                .map(|_| ())
-                .map_err(|error| format!("{error:#}"))
+        let load = |config: &str, settings: &str| {
+            Config::with_views(
+                config,
+                &[("v", &format!("[list]\ncommand = \"true\"\n{settings}\n"))],
+            )
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}"))
         };
         for mode in ["foreground", "background", "handoff"] {
             let settings = format!("mode = \"{mode}\", background_limit = 0");
-            for (toml, path) in [
-                (
-                    format!("[views.v.actions]\nact = {{ run = \"x\", {settings} }}"),
-                    "views.v.actions.act",
-                ),
-                (
-                    format!("[views.v.keybindings]\nz = {{ run = \"x\", {settings} }}"),
-                    "views.v.keybindings.z",
-                ),
-                (
-                    format!("[keybindings]\nz = {{ run = \"x\", {settings} }}"),
-                    "keybindings.z",
-                ),
+            let action = format!("[actions]\nact = {{ run = \"x\", {settings} }}");
+            let key = format!("[keybindings]\nz = {{ run = \"x\", {settings} }}");
+            for (config, view, path) in [
+                ("", action.as_str(), "views.v.actions.act"),
+                ("", key.as_str(), "views.v.keybindings.z"),
+                (key.as_str(), "", "keybindings.z"),
             ] {
-                let error = load(&toml).unwrap_err();
+                let error = load(config, view).unwrap_err();
                 assert!(
                     error.contains(path) && error.contains("`background_limit`"),
                     "{error}"
@@ -3556,10 +3443,7 @@ act = {action}
     fn an_action_that_runs_no_command_takes_neither_setting() {
         for other in ["view = \"v\"", "copy = \"x\""] {
             for setting in ["foreground_pause = false", "background_limit = 1"] {
-                let error = Config::from_str(&format!(
-                    "[views.v.list]\ncommand = \"true\"\n\
-                     [views.v.actions]\nact = {{ {other}, {setting} }}"
-                ))
+                let error = Config::with_views("", &[("v", &format!("[list]\ncommand = \"true\"\n[actions]\nact = {{ {other}, {setting} }}\n"))])
                 .map(|_| ())
                 .unwrap_err();
                 let name = setting.split(' ').next().unwrap();
@@ -3574,7 +3458,7 @@ act = {action}
     #[test]
     fn a_tweak_of_the_mode_alone_moves_a_built_in_action() {
         for (view, action, mode, moved) in [
-            ("repos", "fetch", "foreground", ShellMode::Foreground),
+            ("git-repos", "fetch", "foreground", ShellMode::Foreground),
             ("brew", "upgrade", "background", ShellMode::Background),
         ] {
             let (_temp, path) = config_dir(&format!(
@@ -3582,20 +3466,23 @@ act = {action}
                  {action} = {{ mode = \"{mode}\" }}\n"
             ));
             let config = Config::load(Some(path)).unwrap();
-            assert_eq!(shell(&config.views[0].actions[action]).mode, moved);
+            assert_eq!(shell(&config.active_view().actions[action]).mode, moved);
         }
     }
 
     #[test]
     fn the_names_view_files_used_to_use_are_refused() {
         let load = |settings: &str| {
-            Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
-                .map(|_| ())
-                .map_err(|error| format!("{error:#}"))
+            Config::with_views(
+                "",
+                &[("v", &format!("[list]\ncommand = \"true\"\n{settings}\n"))],
+            )
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}"))
         };
         let action = |setting: &str| {
             load(&format!(
-                "[views.v.actions]\nact = {{ run = \"x\", mode = \"background\", {setting} }}"
+                "[actions]\nact = {{ run = \"x\", mode = \"background\", {setting} }}"
             ))
         };
 
@@ -3605,15 +3492,15 @@ act = {action}
         };
 
         refused(
-            load("[views.v.source]\ncommand = \"true\""),
+            load("[source]\ncommand = \"true\""),
             "unknown field `source`",
         );
         refused(
-            load("[views.v.sorts.used]\ncommand = \"scores\""),
+            load("[sorts.used]\ncommand = \"scores\""),
             "unknown field `command`",
         );
         refused(
-            load("[views.v.details]\ncommand = \"x\"\nload = \"selected\""),
+            load("[details]\ncommand = \"x\"\nload = \"selected\""),
             "unknown variant `selected`",
         );
         refused(action("all = true"), "unknown field `all`");
@@ -3624,8 +3511,8 @@ act = {action}
 
     #[test]
     fn the_config_can_turn_off_what_an_action_inherits() {
-        let file = "[views.base.list]\ncommand = \"true\"\n\
-                    [views.base.actions]\n\
+        let file = "[list]\ncommand = \"true\"\n\
+                    [actions]\n\
                     act = { run = \"x\", mode = \"background\", run_on = \"matching\", refresh = \"list\" }\n";
         let (_temp, path) = config_with(
             "view_files = [\"base.toml\"]\ndefault_view = \"base\"\n\
@@ -3633,20 +3520,21 @@ act = {action}
             &[("base.toml", file.to_string())],
         );
         let config = Config::load(Some(path)).unwrap();
-        let act = shell(&config.views[0].actions["act"]);
+        let view = config.active_view();
+        let act = shell(&view.actions["act"]);
         assert_eq!((act.run_on, act.refresh), (RunOn::Current, Refresh::None));
     }
 
     // ── copy actions ────────────────────────────────────────────────
 
     const COPY: &str = r#"
-[views.listed.list]
+[list]
 command = "true"
 
-[views.listed.vars]
+[vars]
 prefix = "refs/heads/"
 
-[views.listed.actions]
+[actions]
 copy_branch = { copy = '{item.branch}', help = "Copy branch" }
 copy_literal = { copy = "main" }
 copy_with_vars = { copy = '{vars.prefix + item.id}' }
@@ -3654,8 +3542,8 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
 
     #[test]
     fn an_action_can_copy_a_literal_or_an_expression_with_optional_help() {
-        let config = Config::from_str(COPY).unwrap();
-        let view = &config.views[0];
+        let config = Config::with_views("", &[("listed", COPY)]).unwrap();
+        let view = config.active_view();
         let Does::Copy(branch) = &view.actions["copy_branch"].does else {
             panic!("`copy_branch` copies a value");
         };
@@ -3680,9 +3568,13 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
     #[test]
     fn a_copy_expression_must_compile_and_names_the_action() {
         let error = |action: &str| {
-            Config::from_str(&format!(
-                "[views.v.list]\ncommand = \"true\"\n[views.v.actions]\ncopy_branch = {action}\n"
-            ))
+            Config::with_views(
+                "",
+                &[(
+                    "v",
+                    &format!("[list]\ncommand = \"true\"\n[actions]\ncopy_branch = {action}\n"),
+                )],
+            )
             .map(|_| ())
             .map_err(|error| format!("{error:#}"))
         };
@@ -3714,9 +3606,13 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
     #[test]
     fn copy_is_exclusive_with_run_and_view_and_rejects_their_options() {
         let error = |action: &str| {
-            Config::from_str(&format!(
-                "[views.v.list]\ncommand = \"true\"\n[views.v.actions]\nact = {action}\n"
-            ))
+            Config::with_views(
+                "",
+                &[(
+                    "v",
+                    &format!("[list]\ncommand = \"true\"\n[actions]\nact = {action}\n"),
+                )],
+            )
             .map(|_| ())
             .map_err(|error| format!("{error:#}"))
         };
@@ -3746,12 +3642,11 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
 
     #[test]
     fn a_copy_action_can_be_the_default_action_and_have_a_key() {
-        let config = Config::from_str(&format!(
-            "{COPY}\n[views.listed]\ndefault_action = \"copy_branch\"\n\
-             [views.listed.keybindings]\n\"y\" = \"copy_branch\"\n"
-        ))
-        .unwrap();
-        let view = &config.views[0];
+        let view = format!(
+            "default_action = \"copy_branch\"\n{COPY}\n[keybindings]\n\"y\" = \"copy_branch\"\n"
+        );
+        let config = Config::with_views("", &[("listed", &view)]).unwrap();
+        let view = config.active_view();
         assert_eq!(view.default_action.as_deref(), Some("copy_branch"));
         assert!(matches!(
             view.keybindings.get("y"),
@@ -3762,25 +3657,16 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
     // ── actions that go to a view ────────────────────────────────────
 
     const GOTO: &str = r#"
-[views.repos.list]
+[list]
 command = "true"
-[views.repos.actions]
+[actions]
 branches = { view = "branches", with = { repo = '{item.path}' } }
-[views.branches.list]
-command = "true"
-[views.branches.vars]
-repo = "."
 "#;
 
     #[test]
-    fn an_action_can_go_to_a_view_of_the_same_file() {
-        let config = Config::from_str(GOTO).unwrap();
-        let repos = config
-            .views
-            .iter()
-            .find(|view| view.name == "repos")
-            .unwrap();
-        let Does::Goto(goto) = &repos.actions["branches"].does else {
+    fn an_action_can_go_to_another_view() {
+        let config = Config::with_views("", &[("repos", GOTO)]).unwrap();
+        let Does::Goto(goto) = &config.active_view().actions["branches"].does else {
             panic!("a view and no command");
         };
         assert_eq!(goto.view, "branches");
@@ -3789,42 +3675,35 @@ repo = "."
 
     #[test]
     fn a_view_can_go_to_itself() {
-        let config = Config::from_str(
-            r#"
-[views.dirs.list]
+        let config = Config::with_views(
+            "",
+            &[(
+                "dirs",
+                r#"
+[list]
 command = "true"
-[views.dirs.vars]
+[vars]
 root = "."
-[views.dirs.actions]
+[actions]
 into = { view = "dirs", with = { root = '{item.id}' } }
 "#,
+            )],
         )
         .unwrap();
         assert!(matches!(
-            config.views[0].actions["into"].does,
+            config.active_view().actions["into"].does,
             Does::Goto(_)
         ));
     }
 
     #[test]
-    fn a_goto_must_name_a_view_of_the_file_and_vars_it_declares() {
-        let error = |toml: &str| format!("{:#}", Config::from_str(toml).unwrap_err());
-
-        let missing = error(&GOTO.replace("view = \"branches\"", "view = \"tags\""));
-        assert!(
-            missing.contains("views.repos.actions.branches"),
-            "{missing}"
-        );
-        assert!(missing.contains("no view `tags`"), "{missing}");
-        assert!(
-            missing.contains("the views are repos, branches"),
-            "{missing}"
-        );
-
-        let undeclared = error(&GOTO.replace("with = { repo", "with = { owner"));
-        assert!(undeclared.contains("with.owner"), "{undeclared}");
-        assert!(undeclared.contains("no var `owner`"), "{undeclared}");
-        assert!(undeclared.contains("its vars are repo"), "{undeclared}");
+    fn what_a_goto_passes_and_selects_must_compile() {
+        let error = |view: &str| {
+            format!(
+                "{:#}",
+                Config::with_views("", &[("repos", view)]).unwrap_err()
+            )
+        };
 
         let empty = error(&GOTO.replace("'{item.path}'", "'{ }'"));
         assert!(
@@ -3855,9 +3734,9 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     fn a_question_must_compile_and_sees_item_vars_and_count() {
         let error = |question: &str| {
             let toml = format!(
-                "[views.v.list]\ncommand = \"true\"\n[views.v.actions]\ndrop = {{ run = \"rm\", confirm = '{question}' }}\n"
+                "[list]\ncommand = \"true\"\n[actions]\ndrop = {{ run = \"rm\", confirm = '{question}' }}\n"
             );
-            Config::from_str(&toml)
+            Config::with_views("", &[("v", &toml)])
                 .map(|_| ())
                 .map_err(|error| format!("{error:#}"))
         };
@@ -3881,9 +3760,15 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     #[test]
     fn an_action_can_reload_the_view_in_the_foreground_or_the_background_but_not_by_handoff() {
         let config = |mode: &str| {
-            Config::from_str(&format!(
-                "[views.v.list]\ncommand = \"true\"\n[views.v.actions]\nrm = {{ run = \"rm\", mode = \"{mode}\", refresh = \"list\" }}\n"
-            ))
+            Config::with_views(
+                "",
+                &[(
+                    "v",
+                    &format!(
+                        "[list]\ncommand = \"true\"\n[actions]\nrm = {{ run = \"rm\", mode = \"{mode}\", refresh = \"list\" }}\n"
+                    ),
+                )],
+            )
         };
 
         assert!(config("foreground").is_ok());
@@ -3893,26 +3778,19 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     }
 
     #[test]
-    fn what_an_action_invalidates_must_be_a_view_of_the_file_with_rows_that_compile() {
+    fn the_rows_an_action_invalidates_must_compile() {
         let load = |invalidates: &str, mode: &str| {
-            Config::from_str(&format!(
-                "[views.a.list]\ncommand = \"true\"\n[views.a.actions]\nrm = {{ run = \"rm\", mode = \"{mode}\", invalidates = {invalidates} }}\n[views.b.list]\ncommand = \"true\"\n"
-            ))
-            .map(|_| ())
-            .map_err(|error| format!("{error:#}"))
+            let view = format!(
+                "[list]\ncommand = \"true\"\n[actions]\nrm = {{ run = \"rm\", mode = \"{mode}\", invalidates = {invalidates} }}\n"
+            );
+            Config::with_views("", &[("a", &view)])
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"))
         };
 
         assert!(load("{ view = \"b\" }", "background").is_ok());
         assert!(load("{ view = \"b\", item = '{item.id}' }", "foreground").is_ok());
         assert!(load("{ view = \"b\", item = '{[vars.x, \"y\"]}' }", "background").is_ok());
-
-        let missing = load("{ view = \"nope\" }", "background").unwrap_err();
-        assert!(
-            missing.contains("views.a.actions.rm.invalidates"),
-            "{missing}"
-        );
-        assert!(missing.contains("no view `nope`"), "{missing}");
-        assert!(missing.contains("the views are a, b"), "{missing}");
 
         let broken = load("{ view = \"b\", item = '{row.id}' }", "background").unwrap_err();
         assert!(broken.contains("invalidates.item"), "{broken}");
@@ -3924,23 +3802,18 @@ into = { view = "dirs", with = { root = '{item.id}' } }
 
     #[test]
     fn a_goto_can_be_the_default_action_and_have_a_key() {
-        let config = Config::from_str(&format!(
-            "{GOTO}\n[views.repos]\ndefault_action = \"branches\"\n\
-             [views.repos.keybindings]\n\"b\" = \"branches\"\n"
-        ))
-        .unwrap();
-        let repos = config.views.iter().find(|view| view.name == "repos");
-        assert_eq!(repos.unwrap().default_action.as_deref(), Some("branches"));
+        let view =
+            format!("default_action = \"branches\"\n{GOTO}[keybindings]\n\"b\" = \"branches\"\n");
+        let config = Config::with_views("", &[("repos", &view)]).unwrap();
+        let repos = config.active_view();
+        assert_eq!(repos.default_action.as_deref(), Some("branches"));
     }
 
     #[test]
     fn values_replace_the_defaults_of_the_vars_they_name() {
-        let config = Config::from_str(GOTO).unwrap();
-        let branches = config
-            .views
-            .iter()
-            .find(|view| view.name == "branches")
-            .unwrap();
+        let view = "[list]\ncommand = \"true\"\n[vars]\nrepo = \".\"\n";
+        let config = Config::with_views("", &[("branches", view)]).unwrap();
+        let branches = config.active_view();
         let env = |args: &[(String, String)]| {
             let env = branches.env_with(args).unwrap();
             env[branches.portal_env.len()..].to_vec()
@@ -3953,35 +3826,59 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     }
 
     #[test]
-    fn the_repos_file_goes_from_a_repository_to_its_worktrees() {
+    fn every_built_in_view_goes_to_and_invalidates_views_that_exist() {
         let (_temp, path) = config_dir("");
         let config = Config::load(Some(path)).unwrap();
 
-        // Opening checks that the goto names a view with the var it sets.
-        let (name, views, _) = config.open("repos").unwrap();
+        // Loading doesn't check these, since it would read the other views.
+        for builtin in BUILTIN_VIEWS {
+            let view = config.open(builtin.name).unwrap();
+            let inline = view.keybindings.values().filter_map(|key| match key {
+                KeyBindingConfig::Inline(action) => Some(action.as_ref()),
+                _ => None,
+            });
+            for action in view.actions.values().map(Arc::as_ref).chain(inline) {
+                match &action.does {
+                    Does::Goto(goto) => {
+                        let target = config.open(&goto.view).unwrap();
+                        for var in goto.with.keys() {
+                            assert!(
+                                target.vars.contains_key(var),
+                                "{}: {} has no var `{var}`",
+                                view.name,
+                                goto.view
+                            );
+                        }
+                    }
+                    Does::Run(command) => {
+                        if let Some(invalidates) = &command.invalidates {
+                            config.open(&invalidates.view).unwrap();
+                        }
+                    }
+                    Does::Copy(_) => {}
+                }
+            }
+        }
+    }
 
-        assert_eq!(name, "repos");
-        assert_eq!(
-            views
-                .iter()
-                .map(|view| view.name.as_str())
-                .collect::<Vec<_>>(),
-            ["repos", "worktrees", "branches", "commits"]
-        );
-        let Does::Goto(goto) = &views[0].actions["worktrees"].does else {
+    #[test]
+    fn a_repository_goes_to_its_worktrees() {
+        let (_temp, path) = config_dir("");
+        let config = Config::load(Some(path)).unwrap();
+        let repos = config.open("git-repos").unwrap();
+
+        let Does::Goto(goto) = &repos.actions["worktrees"].does else {
             panic!("`worktrees` goes to a view");
         };
-        assert_eq!(goto.view, "worktrees");
+        assert_eq!(goto.view, "git-worktrees");
         assert_eq!(goto.with["repo"].source(), "{item.path}");
-        assert!(views[1].vars.contains_key("repo"));
     }
 
     #[test]
     fn the_worktrees_view_reads_from_a_repository_and_removes_with_a_question() {
         let (_temp, path) = config_dir("");
         let config = Config::load(Some(path)).unwrap();
-        let (_, views, _) = config.open("repos").unwrap();
-        let view = views.iter().find(|view| view.name == "worktrees").unwrap();
+        let view = config.open("git-worktrees").unwrap();
 
         assert_eq!(view.list.format, jsonl_by("id"));
         assert!(view.details.is_some());
@@ -3989,7 +3886,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         let Does::Goto(up) = &view.actions["up"].does else {
             panic!("`up` goes to a view");
         };
-        assert_eq!(up.view, "repos");
+        assert_eq!(up.view, "git-repos");
         assert!(up.with.is_empty(), "repos has vars of its own");
         assert!(up.select.is_some(), "it lands on the repository it left");
         assert!(matches!(
@@ -3998,7 +3895,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         ));
         for name in ["remove", "remove_branch"] {
             let invalidates = shell(&view.actions[name]).invalidates.as_ref().unwrap();
-            assert_eq!(invalidates.view, "repos", "{name}");
+            assert_eq!(invalidates.view, "git-repos", "{name}");
             assert!(
                 invalidates.item.is_some(),
                 "{name}: only that repository's row"
@@ -4016,18 +3913,18 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     fn the_branches_view_is_reached_from_two_views_and_deletes_with_a_question() {
         let (_temp, path) = config_dir("");
         let config = Config::load(Some(path)).unwrap();
-        let (_, views, _) = config.open("repos").unwrap();
-        let named = |name: &str| views.iter().find(|view| view.name == name).unwrap();
-        let view = named("branches");
+        let named = |name: &str| config.open(name).unwrap();
+        let view = named("git-branches");
 
-        for from in ["repos", "worktrees"] {
-            let Does::Goto(goto) = &named(from).actions["branches"].does else {
+        for from in ["git-repos", "git-worktrees"] {
+            let from_view = named(from);
+            let Does::Goto(goto) = &from_view.actions["branches"].does else {
                 panic!("`branches` goes to a view");
             };
-            assert_eq!(goto.view, "branches", "{from}");
+            assert_eq!(goto.view, "git-branches", "{from}");
             assert_eq!(goto.with["repo"].source(), "{item.path}", "{from}");
             assert!(matches!(
-                named(from).keybindings.get("b"),
+                from_view.keybindings.get("b"),
                 Some(KeyBindingConfig::Named(name)) if name == "branches"
             ));
         }
@@ -4041,7 +3938,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             panic!("`commits` goes to a view");
         };
         assert_eq!(commits.with["rev"].source(), "{item.id}");
-        assert_eq!(named("commits").vars["rev"].as_str(), Some("HEAD"));
+        assert_eq!(named("git-commits").vars["rev"].as_str(), Some("HEAD"));
         for name in ["switch", "delete", "fetch"] {
             let command = shell(&view.actions[name]);
             assert_eq!(command.mode, ShellMode::Background, "{name}");
@@ -4054,7 +3951,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         }
         assert!(shell(&view.actions["delete"]).confirm.is_some());
         let invalidates = shell(&view.actions["switch"]).invalidates.as_ref();
-        assert_eq!(invalidates.unwrap().view, "repos");
+        assert_eq!(invalidates.unwrap().view, "git-repos");
     }
 
     #[test]
@@ -4062,30 +3959,30 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         use serde_json::Value;
         let (_temp, path) = config_dir("");
         let config = Config::load(Some(path)).unwrap();
-        let (_, views, _) = config.open("repos").unwrap();
-        let named = |name: &str| views.iter().find(|view| view.name == name).unwrap();
-        let view = named("commits");
+        let named = |name: &str| config.open(name).unwrap();
+        let view = named("git-commits");
 
         assert!(view.list.lazy);
         assert_eq!(view.list.filter_var.as_deref(), Some("grep"));
         // `s` can't go back to unsorted, so both ends of the history are sorts.
         assert_eq!(view.default_sort.as_deref(), Some("newest"));
         assert_eq!(view.sorts.keys().collect::<Vec<_>>(), ["newest", "oldest"]);
-        for from in ["repos", "worktrees"] {
-            let Does::Goto(goto) = &named(from).actions["commits"].does else {
+        for from in ["git-repos", "git-worktrees"] {
+            let from_view = named(from);
+            let Does::Goto(goto) = &from_view.actions["commits"].does else {
                 panic!("`commits` goes to a view");
             };
-            assert_eq!(goto.view, "commits", "{from}");
+            assert_eq!(goto.view, "git-commits", "{from}");
             assert_eq!(goto.with["repo"].source(), "{item.path}", "{from}");
             assert!(matches!(
-                named(from).keybindings.get("c"),
+                from_view.keybindings.get("c"),
                 Some(KeyBindingConfig::Named(name)) if name == "commits"
             ));
         }
         let Does::Goto(up) = &view.actions["up"].does else {
             panic!("`up` goes to a view");
         };
-        assert_eq!(up.view, "repos");
+        assert_eq!(up.view, "git-repos");
         assert!(up.select.is_some(), "it lands on the repository it left");
         assert_eq!(view.default_action.as_deref(), Some("show"));
         assert_eq!(shell(&view.actions["show"]).mode, ShellMode::Foreground);
@@ -4108,26 +4005,37 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     #[test]
     fn a_startup_single_match_action_is_an_action_name_or_false() {
         let config = |setting: &str| {
-            Config::from_str(&format!(
-                r#"
-[views.v]
+            Config::with_views(
+                "",
+                &[(
+                    "v",
+                    &format!(
+                        r#"
 startup_single_match_action = {setting}
 
-[views.v.list]
+[list]
 command = "true"
 
-[views.v.actions]
+[actions]
 open = {{ run = "true", mode = "handoff" }}
 "#
-            ))
+                    ),
+                )],
+            )
         };
 
         assert_eq!(
-            config("\"open\"").unwrap().views[0].startup_single_match_action,
+            config("\"open\"")
+                .unwrap()
+                .active_view()
+                .startup_single_match_action,
             Some(ViewStartupAction::Action("open".into()))
         );
         assert_eq!(
-            config("false").unwrap().views[0].startup_single_match_action,
+            config("false")
+                .unwrap()
+                .active_view()
+                .startup_single_match_action,
             Some(ViewStartupAction::Disabled)
         );
         let missing = format!("{:#}", config("\"nope\"").unwrap_err());
@@ -4146,9 +4054,10 @@ open = {{ run = "true", mode = "handoff" }}
     #[test]
     fn default_and_startup_actions_must_name_view_actions_not_built_ins() {
         let config = |setting: &str| {
-            Config::from_str(&format!(
-                "[views.v]\n{setting}\n[views.v.list]\ncommand = \"true\"\n"
-            ))
+            Config::with_views(
+                "",
+                &[("v", &format!("{setting}\n[list]\ncommand = \"true\"\n"))],
+            )
         };
         let default = format!("{:#}", config("default_action = \"quit\"").unwrap_err());
         assert!(default.contains("default_action"), "{default}");
@@ -4201,17 +4110,26 @@ open = {{ run = "true", mode = "handoff" }}
 
     #[test]
     fn the_startup_veto_is_global_only() {
-        let error = Config::from_str(
-            "[views.v]\ndisable_startup_single_match_action = true\n\
-             [views.v.list]\ncommand = \"true\"\n",
+        let error = Config::with_views(
+            "",
+            &[(
+                "v",
+                "disable_startup_single_match_action = true\n[list]\ncommand = \"true\"\n",
+            )],
         )
         .unwrap_err();
         assert!(
             format!("{error:#}").contains("disable_startup_single_match_action"),
             "{error:#}"
         );
-        let error = Config::from_str("startup_single_match_action = false\n[views.v]\nstartup_single_match_action = true\n[views.v.list]\ncommand = \"true\"\n")
-            .unwrap_err();
+        let error = Config::with_views(
+            "startup_single_match_action = false\n",
+            &[(
+                "v",
+                "startup_single_match_action = true\n[list]\ncommand = \"true\"\n",
+            )],
+        )
+        .unwrap_err();
         assert!(
             format!("{error:#}").contains("startup_single_match_action"),
             "{error:#}"
@@ -4220,13 +4138,15 @@ open = {{ run = "true", mode = "handoff" }}
 
     #[test]
     fn startup_single_match_action_follows_view_overlays_and_action_removal() {
-        let base = format!("{BASE}\n[views.base]\nstartup_single_match_action = \"pull\"\n");
+        let base = format!("startup_single_match_action = \"pull\"\n{BASE}");
         let load = |file: &str, patch: &str| {
             let (_temp, path) = config_with(
                 &format!("view_files = [\"base.toml\"]\ndefault_view = \"base\"\n{patch}"),
                 &[("base.toml", file.to_string())],
             );
-            Config::load(Some(path)).unwrap().views[0]
+            Config::load(Some(path))
+                .unwrap()
+                .active_view()
                 .startup_single_match_action
                 .clone()
         };
@@ -4248,7 +4168,7 @@ open = {{ run = "true", mode = "handoff" }}
         );
 
         // Naming an action over a view's own `false` opts back in.
-        let disabled = format!("{BASE}\n[views.base]\nstartup_single_match_action = false\n");
+        let disabled = format!("startup_single_match_action = false\n{BASE}");
         assert_eq!(
             load(
                 &disabled,
@@ -4260,7 +4180,7 @@ open = {{ run = "true", mode = "handoff" }}
         // Removing the named action drops the reference, leaving it unset so
         // the global default and `default_action` can apply, rather than
         // disabling it the way `false` does.
-        let named = format!("{BASE}\n[views.base]\nstartup_single_match_action = \"drop\"\n");
+        let named = format!("startup_single_match_action = \"drop\"\n{BASE}");
         assert_eq!(load(&named, "[views.base.actions]\ndrop = false\n"), None);
         // `false` itself survives the usual removal pass.
         assert_eq!(
@@ -4271,21 +4191,26 @@ open = {{ run = "true", mode = "handoff" }}
 
     #[test]
     fn hidden_defaults_false_and_must_be_a_bool() {
-        let config = Config::from_str(&view_toml("plain")).unwrap();
-        assert!(!config.views[0].hidden);
+        let config = Config::with_views("", &[("plain", &view_toml())]).unwrap();
+        assert!(!config.active_view().hidden);
 
-        let config = Config::from_str(
-            "[views.plain]\nhidden = true\n[views.plain.list]\ncommand = \"true\"\n",
+        let config = Config::with_views(
+            "",
+            &[("plain", "hidden = true\n[list]\ncommand = \"true\"\n")],
         )
         .unwrap();
-        assert!(config.views[0].hidden);
+        assert!(config.active_view().hidden);
 
         for value in ["\"yes\"", "1"] {
             let error = format!(
                 "{:#}",
-                Config::from_str(&format!(
-                    "[views.plain]\nhidden = {value}\n[views.plain.list]\ncommand = \"true\"\n"
-                ))
+                Config::with_views(
+                    "",
+                    &[(
+                        "plain",
+                        &format!("hidden = {value}\n[list]\ncommand = \"true\"\n")
+                    )]
+                )
                 .unwrap_err()
             );
             assert!(error.contains("hidden"), "{error}");
@@ -4294,7 +4219,7 @@ open = {{ run = "true", mode = "handoff" }}
 
     #[test]
     fn hidden_false_unhides_through_an_overlay_and_is_not_dropped() {
-        let file = format!("{BASE}\n[views.base]\nhidden = true\n");
+        let file = format!("hidden = true\n{BASE}");
         let (_temp, path) = config_with(
             "view_files = [\"base.toml\"]\ndefault_view = \"base\"\n[views.base]\nhidden = false\n",
             &[("base.toml", file)],
@@ -4302,94 +4227,66 @@ open = {{ run = "true", mode = "handoff" }}
 
         let config = Config::load(Some(path)).unwrap();
         assert!(
-            !config.views[0].hidden,
+            !config.active_view().hidden,
             "a config overlay's `hidden = false` unhides the view"
         );
-        assert_eq!(shell(&config.views[0].actions["pull"]).run, "old");
+        assert_eq!(shell(&config.active_view().actions["pull"]).run, "old");
 
         // `hidden = false` in a view file itself also survives removal.
-        let config = Config::from_str(
-            "[views.plain]\nhidden = false\n[views.plain.list]\ncommand = \"true\"\n",
+        let config = Config::with_views(
+            "",
+            &[("plain", "hidden = false\n[list]\ncommand = \"true\"\n")],
         )
         .unwrap();
-        assert!(!config.views[0].hidden);
+        assert!(!config.active_view().hidden);
     }
 
     #[test]
-    fn hidden_views_are_skipped_and_an_all_hidden_file_is_hidden() {
+    fn hidden_views_are_left_out_of_lists_and_still_open_by_name_or_path() {
         let (temp, path) = config_with(
             "",
-            &[
-                (
-                    "views/all_hidden.toml",
-                    "label = \"All Hidden\"\n\
-                     [views.only]\nhidden = true\n\
-                     [views.only.list]\ncommand = \"true\"\n"
-                        .into(),
-                ),
-                (
-                    "views/mixed.toml",
-                    "label = \"Mixed File\"\n\
-                     [views.secret]\nhidden = true\n\
-                     [views.secret.list]\ncommand = \"true\"\n\
-                     [views.shown]\nlabel = \"Shown\"\n\
-                     [views.shown.list]\ncommand = \"true\"\n"
-                        .into(),
-                ),
-            ],
+            &[(
+                "views/secret.toml",
+                "label = \"Secret\"\nhidden = true\n".to_string() + &view_toml(),
+            )],
         );
         let config = Config::load(Some(path.clone())).unwrap();
 
         assert_eq!(
             config.available().unwrap(),
-            ["brew", "dirs", "mixed", "npm-global", "repos", "ssh"]
+            ["brew", "dirs", "git-repos", "npm-global", "ssh"]
         );
         let entries = config.available_entries().unwrap();
-        assert!(entries.iter().any(|entry| entry.name == "mixed"
-            && entry.label == "Mixed File"
-            && entry.origin == ViewOrigin::Yours
-            && !entry.hidden));
-        let hidden_entry = entries
+        let entry = entries
             .iter()
-            .find(|entry| entry.name == "all_hidden")
-            .expect("the hidden file is there for the picker's toggle");
-        assert_eq!(hidden_entry.label, "All Hidden");
-        assert_eq!(hidden_entry.origin, ViewOrigin::Yours);
-        assert!(hidden_entry.hidden);
+            .find(|entry| entry.name == "secret")
+            .expect("the hidden view is there for the picker's toggle");
+        assert_eq!(entry.label, "Secret");
+        assert_eq!(entry.origin, ViewOrigin::Yours);
+        assert!(entry.hidden);
 
-        // Opening a partly hidden file starts on its first visible view, by
-        // name or by path, and keeps the hidden view for `goto`.
-        let opened = open(&path, "mixed").unwrap();
-        assert_eq!(opened.active_view().name, "shown");
-        assert_eq!(names(&opened), ["secret", "shown"]);
-        let file = temp.path().join("views/mixed.toml");
-        let by_path = open(&path, file.to_str().unwrap()).unwrap();
-        assert_eq!(by_path.active_view().name, "shown");
-        assert_eq!(names(&by_path), ["secret", "shown"]);
-
-        // Every explicit way of opening an all-hidden file reports it.
-        let all_hidden = temp.path().join("views/all_hidden.toml");
-        for view in ["all_hidden", all_hidden.to_str().unwrap()] {
-            let error = format!("{:#}", open(&path, view).unwrap_err());
-            assert!(error.contains("every view"), "{error}");
-            assert!(error.contains("hidden"), "{error}");
+        let file = temp.path().join("views/secret.toml");
+        for view in ["secret", file.to_str().unwrap(), "git-branches"] {
+            let config = open(&path, view).unwrap();
+            assert!(config.active_view().hidden, "{view}");
         }
+
+        let (_temp, path) = config_dir("default_view = \"git-commits\"\n");
+        let config = Config::load(Some(path)).unwrap();
+        assert_eq!(config.active_view().name, "git-commits");
     }
 
     #[test]
-    fn a_config_overlay_can_hide_a_built_in_view_file() {
+    fn a_config_overlay_can_hide_a_built_in_view_or_show_a_hidden_one() {
         let (_temp, path) = config_with(
-            "[views.npm-global]\nhidden = true\n[views.repos]\nhidden = true\n",
+            "[views.npm-global]\nhidden = true\n[views.git-branches]\nhidden = false\n",
             &[],
         );
         let config = Config::load(Some(path.clone())).unwrap();
 
         let available = config.available().unwrap();
         assert!(!available.contains(&"npm-global".to_string()));
-        assert!(
-            available.contains(&"repos".to_string()),
-            "repos still has its visible worktrees view"
-        );
+        assert!(available.contains(&"git-branches".to_string()));
         let entries = config.available_entries().unwrap();
         let npm = entries.iter().find(|entry| entry.name == "npm-global");
         let npm = npm.unwrap();
@@ -4397,48 +4294,13 @@ open = {{ run = "true", mode = "handoff" }}
         assert_eq!(npm.origin, ViewOrigin::Builtin);
         assert!(npm.hidden);
 
-        let repos = open(&path, "repos").unwrap();
-        assert_eq!(repos.active_view().name, "worktrees");
-        let error = format!("{:#}", open(&path, "npm-global").unwrap_err());
-        assert!(error.contains("every view"), "{error}");
-        assert!(error.contains("hidden"), "{error}");
-    }
-
-    #[test]
-    fn goto_and_invalidates_may_target_a_hidden_view() {
-        let config = Config::from_str(
-            r#"
-[views.repos.list]
-command = "true"
-[views.repos.actions]
-open = { view = "viewer" }
-rm = { run = "true", mode = "background", invalidates = { view = "viewer" } }
-[views.viewer]
-hidden = true
-[views.viewer.list]
-command = "true"
-"#,
-        )
-        .unwrap();
-
-        let viewer = config
-            .views
-            .iter()
-            .find(|view| view.name == "viewer")
-            .unwrap();
-        assert!(viewer.hidden);
-        let Does::Goto(goto) = &config.views[0].actions["open"].does else {
-            panic!("`open` goes to a view");
-        };
-        assert_eq!(goto.view, "viewer");
+        let npm = open(&path, "npm-global").unwrap();
+        assert!(npm.active_view().hidden);
     }
 
     #[test]
     fn default_mode_is_normal_until_the_config_says_filter() {
-        let mode = |global: &str| {
-            let toml = format!("{global}\n[views.v.list]\ncommand = \"true\"");
-            Config::from_str(&toml).unwrap().default_mode
-        };
+        let mode = |global: &str| Config::from_str(global).unwrap().default_mode;
         assert_eq!(mode(""), DefaultMode::Normal);
         assert_eq!(mode("default_mode = \"filter\""), DefaultMode::Filter);
     }
@@ -4446,7 +4308,7 @@ command = "true"
     /// Loading stops at each of these, and says where the mistake is.
     #[test]
     fn a_setting_portal_does_not_understand_stops_it_from_starting() {
-        let view = |more: &str| format!("[views.v.list]\ncommand = \"true\"\n{more}");
+        let view = |more: &str| format!("[list]\ncommand = \"true\"\n{more}");
         // More of `config.toml`, and what the error says.
         let in_config: &[(&str, &[&str])] = &[
             ("thmee = 'x'", &["thmee", "unknown field"]),
@@ -4467,14 +4329,6 @@ command = "true"
             (
                 "[keybindings]\nx = { shell = 'a' }",
                 &["keybindings.x", "unknown field `shell`", "`run`"],
-            ),
-            (
-                "[keybindings]\nx = { view = 'v' }",
-                &["keybindings.x: an action that names a view goes in that view's file"],
-            ),
-            (
-                "[keybindings]\nx = { run = 'a', invalidates = { view = 'v' } }",
-                &["keybindings.x: an action that names a view goes in that view's file"],
             ),
             (
                 "[keybindings]\nx = { run = 'a', mode = 'back' }",
@@ -4553,7 +4407,7 @@ command = "true"
         // More of the view file, and what the error says.
         let column = |more: &str| {
             format!(
-                "[views.v.table]\nshow_header = false\n[[views.v.table.columns]]\nselector = 'name'\nwidth = 'fill'\n[[views.v.table.columns]]\n{more}"
+                "[table]\nshow_header = false\n[[table.columns]]\nselector = 'name'\nwidth = 'fill'\n[[table.columns]]\n{more}"
             )
         };
         let mut in_view: Vec<(String, &[&str])> = vec![
@@ -4576,7 +4430,7 @@ command = "true"
                 &["views.v.table.columns[1].elements[1].class: there is no class `eror`"],
             ),
             (
-                "[views.v.sorts]\ns = { field = '' }".into(),
+                "[sorts]\ns = { field = '' }".into(),
                 &["views.v.sorts.s: `field` cannot be empty"],
             ),
             (
@@ -4584,47 +4438,43 @@ command = "true"
                 &["views.v.list: `delimiter` is only used by TSV lists"],
             ),
             (
-                "[views.v.actions]\na = { run = 'x', refresh = 5 }".into(),
+                "[actions]\na = { run = 'x', refresh = 5 }".into(),
                 &["views.v.actions.a.refresh", "\"details\", not 5"],
             ),
             (
-                "[views.v.actions]\na = { run = 'x', confirm = 5 }".into(),
+                "[actions]\na = { run = 'x', confirm = 5 }".into(),
                 &["views.v.actions.a.confirm: ", "not 5"],
             ),
             (
-                "[views.v.keybindings]\nx = { run = 'a', helpp = '?' }".into(),
+                "[keybindings]\nx = { run = 'a', helpp = '?' }".into(),
                 &["views.v.keybindings.x", "unknown field `helpp`"],
             ),
             (
-                "[views.v.keybindings]\nx = { run = '' }".into(),
+                "[keybindings]\nx = { run = '' }".into(),
                 &["views.v.keybindings.x: `run` cannot be empty"],
             ),
             (
-                "[views.v.keybindings]\nx = { run = 'a', refresh = 'details' }".into(),
+                "[keybindings]\nx = { run = 'a', refresh = 'details' }".into(),
                 &["views.v.keybindings.x", "requires `details`"],
             ),
             (
-                "[views.v.keybindings]\nx = { view = 'w' }".into(),
-                &["views.v.keybindings.x: there is no view `w`"],
-            ),
-            (
-                "[views.v.keybindings]\nx = { view = 'v', with = { q = '{nope}' } }".into(),
+                "[keybindings]\nx = { view = 'v', with = { q = '{nope}' } }".into(),
                 &["views.v.keybindings.x.with.q: there is no variable `nope`"],
             ),
             (
-                "[views.v.keybindings]\nx = 'next_match'".into(),
+                "[keybindings]\nx = 'next_match'".into(),
                 &["views.v.keybindings.x", "no action named `next_match`"],
             ),
             (
-                "[views.v.keybindings]\nx = 'quti'".into(),
+                "[keybindings]\nx = 'quti'".into(),
                 &["views.v.keybindings.x", "no action named `quti`"],
             ),
             (
-                "[views.v.keybindings]\n'<Entr>' = false".into(),
+                "[keybindings]\n'<Entr>' = false".into(),
                 &["views.v.keybindings.<Entr>", "is not a key"],
             ),
             (
-                "[views.v.keybindings]\n'<A-C-x>' = 'quit'\n'<C-A-x>' = 'help'".into(),
+                "[keybindings]\n'<A-C-x>' = 'quit'\n'<C-A-x>' = 'help'".into(),
                 &["views.v.keybindings.<C-A-x>: the same key as `<A-C-x>`"],
             ),
         ];
@@ -4682,8 +4532,8 @@ command = "true"
     #[test]
     fn a_mistake_in_another_view_file_is_told_when_it_is_opened() {
         let files = [
-            ("views/v.toml", view_toml("v")),
-            ("views/w.toml", view_toml("w") + "delimiter = ','\n"),
+            ("views/v.toml", view_toml()),
+            ("views/w.toml", view_toml() + "delimiter = ','\n"),
         ];
         let (_temp, path) = config_with("", &files);
         let config = Config::load_view(Some(path), Some("v")).unwrap();
@@ -4693,7 +4543,7 @@ command = "true"
 
     #[test]
     fn a_key_written_another_way_still_replaces_the_binding() {
-        let view = view_toml("v") + "[views.v.keybindings]\n'<C-A-x>' = 'help'\n";
+        let view = view_toml() + "[keybindings]\n'<C-A-x>' = 'help'\n";
         let (_temp, path) = config_with(
             "[keybindings]\n'<C-C>' = 'quit'\n[views.v.keybindings]\n'<A-C-x>' = false\n",
             &[("views/v.toml", view)],
@@ -4701,7 +4551,8 @@ command = "true"
         let config = Config::load_view(Some(path), Some("v")).unwrap();
         assert!(config.keybindings.contains_key("<C-C>"));
         assert!(!config.keybindings.contains_key("<C-c>"));
-        let keys: Vec<_> = config.views[0].keybindings.keys().collect();
+        let view = config.active_view();
+        let keys: Vec<_> = view.keybindings.keys().collect();
         assert_eq!(keys, ["<A-C-x>"]);
     }
 

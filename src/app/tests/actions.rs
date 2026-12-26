@@ -2,29 +2,29 @@ use super::*;
 
 #[tokio::test]
 async fn leaving_with_unfinished_actions_takes_a_second_press() {
-    let toml = r#"
-[views.v]
-default_action = "open"
-
-[views.v.list]
-command = "seq 1 8"
-
-[views.v.actions]
-slow = { run = "sleep 30", mode = "background", run_on = "matching" }
-open = { run = "true", mode = "handoff" }
-
-[views.v.keybindings]
-"F" = "slow"
-
+    let global = r#"
 [keybindings]
 "q" = "quit"
 "<Enter>" = "default_action"
+"#;
+    let view = r#"
+default_action = "open"
+
+[list]
+command = "seq 1 8"
+
+[actions]
+slow = { run = "sleep 30", mode = "background", run_on = "matching" }
+open = { run = "true", mode = "handoff" }
+
+[keybindings]
+"F" = "slow"
 "#;
 
     let temp = tempfile::tempdir().unwrap();
     for leave in [KeyCode::Char('q'), KeyCode::Enter] {
         let mut app = App::new(
-            Config::from_str(toml).unwrap(),
+            Config::with_views(global, &[("v", view)]).unwrap(),
             Some(temp.path().join("handoff")),
             None,
         );
@@ -93,7 +93,7 @@ async fn background_action_ignores_large_stdout() {
 fn handoff_quotes_listed_item_ids_as_shell_strings() {
     let temp = tempfile::tempdir().unwrap();
     let handoff_file = temp.path().join("handoff");
-    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, Some(handoff_file.clone()), None);
 
     app.handoff("repo's path", "repo's name", "z \"$ITEM\"");
@@ -106,7 +106,7 @@ fn handoff_quotes_listed_item_ids_as_shell_strings() {
 
 #[test]
 fn handoff_without_shell_integration_warns_and_stays_open() {
-    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
 
     app.handoff("item", "Item", "echo hi");
@@ -125,7 +125,7 @@ fn handoff_without_shell_integration_warns_and_stays_open() {
 fn handoff_write_failure_warns_with_path_and_stays_open() {
     let temp = tempfile::tempdir().unwrap();
     let handoff_file = temp.path().join("missing").join("handoff");
-    let config = Config::from_str("[views.v.list]\ncommand = \"true\"\n").unwrap();
+    let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, Some(handoff_file.clone()), None);
 
     app.handoff("item", "Item", "echo hi");
@@ -165,18 +165,21 @@ fn action_field_placeholders_report_unknown_fields() {
 
 #[test]
 fn view_actions_interpolate_current_item_fields() {
-    let config = Config::from_str(
-        r#"
-[views.packages]
-[views.packages.list]
+    let config = Config::with_views(
+        "",
+        &[(
+            "packages",
+            r#"
+[list]
 command = "printf item"
 
-[views.packages.actions]
+[actions]
 install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refresh = "list" }
 
-[views.packages.keybindings]
+[keybindings]
 "i" = "install"
 "#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -203,25 +206,33 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
 
 #[tokio::test]
 async fn view_keys_override_global_keys_only_while_their_view_is_active() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.alpha]
-[views.alpha.list]
-command = "true"
-[views.alpha.actions]
-act = { run = "x" }
-to_beta = { view = "beta" }
-[views.alpha.keybindings]
-"q" = "act"
-"b" = "to_beta"
-
-[views.beta]
-[views.beta.list]
-command = "true"
-
 [keybindings]
 "q" = "quit"
 "#,
+        &[
+            (
+                "alpha",
+                r#"
+[list]
+command = "true"
+[actions]
+act = { run = "x" }
+to_beta = { view = "beta" }
+[keybindings]
+"q" = "act"
+"b" = "to_beta"
+"#,
+            ),
+            (
+                "beta",
+                r#"
+[list]
+command = "true"
+"#,
+            ),
+        ],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -236,18 +247,23 @@ command = "true"
 
 #[test]
 fn global_keys_bind_built_ins_and_the_active_views_actions() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v.list]
-command = "true"
-[views.v.actions]
-act = { run = "x" }
-[views.v.keybindings]
-"x" = "act"
 [keybindings]
 "g" = "act"
 "h" = "help"
 "#,
+        &[(
+            "v",
+            r#"
+[list]
+command = "true"
+[actions]
+act = { run = "x" }
+[keybindings]
+"x" = "act"
+"#,
+        )],
     )
     .unwrap();
     let app = App::new(config, None, None);
@@ -267,13 +283,18 @@ act = { run = "x" }
 
 #[test]
 fn global_inline_shell_bindings_resolve_through_keymaps_for_view() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.v.list]
-command = "true"
 [keybindings]
 "s" = { run = "echo hi", mode = "background" }
 "#,
+        &[(
+            "v",
+            r#"
+[list]
+command = "true"
+"#,
+        )],
     )
     .unwrap();
     let app = App::new(config, None, None);
@@ -287,7 +308,7 @@ command = "true"
 
 #[tokio::test]
 async fn a_ctrl_key_is_not_its_letter() {
-    let (_temp, mut app) = app_with(BOUND, &[("git", "branches")]);
+    let (_temp, mut app) = app_with(BOUND, &["branches"]);
 
     ctrl(&mut app, 'q');
     assert!(app.running);
@@ -297,18 +318,21 @@ async fn a_ctrl_key_is_not_its_letter() {
 
 #[test]
 fn command_view_handoff_uses_item_id_when_path_field_is_absent() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
-[views.directories]
-default_action = "enter"
-[views.directories.list]
-command = "printf item"
-[views.directories.actions]
-enter = { run = 'z "$ITEM"', mode = "handoff" }
-
 [keybindings]
 "<Enter>" = "default_action"
 "#,
+        &[(
+            "directories",
+            r#"
+default_action = "enter"
+[list]
+command = "printf item"
+[actions]
+enter = { run = 'z "$ITEM"', mode = "handoff" }
+"#,
+        )],
     )
     .unwrap();
     let temp = tempfile::tempdir().unwrap();
@@ -366,26 +390,24 @@ fn gated_app() -> (App, tempfile::TempDir) {
     let dir = temp.path().display();
     // Ends too if the test fails and takes its directory with it.
     let wait = format!("while [ -d {dir} ] && [ ! -e {dir}/gate ]; do sleep 0.01; done");
-    let config = Config::from_str(&format!(
-        r#"
-[views.v.vars]
+    let config = Config::with_views("", &[("v", &format!(r#"
+[vars]
 x = "one"
 
-[views.v.list]
+[list]
 command = "printf 'c\\na\\nb\\n'"
 
-[views.v.actions]
+[actions]
 one = {{ run = "echo {{{{id}}}} >> {dir}/one; {wait}", mode = "background", run_on = "matching" }}
 two = {{ run = "echo {{{{id}}}} >> {dir}/two; {wait}", mode = "background", run_on = "matching", background_limit = 2, foreground_pause = true }}
 again = {{ view = "v", with = {{ x = "two" }} }}
 
-[views.v.keybindings]
+[keybindings]
 "1" = "one"
 "2" = "two"
 "g" = "again"
 "i" = {{ run = "echo {{{{id}}}} >> {dir}/inline; {wait}", mode = "background", run_on = "matching", background_limit = 1 }}
-"#
-    ))
+"#))])
     .unwrap();
     (App::new(config, None, None), temp)
 }
@@ -505,21 +527,18 @@ async fn each_action_has_a_limit_of_its_own() {
 async fn a_selected_row_that_fails_does_not_stop_the_others() {
     let temp = tempfile::tempdir().unwrap();
     let log = temp.path().join("log");
-    let config = Config::from_str(&format!(
-        r#"
-[views.v.list]
+    let config = Config::with_views("", &[("v", &format!(r#"
+[list]
 command = "printf 'c\\na\\nb\\n'"
 
-[views.v.actions]
+[actions]
 delete = {{ run = "echo {{{{id}}}} >> {}; [ {{{{id}}}} != c ] || {{ echo refused >&2; exit 1; }}", mode = "background", run_on = "selected", confirm = '{{string(count) + " rows?"}}' }}
 
-[views.v.keybindings]
+[keybindings]
 "d" = "delete"
 "s" = "toggle_select"
 "n" = "navigate_down"
-"#,
-        log.display()
-    ))
+"#, log.display()))])
     .unwrap();
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;
@@ -540,7 +559,7 @@ delete = {{ run = "echo {{{{id}}}} >> {}; [ {{{{id}}}} != c ] || {{ echo refused
 
 #[test]
 fn a_view_turns_off_a_global_key_for_itself_alone() {
-    let config = Config::from_str(
+    let config = Config::with_views(
         r#"
 [keybindings]
 "j" = "navigate_down"
@@ -550,16 +569,20 @@ fn a_view_turns_off_a_global_key_for_itself_alone() {
 "r" = "reload"
 "<Enter>" = "default_action"
 "<S-Enter>" = "action_menu"
-
-[views.v.keybindings]
+"#,
+        &[(
+            "v",
+            r#"
+[keybindings]
 "j" = false
 "q" = false
 "?" = false
 "<S-Enter>" = false
 
-[views.v.list]
+[list]
 command = "true"
 "#,
+        )],
     )
     .unwrap();
     let mut app = App::new(config, None, None);
@@ -595,8 +618,8 @@ fn a_key_of_a_removed_action_is_left_to_the_global_binding() {
     std::fs::create_dir(temp.path().join("views")).unwrap();
     std::fs::write(
         temp.path().join("views/v.toml"),
-        "[views.v.list]\ncommand = 'true'\n[views.v.actions]\nlazygit = { run = 'x' }\n\
-         [views.v.keybindings]\nl = 'lazygit'\n",
+        "[list]\ncommand = 'true'\n[actions]\nlazygit = { run = 'x' }\n\
+         [keybindings]\nl = 'lazygit'\n",
     )
     .unwrap();
     let path = temp.path().join("config.toml");

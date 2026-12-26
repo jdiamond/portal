@@ -58,8 +58,8 @@ async fn a_view_opened_has_the_prompt_and_one_gone_back_to_does_not() {
 #[tokio::test]
 async fn a_view_picked_has_the_prompt() {
     let (_temp, mut app) = app_with(
-        "default_view = \"git\"\ndefault_mode = \"filter\"\n",
-        &[("git", "branches"), ("other", "other")],
+        "default_view = \"branches\"\ndefault_mode = \"filter\"\n",
+        &["branches", "other"],
     );
     leave_prompt(&mut app);
     let pick = |app: &mut App, file: &str| {
@@ -68,7 +68,7 @@ async fn a_view_picked_has_the_prompt() {
         press(app, KeyCode::Enter);
     };
 
-    pick(&mut app, "git");
+    pick(&mut app, "bran");
     assert!(app.prompt().is_none(), "already on screen");
     pick(&mut app, "ot");
 
