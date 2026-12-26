@@ -20,7 +20,7 @@ press `Enter` to run one. The picker has tabs by scope:
 
 | Tab | Shows |
 |---|---|
-| **Item** | The view's actions for the current item, with the view's default action first, then the commands [bound straight to a key](config.md#keybindings) |
+| **Item** | The view's actions for the current item, with the view's default action first, then those [written where a key is bound](config.md#keybindings) |
 | **View** | Actions for the current view or session: reload, refresh details, refresh the current item's details, next sort, choose sort, clear the sort, toggle the current row's selection, and select a range; then searching, filtering, clearing, and moving. Refresh entries are hidden when the view has no details |
 | **Global** | App-wide actions: choose view, back, forward, choose theme, toggle filtering on Enter, toggle help, show error log, and quit |
 | **All** | Item, then View, then Global |

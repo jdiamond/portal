@@ -1,4 +1,5 @@
-/// Generic in-memory items and their field values.
+//! Generic in-memory items and their field values.
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -90,13 +91,6 @@ impl Item {
     /// The unabbreviated name, used wherever an item is named outside its row.
     pub fn display_name(&self) -> &str {
         self.text("name").unwrap_or(&self.id)
-    }
-
-    pub fn boolean(&self, name: &str) -> Option<bool> {
-        match self.field(name)? {
-            FieldValue::Value(Value::Bool(value)) => Some(*value),
-            _ => None,
-        }
     }
 
     pub fn search_text(&self, name: &str) -> Option<String> {

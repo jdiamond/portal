@@ -1,5 +1,6 @@
-/// A list to choose from, narrowed by typing: the actions for the current item,
-/// the views to open, or the themes to use.
+//! A list to choose from, narrowed by typing: the actions for the current item,
+//! the views to open, or the themes to use.
+
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

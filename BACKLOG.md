@@ -379,7 +379,7 @@ list and four popups.
   a removed action is only no longer the view's, so a global binding applies
 - `strict-config` — Portal doesn't start with a setting it doesn't understand:
   an unknown setting, a column width, color, or key that isn't one, two
-  spellings of one key, an empty sort `field` or inline `shell`. A view file
+  spellings of one key, an empty sort `field` or inline `run`. A view file
   opened later is checked then. A tweak for a view the open file doesn't have is
   still left alone, as it may be for another file. Also refused: a theme class
   that isn't one of Portal's, in a theme or written on a column or element;
@@ -510,7 +510,7 @@ list and four popups.
   so moving one is a change to a list. Errors stay at the right edge and shorten
   to `⚠ 2 · e to show`, then `⚠ 2`, which is all they are at a prompt; hints use
   the room left; the warning about
-  queued actions shows whole at 40 columns, and a prompt takes it back.
+  unfinished actions shows whole at 40 columns, and a prompt takes it back.
   `notice_duration`, in milliseconds, is how long a notice and `✓ Done` show,
   3000 unless set
 - `list-filter` — `filter_var` in `[views.X.list]` names a var the filter text
@@ -792,6 +792,18 @@ list and four popups.
   positional filter. Precedence is CLI flag, global veto, per-view
   `startup_single_match_action` (view file, config overlay), global default,
   then `default_action`
+- `one-action-type` — what a key is bound to inline is an action like a view's
+  own, written the same way: `{ run = … }`, where it was `{ shell = … }`, with
+  `confirm`, `help`, `copy`, and the rest. One that names a view, with `view` or
+  `invalidates`, is only for that view's file. Expressions compile once, as the
+  config is read
+- `leave-warning` — leaving Portal asks for a second press while background
+  actions are running, not only while some are queued, in views left behind too.
+  Leaving stops them, which was silent before
+- `leftover-processes` — an action is done once its own command has ended,
+  whatever it left running, and quitting leaves that alone. The output of list,
+  details, and score commands is still read to its end, since a list cut short
+  without a word is worse than one that waits
 
 ## Rejected (don't re-litigate)
 

@@ -1,4 +1,5 @@
-/// Entry point: parse args, load config, launch TUI.
+//! Entry point: parse args, load config, launch TUI.
+
 use anyhow::Result;
 use clap::Parser;
 use portal::app;

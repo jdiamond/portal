@@ -1,4 +1,5 @@
-/// Which way an incremental search looks from the cursor.
+//! Which way an incremental search looks from the cursor.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SearchDirection {
     #[default]

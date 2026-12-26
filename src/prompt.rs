@@ -1,4 +1,5 @@
-/// What is being typed along the bottom, for a filter or a search.
+//! What is being typed along the bottom, for a filter or a search.
+
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

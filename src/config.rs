@@ -1,11 +1,12 @@
-/// Config loading from `~/.config/portal/config.toml`.
-///
-/// Views are `[views.NAME]` tables in view files, and Portal opens one file at
-/// a time. The config is laid over it: a later definition of a view merges into
-/// the earlier one.
+//! Config loading from `~/.config/portal/config.toml`.
+//!
+//! Views are `[views.NAME]` tables in view files, and Portal opens one file at
+//! a time. The config is laid over it: a later definition of a view merges into
+//! the earlier one.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
@@ -13,17 +14,16 @@ use serde::Deserialize;
 
 use ratatui::layout::Constraint;
 
-use crate::expr::{Argument, Element};
+use crate::expr::Element;
 use crate::keymap::{
-    ActionConfig, BackgroundLimit, CommandConfig, CopyConfig, GotoConfig, InlineShell,
-    KeyBindingConfig, Refresh, RunOn, ShellMode, check_keys, parse_action, parse_key,
+    ActionConfig, Does, KeyBindingConfig, Refresh, check_keys, parse_action, parse_key,
 };
 use crate::ui::theme::{parse_color, parse_style};
 
 #[derive(Debug, Default)]
 pub struct Config {
     /// The views in the file Portal starts on, in the order written.
-    pub views: Vec<ViewConfig>,
+    pub views: Vec<Arc<ViewConfig>>,
     /// That file's name.
     pub file: String,
     /// What the opened view file is called in lists; its name when it has no
@@ -101,6 +101,16 @@ pub enum DefaultMode {
 /// What a theme without a name is called.
 pub const DEFAULT_THEME: &str = "default";
 
+/// A view file there is to open.
+#[derive(Debug, Clone)]
+pub struct ViewEntry {
+    pub name: String,
+    pub label: String,
+    pub origin: ViewOrigin,
+    /// Whether all of its views are hidden.
+    pub hidden: bool,
+}
+
 /// Whether a view file is one of yours or ships with Portal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ViewOrigin {
@@ -136,10 +146,7 @@ impl ThemeDef {
     /// The label to show in the picker; the theme's name when it has none or
     /// its label is blank.
     pub fn display_label<'a>(&'a self, name: &'a str) -> &'a str {
-        self.label
-            .as_deref()
-            .filter(|label| !label.trim().is_empty())
-            .unwrap_or(name)
+        label_or(&self.label, name)
     }
 
     /// Lay another definition of the same theme over this one.
@@ -316,7 +323,6 @@ struct ConfigFile {
     themes: HashMap<String, ThemeDef>,
 }
 
-/// What loads when the config doesn't list `view_files`.
 /// Where view files are when the config doesn't say.
 const DEFAULT_VIEW_FILES: [&str; 1] = ["views/*.toml"];
 /// The view Portal starts on when the config doesn't say.
@@ -436,10 +442,10 @@ pub struct ViewConfig {
     /// Settings passed to the view's commands as environment variables.
     #[serde(default)]
     pub vars: toml::Table,
-    #[serde(default)]
     pub list: ViewListConfig,
     #[serde(default = "default_table")]
     pub table: TableConfig,
+    /// What a filter looks at; the name when unset.
     #[serde(default)]
     pub search_fields: Vec<String>,
     /// When a typed filter applies here.
@@ -450,7 +456,7 @@ pub struct ViewConfig {
     pub filter_debounce: Option<u64>,
     /// In the order written, which is the order the action menu lists them.
     #[serde(default)]
-    pub actions: IndexMap<String, ActionConfig>,
+    pub actions: IndexMap<String, Arc<ActionConfig>>,
     /// The action that `<Enter>` runs.
     #[serde(default)]
     pub default_action: Option<String>,
@@ -476,42 +482,113 @@ pub struct ViewConfig {
     pub portal_env: Vec<(String, String)>,
 }
 
-/// One ordering of a view's items: by a field, by a score command, or as the
-/// list command prints them once it's given other vars.
+/// One ordering of a view's items.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawSort")]
 pub struct SortConfig {
     /// What a person sees this sort called; its name when unset.
-    #[serde(default)]
     pub label: Option<String>,
-    #[serde(default)]
-    pub field: Option<String>,
-    /// A command that prints a score and an item ID per line.
-    #[serde(default)]
-    pub score: Option<String>,
-    /// Values for some of the view's vars, for a list command that does the
-    /// sorting.
-    #[serde(default)]
-    pub vars: Option<BTreeMap<String, String>>,
-    /// Which way a field or score goes, ascending when unset.
-    #[serde(default)]
-    pub order: Option<SortOrder>,
+    pub by: SortBy,
+}
+
+/// What puts the rows of a sort in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SortBy {
+    /// Portal, by an item field.
+    Field { field: String, order: SortOrder },
+    /// Portal, by a command that prints a score and an item ID per line.
+    Score { command: String, order: SortOrder },
+    /// The list command, given these values for some of the view's vars.
+    Vars(BTreeMap<String, String>),
+}
+
+/// A sort as written, before it is known to be by one thing.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSort {
+    label: Option<String>,
+    field: Option<String>,
+    score: Option<String>,
+    vars: Option<BTreeMap<String, String>>,
+    order: Option<SortOrder>,
+}
+
+impl TryFrom<RawSort> for SortConfig {
+    type Error = String;
+
+    fn try_from(raw: RawSort) -> Result<Self, Self::Error> {
+        let RawSort {
+            label,
+            field,
+            score,
+            vars,
+            order,
+        } = raw;
+        let by = match (field, score, vars) {
+            (Some(field), None, None) if field.trim().is_empty() => {
+                return Err("`field` cannot be empty".into());
+            }
+            (None, Some(command), None) if command.trim().is_empty() => {
+                return Err("`score` cannot be empty".into());
+            }
+            (None, None, Some(vars)) if vars.is_empty() => {
+                return Err("`vars` needs at least one var".into());
+            }
+            (None, None, Some(_)) if order.is_some() => {
+                return Err("the list command decides the `order` of a sort with `vars`".into());
+            }
+            (Some(field), None, None) => SortBy::Field {
+                field,
+                order: order.unwrap_or_default(),
+            },
+            (None, Some(command), None) => SortBy::Score {
+                command,
+                order: order.unwrap_or_default(),
+            },
+            (None, None, Some(vars)) => SortBy::Vars(vars),
+            (field, score, vars) => {
+                let set = [
+                    ("`field`", field.is_some()),
+                    ("`score`", score.is_some()),
+                    ("`vars`", vars.is_some()),
+                ];
+                let set: Vec<&str> = set
+                    .into_iter()
+                    .filter_map(|(source, set)| set.then_some(source))
+                    .collect();
+                let has = match set.is_empty() {
+                    true => "none".to_string(),
+                    false => set.join(" and "),
+                };
+                return Err(format!(
+                    "needs exactly one of `field`, `score`, or `vars`, and has {has}"
+                ));
+            }
+        };
+        Ok(Self { label, by })
+    }
 }
 
 impl SortConfig {
     /// The label to show for this sort; its name when it has none or its label
     /// is blank.
     pub fn display_label<'a>(&'a self, name: &'a str) -> &'a str {
-        self.label
-            .as_deref()
-            .filter(|label| !label.trim().is_empty())
-            .unwrap_or(name)
+        label_or(&self.label, name)
     }
 
     /// Whether Portal puts the rows in order, and not the list command.
     pub fn is_local(&self) -> bool {
-        self.field.is_some() || self.score.is_some()
+        !matches!(self.by, SortBy::Vars(_))
     }
+}
+
+/// A label as written, or the name that stands in for one that is missing or
+/// blank.
+fn label_or<'a>(label: &'a Option<String>, name: &'a str) -> &'a str {
+    label
+        .as_deref()
+        .filter(|label| !label.trim().is_empty())
+        .unwrap_or(name)
 }
 
 #[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -527,7 +604,6 @@ pub enum SortOrder {
 #[serde(deny_unknown_fields)]
 pub struct ViewDetailsConfig {
     pub command: String,
-    /// Which items get their details without being asked.
     #[serde(default)]
     pub load: DetailsLoad,
 }
@@ -546,50 +622,117 @@ pub enum DetailsLoad {
 
 /// The inline shell command that lists a view's items, and how to read it.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawList")]
 pub struct ViewListConfig {
-    #[serde(default)]
     pub command: String,
-    #[serde(default)]
     pub format: ListFormat,
-    #[serde(default)]
-    pub fields: Vec<String>,
-    #[serde(default)]
-    pub key_field: Option<String>,
     /// The var the filter text is written to, for a list command that does the
     /// filtering itself.
-    #[serde(default)]
     pub filter_var: Option<String>,
     /// Read only as far as the rows wanted, leaving the command waiting for the
     /// rest to be read.
-    #[serde(default)]
     pub lazy: bool,
-    /// What separates the fields of a TSV list; a tab when unset.
-    #[serde(default)]
-    pub delimiter: Option<String>,
 }
 
-impl Default for ViewListConfig {
-    fn default() -> Self {
-        Self {
-            command: String::new(),
-            format: ListFormat::Lines,
-            fields: Vec::new(),
-            key_field: None,
-            filter_var: None,
-            lazy: false,
-            delimiter: None,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+/// How a line the list command prints is read as an item.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListFormat {
+    /// The line is the item's ID and name.
+    Lines,
+    /// The line holds a value for each of these fields.
+    Tsv {
+        fields: Vec<String>,
+        /// Which of them holds the ID.
+        key: usize,
+        delimiter: String,
+    },
+    /// The line is a JSON object, with the ID in this field.
+    Jsonl { key_field: String },
+}
+
+/// A list as written, before what goes with its format is checked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawList {
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    format: RawFormat,
+    #[serde(default)]
+    fields: Vec<String>,
+    key_field: Option<String>,
+    filter_var: Option<String>,
+    #[serde(default)]
+    lazy: bool,
+    delimiter: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum RawFormat {
     #[default]
     Lines,
     Tsv,
     Jsonl,
+}
+
+impl TryFrom<RawList> for ViewListConfig {
+    type Error = String;
+
+    fn try_from(raw: RawList) -> Result<Self, Self::Error> {
+        let RawList {
+            command,
+            format,
+            fields,
+            key_field,
+            filter_var,
+            lazy,
+            delimiter,
+        } = raw;
+        if command.trim().is_empty() {
+            return Err("needs a non-empty `command`".into());
+        }
+        if delimiter.is_some() && !matches!(format, RawFormat::Tsv) {
+            return Err("`delimiter` is only used by TSV lists".into());
+        }
+        let format = match format {
+            RawFormat::Lines if !fields.is_empty() || key_field.is_some() => {
+                return Err("`fields` and `key_field` are only used by structured lists".into());
+            }
+            RawFormat::Lines => ListFormat::Lines,
+            RawFormat::Tsv => {
+                let delimiter = delimiter.unwrap_or_else(|| "\t".into());
+                if delimiter.is_empty() {
+                    return Err("`delimiter` cannot be empty".into());
+                }
+                check_fields(&fields)?;
+                let key_field = key_field.ok_or("TSV lists need a `key_field`")?;
+                let key = fields
+                    .iter()
+                    .position(|field| *field == key_field)
+                    .ok_or("`key_field` must be listed in `fields`")?;
+                ListFormat::Tsv {
+                    fields,
+                    key,
+                    delimiter,
+                }
+            }
+            RawFormat::Jsonl if !fields.is_empty() => {
+                return Err("`fields` is only used by TSV lists".into());
+            }
+            RawFormat::Jsonl => ListFormat::Jsonl {
+                key_field: key_field
+                    .filter(|field| !field.trim().is_empty())
+                    .ok_or("JSONL lists need a `key_field`")?,
+            },
+        };
+        Ok(Self {
+            command,
+            format,
+            filter_var,
+            lazy,
+        })
+    }
 }
 
 // ── Table / column config ────────────────────────────────────────────
@@ -835,7 +978,7 @@ impl ColumnAlign {
 impl Config {
     /// The view Portal starts on: the file's first visible view. Loading
     /// guarantees there is one.
-    pub fn active_view(&self) -> ViewConfig {
+    pub fn active_view(&self) -> Arc<ViewConfig> {
         self.views
             .iter()
             .find(|view| !view.hidden)
@@ -843,11 +986,8 @@ impl Config {
             .expect("a loaded config has a visible view")
     }
 
-    pub fn view_configs(&self) -> Vec<ViewConfig> {
-        self.views.clone()
-    }
-
-    pub fn load(path_override: Option<PathBuf>) -> Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn load(path_override: Option<PathBuf>) -> Result<Self> {
         Self::load_view(path_override, None)
     }
 
@@ -920,7 +1060,7 @@ impl Config {
         config.check_theme()?;
 
         let view = view.or(default_view.as_deref()).unwrap_or(DEFAULT_VIEW);
-        let (file, views, label) = config.open_with_label(view)?;
+        let (file, views, label) = config.open(view)?;
         if !views.iter().any(|view| !view.hidden) {
             anyhow::bail!("every view in view file `{file}` is hidden");
         }
@@ -936,10 +1076,10 @@ impl Config {
     /// visible built-ins.
     pub fn available(&self) -> Result<Vec<String>> {
         Ok(self
-            .available_entries_with_hidden()?
+            .available_entries()?
             .into_iter()
-            .filter(|(_, _, _, hidden)| !hidden)
-            .map(|(name, _, _, _)| name)
+            .filter(|entry| !entry.hidden)
+            .map(|entry| entry.name)
             .collect())
     }
 
@@ -960,23 +1100,12 @@ impl Config {
         })
     }
 
-    /// Each visible view there is, sorted by name: its name, its label, and
-    /// whether it is yours or built in. A file of yours with a built-in's name
-    /// replaces the built-in, so the name appears once and counts as yours.
-    pub fn available_entries(&self) -> Result<Vec<(String, String, ViewOrigin)>> {
-        Ok(self
-            .available_entries_with_hidden()?
-            .into_iter()
-            .filter(|(_, _, _, hidden)| !hidden)
-            .map(|(name, label, origin, _)| (name, label, origin))
-            .collect())
-    }
-
     /// Every view file there is, sorted by name, including files whose views
-    /// are all hidden: its name, its label, its origin, and whether it is
-    /// hidden. The view picker lists hidden files when its show-hidden toggle
-    /// is on; normal resolution leaves them out.
-    pub fn available_entries_with_hidden(&self) -> Result<Vec<(String, String, ViewOrigin, bool)>> {
+    /// are all hidden. A file of yours with a built-in's name replaces the
+    /// built-in, so the name appears once and counts as yours. The view picker
+    /// lists hidden files when its show-hidden toggle is on; normal resolution
+    /// leaves them out.
+    pub fn available_entries(&self) -> Result<Vec<ViewEntry>> {
         let files = self.library.files()?;
         let yours: HashSet<String> = files
             .iter()
@@ -993,38 +1122,27 @@ impl Config {
                 } else {
                     ViewOrigin::Builtin
                 };
-                let (label, hidden) = match self.open_with_label(&name) {
+                let (label, hidden) = match self.open(&name) {
                     Ok((_, views, label)) => {
                         let hidden = !views.is_empty() && views.iter().all(|view| view.hidden);
                         (label, hidden)
                     }
                     Err(_) => (name.clone(), false),
                 };
-                (name, label, origin, hidden)
+                ViewEntry {
+                    name,
+                    label,
+                    origin,
+                    hidden,
+                }
             })
             .collect())
     }
 
-    /// The label each view file goes by, sorted by its name. A file that fails
-    /// to parse keeps its name as its label.
-    pub fn available_labels(&self) -> Result<Vec<(String, String)>> {
-        Ok(self
-            .available_entries()?
-            .into_iter()
-            .map(|(name, label, _)| (name, label))
-            .collect())
-    }
-
-    /// Load one view file, by its name or by a path to it. Returns its name and
-    /// its views, in the order written.
-    pub fn open(&self, view: &str) -> Result<(String, Vec<ViewConfig>)> {
-        let (name, views, _) = self.open_with_label(view)?;
-        Ok((name, views))
-    }
-
-    /// The same, and the label the file goes by: its top-level `label`, else
-    /// its first view's `label`, else its name.
-    pub fn open_with_label(&self, view: &str) -> Result<(String, Vec<ViewConfig>, String)> {
+    /// Load one view file, by its name or by a path to it. Returns its name, its
+    /// views, in the order written, and the label the file goes by: its
+    /// top-level `label`, else its first view's `label`, else its name.
+    pub fn open(&self, view: &str) -> Result<(String, Vec<Arc<ViewConfig>>, String)> {
         let files = self.library.files()?;
         let (name, base) = if is_path(view) {
             let path = expand_home(view, Path::new(""))?;
@@ -1078,7 +1196,7 @@ impl Config {
             view.portal_env = self.library.portal_env.clone();
         }
         self.check_views(&views)?;
-        Ok((name, views, label))
+        Ok((name, views.into_iter().map(Arc::new).collect(), label))
     }
 
     /// Lay the config file's global settings over these.
@@ -1169,14 +1287,15 @@ impl Config {
         config.apply(file)?;
         check_styles("config", &themes, &config.themes)?;
         if let Some(views) = inline {
-            config.views = build_views(vec![Layer::new(views, "config".into())?])?;
+            let views = build_views(vec![Layer::new(views, "config".into())?])?;
+            config.check_views(&views)?;
+            config.views = views.into_iter().map(Arc::new).collect();
         }
         if let Some(view) = config.views.first() {
-            config.file_label = view.label.clone().unwrap_or_else(|| view.name.clone());
+            config.file_label = view.display_label().to_string();
         }
         config.check_globals()?;
         config.check_theme()?;
-        config.check_views(&config.views)?;
         Ok(config)
     }
 
@@ -1203,19 +1322,17 @@ impl Config {
             }
             for (key, binding) in &view.keybindings {
                 let path = format!("views.{}.keybindings.{key}", view.name);
-                if let KeyBindingConfig::Action(name) = binding
-                    && parse_action(binding, &view.actions).is_none()
-                {
-                    anyhow::bail!(
-                        "{path}: there is no action named `{name}`; name a built-in action or one of the view's, which are {}",
-                        listed(view.actions.keys())
-                    );
-                }
-                if let KeyBindingConfig::Shell(command) = binding {
-                    validate_inline(command, &path)?;
-                    if command.refresh == Refresh::Details && view.details.is_none() {
-                        anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
+                match binding {
+                    KeyBindingConfig::Named(name)
+                        if parse_action(binding, &view.actions).is_none() =>
+                    {
+                        anyhow::bail!(
+                            "{path}: there is no action named `{name}`; name a built-in action or one of the view's, which are {}",
+                            listed(view.actions.keys())
+                        );
                     }
+                    KeyBindingConfig::Inline(action) => check_action(action, view, views, &path)?,
+                    KeyBindingConfig::Named(_) | KeyBindingConfig::Off => {}
                 }
             }
         }
@@ -1240,7 +1357,6 @@ impl Config {
                     view.name
                 );
             }
-            validate_list(&view.list, &view.name)?;
             validate_filter_var(view)?;
             validate_lazy(view)?;
             if let Some(details) = &view.details
@@ -1262,28 +1378,7 @@ impl Config {
                 if name.trim().is_empty() {
                     anyhow::bail!("view `{}`: actions need non-empty names", view.name);
                 }
-                match action {
-                    ActionConfig::Shell(command) => {
-                        if command.run.trim().is_empty() {
-                            anyhow::bail!("{path}: `run` cannot be empty");
-                        }
-                        let CommandConfig {
-                            mode,
-                            refresh,
-                            run_on,
-                            background_limit,
-                            ..
-                        } = command;
-                        validate_action(mode, *refresh, *run_on, background_limit, &path)?;
-                        validate_question(command, &path)?;
-                        validate_invalidates(command, views, &path)?;
-                        if command.refresh == Refresh::Details && view.details.is_none() {
-                            anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
-                        }
-                    }
-                    ActionConfig::Goto(goto) => validate_goto(goto, views, &path)?,
-                    ActionConfig::Copy(copy) => validate_copy(copy, &path)?,
-                }
+                check_action(action, view, views, &path)?;
             }
             validate_table(&view.table, &format!("views.{}.table", view.name))?;
         }
@@ -1293,8 +1388,13 @@ impl Config {
     /// Hard config errors: fail at startup rather than render lies.
     fn check_globals(&self) -> Result<()> {
         for (key, binding) in &self.keybindings {
-            if let KeyBindingConfig::Shell(command) = binding {
-                validate_inline(command, &format!("keybindings.{key}"))?;
+            // These are for every view, and which others there are is up to each.
+            if let KeyBindingConfig::Inline(action) = binding
+                && action.names_a_view()
+            {
+                anyhow::bail!(
+                    "keybindings.{key}: an action that names a view goes in that view's file"
+                );
             }
         }
         Ok(())
@@ -1466,6 +1566,10 @@ fn build_views(layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
                     anyhow::anyhow!("views.{name}.{path}: {}", error.inner().message())
                 })
                 .with_context(|| format!("view `{name}` (from {from})"))?;
+            if view.search_fields.is_empty() {
+                view.search_fields = vec!["name".into()];
+            }
+            view.empty.take_if(|empty| empty.trim().is_empty());
             view.table
                 .compile(&format!("views.{name}.table"))
                 .with_context(|| format!("view `{name}` (from {from})"))?;
@@ -1575,6 +1679,20 @@ fn remove_entries(view: &mut toml::Table, section: &str) -> Vec<String> {
 }
 
 impl ViewConfig {
+    /// What a person sees the view called; its name when it has no label or a
+    /// blank one.
+    pub fn display_label(&self) -> &str {
+        label_or(&self.label, &self.name)
+    }
+
+    /// Which items get their details without being asked.
+    pub fn details_load(&self) -> DetailsLoad {
+        self.details
+            .as_ref()
+            .map(|details| details.load)
+            .unwrap_or_default()
+    }
+
     /// The view's `vars` as environment variables. A list becomes one entry per
     /// line, since the environment holds only text.
     pub fn env(&self) -> Result<Vec<(String, String)>> {
@@ -1719,145 +1837,47 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
     })
 }
 
-/// A goto must lead to a view of the same file, and set only vars that view
-/// declares, so that what is passed has somewhere to go.
-fn validate_goto(goto: &GotoConfig, views: &[ViewConfig], path: &str) -> Result<()> {
-    let Some(target) = views.iter().find(|view| view.name == goto.view) else {
-        let names: Vec<&str> = views.iter().map(|view| view.name.as_str()).collect();
-        anyhow::bail!(
-            "{path}: there is no view `{}` in this file; the views are {}",
-            goto.view,
-            names.join(", ")
-        );
-    };
-    for (var, source) in &goto.with {
-        if !target.vars.contains_key(var) {
-            anyhow::bail!(
-                "{path}.with.{var}: view `{}` has no var `{var}`; its vars are {}",
-                target.name,
-                declared_vars(target)
-            );
-        }
-        Argument::compile(source, &format!("{path}.with.{var}"))?;
-    }
-    if let Some(select) = &goto.select {
-        Argument::compile(select, &format!("{path}.select"))?;
-    }
-    Ok(())
-}
-
-/// A copy action's value must be non-empty, and an expression must compile.
-fn validate_copy(copy: &CopyConfig, path: &str) -> Result<()> {
-    if copy.copy.trim().is_empty() {
-        anyhow::bail!("{path}: `copy` cannot be empty");
-    }
-    Argument::compile(&copy.copy, &format!("{path}.copy"))?;
-    Ok(())
-}
-
-/// What an action invalidates must be a view of the same file, and the rows it
-/// names an expression that compiles.
-fn validate_invalidates(command: &CommandConfig, views: &[ViewConfig], path: &str) -> Result<()> {
-    let Some(invalidates) = &command.invalidates else {
-        return Ok(());
-    };
-    if command.mode == ShellMode::Handoff {
-        anyhow::bail!("{path}: a handoff quits Portal, so it cannot invalidate");
-    }
-    if !views.iter().any(|view| view.name == invalidates.view) {
-        let names: Vec<&str> = views.iter().map(|view| view.name.as_str()).collect();
-        anyhow::bail!(
-            "{path}.invalidates: there is no view `{}` in this file; the views are {}",
-            invalidates.view,
-            names.join(", ")
-        );
-    }
-    if let Some(item) = &invalidates.item {
-        Argument::compile(item, &format!("{path}.invalidates.item"))?;
-    }
-    Ok(())
-}
-
-/// A question must compile, so that a mistake in it shows when the config loads
-/// and not when the action is run.
-fn validate_question(command: &CommandConfig, path: &str) -> Result<()> {
-    if let Some(question) = &command.confirm {
-        Argument::question(question, &format!("{path}.confirm"))?;
-    }
-    Ok(())
-}
-
-fn validate_action(
-    mode: &ShellMode,
-    refresh: Refresh,
-    run_on: RunOn,
-    background_limit: &BackgroundLimit,
-    name: &str,
+/// What an action refers to must be there: a view it names is one of the same
+/// file, and what it sets are vars that view declares, so that what is passed has
+/// somewhere to go.
+fn check_action(
+    action: &ActionConfig,
+    view: &ViewConfig,
+    views: &[ViewConfig],
+    path: &str,
 ) -> Result<()> {
-    if background_limit.limit() == 0 {
-        anyhow::bail!("{name}: `background_limit` can't be 0, or nothing would run");
-    }
-    if refresh != Refresh::None && *mode == ShellMode::Handoff {
-        anyhow::bail!("{name}: a handoff quits Portal, so it cannot refresh");
-    }
-    if run_on != RunOn::Current && *mode == ShellMode::Handoff {
-        anyhow::bail!("{name}: a handoff takes one row, so `run_on` must be \"current\"");
-    }
-    Ok(())
-}
-
-fn validate_inline(command: &InlineShell, path: &str) -> Result<()> {
-    if command.shell.trim().is_empty() {
-        anyhow::bail!("{path}: `shell` cannot be empty");
-    }
-    validate_action(
-        &command.mode,
-        command.refresh,
-        command.run_on,
-        &command.background_limit,
-        path,
-    )
-}
-
-fn validate_list(list: &ViewListConfig, view_name: &str) -> Result<()> {
-    if list.command.trim().is_empty() {
-        anyhow::bail!("view `{view_name}` needs a non-empty `list.command`");
-    }
-    if list.delimiter.is_some() && list.format != ListFormat::Tsv {
-        anyhow::bail!("views.{view_name}.list.delimiter: only used by TSV lists");
-    }
-    match list.format {
-        ListFormat::Lines => {
-            if !list.fields.is_empty() || list.key_field.is_some() {
+    let named = |name: &str, path: &str| {
+        views
+            .iter()
+            .find(|view| view.name == name)
+            .with_context(|| {
+                let names: Vec<&str> = views.iter().map(|view| view.name.as_str()).collect();
+                format!(
+                    "{path}: there is no view `{name}` in this file; the views are {}",
+                    names.join(", ")
+                )
+            })
+    };
+    match &action.does {
+        Does::Run(command) => {
+            if command.refresh == Refresh::Details && view.details.is_none() {
+                anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
+            }
+            if let Some(invalidates) = &command.invalidates {
+                named(&invalidates.view, &format!("{path}.invalidates"))?;
+            }
+        }
+        Does::Goto(goto) => {
+            let target = named(&goto.view, path)?;
+            if let Some(var) = goto.with.keys().find(|var| !target.vars.contains_key(*var)) {
                 anyhow::bail!(
-                    "view `{view_name}`: `fields` and `key_field` are only used by structured lists"
+                    "{path}.with.{var}: view `{}` has no var `{var}`; its vars are {}",
+                    target.name,
+                    declared_vars(target)
                 );
             }
         }
-        ListFormat::Tsv => {
-            if list.delimiter.as_deref() == Some("") {
-                anyhow::bail!("view `{view_name}`: TSV delimiter cannot be empty");
-            }
-            validate_fields(&list.fields, view_name)?;
-            let Some(key_field) = list.key_field.as_deref() else {
-                anyhow::bail!("view `{view_name}`: TSV lists need a `key_field`");
-            };
-            if !list.fields.iter().any(|field| field == key_field) {
-                anyhow::bail!("view `{view_name}`: `key_field` must be listed in `fields`");
-            }
-        }
-        ListFormat::Jsonl => {
-            if !list.fields.is_empty() {
-                anyhow::bail!("view `{view_name}`: `fields` is only used by TSV lists");
-            }
-            if list
-                .key_field
-                .as_deref()
-                .is_none_or(|field| field.trim().is_empty())
-            {
-                anyhow::bail!("view `{view_name}`: JSONL lists need a `key_field`");
-            }
-        }
+        Does::Copy(_) => {}
     }
     Ok(())
 }
@@ -1898,42 +1918,11 @@ fn validate_lazy(view: &ViewConfig) -> Result<()> {
     Ok(())
 }
 
-/// A sort orders by one thing. Where that is vars, they must be the view's to
-/// set.
+/// The vars a sort sets must be the view's to set.
 fn validate_sort(sort: &SortConfig, view: &ViewConfig, path: &str) -> Result<()> {
-    let sources = [
-        ("`field`", sort.field.is_some()),
-        ("`score`", sort.score.is_some()),
-        ("`vars`", sort.vars.is_some()),
-    ];
-    let set: Vec<&str> = sources
-        .into_iter()
-        .filter_map(|(source, set)| set.then_some(source))
-        .collect();
-    if set.len() != 1 {
-        let has = match set.is_empty() {
-            true => "none".to_string(),
-            false => set.join(" and "),
-        };
-        anyhow::bail!("{path}: needs exactly one of `field`, `score`, or `vars`, and has {has}");
-    }
-    let field = sort.field.as_deref();
-    if field.is_some_and(|field| field.trim().is_empty()) {
-        anyhow::bail!("{path}.field: cannot be empty");
-    }
-    let score = sort.score.as_deref();
-    if score.is_some_and(|score| score.trim().is_empty()) {
-        anyhow::bail!("{path}.score: cannot be empty");
-    }
-    let Some(vars) = &sort.vars else {
+    let SortBy::Vars(vars) = &sort.by else {
         return Ok(());
     };
-    if sort.order.is_some() {
-        anyhow::bail!("{path}.order: the list command decides the order of a sort with `vars`");
-    }
-    if vars.is_empty() {
-        anyhow::bail!("{path}.vars: needs at least one var");
-    }
     for (var, value) in vars {
         let path = format!("{path}.vars.{var}");
         if view.list.filter_var.as_ref() == Some(var) {
@@ -1966,15 +1955,16 @@ fn listed<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
     }
 }
 
-fn validate_fields(fields: &[String], view_name: &str) -> Result<()> {
+fn check_fields(fields: &[String]) -> Result<(), &'static str> {
     if fields.is_empty() {
-        anyhow::bail!("view `{view_name}`: TSV lists need a non-empty `fields` list");
+        return Err("TSV lists need a non-empty `fields` list");
     }
     let mut names = HashSet::new();
-    for field in fields {
-        if field.trim().is_empty() || !names.insert(field) {
-            anyhow::bail!("view `{view_name}`: TSV field names must be non-empty and unique");
-        }
+    if fields
+        .iter()
+        .any(|field| field.trim().is_empty() || !names.insert(field))
+    {
+        return Err("TSV field names must be non-empty and unique");
     }
     Ok(())
 }
@@ -2043,14 +2033,25 @@ pub fn config_path() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keymap::CommandConfig;
+    use crate::keymap::{CommandConfig, RunOn, ShellMode};
+
+    /// What each view file is called.
+    fn labels(config: &Config) -> BTreeMap<String, String> {
+        let entries = config.available_entries().unwrap().into_iter();
+        entries.map(|entry| (entry.name, entry.label)).collect()
+    }
+
+    fn jsonl_by(key_field: &str) -> ListFormat {
+        ListFormat::Jsonl {
+            key_field: key_field.into(),
+        }
+    }
 
     /// The command an action runs.
     fn shell(action: &ActionConfig) -> &CommandConfig {
-        match action {
-            ActionConfig::Shell(command) => command,
-            ActionConfig::Goto(_) => panic!("{action:?} goes to a view"),
-            ActionConfig::Copy(_) => panic!("{action:?} copies a value"),
+        match &action.does {
+            Does::Run(command) => command,
+            does => panic!("it runs no command: {does:?}"),
         }
     }
 
@@ -2070,7 +2071,7 @@ q = "quit"
         let cfg = Config::from_str(toml).unwrap();
         assert_eq!(cfg.keybindings.len(), 2);
         match &cfg.keybindings["q"] {
-            KeyBindingConfig::Action(name) => assert_eq!(name, "quit"),
+            KeyBindingConfig::Named(name) => assert_eq!(name, "quit"),
             _ => panic!("expected Action"),
         }
     }
@@ -2079,14 +2080,15 @@ q = "quit"
     fn parse_keybindings_shell() {
         let toml = r#"
 [keybindings.l]
-shell = "lazygit"
+run = "lazygit"
 mode = "background"
 "#;
         let cfg = Config::from_str(toml).unwrap();
         match &cfg.keybindings["l"] {
-            KeyBindingConfig::Shell(InlineShell { shell, mode, .. }) => {
-                assert_eq!(shell, "lazygit");
-                assert_eq!(*mode, crate::keymap::ShellMode::Background);
+            KeyBindingConfig::Inline(action) => {
+                let command = shell(action);
+                assert_eq!(command.run, "lazygit");
+                assert_eq!(command.mode, ShellMode::Background);
             }
             _ => panic!("expected Shell"),
         }
@@ -2481,7 +2483,7 @@ run = "new"
         let view = &config.views[0];
         let pull = shell(&view.actions["pull"]);
         assert_eq!(
-            (pull.run.as_str(), pull.help.as_deref()),
+            (pull.run.as_str(), view.actions["pull"].help.as_deref()),
             ("new", Some("Pull"))
         );
         assert_eq!(pull.mode, ShellMode::Background);
@@ -2597,7 +2599,9 @@ drop = false
             ))
         };
         let config = load("vars = { direction = \"--reverse\" }").unwrap();
-        let vars = config.views[0].sorts["oldest"].vars.as_ref().unwrap();
+        let SortBy::Vars(vars) = &config.views[0].sorts["oldest"].by else {
+            panic!("sorts by vars");
+        };
         assert_eq!(vars["direction"], "--reverse");
 
         for (sort, path, what) in [
@@ -2613,18 +2617,18 @@ drop = false
             ),
             (
                 "vars = { direction = \"x\" }\norder = \"asc\"",
-                "views.v.sorts.oldest.order: ",
+                "views.v.sorts.oldest: ",
                 "the list command decides",
             ),
             ("order = \"asc\"", "views.v.sorts.oldest: ", "and has none"),
             (
                 "score = \" \"",
-                "views.v.sorts.oldest.score: ",
+                "views.v.sorts.oldest: `score`",
                 "cannot be empty",
             ),
             (
                 "vars = {}",
-                "views.v.sorts.oldest.vars: ",
+                "views.v.sorts.oldest: `vars`",
                 "at least one var",
             ),
             (
@@ -2671,7 +2675,9 @@ drop = false
         };
 
         let config = load("[views.base.sorts.old.vars]\nroots = \"c\"\n").unwrap();
-        let vars = config.views[0].sorts["old"].vars.as_ref().unwrap();
+        let SortBy::Vars(vars) = &config.views[0].sorts["old"].by else {
+            panic!("sorts by vars");
+        };
         assert_eq!(vars.len(), 2, "vars merge key by key: {vars:?}");
 
         let config = load("[views.base.sorts]\nold = false\n").unwrap();
@@ -2725,7 +2731,7 @@ drop = false
         let (_temp, path) = config_dir("[views.worktrees.actions.remove]\nconfirm = false\n");
 
         let config = Config::load(Some(path)).unwrap();
-        let (_, views) = config.open("repos").unwrap();
+        let (_, views, _) = config.open("repos").unwrap();
         let view = views.iter().find(|view| view.name == "worktrees").unwrap();
 
         assert_eq!(shell(&view.actions["remove"]).confirm, None);
@@ -3080,7 +3086,7 @@ drop = false
             .available_entries()
             .unwrap()
             .into_iter()
-            .map(|(name, _, origin)| (name, origin))
+            .map(|entry| (entry.name, entry.origin))
             .collect();
         assert_eq!(entries["mine"], ViewOrigin::Yours);
         assert_eq!(
@@ -3106,11 +3112,8 @@ drop = false
     fn what_an_empty_view_says_can_be_overridden_or_blanked_in_the_config() {
         let said = |tweak: &str| {
             let (_temp, path) = config_with(tweak, &[]);
-            let (_, views, _) = Config::load(Some(path))
-                .unwrap()
-                .open_with_label("brew")
-                .unwrap();
-            crate::view::View::with_wake(views[0].clone(), Default::default()).empty
+            let (_, views, _) = Config::load(Some(path)).unwrap().open("brew").unwrap();
+            views[0].empty.clone()
         };
         assert_eq!(said("").as_deref(), Some("Everything is up to date"));
         assert_eq!(
@@ -3146,8 +3149,7 @@ drop = false
         );
         let config = Config::load(Some(path)).unwrap();
 
-        let labels: BTreeMap<String, String> =
-            config.available_labels().unwrap().into_iter().collect();
+        let labels = labels(&config);
         assert_eq!(labels["top"], "Top File");
         assert_eq!(labels["first"], "First View");
         assert_eq!(labels["plain"], "plain");
@@ -3184,8 +3186,7 @@ drop = false
         );
         let config = Config::load(Some(path)).unwrap();
 
-        let labels: BTreeMap<String, String> =
-            config.available_labels().unwrap().into_iter().collect();
+        let labels = labels(&config);
         assert_eq!(labels["top_blank"], "First");
         assert_eq!(labels["top_space"], "top_space");
         assert_eq!(labels["view_blank"], "view_blank");
@@ -3199,10 +3200,9 @@ drop = false
         );
         let config = Config::load(Some(path)).unwrap();
 
-        let labels: BTreeMap<String, String> =
-            config.available_labels().unwrap().into_iter().collect();
+        let labels = labels(&config);
         assert_eq!(labels["mine"], "Overlaid");
-        assert_eq!(config.open_with_label("mine").unwrap().2, "Overlaid");
+        assert_eq!(config.open("mine").unwrap().2, "Overlaid");
     }
 
     #[test]
@@ -3346,12 +3346,7 @@ command = "printf item"
 format = "tsv"
 key_field = "id"
 "#;
-        assert!(
-            Config::from_str(missing_fields)
-                .unwrap_err()
-                .to_string()
-                .contains("fields")
-        );
+        assert!(format!("{:#}", Config::from_str(missing_fields).unwrap_err()).contains("fields"));
 
         let missing_key = r#"
 [views.packages]
@@ -3360,12 +3355,7 @@ command = "printf item"
 format = "tsv"
 fields = ["id", "name"]
 "#;
-        assert!(
-            Config::from_str(missing_key)
-                .unwrap_err()
-                .to_string()
-                .contains("key_field")
-        );
+        assert!(format!("{:#}", Config::from_str(missing_key).unwrap_err()).contains("key_field"));
     }
 
     #[test]
@@ -3376,12 +3366,7 @@ fields = ["id", "name"]
 command = "printf item"
 format = "jsonl"
 "#;
-        assert!(
-            Config::from_str(toml)
-                .unwrap_err()
-                .to_string()
-                .contains("key_field")
-        );
+        assert!(format!("{:#}", Config::from_str(toml).unwrap_err()).contains("key_field"));
     }
 
     #[test]
@@ -3393,8 +3378,7 @@ format = "jsonl"
     fn npm_global_outdated_example_passes_validation() {
         let view = shipped("npm-global");
         assert_eq!(view.name, "npm-global");
-        assert_eq!(view.list.format, ListFormat::Jsonl);
-        assert_eq!(view.list.key_field.as_deref(), Some("id"));
+        assert_eq!(view.list.format, jsonl_by("id"));
         assert_eq!(shell(&view.actions["upgrade"]).refresh, Refresh::List);
     }
 
@@ -3402,8 +3386,7 @@ format = "jsonl"
     fn brew_view_upgrades_and_opens_release_notes() {
         let view = shipped("brew");
         assert_eq!(view.name, "brew");
-        assert_eq!(view.list.format, ListFormat::Jsonl);
-        assert_eq!(view.list.key_field.as_deref(), Some("id"));
+        assert_eq!(view.list.format, jsonl_by("id"));
         for name in ["upgrade", "upgrade_all"] {
             assert_eq!(shell(&view.actions[name]).refresh, Refresh::List, "{name}");
         }
@@ -3431,7 +3414,7 @@ format = "jsonl"
     fn embedded_repo_view_defines_its_details_and_actions() {
         let view = shipped("repos");
         assert_eq!(view.name, "repos");
-        assert_eq!(view.list.format, ListFormat::Jsonl);
+        assert_eq!(view.list.format, jsonl_by("id"));
         assert_eq!(view.table.columns.len(), 6);
         assert!(view.details.is_some());
         for name in ["fetch", "fetch_all", "pull", "pull_all", "lazygit", "yazi"] {
@@ -3522,8 +3505,8 @@ act = {action}
                 format!("mode = \"{mode}\", foreground_pause = true, background_limit = 4");
             for toml in [
                 format!("[views.v.actions]\nact = {{ run = \"x\", {settings} }}"),
-                format!("[views.v.keybindings]\nz = {{ shell = \"x\", {settings} }}"),
-                format!("[keybindings]\nz = {{ shell = \"x\", {settings} }}"),
+                format!("[views.v.keybindings]\nz = {{ run = \"x\", {settings} }}"),
+                format!("[keybindings]\nz = {{ run = \"x\", {settings} }}"),
             ] {
                 assert_eq!(load(&toml), Ok(()), "{toml}");
             }
@@ -3549,11 +3532,11 @@ act = {action}
                     "views.v.actions.act",
                 ),
                 (
-                    format!("[views.v.keybindings]\nz = {{ shell = \"x\", {settings} }}"),
+                    format!("[views.v.keybindings]\nz = {{ run = \"x\", {settings} }}"),
                     "views.v.keybindings.z",
                 ),
                 (
-                    format!("[keybindings]\nz = {{ shell = \"x\", {settings} }}"),
+                    format!("[keybindings]\nz = {{ run = \"x\", {settings} }}"),
                     "keybindings.z",
                 ),
             ] {
@@ -3670,24 +3653,25 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
     fn an_action_can_copy_a_literal_or_an_expression_with_optional_help() {
         let config = Config::from_str(COPY).unwrap();
         let view = &config.views[0];
-        let ActionConfig::Copy(branch) = &view.actions["copy_branch"] else {
+        let Does::Copy(branch) = &view.actions["copy_branch"].does else {
             panic!("`copy_branch` copies a value");
         };
-        assert_eq!(branch.copy, "{item.branch}");
-        assert_eq!(branch.help.as_deref(), Some("Copy branch"));
+        assert_eq!(branch.source(), "{item.branch}");
 
-        let ActionConfig::Copy(literal) = &view.actions["copy_literal"] else {
+        let Does::Copy(literal) = &view.actions["copy_literal"].does else {
             panic!("`copy_literal` copies a value");
         };
-        assert_eq!(literal.copy, "main");
-        assert_eq!(literal.help, None);
+        assert_eq!(literal.source(), "main");
+        assert_eq!(view.actions["copy_literal"].help, None);
 
         assert!(matches!(
-            &view.actions["copy_with_vars"],
-            ActionConfig::Copy(copy) if copy.copy == "{vars.prefix + item.id}"
+            &view.actions["copy_with_vars"].does,
+            Does::Copy(copy) if copy.source() == "{vars.prefix + item.id}"
         ));
-        assert_eq!(view.actions["copy_branch"].help(), Some("Copy branch"));
-        assert_eq!(view.actions["copy_branch"].run(), None);
+        assert_eq!(
+            view.actions["copy_branch"].help.as_deref(),
+            Some("Copy branch")
+        );
     }
 
     #[test]
@@ -3751,7 +3735,9 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
             r#"select = "x""#,
         ] {
             let message = error(&format!(r#"{{ copy = "x", {option} }}"#)).unwrap_err();
-            assert!(message.contains("copies a value"), "{option}: {message}");
+            let setting = option.split(' ').next().unwrap();
+            let expected = format!("`{setting}` is for an action that");
+            assert!(message.contains(&expected), "{option}: {message}");
         }
     }
 
@@ -3766,7 +3752,7 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
         assert_eq!(view.default_action.as_deref(), Some("copy_branch"));
         assert!(matches!(
             view.keybindings.get("y"),
-            Some(KeyBindingConfig::Action(name)) if name == "copy_branch"
+            Some(KeyBindingConfig::Named(name)) if name == "copy_branch"
         ));
     }
 
@@ -3791,11 +3777,11 @@ repo = "."
             .iter()
             .find(|view| view.name == "repos")
             .unwrap();
-        let ActionConfig::Goto(goto) = &repos.actions["branches"] else {
+        let Does::Goto(goto) = &repos.actions["branches"].does else {
             panic!("a view and no command");
         };
         assert_eq!(goto.view, "branches");
-        assert_eq!(goto.with["repo"], "{item.path}");
+        assert_eq!(goto.with["repo"].source(), "{item.path}");
     }
 
     #[test]
@@ -3812,8 +3798,8 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         )
         .unwrap();
         assert!(matches!(
-            config.views[0].actions["into"],
-            ActionConfig::Goto(_)
+            config.views[0].actions["into"].does,
+            Does::Goto(_)
         ));
     }
 
@@ -3969,7 +3955,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         let config = Config::load(Some(path)).unwrap();
 
         // Opening checks that the goto names a view with the var it sets.
-        let (name, views) = config.open("repos").unwrap();
+        let (name, views, _) = config.open("repos").unwrap();
 
         assert_eq!(name, "repos");
         assert_eq!(
@@ -3979,11 +3965,11 @@ into = { view = "dirs", with = { root = '{item.id}' } }
                 .collect::<Vec<_>>(),
             ["repos", "worktrees", "branches", "commits"]
         );
-        let ActionConfig::Goto(goto) = &views[0].actions["worktrees"] else {
+        let Does::Goto(goto) = &views[0].actions["worktrees"].does else {
             panic!("`worktrees` goes to a view");
         };
         assert_eq!(goto.view, "worktrees");
-        assert_eq!(goto.with["repo"], "{item.path}");
+        assert_eq!(goto.with["repo"].source(), "{item.path}");
         assert!(views[1].vars.contains_key("repo"));
     }
 
@@ -3991,13 +3977,13 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     fn the_worktrees_view_reads_from_a_repository_and_removes_with_a_question() {
         let (_temp, path) = config_dir("");
         let config = Config::load(Some(path)).unwrap();
-        let (_, views) = config.open("repos").unwrap();
+        let (_, views, _) = config.open("repos").unwrap();
         let view = views.iter().find(|view| view.name == "worktrees").unwrap();
 
-        assert_eq!(view.list.format, ListFormat::Jsonl);
+        assert_eq!(view.list.format, jsonl_by("id"));
         assert!(view.details.is_some());
         assert_eq!(view.default_sort.as_deref(), Some("oldest"));
-        let ActionConfig::Goto(up) = &view.actions["up"] else {
+        let Does::Goto(up) = &view.actions["up"].does else {
             panic!("`up` goes to a view");
         };
         assert_eq!(up.view, "repos");
@@ -4005,7 +3991,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         assert!(up.select.is_some(), "it lands on the repository it left");
         assert!(matches!(
             view.keybindings.get("h"),
-            Some(KeyBindingConfig::Action(name)) if name == "up"
+            Some(KeyBindingConfig::Named(name)) if name == "up"
         ));
         for name in ["remove", "remove_branch"] {
             let invalidates = shell(&view.actions[name]).invalidates.as_ref().unwrap();
@@ -4027,19 +4013,19 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     fn the_branches_view_is_reached_from_two_views_and_deletes_with_a_question() {
         let (_temp, path) = config_dir("");
         let config = Config::load(Some(path)).unwrap();
-        let (_, views) = config.open("repos").unwrap();
+        let (_, views, _) = config.open("repos").unwrap();
         let named = |name: &str| views.iter().find(|view| view.name == name).unwrap();
         let view = named("branches");
 
         for from in ["repos", "worktrees"] {
-            let ActionConfig::Goto(goto) = &named(from).actions["branches"] else {
+            let Does::Goto(goto) = &named(from).actions["branches"].does else {
                 panic!("`branches` goes to a view");
             };
             assert_eq!(goto.view, "branches", "{from}");
-            assert_eq!(goto.with["repo"], "{item.path}", "{from}");
+            assert_eq!(goto.with["repo"].source(), "{item.path}", "{from}");
             assert!(matches!(
                 named(from).keybindings.get("b"),
-                Some(KeyBindingConfig::Action(name)) if name == "branches"
+                Some(KeyBindingConfig::Named(name)) if name == "branches"
             ));
         }
         assert_eq!(view.default_action.as_deref(), Some("switch"));
@@ -4048,10 +4034,10 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             view.sorts.keys().collect::<Vec<_>>(),
             ["newest", "name", "oldest"]
         );
-        let ActionConfig::Goto(commits) = &view.actions["commits"] else {
+        let Does::Goto(commits) = &view.actions["commits"].does else {
             panic!("`commits` goes to a view");
         };
-        assert_eq!(commits.with["rev"], "{item.id}");
+        assert_eq!(commits.with["rev"].source(), "{item.id}");
         assert_eq!(named("commits").vars["rev"].as_str(), Some("HEAD"));
         for name in ["switch", "delete", "fetch"] {
             let command = shell(&view.actions[name]);
@@ -4073,7 +4059,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         use serde_json::Value;
         let (_temp, path) = config_dir("");
         let config = Config::load(Some(path)).unwrap();
-        let (_, views) = config.open("repos").unwrap();
+        let (_, views, _) = config.open("repos").unwrap();
         let named = |name: &str| views.iter().find(|view| view.name == name).unwrap();
         let view = named("commits");
 
@@ -4083,17 +4069,17 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         assert_eq!(view.default_sort.as_deref(), Some("newest"));
         assert_eq!(view.sorts.keys().collect::<Vec<_>>(), ["newest", "oldest"]);
         for from in ["repos", "worktrees"] {
-            let ActionConfig::Goto(goto) = &named(from).actions["commits"] else {
+            let Does::Goto(goto) = &named(from).actions["commits"].does else {
                 panic!("`commits` goes to a view");
             };
             assert_eq!(goto.view, "commits", "{from}");
-            assert_eq!(goto.with["repo"], "{item.path}", "{from}");
+            assert_eq!(goto.with["repo"].source(), "{item.path}", "{from}");
             assert!(matches!(
                 named(from).keybindings.get("c"),
-                Some(KeyBindingConfig::Action(name)) if name == "commits"
+                Some(KeyBindingConfig::Named(name)) if name == "commits"
             ));
         }
-        let ActionConfig::Goto(up) = &view.actions["up"] else {
+        let Does::Goto(up) = &view.actions["up"].does else {
             panic!("`up` goes to a view");
         };
         assert_eq!(up.view, "repos");
@@ -4356,18 +4342,17 @@ open = {{ run = "true", mode = "handoff" }}
             ["brew", "dirs", "mixed", "npm-global", "repos", "ssh"]
         );
         let entries = config.available_entries().unwrap();
-        assert!(!entries.iter().any(|(name, ..)| name == "all_hidden"));
-        assert!(entries.iter().any(|(name, label, origin)| name == "mixed"
-            && label == "Mixed File"
-            && *origin == ViewOrigin::Yours));
-        let all = config.available_entries_with_hidden().unwrap();
-        let hidden_entry = all
+        assert!(entries.iter().any(|entry| entry.name == "mixed"
+            && entry.label == "Mixed File"
+            && entry.origin == ViewOrigin::Yours
+            && !entry.hidden));
+        let hidden_entry = entries
             .iter()
-            .find(|(name, ..)| name == "all_hidden")
+            .find(|entry| entry.name == "all_hidden")
             .expect("the hidden file is there for the picker's toggle");
-        assert_eq!(hidden_entry.1, "All Hidden");
-        assert_eq!(hidden_entry.2, ViewOrigin::Yours);
-        assert!(hidden_entry.3);
+        assert_eq!(hidden_entry.label, "All Hidden");
+        assert_eq!(hidden_entry.origin, ViewOrigin::Yours);
+        assert!(hidden_entry.hidden);
 
         // Opening a partly hidden file starts on its first visible view, by
         // name or by path, and keeps the hidden view for `goto`.
@@ -4403,12 +4388,11 @@ open = {{ run = "true", mode = "handoff" }}
             "repos still has its visible worktrees view"
         );
         let entries = config.available_entries().unwrap();
-        assert!(!entries.iter().any(|(name, ..)| name == "npm-global"));
-        let all = config.available_entries_with_hidden().unwrap();
-        let npm = all.iter().find(|(name, ..)| name == "npm-global").unwrap();
-        assert_eq!(npm.1, "Outdated global npm packages");
-        assert_eq!(npm.2, ViewOrigin::Builtin);
-        assert!(npm.3);
+        let npm = entries.iter().find(|entry| entry.name == "npm-global");
+        let npm = npm.unwrap();
+        assert_eq!(npm.label, "Outdated global npm packages");
+        assert_eq!(npm.origin, ViewOrigin::Builtin);
+        assert!(npm.hidden);
 
         let repos = open(&path, "repos").unwrap();
         assert_eq!(repos.active_view().name, "worktrees");
@@ -4440,7 +4424,7 @@ command = "true"
             .find(|view| view.name == "viewer")
             .unwrap();
         assert!(viewer.hidden);
-        let ActionConfig::Goto(goto) = &config.views[0].actions["open"] else {
+        let Does::Goto(goto) = &config.views[0].actions["open"].does else {
             panic!("`open` goes to a view");
         };
         assert_eq!(goto.view, "viewer");
@@ -4478,28 +4462,32 @@ command = "true"
             ("[commands.open]\nrun = 'x'", &["commands", "unknown field"]),
             ("[views]\nother = 1", &["`views.other` must be a table"]),
             (
-                "[keybindings]\nx = { shell = 'a', confirm = '?' }",
-                &["keybindings.x", "unknown field `confirm`"],
+                "[keybindings]\nx = { shell = 'a' }",
+                &["keybindings.x", "unknown field `shell`", "`run`"],
             ),
             (
-                "[keybindings]\nx = { run = 'a' }",
-                &["keybindings.x", "unknown field `run`"],
+                "[keybindings]\nx = { view = 'v' }",
+                &["keybindings.x: an action that names a view goes in that view's file"],
             ),
             (
-                "[keybindings]\nx = { shell = 'a', mode = 'back' }",
+                "[keybindings]\nx = { run = 'a', invalidates = { view = 'v' } }",
+                &["keybindings.x: an action that names a view goes in that view's file"],
+            ),
+            (
+                "[keybindings]\nx = { run = 'a', mode = 'back' }",
                 &["keybindings.x.mode", "background"],
             ),
             (
                 "[keybindings]\nx = 5",
                 &[
                     "keybindings.x",
-                    "an action name, a table with `shell`, or `false`",
+                    "an action name, a table with `run`, or `false`",
                 ],
             ),
             ("[keybindings]\nx = true", &["keybindings.x", "`false`"]),
             (
-                "[keybindings]\nx = { shell = ' ' }",
-                &["keybindings.x: `shell` cannot be empty"],
+                "[keybindings]\nx = { run = ' ' }",
+                &["keybindings.x: ", "`run` cannot be empty"],
             ),
             (
                 "[keybindings]\n'<Entr>' = 'quit'",
@@ -4586,11 +4574,11 @@ command = "true"
             ),
             (
                 "[views.v.sorts]\ns = { field = '' }".into(),
-                &["views.v.sorts.s.field: cannot be empty"],
+                &["views.v.sorts.s: `field` cannot be empty"],
             ),
             (
                 "delimiter = ','".into(),
-                &["views.v.list.delimiter: only used by TSV lists"],
+                &["views.v.list: `delimiter` is only used by TSV lists"],
             ),
             (
                 "[views.v.actions]\na = { run = 'x', refresh = 5 }".into(),
@@ -4598,19 +4586,27 @@ command = "true"
             ),
             (
                 "[views.v.actions]\na = { run = 'x', confirm = 5 }".into(),
-                &["views.v.actions.a: `confirm`", "not 5"],
+                &["views.v.actions.a.confirm: ", "not 5"],
             ),
             (
-                "[views.v.keybindings]\nx = { shell = 'a', helpp = '?' }".into(),
+                "[views.v.keybindings]\nx = { run = 'a', helpp = '?' }".into(),
                 &["views.v.keybindings.x", "unknown field `helpp`"],
             ),
             (
-                "[views.v.keybindings]\nx = { shell = '' }".into(),
-                &["views.v.keybindings.x: `shell` cannot be empty"],
+                "[views.v.keybindings]\nx = { run = '' }".into(),
+                &["views.v.keybindings.x: `run` cannot be empty"],
             ),
             (
-                "[views.v.keybindings]\nx = { shell = 'a', refresh = 'details' }".into(),
+                "[views.v.keybindings]\nx = { run = 'a', refresh = 'details' }".into(),
                 &["views.v.keybindings.x", "requires `details`"],
+            ),
+            (
+                "[views.v.keybindings]\nx = { view = 'w' }".into(),
+                &["views.v.keybindings.x: there is no view `w`"],
+            ),
+            (
+                "[views.v.keybindings]\nx = { view = 'v', with = { q = '{nope}' } }".into(),
+                &["views.v.keybindings.x.with.q: there is no variable `nope`"],
             ),
             (
                 "[views.v.keybindings]\nx = 'next_match'".into(),
@@ -4689,7 +4685,7 @@ command = "true"
         let (_temp, path) = config_with("", &files);
         let config = Config::load_view(Some(path), Some("v")).unwrap();
         let error = format!("{:#}", config.open("w").unwrap_err());
-        assert!(error.contains("views.w.list.delimiter"), "{error}");
+        assert!(error.contains("views.w.list: `delimiter`"), "{error}");
     }
 
     #[test]

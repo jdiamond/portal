@@ -2,13 +2,14 @@
 //! repositories in a temporary home directory, and those of `ssh` against real ssh
 //! reading a temporary config.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Arc;
 
-use portal::config::{Config, ViewConfig};
-use portal::expr::Argument;
+use portal::config::{Config, ListFormat, SortBy, ViewConfig};
 use portal::item::Item;
-use portal::keymap::{ActionConfig, KeyBindingConfig, RunOn};
+use portal::keymap::{ActionConfig, Does, KeyBindingConfig, RunOn};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -131,7 +132,15 @@ impl Home {
     }
 
     fn action(&self, name: &str, path: &Path) -> Output {
-        self.sh(&fill(view().actions[name].run().unwrap(), path))
+        self.sh(&fill(script(&view().actions[name]), path))
+    }
+}
+
+/// The script an action runs.
+fn script(action: &ActionConfig) -> &str {
+    match &action.does {
+        Does::Run(command) => &command.run,
+        does => panic!("it runs no command: {does:?}"),
     }
 }
 
@@ -140,7 +149,8 @@ fn loaded(config: &str) -> ViewConfig {
     let temp = tempfile::tempdir().unwrap();
     let config_path = temp.path().join("config.toml");
     std::fs::write(&config_path, config).unwrap();
-    Config::load(Some(config_path)).unwrap().active_view()
+    let config = Config::load_view(Some(config_path), None).unwrap();
+    Arc::unwrap_or_clone(config.active_view())
 }
 
 /// The repo view, listing repositories in the places a test creates them.
@@ -174,11 +184,12 @@ fn repos_file_view(name: &str) -> ViewConfig {
     let temp = tempfile::tempdir().unwrap();
     let config_path = temp.path().join("config.toml");
     std::fs::write(&config_path, "").unwrap();
-    let (_, views) = Config::load(Some(config_path))
+    let (_, views, _) = Config::load_view(Some(config_path), None)
         .unwrap()
         .open("repos")
         .unwrap();
-    views.into_iter().find(|view| view.name == name).unwrap()
+    let view = views.into_iter().find(|view| view.name == name).unwrap();
+    Arc::unwrap_or_clone(view)
 }
 
 /// A command with each `{{field}}` filled from an item, quoted as Portal does.
@@ -252,7 +263,7 @@ fn the_dirs_view_goes_in_with_l_and_up_with_h() {
             "`{action}` is an action of the view"
         );
         assert!(
-            matches!(view.keybindings.get(key), Some(KeyBindingConfig::Action(name)) if name == action),
+            matches!(view.keybindings.get(key), Some(KeyBindingConfig::Named(name)) if name == action),
             "`{key}` is bound to `{action}`"
         );
     }
@@ -404,9 +415,7 @@ fn list_expands_roots_with_spaces_and_skips_missing() {
 fn open_uses_z_when_the_shell_has_it_and_cd_otherwise() {
     let home = Home::new();
     std::fs::create_dir_all(home.path("a dir")).unwrap();
-    let open = view().actions["open"]
-        .run()
-        .unwrap()
+    let open = script(&view().actions["open"])
         .replace("{{path}}", &format!("'{}'", home.path("a dir").display()));
 
     let with_z = home.run(&format!("z() {{ echo \"z got $1\"; }}\n{open}"));
@@ -422,7 +431,9 @@ fn open_uses_z_when_the_shell_has_it_and_cd_otherwise() {
 #[test]
 fn frecency_scores_are_zoxide_output_or_nothing() {
     let home = Home::new();
-    let command = view().sorts["frecency"].score.clone().unwrap();
+    let SortBy::Score { command, .. } = view().sorts["frecency"].by.clone() else {
+        panic!("`frecency` sorts by scores");
+    };
 
     let without = home.run(&format!("PATH=/nowhere\n{command}"));
     let with = home.run(&format!(
@@ -431,8 +442,33 @@ fn frecency_scores_are_zoxide_output_or_nothing() {
     ));
 
     assert!(without.is_empty(), "got: {without}");
-    let scores = portal::sort::parse_scores(&with).unwrap();
+    let mut scores = HashMap::new();
+    portal::sort::parse_score_line(with.trim_end(), 1, &mut scores).unwrap();
     assert_eq!(scores["/a dir"], 12.5);
+}
+
+#[test]
+fn details_never_lock_the_index_against_a_command_of_yours() {
+    let home = Home::new();
+    let repo = home.repo("code/busy");
+    let index = home.path("code/busy/.git/index");
+    let before = std::fs::read(&index).unwrap();
+    // The file looks changed until it is read, which `status` would write down.
+    home.run("touch -t 200001010000 code/busy/file");
+
+    let details = home.details(&repo);
+    let script = format!("'{}'", repo.display());
+    let script = worktrees_view()
+        .details
+        .unwrap()
+        .command
+        .replace("{{path}}", &script);
+    home.run(&script);
+
+    assert_eq!(details["modified"], json!(false));
+    assert!(std::fs::read(&index).unwrap() == before, "it was rewritten");
+    home.run("git -C code/busy status");
+    assert!(std::fs::read(&index).unwrap() != before, "as `status` does");
 }
 
 #[test]
@@ -734,7 +770,7 @@ fn the_repos_details_count_the_other_worktrees() {
 /// what it asks with `input`.
 fn act_on(home: &Home, repo: &Path, action: &str, name: &str) -> std::process::Output {
     let rows = listed_worktrees(home, repo);
-    let command = worktrees_view().actions[action].run().unwrap().to_string();
+    let command = script(&worktrees_view().actions[action]).to_string();
     home.act(&fill_item(&command, &rows[name]), repo)
 }
 
@@ -767,17 +803,15 @@ fn removing_asks_what_it_will_do_before_it_does() {
     let rows = listed_worktrees(&home, &repo);
     let view = worktrees_view();
     let ask = |action: &str, name: &str| {
-        let ActionConfig::Shell(command) = &view.actions[action] else {
+        let Does::Run(command) = &view.actions[action].does else {
             panic!("`{action}` runs a command");
         };
         let mut item = Item::new(rows[name]["id"].as_str().unwrap());
         for (field, value) in rows[name].as_object().unwrap() {
             item.set_value(field, value.clone());
         }
-        Argument::question(command.confirm.as_ref().expect("it asks"), "confirm")
-            .unwrap()
-            .ask(Some(&item), &view.vars, &[], 1)
-            .unwrap()
+        let question = command.confirm.as_ref().expect("it asks");
+        question.ask(Some(&item), &view.vars, &[], 1).unwrap()
     };
 
     assert_eq!(ask("remove", "merged"), "Remove worktree merged?");
@@ -869,7 +903,7 @@ fn fetching_drops_the_branches_deleted_on_the_remote() {
         "tracking"
     );
 
-    let command = worktrees_view().actions["fetch"].run().unwrap().to_string();
+    let command = script(&worktrees_view().actions["fetch"]).to_string();
     let output = home.act(&command, &repo);
     assert!(output.status.success());
 
@@ -946,7 +980,7 @@ fn current_branch(home: &Home, repo: &Path) -> String {
 
 /// Run one of the `branches` view's actions on a row, as Portal does.
 fn act_on_branch(home: &Home, repo: &Path, action: &str, row: &Value) -> Output {
-    let command = branches_view().actions[action].run().unwrap().to_string();
+    let command = script(&branches_view().actions[action]).to_string();
     home.act(&fill_item(&command, row), repo)
 }
 
@@ -1138,7 +1172,7 @@ fn deleting_a_branch_asks_and_says_when_it_forces() {
     let repo = repo_with_branches(&home);
     let rows = listed_branches(&home, &repo);
     let view = branches_view();
-    let ActionConfig::Shell(command) = &view.actions["delete"] else {
+    let Does::Run(command) = &view.actions["delete"].does else {
         panic!("`delete` runs a command");
     };
     let ask = |name: &str, count: usize| {
@@ -1146,10 +1180,8 @@ fn deleting_a_branch_asks_and_says_when_it_forces() {
         for (field, value) in rows[name].as_object().unwrap() {
             item.set_value(field, value.clone());
         }
-        Argument::question(command.confirm.as_ref().expect("it asks"), "confirm")
-            .unwrap()
-            .ask(Some(&item), &view.vars, &[], count)
-            .unwrap()
+        let question = command.confirm.as_ref().expect("it asks");
+        question.ask(Some(&item), &view.vars, &[], count).unwrap()
     };
 
     assert_eq!(ask("merged", 1), "Delete branch merged, if it is merged?");
@@ -1172,7 +1204,7 @@ fn only_fetching_and_pulling_run_several_at_once() {
         (worktrees_view(), &["remove", "remove_branch"], 1),
     ] {
         for name in names {
-            let ActionConfig::Shell(command) = &view.actions[*name] else {
+            let Does::Run(command) = &view.actions[*name].does else {
                 panic!("`{name}` runs a command");
             };
             assert_eq!(command.background_limit.limit(), limit, "{name}");
@@ -1245,14 +1277,13 @@ fn only_fetch_pull_upgrade_and_deleting_branches_run_on_selected_rows() {
     let temp = tempfile::tempdir().unwrap();
     let config_path = temp.path().join("config.toml");
     std::fs::write(&config_path, "").unwrap();
-    let config = Config::load(Some(config_path)).unwrap();
+    let config = Config::load_view(Some(config_path), None).unwrap();
     let selected = |file: &str| {
-        let (_, views) = config.open(file).unwrap();
+        let (_, views, _) = config.open(file).unwrap();
         let mut names: Vec<String> = Vec::new();
         for view in &views {
             for (name, action) in &view.actions {
-                if matches!(action, ActionConfig::Shell(command) if command.run_on == RunOn::Selected)
-                {
+                if matches!(&action.does, Does::Run(command) if command.run_on == RunOn::Selected) {
                     names.push(format!("{}.{name}", view.name));
                 }
             }
@@ -1294,24 +1325,27 @@ fn commits_command(home: &Home, repo: &Path) -> Command {
 }
 
 /// The rows a `commits` list command prints, each by field name.
-fn commit_rows(command: &mut Command) -> Vec<std::collections::HashMap<String, String>> {
+fn commit_rows(command: &mut Command) -> Vec<HashMap<String, String>> {
     let output = command.output().unwrap();
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let list = commits_view().list;
+    let ListFormat::Tsv {
+        fields, delimiter, ..
+    } = commits_view().list.format
+    else {
+        panic!("`commits` lists TSV");
+    };
     String::from_utf8(output.stdout)
         .unwrap()
         .lines()
         .map(|line| {
-            let values: Vec<&str> = line
-                .split(list.delimiter.as_deref().unwrap_or("\t"))
-                .collect();
-            assert_eq!(values.len(), list.fields.len(), "{line:?}");
+            let values: Vec<&str> = line.split(&delimiter).collect();
+            assert_eq!(values.len(), fields.len(), "{line:?}");
             let values = values.into_iter().map(str::to_string);
-            list.fields.iter().cloned().zip(values).collect()
+            fields.iter().cloned().zip(values).collect()
         })
         .collect()
 }
@@ -1380,7 +1414,9 @@ fn the_commits_sorts_list_from_either_end_with_the_filter() {
     commit(&home, &repo, "Ada", "three too");
     let view = commits_view();
     let sorted = |sort: &str, grep: &str| {
-        let vars = view.sorts[sort].vars.clone().unwrap();
+        let SortBy::Vars(vars) = &view.sorts[sort].by else {
+            panic!("`{sort}` sets vars");
+        };
         subjects(commits_command(&home, &repo).envs(vars).env("grep", grep))
     };
 
@@ -1457,15 +1493,11 @@ fn copying_a_commit_copies_its_full_hash() {
     for (field, value) in &row {
         item.set_value(field, json!(value));
     }
-    let ActionConfig::Copy(copy) = &view.actions["copy"] else {
+    let Does::Copy(copy) = &view.actions["copy"].does else {
         panic!("`copy` copies");
     };
 
-    // A question is worked out from the same item and vars, and more.
-    let copied = Argument::question(&copy.copy, "copy")
-        .unwrap()
-        .ask(Some(&item), &view.vars, &[], 1)
-        .unwrap();
+    let copied = copy.evaluate(Some(&item), &view.vars, &[]).unwrap();
 
     assert_eq!(
         copied,
@@ -1478,7 +1510,7 @@ fn the_commits_view_shows_the_commit_under_the_cursor() {
     let home = Home::new();
     let repo = home.repo("code/history");
     let id = commit_rows(&mut commits_command(&home, &repo))[0]["id"].clone();
-    let command = commits_view().actions["show"].run().unwrap().to_string();
+    let command = script(&commits_view().actions["show"]).to_string();
 
     let shown = home.act(&fill_item(&command, &json!({ "id": id })), &repo);
 
@@ -1559,7 +1591,7 @@ exit "${STATUS:-0}""#,
     /// Connect to `name`, where ssh ends with `status`.
     fn connect(&self, name: &str, status: i32) -> Output {
         let view = loaded("default_view = \"ssh\"");
-        let command = view.actions["connect"].run().unwrap();
+        let command = script(&view.actions["connect"]);
         self.command(&fill_item(command, &json!({ "id": name })))
             .env("STATUS", status.to_string())
             .stdin(std::process::Stdio::null())

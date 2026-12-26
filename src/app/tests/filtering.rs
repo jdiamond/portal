@@ -343,8 +343,8 @@ async fn a_filtering_list_command_waits_250_ms_unless_something_says_otherwise()
 
     let (mut app, _temp) = filtering_app("filter_debounce = 40", "", None);
     assert_eq!(app.filter_debounce(), Duration::from_millis(40));
-    app.goto("w", &BTreeMap::new(), None);
-    assert_eq!(app.view.name, "w");
+    go_to(&mut app, "w", &[]);
+    assert_eq!(app.view.config.name, "w");
     app.config.filter_debounce = None;
     assert_eq!(app.filter_debounce(), Duration::ZERO, "a local filter");
 }
@@ -479,7 +479,10 @@ async fn going_back_restores_the_filter_its_var_and_its_rows() {
     filter_by(&mut app, "a");
     listed(&mut app).await;
     run_named(&mut app, "away");
-    assert_eq!((app.view.name.as_str(), app.filter_text()), ("w", ""));
+    assert_eq!(
+        (app.view.config.name.as_str(), app.filter_text()),
+        ("w", "")
+    );
 
     app.go_back();
     assert_eq!(app.filter_text(), "a");
@@ -673,10 +676,10 @@ fn the_session_toggle_wins_over_every_view() {
     assert_eq!(shown(&app).len(), 3);
     press(&mut app, KeyCode::Enter);
 
-    app.view.filter_on = Some(FilterOn::Change);
+    app.view.config_mut().filter_on = Some(FilterOn::Change);
     assert_eq!(app.filter_on(), FilterOn::Enter);
     app.dispatch_action(Action::ToggleFilterOn);
-    app.view.filter_on = Some(FilterOn::Enter);
+    app.view.config_mut().filter_on = Some(FilterOn::Enter);
     assert_eq!(app.filter_on(), FilterOn::Change);
 }
 
@@ -716,7 +719,7 @@ fn text_changed_by_a_paste_of_nothing_is_still_a_change() {
 async fn a_reload_follows_the_applied_filter_and_keeps_the_typed_text() {
     let (mut app, temp) = file_app("ant\nbee\ncat\n");
     finish_list(&mut app).await;
-    app.view.filter_on = Some(FilterOn::Enter);
+    app.view.config_mut().filter_on = Some(FilterOn::Enter);
     app.dispatch_action(Action::Filter);
     type_keys(&mut app, "a");
     press(&mut app, KeyCode::Enter);

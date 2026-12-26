@@ -109,9 +109,14 @@ IDs that differ only in such bytes become one row.
 
 List, details, and score commands have no terminal, so they can't prompt for
 input. Cancelling one, by reloading, leaving its sort, or quitting, also stops
-everything it started. Actions that have started are never cancelled. Those
-still waiting for a turn are dropped if you quit, so Portal warns you first and
+everything it started. Actions that have started are cancelled only by quitting,
+which also drops those still waiting for a turn, so Portal warns you first and
 leaves on the second try.
+
+A command may leave a process running after it ends, as `open-something &` does.
+An action is done once its own command has ended. The output of the others is
+read until nothing has it open, so there send the output of such a process
+elsewhere, as in `open-something >/dev/null &`.
 
 For structured output, declare the format: TSV needs column names and an
 identity field, while JSONL carries field names in each object and needs only

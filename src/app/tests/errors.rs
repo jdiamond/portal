@@ -169,7 +169,7 @@ fn unstartable(app: &App, name: &str) -> View {
         "[views.{name}.vars]\nq = \"\"\n[views.{name}.list]\nfilter_var = \"q\"\ncommand = \"true\"\n"
     ))
     .unwrap();
-    let mut view = View::with_wake(config.active_view(), app.view.wake.clone());
+    let mut view = View::opened(config.active_view(), app.view.wake.clone(), Vec::new());
     view.set_filter("\0");
     view
 }

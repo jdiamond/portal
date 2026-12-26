@@ -1,4 +1,5 @@
-/// UI module: views and helpers.
+//! UI module: views and helpers.
+
 pub mod bar;
 pub mod elements;
 pub mod list;
@@ -6,6 +7,7 @@ pub mod popup;
 pub mod scroll;
 pub mod sync;
 pub mod theme;
+pub(crate) mod width;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Rect};
@@ -101,7 +103,7 @@ fn line_width(line: &Line) -> usize {
 
 /// Say why there are no rows, where they would be.
 pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) {
-    let name = &app.view.name;
+    let name = &app.view.config.name;
     let filter = app.filter_text();
     let message = if app.loading() {
         format!("Loading {name}...")
@@ -113,7 +115,7 @@ pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::
         format!("Stopped loading {name}")
     } else if !filter.is_empty() {
         bar::nothing_matches(filter, area.width.into())
-    } else if let Some(empty) = &app.view.empty {
+    } else if let Some(empty) = &app.view.config.empty {
         empty.clone()
     } else {
         format!("No items found for view '{name}'.")

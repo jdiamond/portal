@@ -109,12 +109,12 @@ fn done_wakes_the_app_for_when_it_goes() {
 }
 
 #[test]
-fn leaving_is_only_timed_while_actions_are_queued() {
+fn leaving_is_only_timed_while_actions_are_unfinished() {
     let mut app = themed_app();
     app.leave_warned = Some(Instant::now());
-    assert_eq!(app.next_wake(), None, "nothing would be dropped");
+    assert_eq!(app.next_wake(), None, "nothing would be stopped");
 
-    app.queued_actions.store(2, Ordering::Relaxed);
+    run_actions(&mut app, 2);
     let wait = app.next_wake().unwrap();
     assert!(wait <= LEAVE_CONFIRM, "{wait:?}");
 }
@@ -122,7 +122,10 @@ fn leaving_is_only_timed_while_actions_are_queued() {
 #[test]
 fn a_cursor_that_has_not_rested_wakes_the_app_when_it_has() {
     let mut app = themed_app();
-    app.view.details_load = DetailsLoad::Current;
+    app.view.config_mut().details = Some(crate::config::ViewDetailsConfig {
+        command: "true".into(),
+        load: DetailsLoad::Current,
+    });
     app.resting_on = Some(("alpha".into(), Instant::now()));
     let wait = app.next_wake().unwrap();
     assert!(wait <= CURSOR_REST, "{wait:?}");
@@ -135,7 +138,7 @@ fn a_cursor_that_has_not_rested_wakes_the_app_when_it_has() {
 /// something that goes away by itself, the app must be waking for it.
 #[test]
 fn whatever_the_status_shows_that_ends_by_itself_wakes_the_app() {
-    let states: [(&str, fn(&mut App)); 5] = [
+    let states: [(&str, Step); 5] = [
         ("loading", |app| app.view.listing = true),
         ("busy", |app| {
             app.view.details_running.insert("alpha".into());
@@ -147,7 +150,7 @@ fn whatever_the_status_shows_that_ends_by_itself_wakes_the_app() {
             app.view.operations_done_at = Some(SystemTime::now());
         }),
         ("leaving", |app| {
-            app.queued_actions.store(1, Ordering::Relaxed);
+            run_actions(app, 1);
             app.leave_warned = Some(Instant::now());
         }),
     ];

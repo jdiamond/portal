@@ -1,12 +1,13 @@
-/// Orderings a view declares: by an item field, or by scores from a command. A
-/// sort that sets vars has neither, so it leaves items in the order listed.
+//! Orderings a view declares: by an item field, or by scores from a command. A
+//! sort that sets vars has neither, so it leaves items in the order listed.
+
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use crate::config::{SortConfig, SortOrder};
+use crate::config::{SortBy, SortOrder};
 use crate::item::{FieldValue, Item};
 
 /// What an item is ordered by. Numbers sort before text.
@@ -19,27 +20,33 @@ pub enum SortKey<'a> {
 
 /// What an item is ordered by under a sort, if it has anything to go by.
 pub fn key<'a>(
-    sort: &SortConfig,
+    sort: &SortBy,
     scores: Option<&HashMap<String, f64>>,
     item: &'a Item,
 ) -> Option<SortKey<'a>> {
-    match &sort.field {
-        Some(field) => field_key(item, field),
-        None => scores
-            .and_then(|scores| scores.get(&item.id))
-            .map(|score| SortKey::Number(*score)),
+    match sort {
+        SortBy::Field { field, .. } => field_key(item, field),
+        SortBy::Score { .. } => scores?.get(&item.id).copied().map(SortKey::Number),
+        SortBy::Vars(_) => None,
     }
 }
 
 /// Compare two items under a sort by their keys. Items with nothing to sort by
 /// go last, whichever the order.
-pub fn compare(sort: &SortConfig, a: &Option<SortKey>, b: &Option<SortKey>) -> Ordering {
+pub fn compare(sort: &SortBy, a: &Option<SortKey>, b: &Option<SortKey>) -> Ordering {
     match (a, b) {
         (Some(a), Some(b)) => {
             let order = a.partial_cmp(b).unwrap_or(Ordering::Equal);
-            match sort.order.unwrap_or_default() {
-                SortOrder::Asc => order,
-                SortOrder::Desc => order.reverse(),
+            match sort {
+                SortBy::Field {
+                    order: SortOrder::Desc,
+                    ..
+                }
+                | SortBy::Score {
+                    order: SortOrder::Desc,
+                    ..
+                } => order.reverse(),
+                _ => order,
             }
         }
         (Some(_), None) => Ordering::Less,
@@ -81,16 +88,6 @@ pub fn parse_score_line(
     Ok(())
 }
 
-/// Read a score command's output: a number, whitespace, then an item ID on each
-/// line, the shape `zoxide query --list --score` and `du` print.
-pub fn parse_scores(output: &str) -> Result<HashMap<String, f64>> {
-    let mut scores = HashMap::new();
-    for (number, line) in output.lines().enumerate() {
-        parse_score_line(line, number + 1, &mut scores)?;
-    }
-    Ok(scores)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,7 +98,15 @@ mod tests {
         item
     }
 
-    fn ordered(sort: &SortConfig, scores: &str, items: &[Item]) -> Vec<String> {
+    fn parse_scores(output: &str) -> Result<HashMap<String, f64>> {
+        let mut scores = HashMap::new();
+        for (number, line) in output.lines().enumerate() {
+            parse_score_line(line, number + 1, &mut scores)?;
+        }
+        Ok(scores)
+    }
+
+    fn ordered(sort: &SortBy, scores: &str, items: &[Item]) -> Vec<String> {
         let scores = parse_scores(scores).unwrap();
         let mut items = items.to_vec();
         items.sort_by(|a, b| {
@@ -118,19 +123,17 @@ mod tests {
             item("ten", Value::from(10)),
             item("two", Value::from(2)),
         ];
-        let mut sort = SortConfig {
-            label: None,
-            field: Some("size".into()),
-            score: None,
-            vars: None,
-            order: None,
+        let by_size = |order| SortBy::Field {
+            field: "size".into(),
+            order,
         };
+        let sort = by_size(SortOrder::default());
         assert_eq!(ordered(&sort, "", &items), ["two", "ten", "none"]);
-        sort.order = Some(SortOrder::Desc);
+        let sort = by_size(SortOrder::Desc);
         assert_eq!(ordered(&sort, "", &items), ["ten", "two", "none"]);
 
         let words = [item("b", "beta".into()), item("a", "Alpha".into())];
-        sort.order = Some(SortOrder::Asc);
+        let sort = by_size(SortOrder::Asc);
         assert_eq!(ordered(&sort, "", &words), ["a", "b"]);
     }
 
@@ -141,12 +144,9 @@ mod tests {
             item("/low", Value::Null),
             item("/a dir/high", Value::Null),
         ];
-        let sort = SortConfig {
-            label: None,
-            field: None,
-            score: Some("scores".into()),
-            vars: None,
-            order: Some(SortOrder::Desc),
+        let sort = SortBy::Score {
+            command: "scores".into(),
+            order: SortOrder::Desc,
         };
 
         let sorted = ordered(&sort, "   4.0 /low\n 120\t/a dir/high\n\n", &items);

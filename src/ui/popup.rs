@@ -1,4 +1,5 @@
-/// Popup helpers: short help, progress notifications, confirmations.
+//! Popup helpers: short help, progress notifications, confirmations.
+
 use std::collections::{HashMap, VecDeque};
 
 use crossterm::event::KeyCode;
@@ -12,6 +13,7 @@ use crate::menu::ActionMenu;
 use crate::ui;
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
+use crate::ui::width::{cells, graphemes, truncate, truncate_line};
 
 /// A cell of the short help: an action, shown as the key it is bound to, and a
 /// few words for it. With no action it is `<Esc>`, which always closes help.
@@ -79,7 +81,7 @@ pub fn help(
     }
 
     let content = lines.iter().map(Line::width).max().unwrap_or(0);
-    let width = (content + 4).max(text_width(TITLE) + 2);
+    let width = (content + 4).max(cells(TITLE) + 2);
     let width = u16::try_from(width).unwrap_or(u16::MAX).min(area.width);
     let height = u16::try_from(lines.len() + 2)
         .unwrap_or(u16::MAX)
@@ -153,11 +155,11 @@ fn help_lines(keymap: &HashMap<Key, Action>, room: usize) -> Vec<Vec<Line<'stati
         .collect();
 
     // Every key column is as wide as the widest key, so the words line up.
-    let cells = || groups.iter().flatten().flatten();
-    let key_width = cells().map(|(key, _)| text_width(key)).max().unwrap_or(0) + 2;
+    let entries = || groups.iter().flatten().flatten();
+    let key_width = entries().map(|(key, _)| cells(key)).max().unwrap_or(0) + 2;
     let column_width = |column: usize| {
         let pairs = groups.iter().flatten().filter(|row| row.len() > 1);
-        let widths = pairs.map(|row| key_width + text_width(row[column].1));
+        let widths = pairs.map(|row| key_width + cells(row[column].1));
         widths.max().unwrap_or(0)
     };
     let (left, right) = (column_width(0), column_width(1));
@@ -249,7 +251,7 @@ fn error_list(area: Rect, errors: &VecDeque<(String, String)>) -> (Rect, Vec<Lin
 /// plain wrapping.
 fn wrap_hanging(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
-    let prefix_width = text_width(prefix);
+    let prefix_width = cells(prefix);
     // Hanging under the prefix is only useful if a reasonable block of message
     // text still fits on each line; otherwise the prefix gets its own line and
     // the message uses a small indent.
@@ -273,15 +275,15 @@ fn wrap_hanging(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>>
             )
         } else {
             out.push(if prefix_width > width {
-                truncate_text(prefix, width)
+                truncate(prefix, width)
             } else {
                 prefix.trim_end().to_string()
             });
             let indent = fallback_indent;
-            let indent_width = text_width(&indent);
+            let indent_width = cells(&indent);
             (indent.clone(), indent, indent_width, indent_width, false)
         };
-    let indent_width = text_width(&indent);
+    let indent_width = cells(&indent);
     let mut prefix_emitted = !out.is_empty();
 
     for (segment_index, segment) in message.split('\n').enumerate() {
@@ -308,7 +310,7 @@ fn wrap_hanging(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>>
                 token.push(ch);
                 chars.next();
             }
-            let token_width = text_width(&token);
+            let token_width = cells(&token);
             if current_width + token_width <= width {
                 current.push_str(&token);
                 current_width += token_width;
@@ -341,9 +343,9 @@ fn wrap_hanging(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>>
             }
             // A word longer than a line, or than what's left of this one:
             // break it by character.
-            for ch in token.chars() {
-                let ch_width = char_width(ch);
-                if current_width + ch_width > width {
+            for grapheme in graphemes(&token) {
+                let wide = cells(grapheme);
+                if current_width + wide > width {
                     if has_content || current_width > base_width {
                         out.push(std::mem::take(&mut current));
                         current = indent.clone();
@@ -351,7 +353,7 @@ fn wrap_hanging(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>>
                         base_width = indent_width;
                         has_content = false;
                     }
-                    if current_width + ch_width > width && !has_content && current_width > 0 {
+                    if current_width + wide > width && !has_content && current_width > 0 {
                         // Even a fresh indented line can't fit this wide
                         // character; drop the indent to give it room.
                         current.clear();
@@ -359,8 +361,8 @@ fn wrap_hanging(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>>
                         base_width = 0;
                     }
                 }
-                current.push(ch);
-                current_width += ch_width;
+                current.push_str(grapheme);
+                current_width += wide;
                 has_content = true;
             }
         }
@@ -369,16 +371,6 @@ fn wrap_hanging(prefix: &str, message: &str, width: usize) -> Vec<Line<'static>>
         out.push(current);
     }
     out.into_iter().map(Line::from).collect()
-}
-
-/// The display width of text in columns.
-fn text_width(text: &str) -> usize {
-    Line::from(text).width()
-}
-
-/// The display width of one character in columns.
-fn char_width(ch: char) -> usize {
-    Span::raw(ch.to_string()).width()
 }
 
 /// Ask a question that `Enter` or `y` answers and any other key declines,
@@ -474,7 +466,7 @@ pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &The
     } else {
         tab_tokens
             .iter()
-            .map(|(text, _)| Line::from(text.as_str()).width())
+            .map(|(text, _)| cells(text))
             .sum::<usize>()
             + (tab_tokens.len() - 1) * 2
     };
@@ -556,8 +548,8 @@ fn entry_line(label: &str, notes: &[String], max: usize, theme: &Theme) -> Line<
     } else {
         format!("  {}", notes.join(" · "))
     };
-    let label_width = Line::from(label).width();
-    let note_width = Line::from(note.as_str()).width();
+    let label_width = cells(label);
+    let note_width = cells(&note);
     let full = || {
         let mut spans = vec![Span::raw(label.to_string())];
         if !note.is_empty() {
@@ -569,7 +561,7 @@ fn entry_line(label: &str, notes: &[String], max: usize, theme: &Theme) -> Line<
         return full();
     }
     if note_width > 0 && note_width < max {
-        let cut = truncate_text(label, max - note_width);
+        let cut = truncate(label, max - note_width);
         let mut spans = Vec::new();
         if !cut.is_empty() {
             spans.push(Span::raw(cut));
@@ -581,27 +573,6 @@ fn entry_line(label: &str, notes: &[String], max: usize, theme: &Theme) -> Line<
 }
 
 /// Cut text to fit `max` columns, ending in an ellipsis when it had to.
-fn truncate_text(text: &str, max: usize) -> String {
-    if Line::from(text).width() <= max {
-        return text.to_string();
-    }
-    if max == 0 {
-        return String::new();
-    }
-    let mut cut = String::new();
-    let mut used = 0;
-    for ch in text.chars() {
-        let width = Span::raw(ch.to_string()).width();
-        if used + width + 1 > max {
-            break;
-        }
-        cut.push(ch);
-        used += width;
-    }
-    cut.push('…');
-    cut
-}
-
 /// Lay the tab tokens out in rows, wrapping between tokens when they won't fit.
 fn wrap_tab_lines(tokens: &[(String, ratatui::style::Style)], max: usize) -> Vec<Line<'static>> {
     if tokens.is_empty() {
@@ -610,7 +581,7 @@ fn wrap_tab_lines(tokens: &[(String, ratatui::style::Style)], max: usize) -> Vec
     let mut rows: Vec<Vec<Span<'static>>> = vec![Vec::new()];
     let mut used = 0;
     for (text, style) in tokens {
-        let width = Line::from(text.as_str()).width();
+        let width = cells(text);
         if used > 0 && used + 2 + width > max {
             rows.push(Vec::new());
             used = 0;
@@ -630,40 +601,6 @@ fn wrap_tab_lines(tokens: &[(String, ratatui::style::Style)], max: usize) -> Vec
 }
 
 /// Cut a line to fit `max` columns, ending in an ellipsis when it had to.
-fn truncate_line(line: Line<'static>, max: usize) -> Line<'static> {
-    if line.width() <= max {
-        return line;
-    }
-    if max == 0 {
-        return Line::default();
-    }
-    let mut spans = Vec::new();
-    let mut used = 0;
-    let mut style = ratatui::style::Style::default();
-    for span in line.spans {
-        style = span.style;
-        let mut text = String::new();
-        let mut fit = true;
-        for ch in span.content.chars() {
-            let width = Span::raw(ch.to_string()).width();
-            if used + width + 1 > max {
-                fit = false;
-                break;
-            }
-            text.push(ch);
-            used += width;
-        }
-        if !text.is_empty() {
-            spans.push(Span::styled(text, style));
-        }
-        if !fit {
-            break;
-        }
-    }
-    spans.push(Span::styled("…", style));
-    Line::from(spans)
-}
-
 /// Blank a popup's area so what's under it doesn't show through, in the
 /// theme's colors for the screen.
 fn clear(frame: &mut Frame, area: Rect, theme: &Theme) {
@@ -832,7 +769,7 @@ mod tests {
             .filter(|line| !line.is_empty())
             .collect();
         assert!(shown[0].ends_with('…'), "got: {:?}", shown);
-        assert!(text_width(&shown[0]) <= 36, "clipped row: {:?}", shown);
+        assert!(cells(&shown[0]) <= 36, "clipped row: {:?}", shown);
         assert_eq!(shown[1], "  hello world");
     }
 
@@ -841,7 +778,7 @@ mod tests {
         // "  1. 123456789012: " is 19 of the 20 columns, leaving no usable
         // hanging-indent room.
         let prefix = "  1. 123456789012: ";
-        assert_eq!(text_width(prefix), 19);
+        assert_eq!(cells(prefix), 19);
         let message = "中文测试中文测试中文测试";
         let lines: Vec<String> = wrap_hanging(prefix, message, 20)
             .into_iter()
@@ -857,7 +794,7 @@ mod tests {
                 "still using hanging indent: {:?}",
                 lines
             );
-            assert!(text_width(line) <= 20, "clipped line: {:?}", lines);
+            assert!(cells(line) <= 20, "clipped line: {:?}", lines);
         }
         let text: String = lines[1..].iter().map(|line| line.trim_start()).collect();
         assert_eq!(text, message, "the wide text was clipped: {:?}", lines);
@@ -918,7 +855,7 @@ mod tests {
             let buffer = terminal.backend().buffer();
             let top: String = (0..screen).map(|x| buffer[(x, 3)].symbol()).collect();
             let border = top.trim();
-            assert_eq!(text_width(border), popup, "at {screen}: {top}");
+            assert_eq!(cells(border), popup, "at {screen}: {top}");
             assert!(
                 border.starts_with("┌ Errors (c clears, Esc closes) ─"),
                 "at {screen}: {top}"

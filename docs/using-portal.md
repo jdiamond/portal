@@ -178,9 +178,9 @@ When not everything fits, what matters least gives way first, shortening with
 
 1. The filter or search being typed, which keeps at least 22 columns and takes
    what the rest leave.
-2. Warnings and messages. Quitting with actions still queued drops them, so the
-   first press only says so, and the second, within five seconds, quits. Opening
-   a prompt takes the warning back.
+2. Warnings and messages. Quitting stops background actions that are running and
+   drops those still queued, so the first press only says so, and the second,
+   within five seconds, quits. Opening a prompt takes the warning back.
 3. The error. Its message shortens and then goes, leaving the item's name,
    which shortens too; then `⚠ 2 · e to show`, then `⚠ 2`. While you're typing a
    filter or search it is only `⚠ 2`, since `e` is text there.

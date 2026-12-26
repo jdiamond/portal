@@ -1,5 +1,6 @@
-/// Which of a view's items the list shows, in what order, and where the cursor
-/// is among them.
+//! Which of a view's items the list shows, in what order, and where the cursor
+//! is among them.
+
 use std::cell::Cell;
 use std::cmp::Ordering;
 
@@ -141,11 +142,6 @@ impl Rows {
     /// Say how many rows fit, which only drawing can tell.
     pub(crate) fn set_rows_on_screen(&self, rows: usize) {
         self.rows_on_screen.set(rows);
-    }
-
-    /// How many rows fit, as of the last draw.
-    pub(crate) fn rows_on_screen(&self) -> usize {
-        self.rows_on_screen.get()
     }
 
     /// How many rows make a screenful, which is one until it has been drawn.
@@ -424,7 +420,7 @@ mod tests {
         assert_eq!(rows.on_screen(), [0; 0], "nothing is drawn yet");
         assert_eq!(rows.screenful(), 1);
         rows.set_rows_on_screen(2);
-        assert_eq!((rows.rows_on_screen(), rows.screenful()), (2, 2));
+        assert_eq!(rows.screenful(), 2);
         assert_eq!(rows.on_screen(), [3, 1]);
         rows.go_to(0);
         assert_eq!(rows.on_screen(), [1, 0]);

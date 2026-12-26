@@ -207,7 +207,7 @@ key_field = "id"
 field = "author"
 "#
     );
-    let asks: [(&str, fn(&mut App)); 4] = [
+    let asks: [(&str, Step); 4] = [
         ("as listed", |_| {}),
         ("filter", |app| {
             app.apply_filter("part9");

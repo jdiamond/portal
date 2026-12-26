@@ -273,7 +273,7 @@ async fn switching_views_keeps_the_search_direction() {
 
     app.open_view("b");
     app.open_view("a");
-    assert_eq!(app.view.name, "a");
+    assert_eq!(app.view.config.name, "a");
     assert_eq!(app.search_direction, SearchDirection::Backward);
     assert_eq!((app.search_text(), app.list_selected()), ("o", 1));
     press(&mut app, KeyCode::Char('n'));

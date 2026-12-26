@@ -1,4 +1,5 @@
-/// Flat list view: all items in a single filterable/sortable list.
+//! Flat list view: all items in a single filterable/sortable list.
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -26,19 +27,19 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     // The frame, and the header if there is one, take from the rows that fit.
     let inner = block.inner(area);
-    let header = u16::from(app.view.table.show_header);
+    let header = u16::from(app.view.config.table.show_header);
     app.set_rows_on_screen(usize::from(inner.height.saturating_sub(header)));
 
     let indices = app.filtered_indices();
-    let columns = &app.view.table.columns;
+    let columns = &app.view.config.table.columns;
 
     // Only the rows that show are prepared. Ratatui, given no offset, scrolls
     // as far as it takes to show the current row at the bottom, so do the same
     // here and hand it just the window.
-    let height = app.rows_on_screen();
-    let current_row = app.current_row();
-    let start = current_row.map_or(0, |row| (row + 1).saturating_sub(height.max(1)));
-    let window = &indices[start.min(indices.len())..(start + height).min(indices.len())];
+    let window = app.window();
+    let current = window
+        .iter()
+        .position(|&index| index == app.list_selected());
 
     // Phase 1: pre-compute cell lines for the rows in the window, highlighting
     // search matches in each cell.
@@ -87,14 +88,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .collect();
 
     let mut table_state = TableState::default();
-    table_state.select(current_row.and_then(|row| row.checked_sub(start)));
+    table_state.select(current);
 
     let mut table = Table::new(rows, widths)
-        .column_spacing(app.view.table.column_spacing)
+        .column_spacing(app.view.config.table.column_spacing)
         .block(block)
         .row_highlight_style(theme.style("current"));
 
-    if app.view.table.show_header {
+    if app.view.config.table.show_header {
         table = table.header(
             Row::new(header_lines.into_iter().map(Cell::from).collect::<Vec<_>>())
                 .style(theme.style("header")),
@@ -417,7 +418,7 @@ width = "auto"
         ))
         .unwrap();
         let mut app = App::new(config, None, None);
-        for name in ["a", "b", "c"] {
+        for name in ["a", "b", "c", "d", "e", "f"] {
             let mut item = crate::item::Item::new(name);
             item.set_value("name", serde_json::Value::String(name.into()));
             app.view.items.push(item);
@@ -431,26 +432,26 @@ width = "auto"
         let lines = (0..height)
             .map(|y| (0..30).map(|x| buffer[(x, y)].symbol()).collect())
             .collect();
-        (lines, app.rows_on_screen())
+        (lines, app.window().len())
     }
 
     #[test]
     fn a_table_is_framed_as_the_border_setting_says() {
         let (full, rows) = screen(None, 6);
-        assert_eq!(full[0], "┌ Things · 3 ── sort: A to Z ┐");
+        assert_eq!(full[0], "┌ Things · 6 ── sort: A to Z ┐");
         assert_eq!(full[1], "│ a                          │");
         assert_eq!(rows, 4);
 
         let (rounded, _) = screen(Some("rounded"), 6);
-        assert_eq!(rounded[0], "╭ Things · 3 ── sort: A to Z ╮");
+        assert_eq!(rounded[0], "╭ Things · 6 ── sort: A to Z ╮");
 
         let (top, rows) = screen(Some("top"), 6);
-        assert_eq!(top[0], "Things · 3 ────── sort: A to Z");
+        assert_eq!(top[0], "Things · 6 ────── sort: A to Z");
         assert_eq!(top[1], format!("{:<30}", "a"));
         assert_eq!(rows, 5);
 
         let (none, rows) = screen(Some("none"), 6);
-        assert_eq!(none[0], "Things · 3        sort: A to Z");
+        assert_eq!(none[0], "Things · 6        sort: A to Z");
         assert_eq!(none[1], format!("{:<30}", "a"));
         assert_eq!(rows, 5);
     }
@@ -644,7 +645,7 @@ width = "auto"
 
         // Nor does a selection take the sort's place.
         app.view.items.truncate(3);
-        app.view.sorts[0].1.label = Some("up".into());
+        app.view.config_mut().sorts[0].label = Some("up".into());
         app.set_filter("");
         app.recompute_cache();
         mark(&mut app, &["0", "1"]);
@@ -714,7 +715,7 @@ width = "auto"
 
         // With room for both, the sort stays beside it.
         app.view.items.truncate(12);
-        app.view.label = "Brew".into();
+        app.view.config_mut().label = Some("Brew".into());
         app.view.marked.retain(|id| id == "item-00");
         app.set_filter("");
         app.recompute_cache();

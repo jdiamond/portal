@@ -15,7 +15,7 @@ fmt-check:
 
 # Lint with clippy (treats warnings as errors)
 clippy:
-    cargo clippy -- -D warnings
+    cargo clippy --all-targets -- -D warnings
 
 # Run all tests
 test:

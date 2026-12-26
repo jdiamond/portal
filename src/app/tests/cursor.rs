@@ -224,7 +224,10 @@ async fn coming_back_to_a_row_the_filter_now_leaves_out_moves_to_the_top() {
     type_keys(&mut app, "jl");
     wait_for_lists(&mut app).await;
     // As details arriving while the view is away would.
-    let view = app.other_views.iter_mut().find(|view| view.name == "v");
+    let view = app
+        .other_views
+        .iter_mut()
+        .find(|view| view.config.name == "v");
     let item = &mut view.unwrap().items[1];
     item.set_value("name", serde_json::Value::String("bee".into()));
     type_keys(&mut app, "[");

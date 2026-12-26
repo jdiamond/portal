@@ -1,21 +1,28 @@
-/// Commands Portal may cancel: those that list, describe, and score items. Each
-/// runs in a session of its own, so cancelling one reaches everything it
-/// started. With no terminal there, a command that tries to prompt fails.
+//! Commands Portal may cancel: those that list, describe, and score items. Each
+//! runs in a session of its own, so cancelling one reaches everything it
+//! started. With no terminal there, a command that tries to prompt fails.
+
 use std::collections::BTreeSet;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use anyhow::{Result, bail};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, ProcessSession};
 use signal_hook::consts::{SIGINT, SIGPIPE};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt};
-use tokio::process::Command;
+use tokio::process::{ChildStdout, Command};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::task::JoinHandle;
 
 /// How much of a command's stderr is kept for error messages.
 pub(crate) const STDERR_LIMIT: usize = 8 * 1024;
+/// How long a command that has ended is given for the rest of its stderr.
+const STDERR_GRACE: Duration = Duration::from_millis(100);
 /// Largest list or score line read into memory.
 pub(crate) const LINE_LIMIT: usize = 64 * 1024;
 /// Largest details output read into memory before parsing JSON.
@@ -25,15 +32,19 @@ pub(crate) const DETAILS_LIMIT: usize = 1024 * 1024;
 static RUNNING: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
 
 fn running() -> MutexGuard<'static, BTreeSet<i32>> {
-    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&RUNNING)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A running command's processes, killed on drop unless it finished.
-pub(crate) struct Group(Option<i32>);
+struct Group(Option<i32>);
 
 impl Group {
     /// The command ended by itself, so leave anything it meant to leave running.
-    pub(crate) fn finished(mut self) {
+    fn finished(mut self) {
         if let Some(group) = self.0.take() {
             running().remove(&group);
         }
@@ -55,93 +66,117 @@ fn kill(group: i32) {
     }
 }
 
-/// Start a command in a session of its own.
-///
-/// A session keeps a command from reaching the terminal, so one that tries to
-/// prompt fails instead of drawing over Portal. It also makes the command the
-/// leader of a group that can be killed as a whole. Starting a command in a
-/// session needs `setsid` between `fork` and `exec`, which is only possible
-/// with `unsafe` code. The standard library's safe `Command::setsid` isn't
-/// stable yet (<https://github.com/rust-lang/rust/issues/105376>), so
-/// `process-wrap` does it (<https://github.com/watchexec/process-wrap>). Once
-/// that is stable, it can go: use `setsid` on the command instead.
-pub(crate) fn spawn(mut command: Command) -> io::Result<(Box<dyn ChildWrapper>, Group)> {
-    command.kill_on_drop(true);
-    let mut command = CommandWrap::from(command);
-    command.wrap(ProcessSession);
-    let child = command.spawn()?;
-    let group = child.id().map(|id| id as i32);
-    if let Some(group) = group {
-        running().insert(group);
+/// A script for `/bin/sh` with nothing to read, run in `cwd` if that is a
+/// directory.
+pub(crate) fn shell(script: &str, env: Vec<(String, String)>, cwd: Option<&Path>) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.arg("-c").arg(script).envs(env).stdin(Stdio::null());
+    if let Some(cwd) = cwd.filter(|path| path.is_dir()) {
+        command.current_dir(cwd);
     }
-    Ok((child, Group(group)))
+    command
 }
 
-/// A finished command's status and bounded output.
-pub(crate) struct Captured {
+/// A command started in a session of its own, which dropping this kills.
+pub(crate) struct Running {
+    child: Box<dyn ChildWrapper>,
+    group: Group,
+    /// The end of what it has written to stderr so far.
+    stderr: Arc<Mutex<Vec<u8>>>,
+    /// Reads stderr until everything that has it open is gone.
+    stderr_reader: JoinHandle<()>,
+}
+
+impl Running {
+    /// Start a command, whose stdout goes to `stdout`.
+    ///
+    /// A session keeps a command from reaching the terminal, so one that tries
+    /// to prompt fails instead of drawing over Portal. It also makes the command
+    /// the leader of a group that can be killed as a whole. Starting a command in
+    /// a session needs `setsid` between `fork` and `exec`, which is only possible
+    /// with `unsafe` code. The standard library's safe `Command::setsid` isn't
+    /// stable yet (<https://github.com/rust-lang/rust/issues/105376>), so
+    /// `process-wrap` does it (<https://github.com/watchexec/process-wrap>). Once
+    /// that is stable, it can go: use `setsid` on the command instead.
+    fn start(mut command: Command, stdout: Stdio) -> io::Result<Self> {
+        command
+            .stdout(stdout)
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut command = CommandWrap::from(command);
+        command.wrap(ProcessSession);
+        let mut child = command.spawn()?;
+        let group = child.id().map(|id| id as i32);
+        if let Some(group) = group {
+            running().insert(group);
+        }
+        let reader = child.stderr().take().expect("piped stderr");
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let tail = stderr.clone();
+        Ok(Self {
+            child,
+            group: Group(group),
+            stderr,
+            stderr_reader: tokio::spawn(async move {
+                read_tail(reader, STDERR_LIMIT, &tail).await;
+            }),
+        })
+    }
+
+    /// Start a command whose stdout is read, and return that too.
+    pub(crate) fn piped(command: Command) -> io::Result<(Self, ChildStdout)> {
+        let mut running = Self::start(command, Stdio::piped())?;
+        let stdout = running.child.stdout().take().expect("piped stdout");
+        Ok((running, stdout))
+    }
+
+    /// Start a command whose stdout is discarded.
+    pub(crate) fn silent(command: Command) -> io::Result<Self> {
+        Self::start(command, Stdio::null())
+    }
+
+    /// Wait for the command to end, leaving alone anything it meant to leave
+    /// running. That may still have stderr open, so once the command itself has
+    /// ended, only a moment is given to what is left to read. It is still read
+    /// after that, or a write to it would end what was left running.
+    pub(crate) async fn finish(mut self) -> io::Result<Finished> {
+        let status = self.child.wait().await?;
+        let _ = tokio::time::timeout(STDERR_GRACE, &mut self.stderr_reader).await;
+        self.group.finished();
+        let stderr = lock(&self.stderr);
+        Ok(Finished {
+            status,
+            stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
+        })
+    }
+}
+
+/// How a command ended, and the end of what it wrote to stderr.
+pub(crate) struct Finished {
     pub status: ExitStatus,
-    pub stdout: Vec<u8>,
-    pub stdout_truncated: bool,
-    pub stderr: Vec<u8>,
+    pub stderr: String,
 }
 
-/// Run a command to completion, keeping a bounded prefix of stdout and a
-/// bounded tail of stderr.
-pub(crate) async fn capture(mut command: Command, stdout_limit: usize) -> io::Result<Captured> {
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (mut child, group) = spawn(command)?;
-    let stdout = child.stdout().take().expect("piped stdout");
-    let stderr = child.stderr().take().expect("piped stderr");
-    let (stdout, stderr) = tokio::join!(
-        read_capped(stdout, stdout_limit),
-        read_tail(stderr, STDERR_LIMIT),
-    );
-    let (stdout, stdout_truncated) = stdout?;
-    let stderr = stderr?;
-    let status = child.wait().await?;
-    group.finished();
-    Ok(Captured {
-        status,
-        stdout,
-        stdout_truncated,
-        stderr,
-    })
+impl Finished {
+    /// An error unless the command succeeded, calling it `what`.
+    pub(crate) fn check(&self, what: &str) -> Result<()> {
+        let Self { status, stderr } = self;
+        match (status.success(), stderr.is_empty()) {
+            (true, _) => Ok(()),
+            (false, true) => bail!("{what} exited with {status}"),
+            (false, false) => bail!("{what} exited with {status}: {stderr}"),
+        }
+    }
 }
 
-/// Run a command whose stdout is discarded, keeping a bounded tail of stderr.
-pub(crate) async fn discard_stdout(mut command: Command) -> io::Result<(ExitStatus, Vec<u8>)> {
-    command.stdout(Stdio::null()).stderr(Stdio::piped());
-    let (mut child, group) = spawn(command)?;
-    let stderr = child.stderr().take().expect("piped stderr");
-    let stderr = read_tail(stderr, STDERR_LIMIT).await?;
-    let status = child.wait().await?;
-    group.finished();
-    Ok((status, stderr))
-}
-
-/// Read `reader` to the end, keeping only its last `limit` bytes.
-pub(crate) async fn read_tail<R: AsyncRead + Unpin>(
-    mut reader: R,
-    limit: usize,
-) -> io::Result<Vec<u8>> {
-    let mut tail = Vec::with_capacity(limit.min(8192));
+/// Read `reader` to the end, keeping only its last `limit` bytes in `tail`.
+async fn read_tail<R: AsyncRead + Unpin>(mut reader: R, limit: usize, tail: &Mutex<Vec<u8>>) {
     let mut buf = [0u8; 8192];
-    loop {
-        let n = reader.read(&mut buf).await?;
-        if n == 0 {
-            return Ok(tail);
-        }
-        if n >= limit {
-            tail.clear();
-            tail.extend_from_slice(&buf[n - limit..n]);
-        } else {
-            tail.extend_from_slice(&buf[..n]);
-            if tail.len() > limit {
-                let excess = tail.len() - limit;
-                tail.copy_within(excess.., 0);
-                tail.truncate(limit);
-            }
-        }
+    while let Ok(n @ 1..) = reader.read(&mut buf).await {
+        let mut tail = lock(tail);
+        tail.extend_from_slice(&buf[..n]);
+        let excess = tail.len().saturating_sub(limit);
+        tail.drain(..excess);
     }
 }
 
@@ -262,7 +297,7 @@ impl Interrupts {
 static INTERRUPTS: LazyLock<Mutex<Interrupts>> = LazyLock::new(Mutex::default);
 
 fn interrupts() -> MutexGuard<'static, Interrupts> {
-    INTERRUPTS.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&INTERRUPTS)
 }
 
 /// Held while commands have the terminal: `Ctrl+C` then stops them and leaves
@@ -340,12 +375,16 @@ pub fn kill_on_signals() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn alive(process: i32) -> bool {
         // Signal 0 only asks whether the process exists.
         rustix::process::Pid::from_raw(process)
             .is_some_and(|process| rustix::process::test_kill_process(process).is_ok())
+    }
+
+    fn kill_process(process: i32) {
+        let process = rustix::process::Pid::from_raw(process).unwrap();
+        rustix::process::kill_process(process, rustix::process::Signal::KILL).unwrap();
     }
 
     async fn eventually(done: impl Fn() -> bool) {
@@ -362,12 +401,10 @@ mod tests {
     async fn cancelling_a_command_kills_what_it_started() {
         let file = std::env::temp_dir().join(format!("portal-group-{}", std::process::id()));
         let _ = std::fs::remove_file(&file);
-        let mut command = Command::new("/bin/sh");
-        command
-            .arg("-c")
-            .arg("sleep 30 & echo $! > \"$FILE\"; wait")
-            .env("FILE", &file);
-        let task = tokio::spawn(async move { capture(command, DETAILS_LIMIT).await });
+        let env = vec![("FILE".to_string(), file.to_string_lossy().into_owned())];
+        let script = "sleep 30 & echo $! > \"$FILE\"; wait";
+        let running = Running::silent(shell(script, env, None)).unwrap();
+        let task = tokio::spawn(running.finish());
         let read = || std::fs::read_to_string(&file).unwrap_or_default();
         eventually(|| read().ends_with('\n')).await;
         let sleep: i32 = read().trim().parse().unwrap();
@@ -377,6 +414,24 @@ mod tests {
 
         eventually(|| !alive(sleep)).await;
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn what_a_command_leaves_running_neither_holds_it_up_nor_ends_with_it() {
+        let script = "sleep 30 & echo $! >&2";
+        let running = Running::silent(shell(script, Vec::new(), None)).unwrap();
+
+        // It inherited stderr, and has that open for as long as it runs.
+        let finished = tokio::time::timeout(Duration::from_secs(5), running.finish())
+            .await
+            .expect("the command has ended")
+            .unwrap();
+
+        assert!(finished.status.success());
+        let sleep: i32 = finished.stderr.parse().unwrap();
+        assert!(alive(sleep));
+        kill_process(sleep);
+        eventually(|| !alive(sleep)).await;
     }
 
     #[test]
@@ -438,11 +493,13 @@ mod tests {
 
     #[tokio::test]
     async fn read_tail_keeps_only_the_end() {
-        let tail = read_tail(&b"abcdef"[..], 3).await.unwrap();
-        assert_eq!(tail, b"def");
+        let tail = Mutex::new(Vec::new());
+        read_tail(&b"abcdef"[..], 3, &tail).await;
+        assert_eq!(*lock(&tail), b"def");
 
-        let tail = read_tail(&b"abcdef"[..], 10).await.unwrap();
-        assert_eq!(tail, b"abcdef");
+        let tail = Mutex::new(Vec::new());
+        read_tail(&b"abcdef"[..], 10, &tail).await;
+        assert_eq!(*lock(&tail), b"abcdef");
     }
 
     #[tokio::test]

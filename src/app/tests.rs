@@ -321,6 +321,14 @@ async fn listed_menu_app(default: &str) -> (App, tempfile::TempDir) {
     (app, temp)
 }
 
+/// Something to do to an app.
+type Step = fn(&mut App);
+
+/// Have the view on screen say this many actions are running.
+fn run_actions(app: &mut App, count: usize) {
+    app.view.actions_running = HashMap::from([("alpha".into(), count)]);
+}
+
 fn press(app: &mut App, code: KeyCode) {
     app.handle_key(KeyEvent::from(code));
 }
@@ -561,8 +569,20 @@ fn filters(temp: &tempfile::TempDir) -> Vec<String> {
         .collect()
 }
 
+/// Go to a view of the file, with these values for its vars.
+fn go_to(app: &mut App, view: &str, with: &[(&str, &str)]) {
+    let with = with
+        .iter()
+        .map(|(var, value)| (var.to_string(), Argument::compile(value).unwrap()));
+    app.goto(&GotoConfig {
+        view: view.into(),
+        with: with.collect(),
+        select: None,
+    });
+}
+
 fn run_named(app: &mut App, name: &str) {
-    let action = app.view.actions[name].clone();
+    let action = app.view.config.actions[name].clone();
     app.run_action(&action);
 }
 
@@ -586,8 +606,13 @@ fn alive(process: i32) -> bool {
         .is_some_and(|process| rustix::process::test_kill_process(process).is_ok())
 }
 
+fn sort_name(app: &App) -> Option<&str> {
+    let (name, _) = app.view.config.sorts.get_index(app.view.active_sort?)?;
+    Some(name)
+}
+
 fn sort_by(app: &mut App, name: &str) {
-    let sort = app.view.sorts.iter().position(|(sort, _)| sort == name);
+    let sort = app.view.config.sorts.get_index_of(name);
     app.apply_sort(Some(sort.expect("there is such a sort")));
 }
 

@@ -1,4 +1,5 @@
-/// What is open over the list, and in what order.
+//! What is open over the list, and in what order.
+
 use crate::keymap::CommandConfig;
 use crate::menu::ActionMenu;
 use crate::ui::scroll::Scroll;
@@ -104,7 +105,6 @@ mod tests {
                     foreground_pause: false,
                     background_limit: BackgroundLimit::default(),
                     invalidates: None,
-                    help: None,
                 },
                 targets: Vec::new(),
             }),

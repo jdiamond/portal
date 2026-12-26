@@ -6,7 +6,7 @@ async fn the_picker_opens_another_file_at_its_first_view() {
         "default_view = \"git\"\n",
         &[("git", "branches worktrees"), ("other", "other")],
     );
-    assert_eq!(app.view.name, "branches");
+    assert_eq!(app.view.config.name, "branches");
 
     press_all(&mut app, &[KeyCode::Char('v')]);
     let menu = app.menu().unwrap();
@@ -16,17 +16,17 @@ async fn the_picker_opens_another_file_at_its_first_view() {
         &[KeyCode::Char('o'), KeyCode::Char('t'), KeyCode::Enter],
     );
     assert!(app.menu().is_none());
-    assert_eq!(app.view.name, "other");
+    assert_eq!(app.view.config.name, "other");
 
     press_all(&mut app, &[KeyCode::Char('v')]);
     press_all(
         &mut app,
         &[KeyCode::Char('g'), KeyCode::Char('i'), KeyCode::Enter],
     );
-    assert_eq!(app.view.name, "branches");
+    assert_eq!(app.view.config.name, "branches");
 
     press_all(&mut app, &[KeyCode::Char('v'), KeyCode::Down, KeyCode::Esc]);
-    assert_eq!(app.view.name, "branches", "Esc cancels");
+    assert_eq!(app.view.config.name, "branches", "Esc cancels");
 }
 
 #[tokio::test]
@@ -89,7 +89,7 @@ async fn the_view_picker_shows_file_labels_and_opens_by_file_name() {
     assert_eq!(menu.visible()[0].label, "Beta View");
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.view.name, "beta");
+    assert_eq!(app.view.config.name, "beta");
     assert_eq!(app.view.file, "beta");
 
     // A broken file falls back to its name in the picker.
@@ -468,7 +468,7 @@ async fn a_view_that_cannot_open_is_reported() {
     );
     press_all(&mut app, &[KeyCode::Char('o'), KeyCode::Enter]);
 
-    assert_eq!(app.view.name, "branches");
+    assert_eq!(app.view.config.name, "branches");
     assert!(app.error_log().is_some());
     assert_eq!(app.errors.len(), 1);
 }
@@ -492,17 +492,20 @@ async fn a_file_opens_on_its_first_visible_view_and_goto_reaches_hidden_ones() {
         "mixed",
     );
 
-    assert_eq!(app.view.name, "shown", "starts on the first visible view");
+    assert_eq!(
+        app.view.config.name, "shown",
+        "starts on the first visible view"
+    );
     press(&mut app, KeyCode::Char('p'));
-    assert_eq!(app.view.name, "secret", "goto reaches a hidden view");
+    assert_eq!(app.view.config.name, "secret", "goto reaches a hidden view");
 
     press(&mut app, KeyCode::Char('['));
-    assert_eq!(app.view.name, "shown");
+    assert_eq!(app.view.config.name, "shown");
     app.open_view("other");
-    assert_eq!(app.view.name, "other");
+    assert_eq!(app.view.config.name, "other");
     app.open_view("mixed");
     assert_eq!(
-        app.view.name, "shown",
+        app.view.config.name, "shown",
         "an already-open file also opens on its first visible view"
     );
 }
@@ -673,7 +676,7 @@ fn the_view_picker_toggles_hidden_files_with_ctrl_h_across_tabs() {
     type_keys(&mut app, "secret");
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.view.name, "visible");
+    assert_eq!(app.view.config.name, "visible");
     assert!(app.error_log().is_some());
     let (_, message) = app.errors.back().unwrap();
     assert!(message.contains("every view"), "{message}");

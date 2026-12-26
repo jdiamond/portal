@@ -17,7 +17,7 @@ fn status_line_at(app: &mut App, width: u16) -> String {
 async fn the_position_follows_the_cursor_through_the_rows_shown() {
     let (mut app, temp) = file_app("bee\nant\ncat\n");
     let by_name = toml::from_str("field = \"name\"").unwrap();
-    app.view.sorts = vec![("name".into(), by_name)];
+    app.view.config_mut().sorts.insert("name".into(), by_name);
     finish_list(&mut app).await;
     assert!(status_line(&mut app).ends_with(" 1 of 3"));
     app.rows.step(1);
@@ -173,7 +173,7 @@ fn barred_app(settings: &str) -> App {
 }
 
 #[test]
-fn the_warning_about_queued_actions_is_whole_at_40_columns() {
+fn the_warning_about_unfinished_actions_is_whole_at_40_columns() {
     let mut app = barred_app("");
     app.set_applied_filter(&"a long filter ".repeat(9));
     app.search_query = "something searched for".into();
@@ -181,14 +181,12 @@ fn the_warning_about_queued_actions_is_whole_at_40_columns() {
     app.notice = Some(("Copied".into(), Instant::now()));
     app.view.lost_selected = Some((2, None));
     app.view.listing = true;
-    for queued in [1, 12, 999] {
-        app.queued_actions.store(queued, Ordering::Relaxed);
+    for unfinished in [1, 12, 999] {
+        run_actions(&mut app, unfinished);
         app.leave_warned = Some(Instant::now());
         let line = status_line(&mut app);
-        assert_eq!(
-            line.trim_end(),
-            format!("Press again to leave and drop {queued} queued")
-        );
+        let warning = format!("{unfinished} unfinished. Press again to leave");
+        assert!(line.starts_with(&warning), "{line}");
     }
     let line = status_line_at(&mut app, 200);
     assert!(
@@ -196,7 +194,7 @@ fn the_warning_about_queued_actions_is_whole_at_40_columns() {
         "where there's room: {line}"
     );
     assert!(
-        line.contains("999 queued actions would be dropped. Press again to leave"),
+        line.contains("999 unfinished actions would be stopped. Press again to leave"),
         "{line}"
     );
 }
@@ -205,7 +203,7 @@ fn the_warning_about_queued_actions_is_whole_at_40_columns() {
 fn opening_a_prompt_withdraws_the_warning_about_leaving() {
     for open in ['=', '/'] {
         let mut app = barred_app("");
-        app.queued_actions.store(2, Ordering::Relaxed);
+        run_actions(&mut app, 2);
         press(&mut app, KeyCode::Char('q'));
         assert!(app.leave_warning().is_some());
 
@@ -390,7 +388,7 @@ fn a_notice_duration_of_zero_shows_none_and_wakes_for_none() {
     assert_eq!(app.footer_text(), None);
     assert_eq!(app.next_wake(), None);
     // Leaving has its own time.
-    app.queued_actions.store(1, Ordering::Relaxed);
+    run_actions(&mut app, 1);
     press(&mut app, KeyCode::Char('q'));
     assert!(app.leave_warning().is_some());
 }
@@ -563,7 +561,7 @@ async fn an_empty_view_whose_listing_failed_doesnt_say_it_found_nothing() {
     assert!(empty.contains("No items found"), "{empty}");
 
     // A long name carries on to the next line.
-    app.view.name = "a-view-with-quite-a-long-name".into();
+    app.view.config_mut().name = "a-view-with-quite-a-long-name".into();
     app.view.list_failed = true;
     let wrapped = screen(&mut app);
     assert!(
@@ -579,7 +577,7 @@ async fn a_view_says_what_empty_means_only_of_a_whole_unfiltered_list() {
     let empty = format!("empty = \"{MEANS}\"");
     // The list command does the filtering here.
     let (mut app, temp) = filtering_app("filter_debounce = 0", "", None);
-    app.view.empty = Some(MEANS.into());
+    app.view.config_mut().empty = Some(MEANS.into());
     app.open_filter_prompt();
     flag(&temp, "hold");
     app.load_view();
@@ -625,7 +623,7 @@ async fn a_view_says_what_empty_means_only_of_a_whole_unfiltered_list() {
     assert!(!shown.contains("No items found"), "{shown}");
 
     // A long one carries on to the next line.
-    app.view.empty = Some("Everything here is up to date, so go outside".into());
+    app.view.config_mut().empty = Some("Everything here is up to date, so go outside".into());
     let shown = screen(&mut app);
     assert!(
         shown.contains("Everything here is up to date, so go"),

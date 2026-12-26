@@ -1,17 +1,22 @@
-/// CEL expressions in view elements, and in what an action hands to a view.
-///
-/// A string field is either literal text or one expression wrapped in curlies,
-/// as in `"{item.branch}"`. Text and expressions don't mix. Expressions are
-/// compiled when the config loads and evaluated while rows are prepared, or when
-/// an action runs, so a mistake in one is a config error, a marker in the row, or
-/// a message.
+//! CEL expressions in view elements, and in what an action hands to a view.
+//!
+//! A string field is either literal text or one expression wrapped in curlies,
+//! as in `"{item.branch}"`. Text and expressions don't mix. Expressions are
+//! compiled when the config loads and evaluated while rows are prepared, or when
+//! an action runs, so a mistake in one is a config error, a marker in the row, or
+//! a message.
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::Result;
+use cel::common::ast::{EntryExpr, Expr, IdedEntryExpr, LiteralValue, operators};
 use cel::objects::{Key, Map};
 use cel::{Context, Env, ExecutionError, Program, Value as Cel};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::item::{FieldValue, Item};
@@ -60,8 +65,6 @@ enum Text {
 #[derive(Debug, Clone)]
 struct Expression {
     program: Arc<Program>,
-    /// Where it was written, for error messages: `views.repos.table...format`.
-    path: String,
     /// The item fields it names, which read as `null` when the item lacks them.
     fields: Vec<String>,
 }
@@ -81,6 +84,8 @@ pub struct Element {
     selector: Text,
     format: Option<Text>,
     class: Option<Text>,
+    /// Where it was written, for error messages: `views.repos.table...`.
+    path: String,
 }
 
 impl Element {
@@ -94,14 +99,19 @@ impl Element {
         if selector.trim().is_empty() {
             anyhow::bail!("{path}.selector: cannot be empty");
         }
+        let compile = |field: &str, source: &str, variables: &[&str]| {
+            Text::compile(source, variables)
+                .map_err(|error| anyhow::anyhow!("{path}.{field}: {error}"))
+        };
         Ok(Self {
-            selector: Text::compile(selector, &format!("{path}.selector"), &["item"])?,
+            selector: compile("selector", selector, &["item"])?,
             format: format
-                .map(|text| Text::compile(text, &format!("{path}.format"), &["item", "value"]))
+                .map(|text| compile("format", text, &["item", "value"]))
                 .transpose()?,
             class: class
-                .map(|text| Text::compile(text, &format!("{path}.class"), &["item", "value"]))
+                .map(|text| compile("class", text, &["item", "value"]))
                 .transpose()?,
+            path: path.to_string(),
         })
     }
 
@@ -123,11 +133,14 @@ impl Element {
     /// As `evaluate`, for an element of a row that shares what its expressions
     /// need of the item.
     pub fn evaluate_in(&self, row: &mut Row, report: &mut impl FnMut(&str, &str)) -> Rendered {
+        let mut report = |field: &str, message: &str| {
+            report(&format!("{}.{field}", self.path), message);
+        };
         let value = match &self.selector {
             Text::Literal(name) => field_value(row.item, name),
             Text::Expression(expression) => match expression.evaluate(row, None) {
                 Ok(value) => value,
-                Err(message) => return error_marker(&expression.path, &message, report),
+                Err(message) => return error_marker("selector", &message, &mut report),
             },
         };
         let mut text = match &self.format {
@@ -135,7 +148,7 @@ impl Element {
             Some(Text::Literal(text)) => text.clone(),
             Some(Text::Expression(expression)) => match expression.evaluate(row, Some(&value)) {
                 Ok(result) => natural(&result),
-                Err(message) => return error_marker(&expression.path, &message, report),
+                Err(message) => return error_marker("format", &message, &mut report),
             },
         };
         let class = match &self.class {
@@ -146,13 +159,13 @@ impl Element {
                 Ok(Cel::Null) => String::new(),
                 Ok(other) => {
                     report(
-                        &expression.path,
+                        "class",
                         &format!("must give a class name or \"\", not {}", natural(&other)),
                     );
                     String::new()
                 }
                 Err(message) => {
-                    report(&expression.path, &message);
+                    report("class", &message);
                     String::new()
                 }
             },
@@ -165,8 +178,8 @@ impl Element {
     }
 }
 
-fn error_marker(path: &str, message: &str, report: &mut impl FnMut(&str, &str)) -> Rendered {
-    report(path, message);
+fn error_marker(field: &str, message: &str, report: &mut impl FnMut(&str, &str)) -> Rendered {
+    report(field, message);
     Rendered {
         text: ERROR_MARKER.into(),
         class: ERROR_CLASS.into(),
@@ -175,32 +188,30 @@ fn error_marker(path: &str, message: &str, report: &mut impl FnMut(&str, &str)) 
 
 impl Text {
     /// Literal text, or the expression inside one pair of curlies spanning it.
-    fn compile(source: &str, path: &str, variables: &[&str]) -> Result<Self> {
+    fn compile(source: &str, variables: &[&str]) -> Result<Self> {
         let Some(inner) = source
             .strip_prefix('{')
             .and_then(|rest| rest.strip_suffix('}'))
         else {
             return Ok(Text::Literal(source.to_string()));
         };
-        Expression::compile(inner, path, variables).map(Text::Expression)
+        Expression::compile(inner, variables).map(Text::Expression)
     }
 }
 
 impl Expression {
-    fn compile(source: &str, path: &str, variables: &[&str]) -> Result<Self> {
+    fn compile(source: &str, variables: &[&str]) -> Result<Self> {
         if source.trim().is_empty() {
-            anyhow::bail!("{path}: the expression between the curlies is empty");
+            anyhow::bail!("the expression between the curlies is empty");
         }
-        let program = Program::compile(source).map_err(|error| {
-            let error = error.to_string();
-            anyhow::anyhow!("{path}: {}", error.trim())
-        })?;
+        let program = Program::compile(source)
+            .map_err(|error| anyhow::anyhow!("{}", error.to_string().trim()))?;
         let references = program.references();
         for variable in references.variables() {
             if !variables.contains(&variable) {
                 let names: Vec<String> = variables.iter().map(|name| format!("`{name}`")).collect();
                 anyhow::bail!(
-                    "{path}: there is no variable `{variable}`; use {}",
+                    "there is no variable `{variable}`; use {}",
                     names.join(" and ")
                 );
             }
@@ -209,13 +220,13 @@ impl Expression {
             // Operators are named like `_+_`, `-_`, `!_` and `@in`.
             let operator = !function.starts_with(|c: char| c.is_alphabetic());
             if !operator && !HELPERS.contains(&function) && ENV.function(function).is_none() {
-                anyhow::bail!("{path}: there is no function `{function}`");
+                anyhow::bail!("there is no function `{function}`");
             }
         }
+        let fields = item_fields(&program.expression().expr);
         Ok(Self {
             program: Arc::new(program),
-            path: path.to_string(),
-            fields: item_fields(source),
+            fields,
         })
     }
 
@@ -289,24 +300,37 @@ fn item_map(item: &Item, named: &[&str]) -> Cel {
     })
 }
 
-/// What an action hands to the view it goes to for one of that view's vars:
-/// literal text, or one expression that sees `item`, the current item, and
-/// `vars`, the vars of the view it goes from, with what it was opened with.
+/// A value an action works out when it runs: literal text, or one expression
+/// that sees `item`, the current item, and `vars`, the vars of the view it runs
+/// in, with what that was opened with. It compiles as the config is read, so a
+/// mistake in it shows then.
 #[derive(Debug, Clone)]
 pub struct Argument {
+    source: String,
     text: Text,
 }
 
 impl Argument {
-    /// Compile what was written at `path`.
-    pub fn compile(source: &str, path: &str) -> Result<Self> {
-        Text::compile(source, path, &["item", "vars"]).map(|text| Self { text })
+    pub fn compile(source: &str) -> Result<Self> {
+        Self::seeing(source, &["item", "vars"])
     }
 
     /// Compile a question to ask before an action runs. As well as `item` and
     /// `vars` it sees `count`, how many items the action will run on.
-    pub fn question(source: &str, path: &str) -> Result<Self> {
-        Text::compile(source, path, &["item", "vars", "count"]).map(|text| Self { text })
+    pub fn question(source: &str) -> Result<Self> {
+        Self::seeing(source, &["item", "vars", "count"])
+    }
+
+    fn seeing(source: &str, variables: &[&str]) -> Result<Self> {
+        Ok(Self {
+            source: source.to_string(),
+            text: Text::compile(source, variables)?,
+        })
+    }
+
+    /// What was written.
+    pub fn source(&self) -> &str {
+        &self.source
     }
 
     /// Whether it reads the current item, so that it can't be worked out with
@@ -425,6 +449,27 @@ impl Argument {
             .program
             .execute(&context)
             .map_err(|error| error.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for Argument {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::compile(&String::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
+// What was written says all there is to compare.
+impl PartialEq for Argument {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+}
+
+impl Eq for Argument {}
+
+impl Hash for Argument {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.source.hash(state);
     }
 }
 
@@ -589,96 +634,56 @@ fn absolute_path(path: &str) -> Result<String, String> {
     Ok(format!("/{}", parts.join("/")))
 }
 
-/// The fields an expression reads off `item`: `item.name` and `item["name"]`.
-/// It looks at the source and not the syntax tree, so a name in a place that
-/// isn't an access only costs a `null` nobody reads.
-fn item_fields(source: &str) -> Vec<String> {
-    let chars: Vec<char> = source.chars().collect();
+/// The fields an expression reads off `item`, as `item.name` or `item["name"]`.
+fn item_fields(expression: &Expr) -> Vec<String> {
     let mut fields = Vec::new();
-    let mut at = 0;
-    // The last thing seen was a `.`, so the next name isn't a variable.
-    let mut after_dot = false;
-    while at < chars.len() {
-        let c = chars[at];
-        if c == '"' || c == '\'' {
-            at = skip_string(&chars, at);
-            after_dot = false;
-        } else if c.is_alphabetic() || c == '_' {
-            let (name, end) = word(&chars, at);
-            at = end;
-            if name == "item" && !after_dot {
-                at = item_access(&chars, at, &mut fields);
+    let mut waiting = vec![expression];
+    while let Some(expression) = waiting.pop() {
+        match expression {
+            Expr::Select(select) => {
+                if is_item(&select.operand.expr) {
+                    fields.push(select.field.clone());
+                }
+                waiting.push(&select.operand.expr);
             }
-            after_dot = false;
-        } else {
-            if !c.is_whitespace() {
-                after_dot = c == '.';
+            Expr::Call(call) => {
+                if let [of, index] = &call.args[..]
+                    && call.func_name == operators::INDEX
+                    && is_item(&of.expr)
+                    && let Expr::Literal(LiteralValue::String(name)) = &index.expr
+                {
+                    fields.push(name.inner().to_string());
+                }
+                waiting.extend(call.target.iter().map(|target| &target.expr));
+                waiting.extend(call.args.iter().map(|arg| &arg.expr));
             }
-            at += 1;
+            Expr::List(list) => waiting.extend(list.elements.iter().map(|item| &item.expr)),
+            Expr::Map(map) => waiting.extend(map.entries.iter().flat_map(entry)),
+            Expr::Struct(made) => waiting.extend(made.entries.iter().flat_map(entry)),
+            // What `all`, `exists`, `map` and `filter` are written out as.
+            Expr::Comprehension(over) => waiting.extend([
+                &over.iter_range.expr,
+                &over.accu_init.expr,
+                &over.loop_cond.expr,
+                &over.loop_step.expr,
+                &over.result.expr,
+            ]),
+            Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => {}
         }
     }
     fields
 }
 
-/// Read `.name` or `["name"]` at `at`, returning where it ends.
-fn item_access(chars: &[char], at: usize, fields: &mut Vec<String>) -> usize {
-    let at = skip_space(chars, at);
-    match chars.get(at) {
-        Some('.') => {
-            let start = skip_space(chars, at + 1);
-            if chars
-                .get(start)
-                .is_some_and(|c| c.is_alphabetic() || *c == '_')
-            {
-                let (name, end) = word(chars, start);
-                fields.push(name);
-                return end;
-            }
-            at
-        }
-        Some('[') => {
-            let start = skip_space(chars, at + 1);
-            if matches!(chars.get(start), Some('"' | '\'')) {
-                let end = skip_string(chars, start);
-                if end >= start + 2 {
-                    fields.push(chars[start + 1..end - 1].iter().collect());
-                }
-                return end;
-            }
-            at
-        }
-        _ => at,
-    }
+fn is_item(expression: &Expr) -> bool {
+    matches!(expression, Expr::Ident(name) if name == "item")
 }
 
-fn word(chars: &[char], at: usize) -> (String, usize) {
-    let end = chars[at..]
-        .iter()
-        .position(|c| !(c.is_alphanumeric() || *c == '_'))
-        .map_or(chars.len(), |length| at + length);
-    (chars[at..end].iter().collect(), end)
-}
-
-fn skip_space(chars: &[char], mut at: usize) -> usize {
-    while chars.get(at).is_some_and(|c| c.is_whitespace()) {
-        at += 1;
+/// What an entry of a map or a struct is worked out from.
+fn entry(entry: &IdedEntryExpr) -> Vec<&Expr> {
+    match &entry.expr {
+        EntryExpr::MapEntry(entry) => vec![&entry.key.expr, &entry.value.expr],
+        EntryExpr::StructField(field) => vec![&field.value.expr],
     }
-    at
-}
-
-/// The end of the string literal that starts at `at`.
-fn skip_string(chars: &[char], at: usize) -> usize {
-    let quote = chars[at];
-    let mut end = at + 1;
-    while let Some(&c) = chars.get(end) {
-        end += 1;
-        if c == '\\' {
-            end += 1;
-        } else if c == quote {
-            break;
-        }
-    }
-    end.min(chars.len())
 }
 
 #[cfg(test)]
@@ -986,14 +991,31 @@ mod tests {
 
     #[test]
     fn it_finds_the_fields_an_expression_reads() {
-        assert_eq!(
-            item_fields(r#"item.a + item . b + item["c"] + "item.d" + other.item.e + item.f.g"#),
-            ["a", "b", "c", "f"]
-        );
+        for (source, expected) in [
+            (
+                r#"item.a + item . b + item["c"] + "item.d" + other.item.e + item.f.g"#,
+                vec!["a", "b", "c", "f"],
+            ),
+            (
+                "item.tags.exists(tag, tag == item.owner)",
+                vec!["owner", "tags"],
+            ),
+            (
+                "[item.a, {'k': item.b}, size(item.c)] != []",
+                vec!["a", "b", "c"],
+            ),
+            ("item.a ? 'x' : -item['b']", vec!["a", "b"]),
+        ] {
+            let program = Program::compile(source).unwrap();
+            let mut fields = item_fields(&program.expression().expr);
+            fields.sort();
+            fields.dedup();
+            assert_eq!(fields, expected, "{source}");
+        }
     }
 
     fn argument(source: &str) -> Argument {
-        Argument::compile(source, "test").unwrap()
+        Argument::compile(source).unwrap()
     }
 
     fn vars(toml: &str) -> toml::Table {
@@ -1056,9 +1078,9 @@ mod tests {
 
     #[test]
     fn an_argument_knows_item_and_vars_and_nothing_else() {
-        let error = Argument::compile("{value}", "views.a.with.b").unwrap_err();
+        let error = Argument::compile("{value}").unwrap_err();
         let error = error.to_string();
-        assert!(error.starts_with("views.a.with.b:"), "{error}");
+        assert!(error.contains("no variable `value`"), "{error}");
         assert!(error.contains("use `item` and `vars`"), "{error}");
         // `vars` is no variable of an element.
         let error = Element::compile("{vars.x}", None, None, "test").unwrap_err();
@@ -1108,7 +1130,7 @@ mod tests {
         let item = item(&[("name", Value::from("alpha"))]);
         let vars = vars("");
         let ask = |source: &str, count| {
-            Argument::question(source, "test")
+            Argument::question(source)
                 .unwrap()
                 .ask(Some(&item), &vars, &[], count)
         };
@@ -1124,7 +1146,7 @@ mod tests {
         );
         assert!(ask("{item.nothing}", 1).unwrap_err().contains("no text"));
         // `count` is for questions, and a `with` has no use for it.
-        let error = Argument::compile("{count}", "test").unwrap_err();
+        let error = Argument::compile("{count}").unwrap_err();
         assert!(error.to_string().contains("no variable `count`"), "{error}");
     }
 

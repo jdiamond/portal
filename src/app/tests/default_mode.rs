@@ -8,10 +8,6 @@ fn leave_prompt(app: &mut App) {
     assert!(app.prompt().is_none());
 }
 
-fn go_to(app: &mut App, view: &str) {
-    app.goto(view, &BTreeMap::new(), None);
-}
-
 #[tokio::test]
 async fn normal_is_the_default_and_opens_no_prompt() {
     for global in ["", r#"default_mode = "normal""#] {
@@ -19,7 +15,7 @@ async fn normal_is_the_default_and_opens_no_prompt() {
         assert!(app.prompt().is_none(), "{global}");
         open(&mut app).await;
         run_named(&mut app, "away");
-        assert_eq!((app.view.name.as_str(), app.typed()), ("w", None));
+        assert_eq!((app.view.config.name.as_str(), app.typed()), ("w", None));
     }
 }
 
@@ -47,13 +43,16 @@ async fn a_view_opened_has_the_prompt_and_one_gone_back_to_does_not() {
     leave_prompt(&mut app);
 
     run_named(&mut app, "away");
-    assert_eq!((app.view.name.as_str(), app.typed()), ("w", Some("")));
+    assert_eq!(
+        (app.view.config.name.as_str(), app.typed()),
+        ("w", Some(""))
+    );
     leave_prompt(&mut app);
 
     app.dispatch_action(Action::Back);
-    assert_eq!((app.view.name.as_str(), app.typed()), ("v", None));
+    assert_eq!((app.view.config.name.as_str(), app.typed()), ("v", None));
     app.dispatch_action(Action::Forward);
-    assert_eq!((app.view.name.as_str(), app.typed()), ("w", None));
+    assert_eq!((app.view.config.name.as_str(), app.typed()), ("w", None));
 }
 
 #[tokio::test]
@@ -73,7 +72,10 @@ async fn a_view_picked_has_the_prompt() {
     assert!(app.prompt().is_none(), "already on screen");
     pick(&mut app, "ot");
 
-    assert_eq!((app.view.name.as_str(), app.typed()), ("other", Some("")));
+    assert_eq!(
+        (app.view.config.name.as_str(), app.typed()),
+        ("other", Some(""))
+    );
 }
 
 #[tokio::test]
@@ -82,7 +84,7 @@ async fn nothing_opens_for_the_view_on_screen_or_a_reload() {
     open(&mut app).await;
     leave_prompt(&mut app);
 
-    go_to(&mut app, "v");
+    go_to(&mut app, "v", &[]);
     assert!(app.prompt().is_none());
     app.dispatch_action(Action::Reload);
     listed(&mut app).await;

@@ -309,7 +309,7 @@ open = { run = "true", help = "Open" }
 
 [keybindings]
 "a" = "action_menu"
-"l" = { shell = "lazygit" }
+"l" = { run = "lazygit" }
 "#,
     )
     .unwrap();
@@ -394,7 +394,7 @@ field = "name"
     .unwrap();
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;
-    assert_eq!(app.view.sort_name(), Some("name"));
+    assert_eq!(sort_name(&app), Some("name"));
     assert_eq!(shown(&app), ["alpha", "beta"]);
 
     press(&mut app, KeyCode::Char('a'));
@@ -416,7 +416,7 @@ field = "name"
     assert_eq!(offered(&app), [("Clear the sort".into(), String::new())]);
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.view.sort_name(), None);
+    assert_eq!(sort_name(&app), None);
     assert_eq!(shown(&app), ["beta", "alpha"]);
 }
 
@@ -604,7 +604,7 @@ field = "name"
     assert_eq!(offered(&app), [("A to Z".into(), String::new())]);
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.view.sort_name(), Some("name"));
+    assert_eq!(sort_name(&app), Some("name"));
 }
 
 #[tokio::test]
@@ -679,10 +679,10 @@ fn every_kind_of_key(default: &str) -> App {
     let config = Config::from_str(&format!(
         r#"{defaults}
 "x" = "open"
-"l" = {{ shell = "lazygit" }}
-"O" = {{ shell = "open .", mode = "background" }}
-"<C-o>" = {{ shell = "open .", mode = "background" }}
-"m" = {{ shell = "echo one\necho two" }}
+"l" = {{ run = "lazygit" }}
+"O" = {{ run = "open .", mode = "background" }}
+"<C-o>" = {{ run = "open .", mode = "background" }}
+"m" = {{ run = "echo one\necho two" }}
 
 [views.v]
 {default}
@@ -702,7 +702,7 @@ open = {{ run = "true", mode = "handoff" }}
 "o" = "open"
 "q" = "open"
 "L" = "reload"
-"s" = {{ shell = "echo view" }}
+"s" = {{ run = "echo view" }}
 
 [views.w.list]
 command = "true"
@@ -841,5 +841,5 @@ async fn an_empty_list_offers_and_runs_the_view_actions_that_need_no_item() {
     cycle_to_tab(&mut app, "Item");
     assert_eq!(offered(&app), [("Go up".into(), "h / <Enter>".into())]);
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.view.name, "w");
+    assert_eq!(app.view.config.name, "w");
 }

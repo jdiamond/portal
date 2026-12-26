@@ -1,15 +1,14 @@
-/// Background workers that run a view's per-item details and action commands.
+//! Background workers that run a view's per-item details and action commands.
+
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Result, bail};
-use tokio::process::Command;
 use tokio::sync::Semaphore;
 
 use crate::item::Item;
-use crate::process;
+use crate::process::{self, Running};
 use crate::updates::UpdateSender;
 use crate::view::{Invalidation, StatusUpdate, parse_details};
 
@@ -30,8 +29,7 @@ pub(crate) struct ActionTarget {
 
 /// Run each target's action, reporting how it went. These run to completion
 /// even if the view is reloaded, since they may be changing things. They start
-/// in the order given, each holding one of the action's `turns`. `queued` counts
-/// those still waiting for a turn, which leaving Portal would drop.
+/// in the order given, each holding one of the action's `turns`.
 pub(crate) fn spawn_action_workers(
     targets: Vec<ActionTarget>,
     tx: UpdateSender,
@@ -39,12 +37,9 @@ pub(crate) fn spawn_action_workers(
     reload: bool,
     invalidates: Option<Invalidation>,
     turns: Arc<Semaphore>,
-    queued: &Arc<AtomicUsize>,
 ) {
-    queued.fetch_add(targets.len(), Ordering::Relaxed);
     // How many are still to finish, so that the last one can say to reload.
     let unfinished = Arc::new(AtomicUsize::new(targets.len()));
-    let queued = queued.clone();
     // One task asks for the turns, one row at a time, since tasks asking each
     // for itself would be served in whatever order they happened to start.
     tokio::spawn(async move {
@@ -52,9 +47,6 @@ pub(crate) fn spawn_action_workers(
             let Ok(permit) = turns.clone().acquire_owned().await else {
                 return;
             };
-            queued.fetch_sub(1, Ordering::Relaxed);
-            // The count is on screen while leaving is being confirmed.
-            tx.wake();
             let tx = tx.clone();
             let unfinished = unfinished.clone();
             let invalidates = invalidates.clone();
@@ -81,26 +73,16 @@ pub(crate) fn spawn_action_workers(
 }
 
 async fn run_action(target: ActionTarget) -> Result<()> {
-    let mut command = Command::new("/bin/sh");
+    let mut command = process::shell(&target.command, target.env, target.cwd.as_deref());
     command
-        .arg("-c")
-        .arg(&target.command)
-        .envs(target.env)
         .env("ITEM", &target.item_id)
-        .env("ITEM_NAME", &target.item_name)
-        .stdin(Stdio::null());
-    if let Some(cwd) = target.cwd.filter(|path| path.is_dir()) {
-        command.current_dir(cwd);
+        .env("ITEM_NAME", &target.item_name);
+    let process::Finished { status, stderr } = Running::silent(command)?.finish().await?;
+    match (status.success(), stderr.is_empty()) {
+        (true, _) => Ok(()),
+        (false, true) => bail!("exited with {status}"),
+        (false, false) => bail!("{stderr}"),
     }
-    let (status, stderr) = process::discard_stdout(command).await?;
-    if !status.success() {
-        let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
-        if stderr.is_empty() {
-            bail!("exited with {status}");
-        }
-        bail!("{stderr}");
-    }
-    Ok(())
 }
 
 /// One item's details command, with its placeholders already filled in.
@@ -142,22 +124,12 @@ pub(crate) fn spawn_details_workers(
 }
 
 async fn run_details(target: DetailsTarget) -> Result<Option<Item>> {
-    let mut command = Command::new("/bin/sh");
-    command
-        .arg("-c")
-        .arg(&target.command)
-        .envs(target.env)
-        .stdin(Stdio::null());
-    if let Some(cwd) = target.cwd.filter(|path| path.is_dir()) {
-        command.current_dir(cwd);
-    }
-    let output = process::capture(command, process::DETAILS_LIMIT).await?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        bail!("details command exited with {}: {stderr}", output.status);
-    }
-    if output.stdout_truncated {
+    let command = process::shell(&target.command, target.env, target.cwd.as_deref());
+    let (running, stdout) = Running::piped(command)?;
+    let (output, truncated) = process::read_capped(stdout, process::DETAILS_LIMIT).await?;
+    running.finish().await?.check("details command")?;
+    if truncated {
         bail!("details output exceeds {} bytes", process::DETAILS_LIMIT);
     }
-    parse_details(&target.item_id, &String::from_utf8_lossy(&output.stdout))
+    parse_details(&target.item_id, &String::from_utf8_lossy(&output))
 }

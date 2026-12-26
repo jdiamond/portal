@@ -6,16 +6,16 @@ async fn sorts_cycle_between_a_field_and_command_scores() {
     finish_list(&mut app).await;
     drain_until(&mut app, |app| !app.view.scores.is_empty()).await;
 
-    assert_eq!(app.view.sort_name(), Some("used"));
+    assert_eq!(sort_name(&app), Some("used"));
     assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
     assert_eq!(app.list_selected(), 2, "the cursor follows the top row");
 
     app.handle_key(KeyEvent::from(KeyCode::Char('s')));
-    assert_eq!(app.view.sort_name(), Some("name"));
+    assert_eq!(sort_name(&app), Some("name"));
     assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
 
     app.handle_key(KeyEvent::from(KeyCode::Char('s')));
-    assert_eq!(app.view.sort_name(), Some("used"));
+    assert_eq!(sort_name(&app), Some("used"));
 }
 
 fn press_s(app: &mut App) {
@@ -26,18 +26,18 @@ fn press_s(app: &mut App) {
 async fn s_from_unsorted_goes_to_the_first_sort_and_cycles() {
     let mut app = sorted_app("");
     finish_list(&mut app).await;
-    assert_eq!(app.view.sort_name(), None);
+    assert_eq!(sort_name(&app), None);
     assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
 
     press_s(&mut app);
-    assert_eq!(app.view.sort_name(), Some("name"));
+    assert_eq!(sort_name(&app), Some("name"));
     assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
 
     press_s(&mut app);
-    assert_eq!(app.view.sort_name(), Some("used"));
+    assert_eq!(sort_name(&app), Some("used"));
 
     press_s(&mut app);
-    assert_eq!(app.view.sort_name(), Some("name"), "cycles around");
+    assert_eq!(sort_name(&app), Some("name"), "cycles around");
 }
 
 #[tokio::test]
@@ -48,7 +48,7 @@ async fn a_score_command_waits_until_its_sort_is_chosen() {
     assert!(app.view.scores.is_empty());
 
     press_s(&mut app);
-    assert_eq!(app.view.sort_name(), Some("name"));
+    assert_eq!(sort_name(&app), Some("name"));
     assert_eq!(app.view.scoring_name(), None);
 
     press_s(&mut app);
@@ -67,13 +67,13 @@ async fn leaving_a_sort_cancels_its_command() {
     finish_list(&mut app).await;
 
     press_s(&mut app);
-    assert_eq!(app.view.sort_name(), Some("name"));
+    assert_eq!(sort_name(&app), Some("name"));
     assert_eq!(app.view.scoring_name(), None);
     press_s(&mut app);
     assert_eq!(app.view.scoring_name(), Some("used"));
     press_s(&mut app);
 
-    assert_eq!(app.view.sort_name(), Some("name"));
+    assert_eq!(sort_name(&app), Some("name"));
     assert_eq!(app.view.scoring_name(), None);
 }
 
@@ -102,7 +102,7 @@ async fn a_view_without_a_default_sort_starts_unsorted() {
     let mut app = sorted_app("");
     finish_list(&mut app).await;
 
-    assert_eq!(app.view.sort_name(), None);
+    assert_eq!(sort_name(&app), None);
     assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
     assert_eq!(ui::bar::sort_title(&app), None);
     assert_eq!(app.view.scoring_name(), None);
@@ -114,7 +114,7 @@ async fn a_view_with_a_default_sort_starts_on_it() {
     let mut app = sorted_app(r#"default_sort = "used""#);
     finish_list(&mut app).await;
 
-    assert_eq!(app.view.sort_name(), Some("used"));
+    assert_eq!(sort_name(&app), Some("used"));
     assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: Popular"));
 }
 
@@ -145,7 +145,7 @@ async fn the_sort_picker_lists_labels_marks_the_current_sort_and_filters_by_labe
     assert_eq!(menu_labels(&app), ["Popular"], "filters by sort name");
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.view.sort_name(), Some("used"));
+    assert_eq!(sort_name(&app), Some("used"));
 
     press(&mut app, KeyCode::Char('S'));
     for c in "name".chars() {
@@ -154,7 +154,7 @@ async fn the_sort_picker_lists_labels_marks_the_current_sort_and_filters_by_labe
     assert_eq!(menu_labels(&app), ["A to Z"], "filters by stable sort name");
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.view.sort_name(), Some("name"));
+    assert_eq!(sort_name(&app), Some("name"));
     assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
 }
 
@@ -185,7 +185,7 @@ async fn the_sort_picker_has_no_current_marker_when_unsorted_and_applies_the_cho
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.view.sort_name(), Some("used"));
+    assert_eq!(sort_name(&app), Some("used"));
 }
 
 #[tokio::test]
@@ -226,7 +226,7 @@ order = "desc"
     assert_eq!(menu.selected, 1, "the current sort is selected");
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.view.sort_name(), Some("used"));
+    assert_eq!(sort_name(&app), Some("used"));
     tokio::time::sleep(Duration::from_millis(100)).await;
     app.drain_status();
     assert_eq!(
@@ -263,7 +263,7 @@ order = "desc"
     .unwrap();
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;
-    assert_eq!(app.view.sort_name(), Some("name"));
+    assert_eq!(sort_name(&app), Some("name"));
     assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
 
     press(&mut app, KeyCode::Char('j'));
@@ -272,7 +272,7 @@ order = "desc"
     assert_eq!(app.list_selected(), 1, "the cursor is on a non-top row");
 
     press(&mut app, KeyCode::Char('u'));
-    assert_eq!(app.view.sort_name(), None);
+    assert_eq!(sort_name(&app), None);
     assert_eq!(ui::bar::sort_title(&app), None);
     assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
     assert_eq!(current(&app), "charlie", "the current item stays current");
@@ -281,11 +281,11 @@ order = "desc"
     assert!(!app.footer_text().unwrap_or_default().contains("Sorting"));
 
     press_s(&mut app);
-    assert_eq!(app.view.sort_name(), Some("name"));
+    assert_eq!(sort_name(&app), Some("name"));
     press_s(&mut app);
     assert_eq!(app.view.scoring_name(), Some("used"));
     press(&mut app, KeyCode::Char('u'));
-    assert_eq!(app.view.sort_name(), None);
+    assert_eq!(sort_name(&app), None);
     assert_eq!(app.view.scoring_name(), None, "the score command stops");
     assert_eq!(ui::bar::sort_title(&app), None);
     assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
@@ -293,7 +293,7 @@ order = "desc"
     assert!(app.errors.is_empty());
 
     press_s(&mut app);
-    assert_eq!(app.view.sort_name(), Some("name"), "the view stays usable");
+    assert_eq!(sort_name(&app), Some("name"), "the view stays usable");
 }
 
 #[tokio::test]
@@ -375,7 +375,7 @@ order = "desc"
     assert_eq!(menu_labels(&app), ["Same"]);
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.view.sort_name(), Some("second"));
+    assert_eq!(sort_name(&app), Some("second"));
     assert_eq!(shown(&app), ["beta", "alpha"]);
 }
 
@@ -400,7 +400,7 @@ command = """printf 'beta\\ncharlie\\nalpha\\n'"""
     for key in ['s', 'S'] {
         app.notice = None;
         press(&mut app, KeyCode::Char(key));
-        assert_eq!(app.view.sort_name(), None);
+        assert_eq!(sort_name(&app), None);
         assert!(app.menu().is_none());
         let after: Vec<String> = shown(&app).into_iter().map(str::to_string).collect();
         assert_eq!(after, before);
@@ -553,7 +553,7 @@ async fn a_vars_sort_lists_again_and_keeps_the_order_printed() {
 
     // `s` cycles through them with the others.
     press(&mut app, KeyCode::Char('s'));
-    assert_eq!(app.view.sort_name(), Some("name"));
+    assert_eq!(sort_name(&app), Some("name"));
     listed(&mut app).await;
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
     press(&mut app, KeyCode::Char('S'));
@@ -637,7 +637,7 @@ async fn expressions_read_what_the_sort_set_and_other_views_dont_get_it() {
     // Going to the same view, with nothing new, is going nowhere.
     run_named(&mut app, "again");
     assert!(app.back.is_empty());
-    assert_eq!(app.view.sort_name(), Some("up"));
+    assert_eq!(sort_name(&app), Some("up"));
 
     // A var of the same name isn't handed what the sort set,
     run_named(&mut app, "away");
@@ -653,7 +653,7 @@ async fn expressions_read_what_the_sort_set_and_other_views_dont_get_it() {
 
     // Coming back shows the sort as it was left, running nothing.
     app.go_back();
-    assert_eq!(app.view.sort_name(), Some("up"));
+    assert_eq!(sort_name(&app), Some("up"));
     assert_eq!(
         (var(&app, "order"), title_of(&app)),
         ("up".into(), "v · 3".into())
@@ -680,7 +680,7 @@ async fn what_a_view_was_opened_with_goes_on_whatever_the_sort_sets() {
     // The sort is no part of which view it is.
     app.go_back();
     run_named(&mut app, "again");
-    assert_eq!(app.view.sort_name(), Some("up"));
+    assert_eq!(sort_name(&app), Some("up"));
     assert_eq!(app.back.len(), 1, "it went nowhere");
 }
 
@@ -787,7 +787,7 @@ async fn going_to_the_same_view_with_what_the_sort_set_opens_another() {
     run_named(&mut app, "there");
     assert_eq!(app.back.len(), 1);
     assert_eq!(app.view.args, [("order".to_string(), "down".to_string())]);
-    assert_eq!(app.view.sort_name(), None);
+    assert_eq!(sort_name(&app), None);
 }
 
 #[tokio::test]

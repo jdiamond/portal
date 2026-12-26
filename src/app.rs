@@ -1,6 +1,7 @@
-/// Top-level App struct and event loop.
-///
-/// Orchestrates: list → details → render → input.
+//! Top-level App struct and event loop.
+//!
+//! Orchestrates: list → details → render → input.
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -8,7 +9,6 @@ use std::io::{self, Read, Write};
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
@@ -30,7 +30,9 @@ use crate::config::{
 };
 use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
-use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, RunOn, ShellMode};
+use crate::keymap::{
+    self, Action, ActionConfig, CommandConfig, Does, GotoConfig, Key, Refresh, RunOn, ShellMode,
+};
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
 use crate::popups::{Confirm, Popup, Popups};
 use crate::process::{self, Foreground};
@@ -106,7 +108,7 @@ struct OpenFile {
     origin: ViewOrigin,
     /// Its views, in the order written, including hidden ones. The first
     /// visible view is the one that opens; hidden views remain for `goto`.
-    views: Vec<ViewConfig>,
+    views: Vec<Arc<ViewConfig>>,
 }
 
 // ── App ───────────────────────────────────────────────────────────────
@@ -156,9 +158,7 @@ pub struct App {
     resting_on: Option<(String, Instant)>,
     /// An item whose refresh was asked for, so it needn't wait for the cursor.
     requested: Option<String>,
-    /// Background actions waiting for a turn.
-    queued_actions: Arc<AtomicUsize>,
-    /// When leaving was last refused because of them.
+    /// When leaving was last refused because of unfinished actions.
     leave_warned: Option<Instant>,
     /// Something to tell the user for a moment.
     notice: Option<(String, Instant)>,
@@ -190,11 +190,11 @@ impl App {
         let theme = Theme::resolve(&config.themes, &theme_name);
         let open_file = OpenFile::new(
             &config.file,
-            config.view_configs(),
+            config.views.clone(),
             config.file_label.clone(),
             config.file_origin,
         );
-        let mut view = View::with_wake(config.active_view(), Wake::default());
+        let mut view = View::opened(config.active_view(), Wake::default(), Vec::new());
         view.file = config.file.clone();
         let keymap = keymap_for_view(&config, &view);
         // A startup filter is in effect from the start, whenever typed ones are.
@@ -235,7 +235,6 @@ impl App {
             notice: None,
             redraw: true,
             drawn_bars: Vec::new(),
-            queued_actions: Arc::default(),
             leave_warned: None,
             search_direction: SearchDirection::Forward,
             errors: VecDeque::new(),
@@ -282,7 +281,7 @@ impl App {
     /// setting, else the config's, else as it is typed.
     fn filter_on(&self) -> FilterOn {
         self.session_filter_on
-            .or(self.view.filter_on)
+            .or(self.view.config.filter_on)
             .or(self.config.filter_on)
             .unwrap_or_default()
     }
@@ -294,7 +293,11 @@ impl App {
 
     /// How long typing pauses before the filter applies as you type.
     fn filter_debounce(&self) -> Duration {
-        let milliseconds = self.view.filter_debounce.or(self.config.filter_debounce);
+        let milliseconds = self
+            .view
+            .config
+            .filter_debounce
+            .or(self.config.filter_debounce);
         // Running the list command for every key is worth a pause by itself.
         let unset = match self.view.filter_var() {
             Some(_) => LIST_FILTER_DEBOUNCE_MS,
@@ -341,7 +344,7 @@ impl App {
 
     /// How the table is framed: the view's choice, else the config's.
     pub(crate) fn border(&self) -> crate::config::Border {
-        self.view.table.border.unwrap_or(self.config.border)
+        self.view.config.table.border.unwrap_or(self.config.border)
     }
 
     /// Access the resolved theme.
@@ -381,12 +384,12 @@ impl App {
         if self.no_startup_actions || self.config.disable_startup_single_match_action {
             return None;
         }
-        match &self.view.startup_single_match_action {
+        match &self.view.config.startup_single_match_action {
             Some(ViewStartupAction::Disabled) => None,
             Some(ViewStartupAction::Action(name)) => Some(name),
             None => match self.config.startup_single_match_action {
                 Some(false) => None,
-                Some(true) | None => self.view.default_action.as_deref(),
+                Some(true) | None => self.view.config.default_action.as_deref(),
             },
         }
     }
@@ -395,8 +398,8 @@ impl App {
     /// unconfirmed handoff commands are safe to run without showing anything.
     fn jump_action(&self) -> Option<CommandConfig> {
         let name = self.startup_action_name()?;
-        match self.command(name)? {
-            ActionConfig::Shell(command)
+        match &self.view.config.actions.get(name)?.does {
+            Does::Run(command)
                 if command.mode == ShellMode::Handoff && command.confirm.is_none() =>
             {
                 Some(command.clone())
@@ -553,13 +556,13 @@ impl App {
         {
             by(left);
         }
-        if self.queued_actions.load(Ordering::Relaxed) > 0
+        if self.unfinished_actions() > 0
             && let Some(at) = self.leave_warned
             && let Some(left) = LEAVE_CONFIRM.checked_sub(at.elapsed())
         {
             by(left);
         }
-        if matches!(self.view.details_load, DetailsLoad::Current)
+        if matches!(self.view.config.details_load(), DetailsLoad::Current)
             && let Some((_, since)) = &self.resting_on
             && let Some(left) = CURSOR_REST.checked_sub(since.elapsed())
         {
@@ -625,7 +628,7 @@ impl App {
             self.resting_on = current.clone().map(|id| (id, Instant::now()));
         }
         // While rows are being waited for, those on screen may yet change.
-        if self.view.details.is_none() || self.view.stale.is_empty() || self.loading() {
+        if self.view.config.details.is_none() || self.view.stale.is_empty() || self.loading() {
             return false;
         }
         let free = workers::DETAILS_CONCURRENCY.saturating_sub(self.view.details_running.len());
@@ -654,7 +657,7 @@ impl App {
 
     /// The items the view's load setting asks for, most urgent first.
     fn wanted_details(&self) -> Vec<usize> {
-        match self.view.details_load {
+        match self.view.config.details_load() {
             DetailsLoad::Visible => self.rows.on_screen().to_vec(),
             DetailsLoad::All => {
                 let mut indices = self.rows.on_screen().to_vec();
@@ -683,9 +686,9 @@ impl App {
         self.rows.cursor_row()
     }
 
-    /// How many rows fit, as of the last draw.
-    pub(crate) fn rows_on_screen(&self) -> usize {
-        self.rows.rows_on_screen()
+    /// The items of the rows on screen, by index.
+    pub(crate) fn window(&self) -> &[usize] {
+        self.rows.on_screen()
     }
 
     /// Say how many rows fit, as the list does while it draws.
@@ -773,7 +776,6 @@ impl App {
             action.refresh == Refresh::List,
             invalidation,
             action.background_limit.turns(),
-            &self.queued_actions,
         );
     }
 
@@ -865,7 +867,7 @@ impl App {
     /// with the cursor, until the new list takes its place, which it does at its
     /// first row where the rows were listed for other vars.
     fn load_view(&mut self) {
-        let name = self.view.name.clone();
+        let name = self.view.config.name.clone();
         if let Err(error) = self.view.start_listing() {
             self.show_list_failure();
             self.push_error(name, error.to_string());
@@ -978,11 +980,20 @@ impl App {
             .then_some(count)
     }
 
-    /// How many queued actions another try at leaving would drop, while the
+    /// How many background actions are running or waiting for a turn, in any
+    /// view.
+    fn unfinished_actions(&self) -> usize {
+        std::iter::once(&self.view)
+            .chain(&self.other_views)
+            .flat_map(|view| view.actions_running.values())
+            .sum()
+    }
+
+    /// How many unfinished actions another try at leaving would stop, while the
     /// warning about that waits to be confirmed.
     pub(crate) fn leave_warning(&self) -> Option<usize> {
-        let queued = self.queued_actions.load(Ordering::Relaxed);
-        (queued > 0 && self.leave_pending()).then_some(queued)
+        let unfinished = self.unfinished_actions();
+        (unfinished > 0 && self.leave_pending()).then_some(unfinished)
     }
 
     /// The key that opens the error log, if one does.
@@ -997,9 +1008,12 @@ impl App {
             let loaded = self.view.loaded();
             // A reload's count would sit oddly under the rows already listed.
             Some(if self.view.items.len() > loaded {
-                format!("{spinner} Reloading {}...", self.view.name)
+                format!("{spinner} Reloading {}...", self.view.config.name)
             } else {
-                format!("{spinner} Loading {}... ({loaded} found)", self.view.name)
+                format!(
+                    "{spinner} Loading {}... ({loaded} found)",
+                    self.view.config.name
+                )
             })
         } else if self.view.is_busy() {
             Some(format!(
@@ -1046,7 +1060,7 @@ impl App {
     /// Refresh the details of the item under the cursor. Without details there
     /// is nothing to refresh, so this does nothing.
     fn refresh_current(&mut self) {
-        if self.view.details.is_none() {
+        if self.view.config.details.is_none() {
             return;
         }
         let Some(id) = self.current_item().map(|item| item.id.clone()) else {
@@ -1060,7 +1074,7 @@ impl App {
     /// on, without listing again. Without details there is nothing
     /// to refresh, so this does nothing.
     fn refresh(&mut self) {
-        if self.view.details.is_none() {
+        if self.view.config.details.is_none() {
             return;
         }
         let matching = self.rows.indices().to_vec();
@@ -1177,7 +1191,9 @@ impl App {
             outcome.errors.extend(errors);
             outcome.invalidations.extend(invalidations);
             if reload && let Err(error) = view.start_listing() {
-                outcome.errors.push((view.name.clone(), error.to_string()));
+                outcome
+                    .errors
+                    .push((view.config.name.clone(), error.to_string()));
             }
         }
         outcome
@@ -1192,15 +1208,15 @@ impl App {
         let Some(invalidates) = &action.invalidates else {
             return Ok(None);
         };
-        let Some(source) = &invalidates.item else {
+        let Some(item_ids) = &invalidates.item else {
             return Ok(Some(Invalidation {
                 view: invalidates.view.clone(),
                 items: None,
             }));
         };
-        let argument = Argument::compile(source, "invalidates.item").map_err(|e| e.to_string())?;
-        let ids = argument
-            .evaluate_ids(Some(item), &self.own_vars(), &self.view.current_args())
+        let (vars, args) = (&self.view.config.vars, self.view.current_args());
+        let ids = item_ids
+            .evaluate_ids(Some(item), vars, &args)
             .map_err(|message| format!("invalidates.item: {message}"))?;
         Ok(Some(Invalidation {
             view: invalidates.view.clone(),
@@ -1211,7 +1227,7 @@ impl App {
     /// Make stale what an action changed in the views of its file, wherever
     /// they are: the rows to run again, or the whole list.
     fn invalidate(&mut self, file: &str, invalidation: Invalidation) {
-        let named = |view: &View| view.file == file && view.name == invalidation.view;
+        let named = |view: &View| view.file == file && view.config.name == invalidation.view;
         let rows = |view: &mut View, ids: &[String]| {
             let indices: Vec<usize> = ids.iter().filter_map(|id| view.index_of(id)).collect();
             view.mark_stale(indices);
@@ -1499,7 +1515,7 @@ impl App {
         let behind = if self.view.whole { behind } else { &[] };
         let matches = |&index: &&usize| {
             let cells = self.view.cells(&self.view.items[*index], &self.reports);
-            ui::item_matches_search(&self.view.table.columns, &cells, &self.search_query)
+            ui::item_matches_search(&self.view.config.table.columns, &cells, &self.search_query)
         };
         let found = match direction {
             SearchDirection::Forward => ahead.iter().chain(behind).find(matches),
@@ -1766,72 +1782,39 @@ impl App {
             Action::DefaultAction => match self.default_action() {
                 Some(action) => self.run_action(&action),
                 // Only where there is something to act with.
-                None if !self.view.actions.is_empty() => self.open_action_menu(),
+                None if !self.view.config.actions.is_empty() => self.open_action_menu(),
                 None => {}
             },
             Action::ActionMenu => self.open_action_menu(),
-            Action::Goto {
-                view, with, select, ..
-            } => self.goto(&view, &with, select.as_deref()),
-            Action::Copy { value, .. } => self.copy_value(&value),
-            Action::Shell {
-                command,
-                mode,
-                refresh,
-                run_on,
-                confirm,
-                foreground_pause,
-                background_limit,
-                invalidates,
-                help,
-            } => self.run_command(&CommandConfig {
-                run: command,
-                mode,
-                refresh,
-                run_on,
-                confirm,
-                foreground_pause,
-                background_limit,
-                invalidates,
-                help,
-            }),
+            Action::Custom(action) => self.run_action(&action),
         }
     }
 
-    /// An action of the current view.
-    fn command(&self, name: &str) -> Option<&ActionConfig> {
-        self.view.actions.get(name)
-    }
-
-    fn default_action(&self) -> Option<ActionConfig> {
-        let name = self.view.default_action.as_deref()?;
-        self.command(name).cloned()
+    fn default_action(&self) -> Option<Arc<ActionConfig>> {
+        let name = self.view.config.default_action.as_deref()?;
+        self.view.config.actions.get(name).cloned()
     }
 
     /// Do what an action says, for the current item.
     fn run_action(&mut self, action: &ActionConfig) {
-        match action {
-            ActionConfig::Shell(command) => self.run_command(command),
-            ActionConfig::Goto(goto) => self.goto(&goto.view, &goto.with, goto.select.as_deref()),
-            ActionConfig::Copy(copy) => self.copy_value(&copy.copy),
+        match &action.does {
+            Does::Run(command) => self.run_command(command),
+            Does::Goto(goto) => self.goto(goto),
+            Does::Copy(value) => self.copy_value(value),
         }
     }
 
     /// Copy a literal or expression for the current item to the clipboard.
     /// Copying is about one item, so it does nothing when there is none and
     /// failures go to the error log.
-    fn copy_value(&mut self, source: &str) {
+    fn copy_value(&mut self, value: &Argument) {
         let Some(item) = self.current_item().cloned() else {
             return;
         };
         self.rows.hold();
         let name = item.display_name().to_string();
-        let argument = match Argument::compile(source, "copy") {
-            Ok(argument) => argument,
-            Err(error) => return self.report(name, error),
-        };
-        let vars = self.own_vars();
-        let text = match argument.evaluate(Some(&item), &vars, &self.view.current_args()) {
+        let vars = &self.view.config.vars;
+        let text = match value.evaluate(Some(&item), vars, &self.view.current_args()) {
             Ok(text) => text,
             Err(message) => {
                 return self.report(name, anyhow::anyhow!("copy: {message}"));
@@ -1885,18 +1868,15 @@ impl App {
             }
             return;
         }
-        if action.confirm.is_some() {
-            return self.ask(action, &targets);
+        match &action.confirm {
+            Some(question) => self.ask(question, action, targets),
+            None => self.run_confirmed(action, &targets),
         }
-        self.run_confirmed(action, &targets);
     }
 
     /// Put the question an action asks about these rows on screen. The answer
     /// decides whether it runs.
-    fn ask(&mut self, action: &CommandConfig, targets: &[usize]) {
-        let Some(question) = &action.confirm else {
-            return;
-        };
+    fn ask(&mut self, question: &Argument, action: &CommandConfig, targets: Vec<usize>) {
         // About the current item if the action runs on it, or else the first
         // row it will run on.
         let cursor = self.rows.cursor();
@@ -1906,30 +1886,22 @@ impl App {
             targets.first().copied()
         };
         let item = about.and_then(|index| self.view.items.get(index)).cloned();
-        let text = match Argument::question(question, "confirm") {
-            Ok(question) => {
-                let (vars, args) = (self.own_vars(), self.view.current_args());
-                question.ask(item.as_ref(), &vars, &args, targets.len())
-            }
-            Err(error) => Err(error.to_string()),
-        };
-        match text {
+        let (vars, args) = (&self.view.config.vars, self.view.current_args());
+        match question.ask(item.as_ref(), vars, &args, targets.len()) {
             Ok(question) => {
                 // What it runs on is decided now, whatever the answer takes.
-                let action = CommandConfig {
-                    confirm: None,
-                    ..action.clone()
-                };
                 self.popups.open(Popup::Confirm(Confirm {
                     question,
                     scroll: Scroll::default(),
-                    action,
-                    targets: targets.to_vec(),
+                    action: action.clone(),
+                    targets,
                 }));
             }
             Err(message) => {
-                let name =
-                    item.map_or_else(|| self.view.name.clone(), |item| item.display_name().into());
+                let name = item.map_or_else(
+                    || self.view.config.name.clone(),
+                    |item| item.display_name().into(),
+                );
                 self.report(name, anyhow::anyhow!("confirm: {message}"));
             }
         }
@@ -1987,11 +1959,11 @@ impl App {
     /// item, for the view or session, and app-wide. All of them show first.
     fn open_action_menu(&mut self) {
         let heading = self.current_item().map_or_else(
-            || self.view.label.clone(),
+            || self.view.config.display_label().to_string(),
             |item| item.display_name().to_string(),
         );
         let mut entries = self.item_entries();
-        let has_details = self.view.details.is_some();
+        let has_details = self.view.config.details.is_some();
         for (_, action, group) in keymap::BUILTINS {
             if !has_details && matches!(action, Action::Refresh | Action::RefreshCurrent) {
                 continue;
@@ -2024,8 +1996,8 @@ impl App {
     }
 
     /// The action-picker entries for the current item: the view's actions, the
-    /// default one first, then the commands bound straight to a key. With no
-    /// item, only the `view` actions that read none can do anything.
+    /// default one first, then those written where a key is bound. With no item,
+    /// only the `view` actions that read none can do anything.
     fn item_entries(&self) -> Vec<MenuEntry> {
         let entry = |label: String, keys: String, action: Action| MenuEntry {
             label,
@@ -2034,41 +2006,34 @@ impl App {
             group: Some(MenuGroup::Item),
             hidden: false,
         };
+        // Only what goes elsewhere may do without an item.
         let has_item = self.current_item().is_some();
-        let default = self.view.default_action.as_ref();
-        let mut names: Vec<&String> = self.view.actions.keys().collect();
-        names.sort_by_key(|name| Some(*name) != default);
+        let offered = |action: &ActionConfig| has_item || !action.needs_item();
+        let default = self.view.config.default_action.as_ref();
+        let mut actions: Vec<_> = self.view.config.actions.iter().collect();
+        actions.sort_by_key(|(name, _)| Some(*name) != default);
         let mut entries = Vec::new();
+        // What each does, whatever its `help` calls it.
         let mut named = HashSet::new();
-        for name in names {
-            let Some(command) = self.command(name) else {
-                continue;
-            };
-            let goes_without_item = || match command {
-                ActionConfig::Goto(goto) => goto_arguments(&goto.with, goto.select.as_deref())
-                    .is_ok_and(|(_, needs_item)| !needs_item),
-                ActionConfig::Shell(_) | ActionConfig::Copy(_) => false,
-            };
-            if !has_item && !goes_without_item() {
+        for (name, action) in actions {
+            if !offered(action) {
                 continue;
             }
-            let action = Action::from(command);
-            // Two actions may share a script and differ in how it runs.
-            let does = action.clone().unlabelled();
             let keys = keymap::keys_for(&self.keymap, |bound| match bound {
                 Action::DefaultAction => Some(name) == default,
-                bound => bound.clone().unlabelled() == does,
+                Action::Custom(bound) => bound.does == action.does,
+                _ => false,
             });
-            named.insert(does);
-            let label = command.help().map_or_else(|| name.clone(), str::to_string);
-            entries.push(entry(label, keys, action));
+            named.insert(&action.does);
+            let label = action.help.clone().unwrap_or_else(|| name.clone());
+            entries.push(entry(label, keys, Action::Custom(action.clone())));
         }
-        for (action, keys) in keymap::bound_commands(&self.keymap) {
-            if has_item && !named.contains(&action.clone().unlabelled()) {
+        for (action, keys) in keymap::bound_actions(&self.keymap) {
+            if offered(action) && !named.contains(&action.does) {
                 // A command of several lines is one entry.
                 let label = action.desc();
                 let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
-                entries.push(entry(label, keys, action.clone()));
+                entries.push(entry(label, keys, Action::Custom(action.clone())));
             }
         }
         entries
@@ -2099,6 +2064,7 @@ impl App {
             MenuOutcome::Run(MenuTarget::Sort(name)) => {
                 if let Some(sort) = self
                     .view
+                    .config
                     .sorts
                     .iter()
                     .position(|(sort_name, _)| *sort_name == name)
@@ -2117,10 +2083,10 @@ impl App {
     /// Hidden files appear only when the show-hidden toggle is on.
     fn open_view_picker(&mut self) {
         let mut views: BTreeMap<String, (String, ViewOrigin, bool)> =
-            match self.config.available_entries_with_hidden() {
+            match self.config.available_entries() {
                 Ok(entries) => entries
                     .into_iter()
-                    .map(|(name, label, origin, hidden)| (name, (label, origin, hidden)))
+                    .map(|entry| (entry.name, (entry.label, entry.origin, entry.hidden)))
                     .collect(),
                 Err(error) => return self.report("views".into(), error),
             };
@@ -2205,12 +2171,13 @@ impl App {
 
     /// Offer the view's sorts, by label, with the one in effect marked.
     fn open_sort_picker(&mut self) {
-        if self.view.sorts.is_empty() {
+        if self.view.config.sorts.is_empty() {
             self.no_sorts();
             return;
         }
         let entries: Vec<MenuEntry> = self
             .view
+            .config
             .sorts
             .iter()
             .enumerate()
@@ -2285,7 +2252,7 @@ impl App {
             Some(file) => file.name.clone(),
             None => {
                 let origin = self.config.origin_of(name).unwrap_or(ViewOrigin::Yours);
-                match self.config.open_with_label(name) {
+                match self.config.open(name) {
                     Ok((file, configs, label)) => {
                         if !configs.iter().any(|view| !view.hidden) {
                             return self.report(
@@ -2328,27 +2295,18 @@ impl App {
             .expect("a location's file is open")
     }
 
-    /// The vars of the view on screen, as its file defines them.
-    fn own_vars(&self) -> toml::Table {
-        self.open_file(&self.view.file)
-            .views
-            .iter()
-            .find(|candidate| candidate.name == self.view.name)
-            .map(|config| config.vars.clone())
-            .unwrap_or_default()
-    }
-
     /// Open another view of this file, with values worked out from the current
     /// item and this view's vars, and the cursor on the item `select` names.
-    fn goto(&mut self, view: &str, with: &BTreeMap<String, String>, select: Option<&str>) {
+    fn goto(&mut self, goto: &GotoConfig) {
+        let GotoConfig { view, with, select } = goto;
         let file = self.view.file.clone();
         let Some(target) = self
             .open_file(&file)
             .views
             .iter()
-            .find(|candidate| candidate.name == view)
+            .find(|candidate| candidate.name == *view)
         else {
-            return self.report(view.into(), anyhow::anyhow!("there is no view `{view}`"));
+            return self.report(view.clone(), anyhow::anyhow!("there is no view `{view}`"));
         };
         // What this view was opened with carries over to the ones it declares.
         let carried = self.view.carried_args();
@@ -2358,39 +2316,33 @@ impl App {
             .filter(|(var, _)| opened_with(var) && target.vars.contains_key(var))
             .cloned()
             .collect();
-        let (arguments, needs_item) = match goto_arguments(with, select) {
-            Ok(compiled) => compiled,
-            Err(error) => return self.report(view.into(), error),
-        };
         let item = self.current_item().cloned();
-        if item.is_none() && needs_item {
+        if item.is_none() && goto.needs_item() {
             return;
         }
-        let own = self.own_vars();
-        let current = self.view.current_args();
-        let mut select = None;
-        for (path, var, argument) in arguments {
-            let value = match argument.evaluate_optional(item.as_ref(), &own, &current) {
-                Ok(value) => value,
-                Err(message) => {
-                    return self.report(view.into(), anyhow::anyhow!("{path}: {message}"));
+        let (own, current) = (&self.view.config.vars, self.view.current_args());
+        let value = |argument: &Argument| argument.evaluate_optional(item.as_ref(), own, &current);
+        for (var, argument) in with {
+            let message = match value(argument) {
+                Ok(Some(value)) if value.contains('\0') => {
+                    "holds a NUL, which can't be passed on".to_string()
                 }
-            };
-            // A cursor with nowhere to go is no reason to stay put.
-            let Some(var) = var else {
-                select = value;
-                continue;
-            };
-            let message = match value {
-                None => "gave no value (`null`)",
-                Some(value) if value.contains('\0') => "holds a NUL, which can't be passed on",
-                Some(value) => {
+                Ok(Some(value)) => {
                     args.insert(var.clone(), value);
                     continue;
                 }
+                Ok(None) => "gave no value (`null`)".to_string(),
+                Err(message) => message,
             };
-            return self.report(view.into(), anyhow::anyhow!("{path}: {message}"));
+            return self.report(view.clone(), anyhow::anyhow!("with.{var}: {message}"));
         }
+        // A cursor with nowhere to go is no reason to stay put.
+        let select = match select.as_ref().map(value).transpose() {
+            Ok(select) => select.flatten(),
+            Err(message) => {
+                return self.report(view.clone(), anyhow::anyhow!("select: {message}"));
+            }
+        };
         let target = Location {
             file,
             view: view.to_string(),
@@ -2572,12 +2524,12 @@ impl App {
     }
 
     fn next_sort(&mut self) {
-        if self.view.sorts.is_empty() {
+        if self.view.config.sorts.is_empty() {
             self.no_sorts();
             return;
         }
         let next = match self.view.active_sort {
-            Some(active) => (active + 1) % self.view.sorts.len(),
+            Some(active) => (active + 1) % self.view.config.sorts.len(),
             None => 0,
         };
         self.apply_sort(Some(next));
@@ -2622,8 +2574,8 @@ impl App {
     /// The widest each column's content has been, counting these widths.
     pub(crate) fn widest_content(&self, now: Vec<usize>) -> Vec<usize> {
         let mut seen = self.auto_widths.borrow_mut();
-        if seen.0 != self.view.name {
-            *seen = (self.view.name.clone(), Vec::new());
+        if seen.0 != self.view.config.name {
+            *seen = (self.view.config.name.clone(), Vec::new());
         }
         seen.1.resize(now.len(), 0);
         for (seen, now) in seen.1.iter_mut().zip(now) {
@@ -2688,10 +2640,10 @@ impl App {
         }
     }
 
-    /// Whether to leave now. Leaving drops actions that haven't started, so the
-    /// first attempt only says so.
+    /// Whether to leave now. Leaving stops the actions still running and drops
+    /// those yet to start, so the first attempt only says so.
     fn may_leave(&mut self) -> bool {
-        if self.queued_actions.load(Ordering::Relaxed) == 0 || self.leave_pending() {
+        if self.unfinished_actions() == 0 || self.leave_pending() {
             return true;
         }
         self.leave_warned = Some(Instant::now());
@@ -2743,7 +2695,7 @@ impl App {
     /// Move the mistakes found in element expressions to the error list.
     pub(crate) fn collect_reports(&mut self) {
         for message in self.reports.take() {
-            let name = self.view.name.clone();
+            let name = self.view.config.name.clone();
             self.push_error(name, message);
         }
     }
@@ -2766,33 +2718,6 @@ impl App {
 fn closes_popup(key: KeyEvent) -> bool {
     let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
     key.code == KeyCode::Esc || ctrl_c
-}
-
-/// A compiled `with` or `select` value of a `view` action: its path, the var it
-/// sets, if it's a `with` value, and the expression.
-type GotoArgument<'a> = (String, Option<&'a String>, Argument);
-
-/// The `with` and `select` values of a `view` action, compiled. The flag says
-/// whether any reads the current item, so that the action can't go anywhere
-/// without one.
-fn goto_arguments<'a>(
-    with: &'a BTreeMap<String, String>,
-    select: Option<&str>,
-) -> Result<(Vec<GotoArgument<'a>>, bool)> {
-    let mut arguments = Vec::new();
-    for (var, source) in with {
-        let path = format!("with.{var}");
-        let argument = Argument::compile(source, &path)?;
-        arguments.push((path, Some(var), argument));
-    }
-    if let Some(select) = select {
-        let argument = Argument::compile(select, "select")?;
-        arguments.push(("select".to_string(), None, argument));
-    }
-    let needs_item = arguments
-        .iter()
-        .any(|(_, _, argument)| argument.needs_item());
-    Ok((arguments, needs_item))
 }
 
 /// Join what several items of one action make stale: the rows of the same view,
@@ -2829,7 +2754,8 @@ async fn sleep_for(wait: Option<Duration>) {
 /// whose command could not be built.
 fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> {
     let mut errors = Vec::new();
-    let (Some(template), Some(tx)) = (view.details.clone(), view.status_tx.clone()) else {
+    let config = view.config.clone();
+    let (Some(details), Some(tx)) = (&config.details, view.status_tx.clone()) else {
         return errors;
     };
     let env = view.env();
@@ -2838,7 +2764,7 @@ fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> 
         let Some(item) = view.items.get_mut(index) else {
             continue;
         };
-        match interpolate_command(&template, item) {
+        match interpolate_command(&details.command, item) {
             Ok(command) => {
                 view.stale.remove(&item.id);
                 view.details_running.insert(item.id.clone());
@@ -2871,13 +2797,13 @@ fn item_path(item: &Item) -> Option<PathBuf> {
 /// actions. Refresh stays refresh and reload stays reload, even without details.
 fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, HashMap<Key, Action>) {
     (
-        keymap::build_keymap(&config.keybindings, &view.actions),
-        keymap::build_keymap(&view.keybindings, &view.actions),
+        keymap::build_keymap(&config.keybindings, &view.config.actions),
+        keymap::build_keymap(&view.config.keybindings, &view.config.actions),
     )
 }
 
 impl OpenFile {
-    fn new(name: &str, views: Vec<ViewConfig>, label: String, origin: ViewOrigin) -> Self {
+    fn new(name: &str, views: Vec<Arc<ViewConfig>>, label: String, origin: ViewOrigin) -> Self {
         Self {
             name: name.into(),
             label,
@@ -2887,7 +2813,7 @@ impl OpenFile {
     }
 
     /// The view that opens normally, skipping hidden ones.
-    fn first_visible(&self) -> Option<&ViewConfig> {
+    fn first_visible(&self) -> Option<&Arc<ViewConfig>> {
         self.views.iter().find(|view| !view.hidden)
     }
 }

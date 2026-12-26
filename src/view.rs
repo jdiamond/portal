@@ -1,30 +1,24 @@
-/// A named presentation backed by a view-local list command and item store.
+//! A named presentation backed by a view-local list command and item store.
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use indexmap::IndexMap;
 use nucleo_matcher::pattern::Atom;
 use nucleo_matcher::{Matcher, Utf32Str};
-use process_wrap::tokio::ChildWrapper;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::io::BufReader;
-use tokio::process::Command;
+use tokio::process::ChildStdout;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
-use crate::config::{
-    DetailsLoad, FilterOn, ListFormat, SortConfig, TableConfig, ViewConfig, ViewListConfig,
-    ViewStartupAction, set_var,
-};
+use crate::config::{DetailsLoad, ListFormat, SortBy, ViewConfig, set_var};
 use crate::expr::{Element, Rendered, Reports, Row};
 use crate::item::Item;
-use crate::keymap::{ActionConfig, KeyBindingConfig};
-use crate::process;
+use crate::process::{self, Running};
 use crate::search::SearchDirection;
 use crate::sort::{self, SortKey};
 use crate::updates::{self, UpdateSender, Wake};
@@ -168,26 +162,12 @@ pub struct View {
     /// How many selected rows a new list dropped, still to be told, and when
     /// that was first on screen.
     pub(crate) lost_selected: Option<(usize, Option<Instant>)>,
-    pub name: String,
-    /// What a person sees the view called.
-    pub label: String,
-    /// What an empty list means here, if the view says.
-    pub(crate) empty: Option<String>,
-    pub table: TableConfig,
-    pub search_fields: Vec<String>,
-    /// When a typed filter applies, if set on the view.
-    pub(crate) filter_on: Option<FilterOn>,
-    /// The milliseconds typing pauses first, if set on the view.
-    pub(crate) filter_debounce: Option<u64>,
+    /// The view as its file defines it.
+    pub config: Arc<ViewConfig>,
     /// The environment the view's commands get, but for what the sort in effect
     /// sets: its vars as it was opened, with the filter in its var.
     vars: Vec<(String, String)>,
-    pub actions: IndexMap<String, ActionConfig>,
-    pub default_action: Option<String>,
-    /// The action a single startup filter match runs, if set on the view.
-    pub startup_single_match_action: Option<ViewStartupAction>,
-    /// Orderings by name, and which one is in effect.
-    pub sorts: Vec<(String, SortConfig)>,
+    /// Which of the view's sorts is in effect.
     pub(crate) active_sort: Option<usize>,
     /// What each sort's command last reported, by item ID.
     pub(crate) scores: HashMap<usize, HashMap<String, f64>>,
@@ -195,11 +175,6 @@ pub struct View {
     scored: HashSet<usize>,
     /// The score command running, which is only ever the sort in effect's.
     pub(crate) scoring: Option<(usize, AbortHandle)>,
-    /// Keys that apply only while this view is on screen.
-    pub keybindings: HashMap<String, KeyBindingConfig>,
-    /// Per-item command template that fills in fields the list command didn't print.
-    pub details: Option<String>,
-    pub(crate) details_load: DetailsLoad,
     /// Items whose details are out of date, or were never fetched.
     pub(crate) stale: HashSet<String>,
     /// Items that have had details, so a stale one is showing old values.
@@ -252,104 +227,55 @@ pub struct View {
     /// The run going on, from a command starting, or failing to, until none
     /// is running: whether any of it has failed.
     run_failed: Option<bool>,
-    list: ViewListConfig,
 }
 
 async fn run_scores(command: &str, env: Vec<(String, String)>) -> Result<HashMap<String, f64>> {
-    let mut shell = Command::new("/bin/sh");
-    shell
-        .arg("-c")
-        .arg(command)
-        .envs(env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let (mut child, group) = process::spawn(shell)?;
-    let stdout = child.stdout().take().expect("piped score stdout");
-    let stderr = child.stderr().take().expect("piped score stderr");
-    let stderr_reader =
-        tokio::spawn(async move { process::read_tail(stderr, process::STDERR_LIMIT).await });
+    let (running, stdout) = Running::piped(process::shell(command, env, None))?;
     let mut reader = BufReader::new(stdout);
     let mut scores = HashMap::new();
     let mut line_number = 0;
-    loop {
-        let line = match process::read_bounded_line(&mut reader, process::LINE_LIMIT).await {
-            Ok(Some(line)) => line,
-            Ok(None) => break,
-            Err(error) => bail!("reading score output: {error}"),
-        };
+    while let Some(line) = process::read_bounded_line(&mut reader, process::LINE_LIMIT)
+        .await
+        .context("reading score output")?
+    {
         line_number += 1;
         sort::parse_score_line(&line, line_number, &mut scores)?;
     }
-    let status = child.wait().await;
-    let stderr = stderr_reader
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
-        .unwrap_or_default();
-    group.finished();
-    let status = status?;
-    if !status.success() {
-        bail!("command exited with {status}: {stderr}");
-    }
+    running.finish().await?.check("command")?;
     Ok(scores)
 }
 
-/// Send each item the list command prints, for as many as are allowed, returning
-/// what went wrong, if anything. Returning early kills the command.
+/// Send each item the list command prints, for as many as are allowed. Returning
+/// early kills the command.
 async fn read_list(
-    mut child: Box<dyn ChildWrapper>,
-    group: process::Group,
-    list: &ViewListConfig,
+    running: Running,
+    stdout: ChildStdout,
+    format: &ListFormat,
     mut allowed: watch::Receiver<usize>,
     tx: &UpdateSender,
-) -> Option<String> {
-    let stdout = child.stdout().take().expect("piped list stdout");
-    let stderr = child.stderr().take().expect("piped list stderr");
-    let stderr_reader =
-        tokio::spawn(async move { process::read_tail(stderr, process::STDERR_LIMIT).await });
+) -> Result<()> {
     let mut reader = BufReader::new(stdout);
     let mut line_number = 0;
     let mut sent = 0;
     loop {
         // With nothing read, the pipe fills and the command waits.
-        allowed.wait_for(|&allowed| sent < allowed).await.ok()?;
-        let line = match process::read_bounded_line(&mut reader, process::LINE_LIMIT).await {
-            Ok(Some(line)) => line,
-            Ok(None) => break,
-            Err(error) => return Some(format!("reading list output: {error}")),
+        allowed.wait_for(|&allowed| sent < allowed).await?;
+        let Some(line) = process::read_bounded_line(&mut reader, process::LINE_LIMIT)
+            .await
+            .context("reading list output")?
+        else {
+            break;
         };
         line_number += 1;
-        let items = match parse_command_output(&line, list)
-            .with_context(|| format!("parsing list line {line_number}"))
-        {
-            Ok(items) => items,
-            Err(error) => return Some(error.to_string()),
-        };
-        for item in items {
-            tx.send(StatusUpdate::ListItem { item }).ok()?;
+        let item = parse_line(&line, format)
+            .with_context(|| format!("parsing list line {line_number}"))?;
+        if let Some(item) = item {
+            tx.send(StatusUpdate::ListItem { item })?;
             sent += 1;
         }
     }
-
-    let status = child.wait().await;
-    let stderr = stderr_reader
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
-        .unwrap_or_default();
-    group.finished();
-    match status {
-        Ok(status) if !status.success() => Some(if stderr.is_empty() {
-            format!("list command exited with {status}")
-        } else {
-            format!("list command exited with {status}: {stderr}")
-        }),
-        Err(error) => Some(format!("waiting for list command: {error}")),
-        _ => None,
-    }
+    let finished = running.finish().await.context("waiting for list command")?;
+    finished.check("list command")
 }
 
 /// Add an item, or merge a patch into the one with its ID. Returns where it is.
@@ -367,25 +293,16 @@ fn upsert(items: &mut Vec<Item>, indices: &mut HashMap<String, usize>, mut patch
 }
 
 impl View {
-    pub fn from_config(config: ViewConfig) -> Self {
-        Self::with_wake(config, Wake::default())
+    pub fn from_config(config: impl Into<Arc<ViewConfig>>) -> Self {
+        Self::opened(config.into(), Wake::default(), Vec::new())
     }
 
-    /// A view that wakes the main loop it's shown by when it has news.
-    pub fn with_wake(config: ViewConfig, wake: Wake) -> Self {
-        Self::opened(config, wake, Vec::new())
-    }
-
-    /// A view opened with values for some of its vars.
-    pub(crate) fn opened(config: ViewConfig, wake: Wake, args: Vec<(String, String)>) -> Self {
+    /// A view opened with values for some of its vars, that wakes the main loop
+    /// it's shown by when it has news.
+    pub(crate) fn opened(config: Arc<ViewConfig>, wake: Wake, args: Vec<(String, String)>) -> Self {
         let vars = config
             .env_with(&args)
             .expect("vars are validated when loaded");
-        let search_fields = if config.search_fields.is_empty() {
-            vec!["name".into()]
-        } else {
-            config.search_fields
-        };
         let active_sort = config
             .default_sort
             .as_ref()
@@ -404,7 +321,6 @@ impl View {
             rows_env: Vec::new(),
             whole: true,
             active_sort,
-            sorts: config.sorts.into_iter().collect(),
             scores: HashMap::new(),
             scored: HashSet::new(),
             scoring: None,
@@ -418,23 +334,7 @@ impl View {
             anchor: None,
             acted_on: HashSet::new(),
             lost_selected: None,
-            label: config.label.unwrap_or_else(|| config.name.clone()),
-            name: config.name,
-            empty: config.empty.filter(|empty| !empty.trim().is_empty()),
-            table: config.table,
-            search_fields,
-            filter_on: config.filter_on,
-            filter_debounce: config.filter_debounce,
-            actions: config.actions,
-            default_action: config.default_action,
-            startup_single_match_action: config.startup_single_match_action,
-            keybindings: config.keybindings,
-            details_load: config
-                .details
-                .as_ref()
-                .map(|details| details.load)
-                .unwrap_or_default(),
-            details: config.details.map(|details| details.command),
+            config,
             stale: HashSet::new(),
             fetched: HashSet::new(),
             items: Vec::new(),
@@ -451,7 +351,6 @@ impl View {
             allowed: watch::Sender::new(0),
             operations_done_at: None,
             run_failed: None,
-            list: config.list,
         };
         view.rows_env = view.env();
         view
@@ -465,7 +364,8 @@ impl View {
         matcher: &mut Matcher,
         buffer: &mut Vec<char>,
     ) -> Option<u16> {
-        self.search_fields
+        self.config
+            .search_fields
             .iter()
             .filter_map(|field| item.search_text(field))
             .filter_map(|text| pattern.score(Utf32Str::new(&text, buffer), matcher))
@@ -475,15 +375,21 @@ impl View {
     /// The text that stands for an item outside the table, such as in shell
     /// completion. Typing it as a filter finds the item again.
     pub fn filter_word(&self, item: &Item) -> String {
-        item.search_text(&self.search_fields[0])
+        item.search_text(&self.config.search_fields[0])
             .unwrap_or_else(|| item.display_name().to_string())
+    }
+
+    /// The view's config, to try it with something else set.
+    #[cfg(test)]
+    pub(crate) fn config_mut(&mut self) -> &mut ViewConfig {
+        Arc::make_mut(&mut self.config)
     }
 
     /// Which view this is, and what it was opened with.
     pub(crate) fn location(&self) -> Location {
         Location {
             file: self.file.clone(),
-            view: self.name.clone(),
+            view: self.config.name.clone(),
             args: self.args.clone(),
         }
     }
@@ -491,7 +397,7 @@ impl View {
     /// The var the filter is written to, where the list command does the
     /// filtering. Every row it lists then matches.
     pub fn filter_var(&self) -> Option<&str> {
-        self.list.filter_var.as_deref()
+        self.config.list.filter_var.as_deref()
     }
 
     /// What that var holds, which is the filter.
@@ -504,18 +410,23 @@ impl View {
     /// Write the filter to its var, for the commands run from now on. Where
     /// Portal does the filtering there is none, and this does nothing.
     pub fn set_filter(&mut self, text: &str) {
-        if let Some(name) = &self.list.filter_var {
+        if let Some(name) = &self.config.list.filter_var {
             set_var(&mut self.vars, name, text);
         }
     }
 
+    /// What the sort in effect goes by.
+    fn active_sort_by(&self) -> Option<&SortBy> {
+        Some(&self.config.sorts.get_index(self.active_sort?)?.1.by)
+    }
+
     /// The vars the sort in effect sets.
     fn sort_vars(&self) -> impl Iterator<Item = (&String, &String)> {
-        let active = self.active_sort.map(|active| &self.sorts[active].1);
-        active
-            .and_then(|sort| sort.vars.as_ref())
-            .into_iter()
-            .flatten()
+        let vars = self.active_sort_by().and_then(|by| match by {
+            SortBy::Vars(vars) => Some(vars),
+            _ => None,
+        });
+        vars.into_iter().flatten()
     }
 
     /// The environment for the view's commands: its vars as it was opened,
@@ -555,29 +466,22 @@ impl View {
         self.rows_env != self.env()
     }
 
-    /// The name of the sort in effect.
-    pub fn sort_name(&self) -> Option<&str> {
-        let (name, _) = self.sorts.get(self.active_sort?)?;
-        Some(name)
-    }
-
     /// What a person sees the sort in effect called.
     pub fn sort_label(&self) -> Option<&str> {
-        let (name, sort) = self.sorts.get(self.active_sort?)?;
+        let (name, sort) = self.config.sorts.get_index(self.active_sort?)?;
         Some(sort.display_label(name))
     }
 
     /// What the sort in effect orders an item by.
     pub(crate) fn sort_key(&self, index: usize) -> Option<SortKey<'_>> {
-        let active = self.active_sort?;
-        let (_, sort) = &self.sorts[active];
-        sort::key(sort, self.scores.get(&active), &self.items[index])
+        let scores = self.scores.get(&self.active_sort?);
+        sort::key(self.active_sort_by()?, scores, &self.items[index])
     }
 
     /// Order two items under the sort in effect, if there is one.
     pub(crate) fn compare(&self, a: &Option<SortKey>, b: &Option<SortKey>) -> std::cmp::Ordering {
-        match self.active_sort {
-            Some(active) => sort::compare(&self.sorts[active].1, a, b),
+        match self.active_sort_by() {
+            Some(by) => sort::compare(by, a, b),
             None => std::cmp::Ordering::Equal,
         }
     }
@@ -598,7 +502,9 @@ impl View {
         if self.scored.contains(&active) {
             return;
         }
-        let (Some(command), Some(tx)) = (&self.sorts[active].1.score, &self.status_tx) else {
+        let (Some(SortBy::Score { command, .. }), Some(tx)) =
+            (self.active_sort_by(), &self.status_tx)
+        else {
             return;
         };
         let (command, env, tx) = (command.clone(), self.env(), tx.clone());
@@ -628,21 +534,16 @@ impl View {
     /// The name of the sort whose score command is running.
     pub(crate) fn scoring_name(&self) -> Option<&str> {
         let (sort, _) = self.scoring.as_ref()?;
-        Some(&self.sorts[*sort].0)
+        let (name, _) = self.config.sorts.get_index(*sort)?;
+        Some(name)
     }
 
     /// Start the list command. Nothing is read of it until that's allowed.
     fn start_list(&mut self, tx: UpdateSender) -> Result<()> {
-        let mut command = Command::new("/bin/sh");
-        command
-            .arg("-c")
-            .arg(&self.list.command)
-            .envs(self.env())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let (child, group) = process::spawn(command).context("starting the view list command")?;
-        let list = self.list.clone();
+        let command = process::shell(&self.config.list.command, self.env(), None);
+        let (running, stdout) =
+            Running::piped(command).context("starting the view list command")?;
+        let format = self.config.list.format.clone();
         self.received = 0;
         self.allowed = watch::Sender::new(0);
         let allowed = self.allowed.subscribe();
@@ -651,7 +552,8 @@ impl View {
             // Once the view stops listening, dropping the reader kills the command.
             tokio::select! {
                 _ = tx.closed() => {}
-                error = read_list(child, group, &list, allowed, &tx) => {
+                result = read_list(running, stdout, &format, allowed, &tx) => {
+                    let error = result.err().map(|error| format!("{error:#}"));
                     let _ = tx.send(StatusUpdate::ListFinished { error });
                 }
             }
@@ -693,6 +595,7 @@ impl View {
             return cells.clone();
         }
         let elements: Vec<&Element> = self
+            .config
             .table
             .columns
             .iter()
@@ -700,6 +603,7 @@ impl View {
             .collect();
         let mut row = Row::new(item, &elements);
         let cells: Vec<Vec<Rendered>> = self
+            .config
             .table
             .columns
             .iter()
@@ -738,7 +642,7 @@ impl View {
 
     /// Whether the list command is read only as far as it's needed.
     pub(crate) fn is_lazy(&self) -> bool {
-        self.list.lazy
+        self.config.list.lazy
     }
 
     /// How many rows the listing in progress has come to.
@@ -1001,10 +905,15 @@ impl View {
                             outcome.reorder = true;
                         }
                         Err(message) => {
-                            let name = &self.sorts[sort].0;
-                            outcome
-                                .errors
-                                .push((self.name.clone(), format!("sort `{name}`: {message}")));
+                            let name = self
+                                .config
+                                .sorts
+                                .get_index(sort)
+                                .map_or("", |(name, _)| name);
+                            outcome.errors.push((
+                                self.config.name.clone(),
+                                format!("sort `{name}`: {message}"),
+                            ));
                         }
                     }
                 }
@@ -1058,7 +967,7 @@ impl View {
                 StatusUpdate::ListFinished { error } => {
                     outcome.rows_replaced |= self.finish_listing(error.is_none());
                     if let Some(error) = error {
-                        outcome.errors.push((self.name.clone(), error));
+                        outcome.errors.push((self.config.name.clone(), error));
                         outcome.list_failed = true;
                     }
                 }
@@ -1073,7 +982,7 @@ impl View {
 
     /// Mark items' details out of date. Their old values stay until replaced.
     pub(crate) fn mark_stale(&mut self, indices: impl IntoIterator<Item = usize>) {
-        if self.details.is_none() {
+        if self.config.details.is_none() {
             return;
         }
         for index in indices {
@@ -1085,7 +994,7 @@ impl View {
 
     /// Whether a row shows values that won't be refreshed until asked for.
     pub(crate) fn shows_old_details(&self, id: &str) -> bool {
-        self.details_load == DetailsLoad::Current
+        self.config.details_load() == DetailsLoad::Current
             && self.stale.contains(id)
             && self.fetched.contains(id)
     }
@@ -1135,125 +1044,71 @@ fn finish(running: &mut HashMap<String, usize>, id: &str) {
     }
 }
 
-fn parse_command_output(output: &str, list: &ViewListConfig) -> Result<Vec<Item>> {
-    match list.format {
-        ListFormat::Lines => parse_lines(output),
-        ListFormat::Tsv => parse_tsv(output, list),
-        ListFormat::Jsonl => parse_jsonl(output, list),
+/// Read a line the list command printed as an item. A blank one is none.
+fn parse_line(line: &str, format: &ListFormat) -> Result<Option<Item>> {
+    match format {
+        ListFormat::Lines if line.is_empty() => Ok(None),
+        ListFormat::Lines => Ok(Some(named_after_id(line))),
+        ListFormat::Tsv { .. } if line.is_empty() => Ok(None),
+        ListFormat::Tsv {
+            fields,
+            key,
+            delimiter,
+        } => parse_tsv(line, fields, *key, delimiter).map(Some),
+        ListFormat::Jsonl { .. } if line.trim().is_empty() => Ok(None),
+        ListFormat::Jsonl { key_field } => parse_json(line, key_field).map(Some),
     }
 }
 
-fn parse_lines(output: &str) -> Result<Vec<Item>> {
-    let mut items = Vec::new();
-    let mut indices = HashMap::new();
-    for line in output.lines().filter(|line| !line.is_empty()) {
-        if indices.contains_key(line) {
-            continue;
-        }
-        let mut item = Item::new(line);
-        item.set_value("name", Value::String(line.to_string()));
-        indices.insert(line.to_string(), items.len());
-        items.push(item);
-    }
-    Ok(items)
+fn named_after_id(id: &str) -> Item {
+    let mut item = Item::new(id);
+    item.set_value("name", Value::String(id.to_string()));
+    item
 }
 
-fn parse_tsv(output: &str, list: &ViewListConfig) -> Result<Vec<Item>> {
-    let key_field = list
-        .key_field
-        .as_deref()
-        .expect("validated TSV list has a key field");
-    let key_index = list
-        .fields
-        .iter()
-        .position(|field| field == key_field)
-        .expect("validated TSV key field is declared");
-    let mut items = Vec::new();
-    let mut indices = HashMap::new();
-
-    for (line_index, line) in output.lines().enumerate() {
-        if line.is_empty() {
-            continue;
-        }
-        let columns: Vec<&str> = line
-            .split(list.delimiter.as_deref().unwrap_or("\t"))
-            .collect();
-        if columns.len() > list.fields.len() {
-            bail!(
-                "TSV list line {} has {} values but only {} fields are declared",
-                line_index + 1,
-                columns.len(),
-                list.fields.len()
-            );
-        }
-        let id = columns
-            .get(key_index)
-            .copied()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("TSV list line {} has no item key", line_index + 1))?;
-        let item_index = *indices.entry(id.to_string()).or_insert_with(|| {
-            let mut item = Item::new(id);
-            item.set_value("name", Value::String(id.to_string()));
-            let index = items.len();
-            items.push(item);
-            index
-        });
-        let item = &mut items[item_index];
-        for (index, field) in list.fields.iter().enumerate() {
-            match columns
-                .get(index)
-                .copied()
-                .filter(|value| !value.is_empty())
-            {
-                Some(value) => item.set_value(field, Value::String(value.to_string())),
-                None => item.set_empty(field),
-            }
+fn parse_tsv(line: &str, fields: &[String], key: usize, delimiter: &str) -> Result<Item> {
+    let values: Vec<&str> = line.split(delimiter).collect();
+    if values.len() > fields.len() {
+        bail!(
+            "it has {} values but only {} fields are declared",
+            values.len(),
+            fields.len()
+        );
+    }
+    let id = values
+        .get(key)
+        .filter(|id| !id.is_empty())
+        .with_context(|| format!("it has no `{}`, which is the item key", fields[key]))?;
+    let mut item = named_after_id(id);
+    for (index, field) in fields.iter().enumerate() {
+        match values.get(index).filter(|value| !value.is_empty()) {
+            Some(value) => item.set_value(field, Value::String(value.to_string())),
+            None => item.set_empty(field),
         }
     }
-    Ok(items)
+    Ok(item)
 }
 
-fn parse_jsonl(output: &str, list: &ViewListConfig) -> Result<Vec<Item>> {
-    let key_field = list
-        .key_field
-        .as_deref()
-        .expect("validated JSONL list has a key field");
-    let mut items = Vec::new();
-    let mut indices = HashMap::new();
+fn parse_json(line: &str, key_field: &str) -> Result<Item> {
+    let object: Map<String, Value> =
+        serde_json::from_str(line).context("it is not a JSON object")?;
+    let id = object
+        .get(key_field)
+        .and_then(json_identity)
+        .with_context(|| format!("it has no usable `{key_field}`"))?;
+    Ok(item_from_json(&id, object))
+}
 
-    for (line_index, line) in output.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let value: Value = serde_json::from_str(line)
-            .with_context(|| format!("parsing JSONL list line {}", line_index + 1))?;
-        let object = value.as_object().ok_or_else(|| {
-            anyhow::anyhow!("JSONL list line {} is not an object", line_index + 1)
-        })?;
-        let id = object
-            .get(key_field)
-            .and_then(json_identity)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "JSONL list line {} has no usable `{key_field}`",
-                    line_index + 1
-                )
-            })?;
-        let item_index = *indices.entry(id.clone()).or_insert_with(|| {
-            let item = Item::new(id.clone());
-            let index = items.len();
-            items.push(item);
-            index
-        });
-        let item = &mut items[item_index];
-        for (field, value) in object {
-            match value {
-                Value::Null => item.set_empty(field),
-                value => item.set_value(field, value.clone()),
-            }
+/// An item with an object's fields, where `null` is a value left empty.
+fn item_from_json(id: &str, object: Map<String, Value>) -> Item {
+    let mut item = Item::new(id);
+    for (field, value) in object {
+        match value {
+            Value::Null => item.set_empty(field),
+            value => item.set_value(field, value),
         }
     }
-    Ok(items)
+    item
 }
 
 /// Parse a details command's output into a field patch for the item `id`.
@@ -1262,16 +1117,8 @@ pub(crate) fn parse_details(id: &str, output: &str) -> Result<Option<Item>> {
     if output.is_empty() {
         return Ok(None);
     }
-    let object: serde_json::Map<String, Value> =
-        serde_json::from_str(output).context("details output must be one JSON object")?;
-    let mut item = Item::new(id);
-    for (field, value) in object {
-        match value {
-            Value::Null => item.set_empty(field),
-            value => item.set_value(field, value),
-        }
-    }
-    Ok(Some(item))
+    let object = serde_json::from_str(output).context("details output must be one JSON object")?;
+    Ok(Some(item_from_json(id, object)))
 }
 
 fn json_identity(value: &Value) -> Option<String> {
@@ -1384,16 +1231,48 @@ command = '''awk 'BEGIN {{ printf("START") > "/dev/stderr"; for (i = 0; i < {}; 
     }
 
     #[tokio::test]
+    async fn a_line_that_cannot_be_read_as_an_item_says_which_and_why() {
+        for (command, format, expected) in [
+            (
+                r#"echo '{"id":1}'; echo '{"id":'"#,
+                "format = 'jsonl'\nkey_field = 'id'",
+                "line 2: it is not a JSON object: EOF",
+            ),
+            (
+                r#"echo '{"name":"a"}'"#,
+                "format = 'jsonl'\nkey_field = 'id'",
+                "line 1: it has no usable `id`",
+            ),
+            (
+                "echo a,b,c",
+                "format = 'tsv'\ndelimiter = ','\nkey_field = 'id'\nfields = ['id', 'n']",
+                "line 1: it has 3 values but only 2 fields are declared",
+            ),
+            (
+                "echo ,b",
+                "format = 'tsv'\ndelimiter = ','\nkey_field = 'id'\nfields = ['id', 'n']",
+                "line 1: it has no `id`",
+            ),
+        ] {
+            let config = format!("[views.v.list]\ncommand = '''{command}'''\n{format}\n");
+            let config = Config::from_str(&config).unwrap();
+            let mut view = View::from_config(config.active_view());
+
+            let error = view.load_items().await.unwrap_err().to_string();
+
+            assert!(error.contains(expected), "no {expected:?} in: {error}");
+        }
+    }
+
+    #[tokio::test]
     async fn score_command_rejects_a_line_over_the_limit() {
         let command = format!(
             "awk 'BEGIN {{ for (i = 0; i < {}; i++) printf(\"%c\", 97) }}'",
             process::LINE_LIMIT + 1
         );
 
-        let error = run_scores(&command, Vec::new())
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = run_scores(&command, Vec::new()).await.unwrap_err();
+        let error = format!("{error:#}");
 
         assert!(error.contains("line exceeds"), "got: {error}");
     }

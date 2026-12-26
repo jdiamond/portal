@@ -1,4 +1,5 @@
-/// Theme: the styles of the TUI's classes.
+//! Theme: the styles of the TUI's classes.
+
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 

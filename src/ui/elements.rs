@@ -1,4 +1,5 @@
-/// Style the text elements worked out.
+//! Style the text elements worked out.
+
 use ratatui::text::Span;
 
 use crate::expr::Rendered;

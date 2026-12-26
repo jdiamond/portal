@@ -1,14 +1,15 @@
-/// A writer that sends each frame to the terminal as one synchronized update.
-///
-/// A terminal can paint a big change, such as another theme's colors, as the
-/// bytes arrive, which shows as tearing. Asking it to hold what it draws until
-/// the frame is complete avoids that. A terminal that doesn't know the mode
-/// ignores it.
-///
-/// Ratatui flushes once at the end of a frame, and even a frame where nothing
-/// changed ends with a color reset and a hidden cursor. Drawing a cell starts
-/// with moving the cursor to it, so a frame with no such move is passed on
-/// as it is, and nothing is added while nothing changes.
+//! A writer that sends each frame to the terminal as one synchronized update.
+//!
+//! A terminal can paint a big change, such as another theme's colors, as the
+//! bytes arrive, which shows as tearing. Asking it to hold what it draws until
+//! the frame is complete avoids that. A terminal that doesn't know the mode
+//! ignores it.
+//!
+//! Ratatui flushes once at the end of a frame, and even a frame where nothing
+//! changed ends with a color reset and a hidden cursor. Drawing a cell starts
+//! with moving the cursor to it, so a frame with no such move is passed on
+//! as it is, and nothing is added while nothing changes.
+
 use std::io::{self, Write};
 
 const BEGIN: &[u8] = b"\x1b[?2026h";

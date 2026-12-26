@@ -65,8 +65,10 @@ shown do nothing, even a key bound straight to the default action.
 There are two levels, with the same syntax. A view's `[views.NAME.keybindings]` apply
 only while it is on screen and take precedence over the global `[keybindings]`,
 which belong in `config.toml`. A global key can name a built-in action such as
-`quit`, an inline shell command, or an action of the view on screen; a view key
-can name its view's actions or built-ins, or hold an inline command too.
+`quit` or an action of the view on screen, or hold an action of its own, written
+as in a view's [actions](actions.md#actions). A view key can do the same, and
+only there can an action of its own name another view, with `view` or
+`invalidates`.
 `false` in place of any of these turns a key off: in a view, a global key
 too.
 
@@ -76,9 +78,9 @@ them:
 
 ```toml
 [keybindings]
-"L" = "reload"                                   # a built-in action
-"m" = { shell = "nvim .", mode = "foreground" }  # a command of your own
-"t" = false                                      # turn a key off
+"L" = "reload"                                 # a built-in action
+"m" = { run = "nvim .", mode = "foreground" }  # an action of your own
+"t" = false                                    # turn a key off
 ```
 
 Key notation: a character (`j`, `q`, `[`) or a name in angle brackets (`<Enter>`,

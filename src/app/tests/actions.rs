@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn leaving_with_queued_actions_takes_a_second_press() {
+async fn leaving_with_unfinished_actions_takes_a_second_press() {
     let toml = r#"
 [views.v]
 default_action = "open"
@@ -34,11 +34,29 @@ open = { run = "true", mode = "handoff" }
         app.handle_key(KeyEvent::from(leave));
         assert!(app.running);
         let footer = app.footer_text().unwrap();
-        assert!(footer.starts_with("8 queued actions"), "got: {footer}");
+        assert!(footer.starts_with("8 unfinished actions"), "got: {footer}");
 
         app.handle_key(KeyEvent::from(leave));
         assert!(!app.running);
     }
+}
+
+#[tokio::test]
+async fn leaving_would_stop_an_action_running_in_a_view_left_behind() {
+    let (mut app, temp) = gated_app();
+    finish_list(&mut app).await;
+    press(&mut app, KeyCode::Char('2'));
+    drain_until(&mut app, |_| logged(&temp, "two").len() == 2).await;
+    press(&mut app, KeyCode::Char('g'));
+    assert!(!app.view.is_busy(), "it runs in the other view");
+
+    assert!(!app.may_leave());
+    assert_eq!(app.leave_warning(), Some(3), "two running and one queued");
+    assert!(app.may_leave());
+
+    app.leave_warned = None;
+    let_go(&mut app, &temp).await;
+    assert!(app.may_leave(), "with all of it done");
 }
 
 #[tokio::test]
@@ -208,10 +226,10 @@ command = "true"
     .unwrap();
     let mut app = App::new(config, None, None);
     let q = Key::from(KeyCode::Char('q'));
-    assert!(matches!(app.keymap.get(&q), Some(Action::Shell { .. })));
+    assert!(matches!(app.keymap.get(&q), Some(Action::Custom(_))));
 
     app.handle_key(KeyEvent::from(KeyCode::Char('b')));
-    assert_eq!(app.view.name, "beta");
+    assert_eq!(app.view.config.name, "beta");
 
     assert_eq!(app.keymap.get(&q), Some(&Action::Quit));
 }
@@ -235,7 +253,7 @@ act = { run = "x" }
     let app = App::new(config, None, None);
     assert!(matches!(
         app.keymap.get(&Key::from(KeyCode::Char('g'))),
-        Some(Action::Shell { command, .. }) if command == "x"
+        Some(Action::Custom(action)) if action.desc() == "x"
     ));
     assert_eq!(
         app.keymap.get(&Key::from(KeyCode::Char('h'))),
@@ -243,7 +261,7 @@ act = { run = "x" }
     );
     assert!(matches!(
         app.keymap.get(&Key::from(KeyCode::Char('x'))),
-        Some(Action::Shell { .. })
+        Some(Action::Custom(_))
     ));
 }
 
@@ -254,7 +272,7 @@ fn global_inline_shell_bindings_resolve_through_keymaps_for_view() {
 [views.v.list]
 command = "true"
 [keybindings]
-"s" = { shell = "echo hi", mode = "background" }
+"s" = { run = "echo hi", mode = "background" }
 "#,
     )
     .unwrap();
@@ -262,8 +280,7 @@ command = "true"
     let (global, own) = keymaps_for_view(&app.config, &app.view);
     assert!(matches!(
         global.get(&Key::from(KeyCode::Char('s'))),
-        Some(Action::Shell { command, mode: ShellMode::Background, .. })
-            if command == "echo hi"
+        Some(Action::Custom(action)) if action.desc() == "echo hi (bg)"
     ));
     assert!(own.is_empty());
 }
@@ -366,7 +383,7 @@ again = {{ view = "v", with = {{ x = "two" }} }}
 "1" = "one"
 "2" = "two"
 "g" = "again"
-"i" = {{ shell = "echo {{{{id}}}} >> {dir}/inline; {wait}", mode = "background", run_on = "matching", background_limit = 1 }}
+"i" = {{ run = "echo {{{{id}}}} >> {dir}/inline; {wait}", mode = "background", run_on = "matching", background_limit = 1 }}
 "#
     ))
     .unwrap();
@@ -390,7 +407,11 @@ async fn waiting_once_started(
 ) -> usize {
     drain_until(app, |_| logged(temp, name).len() >= started).await;
     assert_eq!(logged(temp, name).len(), started);
-    app.queued_actions.load(Ordering::Relaxed)
+    let started: usize = ["one", "two", "inline"]
+        .map(|name| logged(temp, name).len())
+        .iter()
+        .sum();
+    app.unfinished_actions() - started
 }
 
 /// Let every command finish, in this view and any left behind.
@@ -402,7 +423,7 @@ async fn let_go(app: &mut App, temp: &tempfile::TempDir) {
             .all(|view| !view.is_busy())
     })
     .await;
-    assert_eq!(app.queued_actions.load(Ordering::Relaxed), 0);
+    assert_eq!(app.unfinished_actions(), 0);
     assert!(app.errors.is_empty(), "got: {:?}", app.errors);
 }
 
@@ -475,7 +496,7 @@ async fn each_action_has_a_limit_of_its_own() {
     press(&mut app, KeyCode::Char('1'));
     press(&mut app, KeyCode::Char('i'));
 
-    assert_eq!(waiting_once_started(&mut app, &temp, "one", 1).await, 4);
+    drain_until(&mut app, |_| logged(&temp, "one").len() == 1).await;
     assert_eq!(waiting_once_started(&mut app, &temp, "inline", 1).await, 4);
     let_go(&mut app, &temp).await;
 }

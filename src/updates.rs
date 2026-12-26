@@ -1,5 +1,6 @@
-/// How background work tells the main loop something happened, so the loop can
-/// sleep until it does.
+//! How background work tells the main loop something happened, so the loop can
+//! sleep until it does.
+
 use std::sync::Arc;
 
 use tokio::sync::Notify;

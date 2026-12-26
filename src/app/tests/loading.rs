@@ -926,7 +926,10 @@ while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 2 30; fi"#;
             loaded(&mut app, 1).await;
         }
         run_named(&mut app, "away");
-        let left = app.other_views.iter().position(|view| view.name == "v");
+        let left = app
+            .other_views
+            .iter()
+            .position(|view| view.config.name == "v");
         let left = left.unwrap();
         if !leave_after_first {
             unflag(&temp, "first");
@@ -959,7 +962,7 @@ async fn acting_on_a_row_keeps_the_cursor_on_it() {
         filter_by(&mut app, "x");
         loaded(&mut app, 1).await;
         match act {
-            "copy" => app.copy_value("main"),
+            "copy" => app.copy_value(&Argument::compile("main").unwrap()),
             _ => run_named(&mut app, "one"),
         }
         finish_operations(&mut app).await;
@@ -999,7 +1002,7 @@ async fn a_notice_stays_behind_with_its_view() {
     press(&mut app, KeyCode::Enter);
     assert_eq!(said(&app), "No match below in 40 loaded rows");
     run_named(&mut app, "away");
-    assert_eq!((app.view.name.as_str(), said(&app)), ("w", ""));
+    assert_eq!((app.view.config.name.as_str(), said(&app)), ("w", ""));
 }
 
 #[tokio::test]
@@ -1030,12 +1033,15 @@ seq 11 300"#;
     loaded(&mut app, 10).await;
     run_named(&mut app, "away");
     unflag(&temp, "hold");
-    let left = app.other_views.iter().position(|view| view.name == "v");
+    let left = app
+        .other_views
+        .iter()
+        .position(|view| view.config.name == "v");
     let left = left.unwrap();
     drain_until(&mut app, |app| !app.other_views[left].listing).await;
     app.go_back();
     app.drain_status();
-    assert_eq!((app.view.name.as_str(), cursor(&app)), ("v", "300"));
+    assert_eq!((app.view.config.name.as_str(), cursor(&app)), ("v", "300"));
 }
 
 #[tokio::test]
@@ -1277,7 +1283,7 @@ async fn details_are_fetched_for_the_rows_on_screen_while_a_list_waits() {
     app.load_view();
     let seen = |app: &App| {
         let items = app.view.items.iter();
-        let seen = items.filter(|item| item.boolean("seen") == Some(true));
+        let seen = items.filter(|item| item.field("seen") == Some(&FieldValue::Value(true.into())));
         seen.map(|item| item.id.parse().unwrap())
             .collect::<Vec<usize>>()
     };
@@ -1488,7 +1494,7 @@ async fn what_another_view_sends_leaves_the_rows_on_screen_alone() {
     let source = "[views.v.list]\ncommand = \"true\"\n[views.v.sorts.used]\nscore = \"true\"\n";
     let config = Config::from_str(source).unwrap();
     let mut app = App::new(Config::from_str(source).unwrap(), None, None);
-    let mut other = View::with_wake(config.active_view(), app.view.wake.clone());
+    let mut other = View::opened(config.active_view(), app.view.wake.clone(), Vec::new());
     other.upsert_item(Item::new("old"));
     other.begin_listing();
     let (tx, rx) = updates::channel(&app.view.wake);
@@ -1504,7 +1510,7 @@ async fn what_another_view_sends_leaves_the_rows_on_screen_alone() {
         })
         .unwrap();
     // A new row, rather than one of a list taking the rows' place.
-    let mut filling = View::with_wake(config.active_view(), app.view.wake.clone());
+    let mut filling = View::opened(config.active_view(), app.view.wake.clone(), Vec::new());
     let (tx, rx) = updates::channel(&app.view.wake);
     filling.list_rx = Some(rx);
     let item = Item::new("first");

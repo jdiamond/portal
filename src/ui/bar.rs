@@ -2,20 +2,18 @@
 //! the line.
 
 use ratatui::Frame;
-use ratatui::buffer::CellWidth;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::Span;
 
 use crate::app::App;
 use crate::config::Border;
+use crate::ui::width::{cells, fitting, graphemes};
 
 /// What can be on a bar, declared from the highest priority to the lowest, which
 /// is the reverse of the order they give way in. A prompt being typed in is
 /// ahead of them all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Slot {
-    /// The warning that leaving drops queued actions.
+    /// The warning that leaving stops unfinished actions.
     Leaving,
     /// What answers a key, for a moment.
     Notice,
@@ -138,27 +136,15 @@ impl Form {
         if room < self.keep {
             return None;
         }
-        let give = Span::raw(self.give.as_str());
-        let mut graphemes: Vec<&str> = give
-            .styled_graphemes(Style::default())
-            .map(|grapheme| grapheme.symbol)
-            .collect();
-        if self.cut == Cut::Start {
-            graphemes.reverse();
-        }
-        let mut left = room;
-        let mut kept: Vec<&str> = graphemes
-            .into_iter()
-            .take_while(|grapheme| {
-                let fits = usize::from(grapheme.cell_width()) <= left;
-                left = left.saturating_sub(grapheme.cell_width().into());
-                fits
-            })
-            .collect();
-        if self.cut == Cut::Start {
-            kept.reverse();
-        }
-        let kept = kept.concat();
+        let give = graphemes(&self.give);
+        let kept = match self.cut {
+            Cut::Start => {
+                let mut kept = fitting(give.rev(), room);
+                kept.reverse();
+                kept.concat()
+            }
+            Cut::End => fitting(give, room).concat(),
+        };
         let kept = match self.cut {
             Cut::Start => kept.as_str(),
             Cut::End => kept.trim_end(),
@@ -180,14 +166,6 @@ pub(crate) fn nothing_matches(filter: &str, width: usize) -> String {
         ..Form::cut("Nothing matches \"", filter)
     };
     form.within(width).unwrap_or_else(|| form.full())
-}
-
-/// How many cells a text takes as it is drawn.
-fn cells(text: &str) -> usize {
-    Span::raw(text)
-        .styled_graphemes(Style::default())
-        .map(|grapheme| usize::from(grapheme.symbol.cell_width()))
-        .sum()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -326,14 +304,14 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
     let all = |forms| Piece::text(slot, usize::MAX, forms);
     Some(match slot {
         Slot::Leaving => {
-            let queued = app.leave_warning()?;
-            let actions = if queued == 1 { "action" } else { "actions" };
+            let unfinished = app.leave_warning()?;
+            let actions = if unfinished == 1 { "action" } else { "actions" };
             all(vec![
                 Form::whole(format!(
-                    "{queued} queued {actions} would be dropped. Press again to leave"
+                    "{unfinished} unfinished {actions} would be stopped. Press again to leave"
                 )),
                 // Whole at 40 columns, for up to 999.
-                Form::message(format!("Press again to leave and drop {queued} queued")),
+                Form::message(format!("{unfinished} unfinished. Press again to leave")),
             ])
         }
         Slot::Notice => all(vec![Form::message(app.live_notice()?)]),
@@ -480,7 +458,7 @@ fn title(app: &App, shown: usize) -> Vec<Form> {
         .map(|(_, arg)| arg.as_str())
         .collect();
 
-    let label = app.view.label.as_str();
+    let label = app.view.config.display_label();
     let tail = format!(" · {count}");
     let named = Form {
         tail: tail.clone(),
@@ -663,6 +641,7 @@ mod tests {
     use crate::config::Config;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::CellWidth;
 
     /// A piece that is its words or a cut of them, holding out for all of them.
     fn said(slot: Slot, text: &str) -> Piece {
@@ -678,12 +657,12 @@ mod tests {
                 Shape::Prompt(_) => "_".repeat(placed.width),
                 Shape::Text(_) => placed.text.clone(),
             };
-            for grapheme in Span::raw(text.as_str()).styled_graphemes(Style::default()) {
-                line[x] = grapheme.symbol.to_string();
-                for covered in 1..usize::from(grapheme.symbol.cell_width()) {
+            for grapheme in graphemes(&text) {
+                line[x] = grapheme.to_string();
+                for covered in 1..usize::from(grapheme.cell_width()) {
                     line[x + covered].clear();
                 }
-                x += usize::from(grapheme.symbol.cell_width());
+                x += usize::from(grapheme.cell_width());
             }
         }
         line.concat()

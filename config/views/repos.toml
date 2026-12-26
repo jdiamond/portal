@@ -110,7 +110,9 @@ if [ -z "$branch" ]; then
   [ -n "$head" ] && branch="(HEAD detached at $head)"
 fi
 
-status=$(git -C "$repo" status --porcelain=v1 --untracked-files=normal) || exit 1
+# Without the locks `status` can do without, so that this never gets in the way
+# of a Git command of yours.
+status=$(git --no-optional-locks -C "$repo" status --porcelain=v1 --untracked-files=normal) || exit 1
 staged=false modified=false untracked=false conflict=false
 while IFS= read -r line; do
   case $line in
@@ -386,7 +388,8 @@ worktree={{path}}
 # A worktree whose directory is gone has nothing to report.
 [ -d "$worktree" ] || exit 0
 
-status=$(git -C "$worktree" status --porcelain=v1 --untracked-files=normal) || exit 1
+# Without locks that would get in the way of a Git command of yours.
+status=$(git --no-optional-locks -C "$worktree" status --porcelain=v1 --untracked-files=normal) || exit 1
 staged=false modified=false untracked=false conflict=false
 while IFS= read -r line; do
   case $line in

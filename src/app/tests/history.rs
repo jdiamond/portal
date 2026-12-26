@@ -23,18 +23,24 @@ async fn back_and_forward_restore_each_view_as_it_was_left() {
     assert_eq!(app.view.items[app.list_selected()].id, "three");
 
     press_all(&mut app, &[KeyCode::Char('['), KeyCode::Char(']')]);
-    assert_eq!(app.view.name, "branches", "there is nowhere to go yet");
+    assert_eq!(
+        app.view.config.name, "branches",
+        "there is nowhere to go yet"
+    );
     app.open_view("other");
-    assert_eq!((app.view.name.as_str(), app.filter_text()), ("other", ""));
+    assert_eq!(
+        (app.view.config.name.as_str(), app.filter_text()),
+        ("other", "")
+    );
 
     press(&mut app, KeyCode::Char('['));
     assert_eq!(
-        (app.view.name.as_str(), app.filter_text()),
+        (app.view.config.name.as_str(), app.filter_text()),
         ("branches", "t")
     );
     assert_eq!(app.view.items[app.list_selected()].id, "three");
     press(&mut app, KeyCode::Char(']'));
-    assert_eq!(app.view.name, "other");
+    assert_eq!(app.view.config.name, "other");
 }
 
 /// A file whose first view lists repositories and can go to views about one.
@@ -107,7 +113,7 @@ async fn going_to_a_view_hands_it_values_from_the_current_item() {
     let mut app = app_on_repos(&["/code/one", "/code/two"]);
     press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('b')]);
 
-    assert_eq!(app.view.name, "branches");
+    assert_eq!(app.view.config.name, "branches");
     assert_eq!(args(&app), [("repo", "/code/two")]);
     let env = |name: &str| {
         app.view
@@ -171,7 +177,7 @@ async fn a_goto_with_nothing_to_hand_over_needs_no_item() {
     let mut app = app_on_repos(&[]);
     press(&mut app, KeyCode::Char('t'));
 
-    assert_eq!(app.view.name, "tags");
+    assert_eq!(app.view.config.name, "tags");
     assert!(app.view.args.is_empty());
 }
 
@@ -185,7 +191,7 @@ async fn a_goto_without_the_field_it_names_stays_put_and_says_so() {
 
     press(&mut app, KeyCode::Char('b'));
 
-    assert_eq!(app.view.name, "repos");
+    assert_eq!(app.view.config.name, "repos");
     assert!(app.error_log().is_some());
     let (name, message) = app.errors.back().unwrap();
     assert_eq!(name, "branches");
@@ -198,7 +204,7 @@ async fn a_goto_that_reads_the_item_needs_one() {
 
     press(&mut app, KeyCode::Char('b'));
 
-    assert_eq!(app.view.name, "repos");
+    assert_eq!(app.view.config.name, "repos");
     assert!(
         app.errors.is_empty(),
         "there is no current item, so nothing is said"
@@ -212,7 +218,7 @@ async fn a_goto_can_work_out_a_value_from_the_vars_of_the_view_it_leaves() {
     // Going up needs no item: it reads what `branches` was opened with.
     press(&mut app, KeyCode::Char('b'));
     press(&mut app, KeyCode::Char('u'));
-    assert_eq!(app.view.name, "branches");
+    assert_eq!(app.view.config.name, "branches");
     assert_eq!(args(&app), [("repo", "/code/one/..")]);
 
     // Each time it reads what it was opened with, not the default.
@@ -225,7 +231,7 @@ async fn a_goto_can_hand_over_text_as_it_is() {
     let mut app = app_on_repos(&["/code/one"]);
     press_all(&mut app, &[KeyCode::Char('b'), KeyCode::Char('p')]);
 
-    assert_eq!(app.view.name, "commits");
+    assert_eq!(app.view.config.name, "commits");
     assert_eq!(args(&app), [("repo", "/pinned")]);
 }
 
@@ -233,11 +239,11 @@ async fn a_goto_can_hand_over_text_as_it_is() {
 async fn values_carry_to_the_views_that_declare_them_and_no_others() {
     let mut app = app_on_repos(&["/code/one"]);
     press_all(&mut app, &[KeyCode::Char('b'), KeyCode::Char('c')]);
-    assert_eq!(app.view.name, "commits");
+    assert_eq!(app.view.config.name, "commits");
     assert_eq!(args(&app), [("repo", "/code/one")]);
 
     press_all(&mut app, &[KeyCode::Char('['), KeyCode::Char('o')]);
-    assert_eq!(app.view.name, "elsewhere");
+    assert_eq!(app.view.config.name, "elsewhere");
     assert!(app.view.args.is_empty(), "it declares no `repo` to fill");
 }
 
@@ -249,9 +255,12 @@ async fn back_and_forward_return_to_a_view_with_what_it_was_opened_with() {
     app.view.upsert_item(Item::new("a branch"));
 
     press(&mut app, KeyCode::Char('['));
-    assert_eq!((app.view.name.as_str(), app.view.args.len()), ("repos", 0));
+    assert_eq!(
+        (app.view.config.name.as_str(), app.view.args.len()),
+        ("repos", 0)
+    );
     press(&mut app, KeyCode::Char(']'));
-    assert_eq!(app.view.name, "branches");
+    assert_eq!(app.view.config.name, "branches");
     assert_eq!(args(&app), [("repo", "/code/one")]);
     assert_eq!(app.view.items.len(), 1, "as it was left, not listed again");
 }
@@ -265,12 +274,12 @@ async fn going_to_a_view_lists_it_afresh() {
 
     press(&mut app, KeyCode::Char('b'));
 
-    assert_eq!(app.view.name, "branches");
+    assert_eq!(app.view.config.name, "branches");
     assert!(app.view.items.is_empty(), "the old one was let go");
     let places = |app: &App, view: &str| {
         app.other_views
             .iter()
-            .filter(|other| other.name == view)
+            .filter(|other| other.config.name == view)
             .count()
     };
     assert_eq!(places(&app, "branches"), 0, "and not kept beside it");
@@ -299,7 +308,7 @@ async fn views_opened_with_values_are_let_go_once_history_forgets_them() {
     );
     assert!(app.forward.is_empty());
     press(&mut app, KeyCode::Char('['));
-    assert_eq!(app.view.name, "repos");
+    assert_eq!(app.view.config.name, "repos");
     assert_eq!(kept(&app), 1, "the one just left is still a way forward");
 }
 
@@ -345,7 +354,7 @@ async fn a_goto_puts_the_cursor_on_the_item_it_selects_once_the_list_has_it() {
     let mut app = app_on_letters();
 
     press(&mut app, KeyCode::Char('c'));
-    assert_eq!(app.view.name, "letters");
+    assert_eq!(app.view.config.name, "letters");
     assert!(app.view.items.is_empty(), "nothing is listed yet");
     wait_for_lists(&mut app).await;
 
@@ -376,7 +385,10 @@ async fn a_selection_nothing_matches_leaves_the_cursor_at_the_top() {
         press(&mut app, KeyCode::Char(key));
         wait_for_lists(&mut app).await;
 
-        assert_eq!(app.view.name, "letters", "{key}: it still went there");
+        assert_eq!(
+            app.view.config.name, "letters",
+            "{key}: it still went there"
+        );
         assert_eq!(selected_id(&app), Some("a"), "{key}");
         assert!(!app.rows.is_held(), "{key}");
         assert!(app.view.sought.is_none(), "{key}: and let it go");
@@ -404,11 +416,7 @@ async fn going_to_the_view_already_on_screen_does_nothing() {
     press(&mut app, KeyCode::Char('b'));
     let depth = app.back.len();
 
-    app.goto(
-        "branches",
-        &BTreeMap::from([("repo".into(), "{item.path}".into())]),
-        None,
-    );
+    go_to(&mut app, "branches", &[("repo", "{item.path}")]);
 
     assert_eq!(app.back.len(), depth);
 }
@@ -417,12 +425,12 @@ async fn going_to_the_view_already_on_screen_does_nothing() {
 async fn history_keeps_only_the_most_recent_places() {
     let mut app = app_on_repos(&["/code/one"]);
     for _ in 0..MAX_HISTORY + 10 {
-        let view = if app.view.name == "tags" {
+        let view = if app.view.config.name == "tags" {
             "repos"
         } else {
             "tags"
         };
-        app.goto(view, &BTreeMap::new(), None);
+        go_to(&mut app, view, &[]);
     }
     assert_eq!(app.back.len(), MAX_HISTORY);
 }
@@ -445,7 +453,7 @@ async fn the_action_menu_lists_a_goto_with_its_help_and_key() {
         &mut app,
         &[KeyCode::Char('I'), KeyCode::Char('t'), KeyCode::Enter],
     );
-    assert_eq!(app.view.name, "branches");
+    assert_eq!(app.view.config.name, "branches");
 }
 
 #[tokio::test]
@@ -458,9 +466,8 @@ async fn going_to_what_is_already_on_screen_goes_nowhere() {
     listed(&mut app).await;
     let history = app.back.len();
 
-    app.goto("v", &BTreeMap::new(), None);
-    let with = BTreeMap::from([("q".to_string(), "c".to_string())]);
-    app.goto("v", &with, None);
+    go_to(&mut app, "v", &[]);
+    go_to(&mut app, "v", &[("q", "c")]);
     assert_eq!(app.back.len(), history);
     assert!(!app.view.listing, "not listed again");
     assert_eq!(filters(&temp), ["[]", "[b]", "[c]"]);

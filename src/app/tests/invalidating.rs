@@ -50,7 +50,7 @@ fn invalidating_app() -> App {
     app.view.status_tx = Some(updates::channel(&app.view.wake).0);
     app.recompute_cache();
     press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('g')]);
-    assert_eq!(app.view.name, "tags");
+    assert_eq!(app.view.config.name, "tags");
     for id in ["x", "y"] {
         app.view.upsert_item(Item::new(id));
     }
@@ -63,7 +63,7 @@ fn invalidating_app() -> App {
 fn repos_of(app: &App) -> &View {
     app.other_views
         .iter()
-        .find(|view| view.name == "repos")
+        .find(|view| view.config.name == "repos")
         .expect("the first view")
 }
 
@@ -110,7 +110,7 @@ async fn an_action_on_many_items_names_the_rows_of_all_of_them() {
     for id in ["x", "y"] {
         app.other_views
             .iter_mut()
-            .find(|view| view.name == "repos")
+            .find(|view| view.config.name == "repos")
             .unwrap()
             .upsert_item(Item::new(id));
     }
@@ -142,7 +142,7 @@ async fn without_rows_the_whole_view_runs_again_when_it_is_next_shown() {
 
     press(&mut app, KeyCode::Char('['));
 
-    assert_eq!(app.view.name, "repos");
+    assert_eq!(app.view.config.name, "repos");
     assert!(app.view.listing, "its list command runs again");
     assert!(!app.view.reload_on_return, "once");
 }
@@ -151,12 +151,12 @@ async fn without_rows_the_whole_view_runs_again_when_it_is_next_shown() {
 async fn the_view_on_screen_runs_again_at_once() {
     let mut app = invalidating_app();
     press_all(&mut app, &[KeyCode::Char('z'), KeyCode::Char('[')]);
-    assert_eq!(app.view.name, "repos");
+    assert_eq!(app.view.config.name, "repos");
     assert!(!app.view.listing);
 
     drain_until(&mut app, |app| app.view.listing).await;
 
-    assert_eq!(app.view.name, "repos");
+    assert_eq!(app.view.config.name, "repos");
 }
 
 #[tokio::test]

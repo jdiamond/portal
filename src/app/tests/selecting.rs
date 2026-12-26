@@ -292,11 +292,11 @@ command = "printf 'a\\nb\\n'"
 
     press(&mut app, KeyCode::Char('l'));
     wait_for_lists(&mut app).await;
-    assert_eq!(app.view.name, "two");
+    assert_eq!(app.view.config.name, "two");
     assert!(marked(&app).is_empty());
 
     press(&mut app, KeyCode::Char('['));
-    assert_eq!(app.view.name, "one");
+    assert_eq!(app.view.config.name, "one");
     assert_eq!(marked(&app), ["a"]);
 }
 

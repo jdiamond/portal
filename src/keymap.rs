@@ -1,4 +1,5 @@
-/// Keybinding configuration: parse yazi-style key notation, build action maps.
+//! Keybinding configuration: parse yazi-style key notation, build action maps.
+
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use serde::de::{Error, MapAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
 use tokio::sync::Semaphore;
 
+use crate::expr::Argument;
 use crate::menu::MenuGroup;
 
 /// How portal handles a shell command.
@@ -74,7 +76,7 @@ impl TryFrom<RefreshConfig> for Refresh {
     }
 }
 
-/// A user-facing action. Shell commands carry their config inline.
+/// Something a key or the action picker can do.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Action {
     /// What a key that is turned off does. It hides any other binding of the
@@ -129,40 +131,9 @@ pub enum Action {
     DefaultAction,
     /// List the actions for the current item.
     ActionMenu,
-    /// Open another view of the file, with values from the current item.
-    Goto {
-        view: String,
-        /// For each var of the view, what to set it to.
-        with: BTreeMap<String, String>,
-        /// The ID of the item of the view to put the cursor on.
-        select: Option<String>,
-        /// Label in the action picker; falls back to the view's name if absent.
-        help: Option<String>,
-    },
-    /// Copy a literal or expression for the current item to the clipboard.
-    Copy {
-        /// The literal text or one expression in curlies.
-        value: String,
-        /// Label in the action picker; falls back to `Copy {value}` if absent.
-        help: Option<String>,
-    },
-    Shell {
-        command: String,
-        mode: ShellMode,
-        refresh: Refresh,
-        run_on: RunOn,
-        /// The question to ask first, as text or an expression.
-        confirm: Option<String>,
-        /// Whether to wait for `Enter` before leaving what it printed in the
-        /// foreground.
-        foreground_pause: bool,
-        /// How many of its commands run at once in the background.
-        background_limit: BackgroundLimit,
-        /// What it makes stale in another view.
-        invalidates: Option<Invalidates>,
-        /// Label in the action picker; falls back to `command` if absent.
-        help: Option<String>,
-    },
+    /// What the config defines: an action of the view, or one written where its
+    /// key is bound.
+    Custom(Arc<ActionConfig>),
 }
 
 /// How many of an action's commands may run at once in the background, and the
@@ -233,114 +204,148 @@ pub struct Invalidates {
     /// item the action ran on and the vars of the view it ran in. Without it,
     /// the whole view is listed again.
     #[serde(default)]
-    pub item: Option<String>,
+    pub item: Option<Argument>,
 }
 
-/// A shell action: a named command or an inline shell keybinding.
-#[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+/// A shell command to run, and how.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CommandConfig {
     pub run: String,
-    #[serde(default)]
     pub mode: ShellMode,
     /// What to reload after the command completes.
-    #[serde(default)]
     pub refresh: Refresh,
     /// Which rows to run on; a handoff takes only the current one.
-    #[serde(default)]
     pub run_on: RunOn,
     /// A question to answer before it runs, as text or an expression. `{count}`
     /// is how many items it will run on.
-    #[serde(default)]
-    pub confirm: Option<String>,
+    pub confirm: Option<Argument>,
     /// Whether to wait for `Enter` once it has run, while what it printed is
     /// still on screen. No effect outside the foreground.
-    #[serde(default)]
     pub foreground_pause: bool,
     /// How many of its commands run at once, however many times it is run. No
     /// effect outside the background.
-    #[serde(default)]
     pub background_limit: BackgroundLimit,
     /// What it changes in another view of the file, which is to run its commands
     /// again for those rows the next time they're on screen.
-    #[serde(default)]
     pub invalidates: Option<Invalidates>,
-    /// Label in the action picker; falls back to `run` if absent.
-    #[serde(default)]
-    pub help: Option<String>,
 }
 
 /// Where an action takes you: another view of the same file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GotoConfig {
     pub view: String,
     /// The vars to set in the view, each with what to set it to: literal text,
     /// or an expression over the current item and this view's vars.
-    pub with: BTreeMap<String, String>,
+    pub with: BTreeMap<String, Argument>,
     /// The ID of the item of the view to put the cursor on, as text or an
     /// expression like a `with` value. Nothing happens if the view has no such
     /// item.
-    pub select: Option<String>,
-    /// Label in the action picker; falls back to the view's name.
-    pub help: Option<String>,
+    pub select: Option<Argument>,
 }
 
-/// Where an action copies a value from: a literal string or one expression over
-/// the current item and this view's vars.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CopyConfig {
-    pub copy: String,
+impl GotoConfig {
+    /// Whether any value reads the current item, so that it can't go anywhere
+    /// without one.
+    pub fn needs_item(&self) -> bool {
+        self.with
+            .values()
+            .chain(&self.select)
+            .any(Argument::needs_item)
+    }
+}
+
+/// An action the config defines.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "RawAction")]
+pub struct ActionConfig {
+    pub does: Does,
     /// Label in the action picker.
     pub help: Option<String>,
 }
 
-/// A named action: a shell command to run, a view to go to, or a value to copy.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(try_from = "RawAction")]
-pub enum ActionConfig {
-    Shell(CommandConfig),
+/// What an action of the config does.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Does {
+    /// Run a shell command.
+    Run(CommandConfig),
+    /// Open another view of the file.
     Goto(GotoConfig),
-    Copy(CopyConfig),
+    /// Copy text to the clipboard, worked out from the current item.
+    Copy(Argument),
 }
 
 impl ActionConfig {
-    /// The shell command the action runs, if it runs one.
-    pub fn run(&self) -> Option<&str> {
-        match self {
-            ActionConfig::Shell(command) => Some(&command.run),
-            ActionConfig::Goto(_) | ActionConfig::Copy(_) => None,
+    /// Whether it can do nothing without a current item.
+    pub fn needs_item(&self) -> bool {
+        match &self.does {
+            Does::Run(_) | Does::Copy(_) => true,
+            Does::Goto(goto) => goto.needs_item(),
         }
     }
 
-    pub fn help(&self) -> Option<&str> {
-        match self {
-            ActionConfig::Shell(command) => command.help.as_deref(),
-            ActionConfig::Goto(goto) => goto.help.as_deref(),
-            ActionConfig::Copy(copy) => copy.help.as_deref(),
+    /// Whether it says something about another view of its file.
+    pub fn names_a_view(&self) -> bool {
+        match &self.does {
+            Does::Run(command) => command.invalidates.is_some(),
+            Does::Goto(_) => true,
+            Does::Copy(_) => false,
         }
+    }
+
+    /// What the action picker calls it, where it has no name.
+    pub fn desc(&self) -> String {
+        let plain = match &self.does {
+            Does::Run(command) => command.run.clone(),
+            Does::Goto(goto) => format!("Go to {}", goto.view),
+            Does::Copy(value) => format!("Copy {}", value.source()),
+        };
+        let label = self.help.clone().unwrap_or(plain);
+        let mode = match &self.does {
+            Does::Run(command) => command.mode,
+            _ => ShellMode::Foreground,
+        };
+        match mode {
+            ShellMode::Foreground => label,
+            ShellMode::Background => label + " (bg)",
+            ShellMode::Handoff => label + " ✦",
+        }
+    }
+
+    /// Where it is listed among those bound straight to a key.
+    fn order(&self) -> (u8, bool, &str) {
+        let Does::Run(command) = &self.does else {
+            return (3, false, "");
+        };
+        let mode = match command.mode {
+            ShellMode::Handoff => 0,
+            ShellMode::Foreground => 1,
+            ShellMode::Background => 2,
+        };
+        (mode, command.run_on == RunOn::Matching, &command.run)
     }
 }
 
 /// What `confirm` is written as: the question, or `false` to ask none, which is
 /// how a tweak in `config.toml` turns a built-in view's question off.
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct Question(toml::Value);
+#[derive(Default)]
+struct Question(Option<Argument>);
 
-impl Question {
-    fn text(self) -> Result<Option<String>, String> {
-        match self.0 {
-            toml::Value::String(text) if text.trim().is_empty() => {
-                Err("`confirm` can't be empty; write the question, or `false` for none".into())
-            }
-            toml::Value::String(text) => Ok(Some(text)),
-            toml::Value::Boolean(false) => Ok(None),
-            toml::Value::Boolean(true) => {
-                Err("`confirm = true` doesn't say what to ask; write the question".into())
-            }
-            other => Err(format!(
-                "`confirm` must be the question, or `false` for none, not {other}"
+impl<'de> Deserialize<'de> for Question {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match toml::Value::deserialize(deserializer)? {
+            toml::Value::String(text) if text.trim().is_empty() => Err(Error::custom(
+                "it can't be empty; write the question, or `false` for none",
             )),
+            toml::Value::String(text) => Argument::question(&text)
+                .map(|question| Self(Some(question)))
+                .map_err(Error::custom),
+            toml::Value::Boolean(false) => Ok(Self(None)),
+            toml::Value::Boolean(true) => Err(Error::custom(
+                "`true` doesn't say what to ask; write the question",
+            )),
+            other => Err(Error::custom(format!(
+                "it must be the question, or `false` for none, not {other}"
+            ))),
         }
     }
 }
@@ -359,9 +364,9 @@ struct RawAction {
     invalidates: Option<Invalidates>,
     help: Option<String>,
     view: Option<String>,
-    with: Option<BTreeMap<String, String>>,
-    select: Option<String>,
-    copy: Option<String>,
+    with: Option<BTreeMap<String, Argument>>,
+    select: Option<Argument>,
+    copy: Option<Argument>,
 }
 
 impl TryFrom<RawAction> for ActionConfig {
@@ -383,133 +388,99 @@ impl TryFrom<RawAction> for ActionConfig {
             select,
             copy,
         } = raw;
-        let kinds =
-            usize::from(run.is_some()) + usize::from(view.is_some()) + usize::from(copy.is_some());
-        if kinds > 1 {
-            return Err(
-                "`run`, `view`, and `copy` are exclusive: an action runs a command, goes to a view, or copies a value"
-                    .into(),
-            );
-        }
-        match (run, view, copy) {
-            (None, None, None) => Err(
-                "an action needs `run`, a command to run, `view`, a view to go to, or `copy`, a value to copy"
-                    .into(),
-            ),
+        let for_commands = [
+            ("mode", mode.is_some()),
+            ("refresh", refresh.is_some()),
+            ("run_on", run_on.is_some()),
+            ("confirm", confirm.is_some()),
+            ("foreground_pause", foreground_pause.is_some()),
+            ("background_limit", background_limit.is_some()),
+            ("invalidates", invalidates.is_some()),
+        ];
+        let for_views = [("with", with.is_some()), ("select", select.is_some())];
+        let refuse =
+            |settings: &[(&str, bool)], what: &str| match settings.iter().find(|(_, set)| *set) {
+                Some((setting, _)) => Err(format!("`{setting}` is for an action that {what}")),
+                None => Ok(()),
+            };
+        let does = match (run, view, copy) {
             (Some(run), None, None) => {
-                if with.is_some() || select.is_some() {
-                    return Err(
-                        "`with` and `select` are for an action that goes to a `view`".into(),
-                    );
-                }
-                Ok(ActionConfig::Shell(CommandConfig {
-                    run,
-                    mode: mode.unwrap_or_default(),
-                    refresh: refresh.unwrap_or_default(),
-                    run_on: run_on.unwrap_or_default(),
-                    confirm: confirm.map(Question::text).transpose()?.flatten(),
-                    foreground_pause: foreground_pause.unwrap_or_default(),
-                    background_limit: background_limit.unwrap_or_default(),
-                    invalidates,
-                    help,
-                }))
+                refuse(&for_views, "goes to a `view`")?;
+                Does::Run(
+                    CommandConfig {
+                        run,
+                        mode: mode.unwrap_or_default(),
+                        refresh: refresh.unwrap_or_default(),
+                        run_on: run_on.unwrap_or_default(),
+                        confirm: confirm.unwrap_or_default().0,
+                        foreground_pause: foreground_pause.unwrap_or_default(),
+                        background_limit: background_limit.unwrap_or_default(),
+                        invalidates,
+                    }
+                    .checked()?,
+                )
             }
             (None, Some(view), None) => {
-                if mode.is_some()
-                    || refresh.is_some()
-                    || run_on.is_some()
-                    || confirm.is_some()
-                    || foreground_pause.is_some()
-                    || background_limit.is_some()
-                    || invalidates.is_some()
-                {
-                    return Err(
-                        "`mode`, `refresh`, `run_on`, `confirm`, `foreground_pause`, `background_limit`, and `invalidates` are for an action that runs a command"
-                            .into(),
-                    );
-                }
-                Ok(ActionConfig::Goto(GotoConfig {
+                refuse(&for_commands, "runs a command")?;
+                Does::Goto(GotoConfig {
                     view,
                     with: with.unwrap_or_default(),
                     select,
-                    help,
-                }))
+                })
             }
             (None, None, Some(copy)) => {
-                if mode.is_some()
-                    || refresh.is_some()
-                    || run_on.is_some()
-                    || confirm.is_some()
-                    || foreground_pause.is_some()
-                    || background_limit.is_some()
-                    || invalidates.is_some()
-                    || with.is_some()
-                    || select.is_some()
-                {
-                    return Err(
-                        "`mode`, `refresh`, `run_on`, `confirm`, `foreground_pause`, `background_limit`, `invalidates`, `with`, and `select` are not for an action that copies a value"
-                            .into(),
-                    );
+                refuse(&for_commands, "runs a command")?;
+                refuse(&for_views, "goes to a `view`")?;
+                if copy.source().trim().is_empty() {
+                    return Err("`copy` cannot be empty".into());
                 }
-                Ok(ActionConfig::Copy(CopyConfig { copy, help }))
+                Does::Copy(copy)
             }
-            _ => unreachable!("the kinds check excludes more than one"),
-        }
+            (None, None, None) => {
+                return Err(
+                    "an action needs `run`, a command to run, `view`, a view to go to, or `copy`, a value to copy"
+                        .into(),
+                );
+            }
+            _ => {
+                return Err(
+                    "`run`, `view`, and `copy` are exclusive: an action runs a command, goes to a view, or copies a value"
+                        .into(),
+                );
+            }
+        };
+        Ok(Self { does, help })
     }
 }
 
-impl From<&ActionConfig> for Action {
-    fn from(config: &ActionConfig) -> Self {
-        match config {
-            ActionConfig::Shell(command) => Action::Shell {
-                command: command.run.clone(),
-                mode: command.mode,
-                refresh: command.refresh,
-                run_on: command.run_on,
-                confirm: command.confirm.clone(),
-                foreground_pause: command.foreground_pause,
-                background_limit: command.background_limit.clone(),
-                invalidates: command.invalidates.clone(),
-                help: command.help.clone(),
-            },
-            ActionConfig::Goto(goto) => Action::Goto {
-                view: goto.view.clone(),
-                with: goto.with.clone(),
-                select: goto.select.clone(),
-                help: goto.help.clone(),
-            },
-            ActionConfig::Copy(copy) => Action::Copy {
-                value: copy.copy.clone(),
-                help: copy.help.clone(),
-            },
-        }
+impl CommandConfig {
+    /// Refuse settings that don't go together.
+    fn checked(self) -> Result<Self, String> {
+        let handoff = self.mode == ShellMode::Handoff;
+        let mistake = if self.run.trim().is_empty() {
+            "`run` cannot be empty"
+        } else if self.background_limit.limit() == 0 {
+            "`background_limit` can't be 0, or nothing would run"
+        } else if handoff && self.refresh != Refresh::None {
+            "a handoff quits Portal, so it cannot refresh"
+        } else if handoff && self.run_on != RunOn::Current {
+            "a handoff takes one row, so `run_on` must be \"current\""
+        } else if handoff && self.invalidates.is_some() {
+            "a handoff quits Portal, so it cannot invalidate"
+        } else {
+            return Ok(self);
+        };
+        Err(mistake.into())
     }
 }
 
-/// What a key is bound to: an action's name, a shell command of its own, or
+/// What a key is bound to: an action's name, an action written in its place, or
 /// nothing, written `false`.
 #[derive(Debug, Clone)]
 pub enum KeyBindingConfig {
-    Action(String),
-    Shell(InlineShell),
+    Named(String),
+    Inline(Arc<ActionConfig>),
     Off,
-}
-
-/// A command written where its key is bound.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InlineShell {
-    pub shell: String,
-    #[serde(default)]
-    pub mode: ShellMode,
-    #[serde(default)]
-    pub refresh: Refresh,
-    #[serde(default)]
-    pub run_on: RunOn,
-    #[serde(default)]
-    pub foreground_pause: bool,
-    #[serde(default)]
-    pub background_limit: BackgroundLimit,
 }
 
 /// Reads a binding by what it is written as, so that a mistake in a table is
@@ -520,7 +491,7 @@ impl<'de> Visitor<'de> for BindingVisitor {
     type Value = KeyBindingConfig;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("an action name, a table with `shell`, or `false` to turn the key off")
+        formatter.write_str("an action name, a table with `run`, or `false` to turn the key off")
     }
 
     fn visit_bool<E: Error>(self, value: bool) -> Result<Self::Value, E> {
@@ -531,12 +502,12 @@ impl<'de> Visitor<'de> for BindingVisitor {
     }
 
     fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(KeyBindingConfig::Action(value.to_string()))
+        Ok(KeyBindingConfig::Named(value.to_string()))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-        let shell = InlineShell::deserialize(MapAccessDeserializer::new(map))?;
-        Ok(KeyBindingConfig::Shell(shell))
+        let action = ActionConfig::deserialize(MapAccessDeserializer::new(map))?;
+        Ok(KeyBindingConfig::Inline(Arc::new(action)))
     }
 }
 
@@ -716,33 +687,16 @@ pub const BUILTINS: &[(&str, Action, Option<MenuGroup>)] = &[
 /// built-in one, or one of the view's actions in `actions`.
 pub fn parse_action(
     raw: &KeyBindingConfig,
-    actions: &IndexMap<String, ActionConfig>,
+    actions: &IndexMap<String, Arc<ActionConfig>>,
 ) -> Option<Action> {
     match raw {
         KeyBindingConfig::Off => Some(Action::Nothing),
-        KeyBindingConfig::Action(name) => BUILTINS
+        KeyBindingConfig::Named(name) => BUILTINS
             .iter()
             .find(|(builtin, ..)| builtin == name)
             .map(|(_, action, _)| action.clone())
-            .or_else(|| actions.get(name).map(Action::from)),
-        KeyBindingConfig::Shell(InlineShell {
-            shell,
-            mode,
-            refresh,
-            run_on,
-            foreground_pause,
-            background_limit,
-        }) => Some(Action::Shell {
-            command: shell.clone(),
-            mode: *mode,
-            refresh: *refresh,
-            run_on: *run_on,
-            confirm: None,
-            foreground_pause: *foreground_pause,
-            background_limit: background_limit.clone(),
-            invalidates: None,
-            help: None,
-        }),
+            .or_else(|| actions.get(name).cloned().map(Action::Custom)),
+        KeyBindingConfig::Inline(action) => Some(Action::Custom(action.clone())),
     }
 }
 
@@ -762,16 +716,6 @@ pub fn key_display(key: &Key) -> String {
 }
 
 impl Action {
-    /// What the action does, without what its `help` calls it.
-    pub fn unlabelled(mut self) -> Self {
-        if let Action::Goto { help, .. } | Action::Copy { help, .. } | Action::Shell { help, .. } =
-            &mut self
-        {
-            *help = None;
-        }
-        self
-    }
-
     /// What the action picker calls it.
     pub fn desc(&self) -> String {
         match self {
@@ -807,33 +751,7 @@ impl Action {
             Action::SelectTheme => "Choose theme".into(),
             Action::DefaultAction => "Run the default action".into(),
             Action::ActionMenu => "Choose an action".into(),
-            Action::Goto { view, help, .. } => match help {
-                Some(help) => help.clone(),
-                None => format!("Go to {view}"),
-            },
-            Action::Copy { value, help } => match help {
-                Some(help) => help.clone(),
-                None => format!("Copy {value}"),
-            },
-            Action::Shell {
-                command,
-                mode,
-                refresh: _,
-                run_on: _,
-                confirm: _,
-                foreground_pause: _,
-                background_limit: _,
-                invalidates: _,
-                help,
-            } => {
-                let label = match mode {
-                    ShellMode::Foreground => "",
-                    ShellMode::Background => " (bg)",
-                    ShellMode::Handoff => " ✦",
-                };
-                let text = help.as_deref().unwrap_or(command);
-                format!("{text}{label}")
-            }
+            Action::Custom(action) => action.desc(),
         }
     }
 }
@@ -859,13 +777,13 @@ pub fn keys_for(keymap: &HashMap<Key, Action>, wanted: impl Fn(&Action) -> bool)
     key_list(&mut keys)
 }
 
-/// The commands bound straight to a key, one of each with its keys joined, in
-/// the order to list them: handoffs, then those in the foreground, then those in
-/// the background.
-pub fn bound_commands(keymap: &HashMap<Key, Action>) -> Vec<(&Action, String)> {
-    let mut groups: HashMap<&Action, Vec<Key>> = HashMap::new();
+/// The actions of the config that have a key, one of each with its keys joined,
+/// in the order to list them: handoffs, then what runs in the foreground, then
+/// what runs in the background, then the rest.
+pub fn bound_actions(keymap: &HashMap<Key, Action>) -> Vec<(&Arc<ActionConfig>, String)> {
+    let mut groups: HashMap<&Arc<ActionConfig>, Vec<Key>> = HashMap::new();
     for (key, action) in keymap {
-        if matches!(action, Action::Shell { .. }) {
+        if let Action::Custom(action) = action {
             groups.entry(action).or_default().push(*key);
         }
     }
@@ -873,31 +791,8 @@ pub fn bound_commands(keymap: &HashMap<Key, Action>) -> Vec<(&Action, String)> {
         .into_iter()
         .map(|(action, mut keys)| (action, key_list(&mut keys)))
         .collect();
-    rows.sort_by(|a, b| {
-        command_order(a.0)
-            .cmp(&command_order(b.0))
-            .then_with(|| a.1.cmp(&b.1))
-    });
+    rows.sort_by(|(a, a_keys), (b, b_keys)| (a.order(), a_keys).cmp(&(b.order(), b_keys)));
     rows
-}
-
-fn command_order(action: &Action) -> (u8, bool, &str) {
-    match action {
-        Action::Shell {
-            command,
-            mode,
-            run_on,
-            ..
-        } => {
-            let mode = match mode {
-                ShellMode::Handoff => 0,
-                ShellMode::Foreground => 1,
-                ShellMode::Background => 2,
-            };
-            (mode, *run_on == RunOn::Matching, command)
-        }
-        _ => (3, false, ""),
-    }
 }
 
 /// The keys worth showing along the bottom, read from the keymap in effect so a
@@ -933,7 +828,7 @@ pub fn key_for(keymap: &HashMap<Key, Action>, action: &Action) -> Option<String>
 /// Build a keymap from keybindings and the actions they may name.
 pub fn build_keymap(
     config_bindings: &HashMap<String, KeyBindingConfig>,
-    actions: &IndexMap<String, ActionConfig>,
+    actions: &IndexMap<String, Arc<ActionConfig>>,
 ) -> HashMap<Key, Action> {
     let mut keymap = HashMap::new();
 
@@ -952,7 +847,7 @@ pub fn build_keymap(
 mod tests {
     use super::*;
 
-    fn no_actions() -> IndexMap<String, ActionConfig> {
+    fn no_actions() -> IndexMap<String, Arc<ActionConfig>> {
         IndexMap::new()
     }
 
@@ -1059,7 +954,7 @@ mod tests {
             ("show_errors", Action::ShowErrors),
         ];
         for (name, expected) in pairs {
-            let cfg = KeyBindingConfig::Action(name.into());
+            let cfg = KeyBindingConfig::Named(name.into());
             assert_eq!(
                 parse_action(&cfg, &no_actions()),
                 Some(expected),
@@ -1071,148 +966,33 @@ mod tests {
 
     #[test]
     fn parse_unknown_action() {
-        let cfg = KeyBindingConfig::Action("nonexistent".into());
+        let cfg = KeyBindingConfig::Named("nonexistent".into());
         assert_eq!(parse_action(&cfg, &no_actions()), None);
     }
 
     #[test]
-    fn parse_shell_foreground() {
-        let cfg = KeyBindingConfig::Shell(InlineShell {
-            shell: "lazygit".into(),
-            mode: ShellMode::Foreground,
-            refresh: Refresh::None,
-            run_on: RunOn::Current,
-            foreground_pause: false,
-            background_limit: BackgroundLimit::default(),
-        });
-        assert_eq!(
-            parse_action(&cfg, &no_actions()),
-            Some(Action::Shell {
-                command: "lazygit".into(),
-                mode: ShellMode::Foreground,
-                refresh: Refresh::None,
-                run_on: RunOn::Current,
-                confirm: None,
-                foreground_pause: false,
-                background_limit: BackgroundLimit::default(),
-                invalidates: None,
-                help: None,
-            })
-        );
+    fn an_action_written_at_its_key_is_read_like_any_other() {
+        for (written, called) in [
+            ("run = \"lazygit\"", "lazygit"),
+            ("run = \"code .\"\nmode = \"background\"", "code . (bg)"),
+            ("run = \"cd\"\nmode = \"handoff\"\nhelp = \"Go\"", "Go ✦"),
+            ("copy = \"{item.sha}\"", "Copy {item.sha}"),
+        ] {
+            let written = Arc::new(action(written).unwrap());
+            let bound = parse_action(&KeyBindingConfig::Inline(written.clone()), &no_actions());
+            assert_eq!(bound, Some(Action::Custom(written)));
+            assert_eq!(bound.unwrap().desc(), called);
+        }
     }
 
     #[test]
-    fn parse_shell_background() {
-        let cfg = KeyBindingConfig::Shell(InlineShell {
-            shell: "code .".into(),
-            mode: ShellMode::Background,
-            refresh: Refresh::None,
-            run_on: RunOn::Current,
-            foreground_pause: false,
-            background_limit: BackgroundLimit::default(),
-        });
+    fn a_name_that_is_no_built_in_is_an_action_of_the_view() {
+        let lazygit = Arc::new(action("run = \"lazygit\"").unwrap());
+        let actions = IndexMap::from([("lazygit".to_string(), lazygit.clone())]);
         assert_eq!(
-            parse_action(&cfg, &no_actions()),
-            Some(Action::Shell {
-                command: "code .".into(),
-                mode: ShellMode::Background,
-                refresh: Refresh::None,
-                run_on: RunOn::Current,
-                confirm: None,
-                foreground_pause: false,
-                background_limit: BackgroundLimit::default(),
-                invalidates: None,
-                help: None,
-            })
+            parse_action(&KeyBindingConfig::Named("lazygit".into()), &actions),
+            Some(Action::Custom(lazygit))
         );
-    }
-
-    #[test]
-    fn parse_shell_handoff() {
-        let cfg = KeyBindingConfig::Shell(InlineShell {
-            shell: "cd \"$ITEM\"".into(),
-            mode: ShellMode::Handoff,
-            refresh: Refresh::None,
-            run_on: RunOn::Current,
-            foreground_pause: false,
-            background_limit: BackgroundLimit::default(),
-        });
-        assert_eq!(
-            parse_action(&cfg, &no_actions()),
-            Some(Action::Shell {
-                command: "cd \"$ITEM\"".into(),
-                mode: ShellMode::Handoff,
-                refresh: Refresh::None,
-                run_on: RunOn::Current,
-                confirm: None,
-                foreground_pause: false,
-                background_limit: BackgroundLimit::default(),
-                invalidates: None,
-                help: None,
-            })
-        );
-    }
-
-    #[test]
-    fn parse_view_action_reference() {
-        let mut actions = IndexMap::new();
-        actions.insert(
-            "lazygit".into(),
-            ActionConfig::Shell(CommandConfig {
-                run: "lazygit".into(),
-                mode: ShellMode::Foreground,
-                refresh: Refresh::None,
-                run_on: RunOn::Current,
-                confirm: None,
-                foreground_pause: false,
-                background_limit: BackgroundLimit::default(),
-                invalidates: None,
-                help: None,
-            }),
-        );
-        let cfg = KeyBindingConfig::Action("lazygit".into());
-        assert_eq!(
-            parse_action(&cfg, &actions),
-            Some(Action::Shell {
-                command: "lazygit".into(),
-                mode: ShellMode::Foreground,
-                refresh: Refresh::None,
-                run_on: RunOn::Current,
-                confirm: None,
-                foreground_pause: false,
-                background_limit: BackgroundLimit::default(),
-                invalidates: None,
-                help: None,
-            })
-        );
-    }
-
-    #[test]
-    fn parse_copy_action_reference_and_describe_it() {
-        let mut actions = IndexMap::new();
-        actions.insert(
-            "copy_branch".into(),
-            ActionConfig::Copy(CopyConfig {
-                copy: "{item.branch}".into(),
-                help: Some("Copy branch".into()),
-            }),
-        );
-        let cfg = KeyBindingConfig::Action("copy_branch".into());
-        let action = parse_action(&cfg, &actions).unwrap();
-        assert_eq!(
-            action,
-            Action::Copy {
-                value: "{item.branch}".into(),
-                help: Some("Copy branch".into()),
-            }
-        );
-        assert_eq!(action.desc(), "Copy branch");
-
-        let plain = Action::Copy {
-            value: "{item.sha}".into(),
-            help: None,
-        };
-        assert_eq!(plain.desc(), "Copy {item.sha}");
     }
 
     // ── key_display ──────────────────────────────────────────────────
@@ -1363,7 +1143,7 @@ mod tests {
     #[test]
     fn build_keymap_user_override() {
         let mut bindings = default_config_keybindings();
-        bindings.insert("x".into(), KeyBindingConfig::Action("quit".into()));
+        bindings.insert("x".into(), KeyBindingConfig::Named("quit".into()));
         let map = build_keymap(&bindings, &no_actions());
         assert_eq!(map.get(&KeyCode::Char('x').into()), Some(&Action::Quit));
         assert_eq!(map.get(&KeyCode::Char('q').into()), Some(&Action::Quit));
@@ -1372,7 +1152,7 @@ mod tests {
     #[test]
     fn build_keymap_ignores_invalid_key() {
         let mut bindings = default_config_keybindings();
-        bindings.insert("<F5>".into(), KeyBindingConfig::Action("quit".into()));
+        bindings.insert("<F5>".into(), KeyBindingConfig::Named("quit".into()));
         let map = build_keymap(&bindings, &no_actions());
         assert_eq!(map.get(&KeyCode::Char('q').into()), Some(&Action::Quit));
     }
@@ -1380,7 +1160,7 @@ mod tests {
     #[test]
     fn build_keymap_ignores_invalid_action() {
         let mut bindings = default_config_keybindings();
-        bindings.insert("x".into(), KeyBindingConfig::Action("bogus".into()));
+        bindings.insert("x".into(), KeyBindingConfig::Named("bogus".into()));
         let map = build_keymap(&bindings, &no_actions());
         assert_eq!(map.get(&KeyCode::Char('x').into()), None);
     }
@@ -1447,54 +1227,44 @@ mod tests {
 
     #[test]
     fn an_action_with_a_view_goes_there() {
-        let goto =
-            action("view = \"branches\"\nwith = { repo = \"path\" }\nhelp = \"Its branches\"\n")
-                .unwrap();
-        let actions = IndexMap::from([("branches".to_string(), goto)]);
-        assert_eq!(
-            parse_action(&KeyBindingConfig::Action("branches".into()), &actions),
-            Some(Action::Goto {
-                view: "branches".into(),
-                with: BTreeMap::from([("repo".to_string(), "path".to_string())]),
-                select: None,
-
-                help: Some("Its branches".into()),
-            })
-        );
+        let action = action(
+            "view = \"branches\"\nwith = { repo = \"{item.path}\" }\nhelp = \"Its branches\"\n",
+        )
+        .unwrap();
+        assert_eq!(action.desc(), "Its branches");
+        assert!(action.needs_item());
+        let Does::Goto(goto) = action.does else {
+            panic!("it goes to a view");
+        };
+        assert_eq!(goto.view, "branches");
+        assert_eq!(goto.with["repo"].source(), "{item.path}");
+        assert_eq!(goto.select, None);
     }
 
     #[test]
     fn a_goto_without_help_says_where_it_goes() {
-        let goto = Action::Goto {
-            view: "branches".into(),
-            with: BTreeMap::new(),
-            select: None,
+        let action = action("view = \"branches\"").unwrap();
+        assert_eq!(action.desc(), "Go to branches");
+        assert!(!action.needs_item());
+    }
 
-            help: None,
-        };
-        assert_eq!(goto.desc(), "Go to branches");
+    /// The command an action written as this runs.
+    fn command(toml: &str) -> CommandConfig {
+        match action(toml).unwrap().does {
+            Does::Run(command) => command,
+            does => panic!("it runs no command: {does:?}"),
+        }
     }
 
     #[test]
     fn an_action_can_ask_a_question_first() {
-        let asked = action("run = \"rm\"\nconfirm = \"Sure?\"\n").unwrap();
-        let ActionConfig::Shell(command) = &asked else {
-            panic!("a command");
-        };
-        assert_eq!(command.confirm.as_deref(), Some("Sure?"));
-        let Action::Shell { confirm, .. } = Action::from(&asked) else {
-            panic!("a shell action");
-        };
-        assert_eq!(confirm.as_deref(), Some("Sure?"));
+        let asked = command("run = \"rm\"\nconfirm = \"Sure?\"\n");
+        assert_eq!(asked.confirm.as_ref().map(Argument::source), Some("Sure?"));
     }
 
     #[test]
     fn confirm_false_asks_nothing_and_true_or_empty_is_a_mistake() {
-        let ActionConfig::Shell(command) = action("run = \"rm\"\nconfirm = false\n").unwrap()
-        else {
-            panic!("a command");
-        };
-        assert_eq!(command.confirm, None);
+        assert_eq!(command("run = \"rm\"\nconfirm = false\n").confirm, None);
 
         let truth = action("run = \"rm\"\nconfirm = true\n").unwrap_err();
         assert!(truth.to_string().contains("write the question"), "{truth}");
@@ -1506,16 +1276,13 @@ mod tests {
 
     #[test]
     fn a_command_says_what_it_makes_stale_in_another_view() {
-        let invalidates = |text: &str| match action(&format!("run = \"rm\"\n{text}\n")).unwrap() {
-            ActionConfig::Shell(command) => command.invalidates,
-            _ => panic!("a command"),
-        };
+        let invalidates = |text: &str| command(&format!("run = \"rm\"\n{text}\n")).invalidates;
         assert_eq!(invalidates(""), None);
         assert_eq!(
             invalidates("invalidates = { view = \"repos\", item = \"{vars.repo}\" }"),
             Some(Invalidates {
                 view: "repos".into(),
-                item: Some("{vars.repo}".into()),
+                item: Some(Argument::compile("{vars.repo}").unwrap()),
             })
         );
         assert_eq!(
@@ -1534,7 +1301,7 @@ mod tests {
     #[test]
     fn an_action_is_a_command_or_a_view_and_never_both() {
         let shell = action("run = \"ls\"\nmode = \"background\"\n").unwrap();
-        assert!(matches!(shell, ActionConfig::Shell(_)));
+        assert!(matches!(shell.does, Does::Run(_)));
 
         let both = action("run = \"ls\"\nview = \"x\"\n").unwrap_err();
         assert!(both.to_string().contains("exclusive"), "{both}");
