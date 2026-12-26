@@ -365,10 +365,6 @@ place by owning state and rules, and none is given `&mut App`. The aim is parts
 that can be read and reviewed alone; the total hardly shrinks. In order, each step
 its own change that leaves everything working:
 
-1. **`reopened-view`**, a bug: `visit` drops the old copy of a view opened afresh
-   even while an action runs in it. The action's failure is then never told, and
-   leaving doesn't warn that it would be stopped. `prune` already promises to keep
-   such a view.
 2. **`wait-to-relist`**: when an action with `refresh = "list"` ends off screen, its
    view lists again once it's shown, not at once, as `invalidates` does already.
    That is one rule in place of two, and no command runs for what nobody sees.
@@ -897,6 +893,12 @@ for each view that sends copies of its rows.
   elsewhere. A `[views.NAME]` in the config that matches no view stays ignored
   without a word: one config is shared between machines that don't have the same
   view files
+- `reopened-view` — a step of `decompose-app`: going to a view that was already
+  open dropped the old copy and any action running in it, so its failure was never
+  told and leaving didn't warn. The view is still a new one, listed afresh, and
+  it takes over the old one's running actions. Keeping the old copy beside it
+  would have made two views with one location, and showing the old copy again
+  would have meant resetting all that a new one starts with
 
 ## Rejected (don't re-litigate)
 

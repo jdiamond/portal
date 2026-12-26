@@ -306,6 +306,141 @@ async fn going_to_a_view_lists_it_afresh() {
     assert_eq!(places(&app, "branches"), 0, "and not kept beside it");
 }
 
+/// An app that has gone to a view, started an action there that is held back,
+/// and gone back. Each run of that view's list command and details command is
+/// logged, and `$dir/go` lets the action end.
+async fn app_that_left_an_action(key: char) -> (App, tempfile::TempDir) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().display();
+    // Ends too if the test fails and takes its directory with it.
+    let held = format!("while [ -d {dir} ] && [ ! -e {dir}/go ]; do sleep 0.01; done");
+    let config = Config::with_views(
+        r#"
+[keybindings]
+"q" = "quit"
+"[" = "back"
+"#,
+        &[
+            (
+                "first",
+                r#"
+[list]
+command = "true"
+[actions]
+there = { view = "second" }
+[keybindings]
+"g" = "there"
+"#,
+            ),
+            (
+                "second",
+                &format!(
+                    r#"
+[list]
+command = "echo run >> {dir}/runs; echo one"
+[details]
+load = "manual"
+command = "echo {{{{id}}}} >> {dir}/log"
+[actions]
+fail = {{ run = "{held}; echo no >&2; exit 1", mode = "background" }}
+peek = {{ run = "{held}", mode = "background", refresh = "details" }}
+drop = {{ run = "{held}", mode = "background", refresh = "list" }}
+[keybindings]
+"f" = "fail"
+"p" = "peek"
+"d" = "drop"
+"#
+                ),
+            ),
+        ],
+    )
+    .unwrap();
+    let mut app = App::new(config, None, None);
+    press(&mut app, KeyCode::Char('g'));
+    finish_list(&mut app).await;
+    press_all(&mut app, &[KeyCode::Char(key), KeyCode::Char('[')]);
+    assert_eq!(app.view.config.name, "first");
+    (app, temp)
+}
+
+/// Let the action held back by `app_that_left_an_action` end, and take in what
+/// it says.
+async fn let_it_end(app: &mut App, temp: &tempfile::TempDir) {
+    std::fs::write(temp.path().join("go"), "").unwrap();
+    drain_until(app, |app| {
+        app.unfinished_actions() == 0 && !app.view.listing
+    })
+    .await;
+}
+
+fn list_runs(temp: &tempfile::TempDir) -> usize {
+    std::fs::read_to_string(temp.path().join("runs"))
+        .map(|log| log.lines().count())
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn an_action_still_running_in_a_view_gone_to_again_is_not_forgotten() {
+    let (mut app, temp) = app_that_left_an_action('f').await;
+
+    press(&mut app, KeyCode::Char('g'));
+    finish_list(&mut app).await;
+
+    assert_eq!(app.unfinished_actions(), 1);
+    press(&mut app, KeyCode::Char('q'));
+    assert!(app.running, "leaving would stop it");
+    assert_eq!(app.leave_warning(), Some(1));
+
+    let_it_end(&mut app, &temp).await;
+
+    let errors: Vec<_> = app.errors.iter().cloned().collect();
+    assert_eq!(errors, [("one".to_string(), "no".to_string())]);
+}
+
+#[tokio::test]
+async fn an_action_that_ends_in_a_view_gone_to_again_still_refreshes_its_details() {
+    let (mut app, temp) = app_that_left_an_action('p').await;
+    press(&mut app, KeyCode::Char('g'));
+    finish_list(&mut app).await;
+    assert!(fetched(&temp).is_empty(), "nothing asked for them yet");
+
+    let_it_end(&mut app, &temp).await;
+    finish_operations(&mut app).await;
+
+    assert_eq!(fetched(&temp), ["one"]);
+}
+
+#[tokio::test]
+async fn details_asked_for_before_a_view_gone_to_again_is_listed_are_still_run() {
+    let (mut app, temp) = app_that_left_an_action('p').await;
+    std::fs::write(temp.path().join("go"), "").unwrap();
+    // It has ended before the view is listed again, and isn't heard from until
+    // then.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    press(&mut app, KeyCode::Char('g'));
+    assert!(app.view.items.is_empty());
+    drain_until(&mut app, |app| {
+        app.unfinished_actions() == 0 && !app.view.listing
+    })
+    .await;
+    finish_operations(&mut app).await;
+
+    assert_eq!(fetched(&temp), ["one"]);
+}
+
+#[tokio::test]
+async fn an_action_that_ends_in_a_view_gone_to_again_still_lists_it_again() {
+    let (mut app, temp) = app_that_left_an_action('d').await;
+    press(&mut app, KeyCode::Char('g'));
+    finish_list(&mut app).await;
+    let before = list_runs(&temp);
+
+    let_it_end(&mut app, &temp).await;
+
+    assert_eq!(list_runs(&temp), before + 1);
+}
+
 #[tokio::test]
 async fn views_opened_with_values_are_let_go_once_history_forgets_them() {
     let mut app = app_on_repos(&["/code/one", "/code/two"]);

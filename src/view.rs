@@ -353,6 +353,19 @@ impl View {
         view
     }
 
+    /// Take over the actions still running in the view this one replaces, so
+    /// that what they say, and what they refresh, is heard here.
+    pub(crate) fn take_over_actions(&mut self, old: View) {
+        if old.actions_running.is_empty() {
+            return;
+        }
+        self.action_tx = old.action_tx;
+        self.action_rx = old.action_rx;
+        self.actions_running = old.actions_running;
+        self.acted_on = old.acted_on;
+        self.run_failed = old.run_failed;
+    }
+
     /// How well an item matches a filter, going by its best search field.
     pub fn match_score(
         &self,
@@ -965,9 +978,7 @@ impl View {
             }
         }
         outcome.rows_replaced |= self.swap_if_ready();
-        // Looked up only now, since a new list moves rows.
-        let stale: Vec<usize> = stale.iter().filter_map(|id| self.index_of(id)).collect();
-        self.ask_for_details(stale);
+        self.ask_for_details_of(stale);
         outcome
     }
 
@@ -975,6 +986,23 @@ impl View {
     /// on the rows. Their old values stay until replaced.
     pub(crate) fn ask_for_details(&mut self, indices: impl IntoIterator<Item = usize>) {
         self.mark_stale(indices, true);
+    }
+
+    /// Ask for the details of the rows an action changed, by ID, since a new
+    /// list moves rows. One yet to be listed, as in a view opened afresh while
+    /// the action ran, is remembered for when it is.
+    fn ask_for_details_of(&mut self, ids: Vec<String>) {
+        let mut listed = Vec::new();
+        for id in ids {
+            match self.index_of(&id) {
+                Some(index) => listed.push(index),
+                None if self.listing && self.config.details_load() == DetailsLoad::Manual => {
+                    self.asked.insert(id);
+                }
+                None => {}
+            }
+        }
+        self.ask_for_details(listed);
     }
 
     /// Mark stale what may have changed without anyone asking about it: rows

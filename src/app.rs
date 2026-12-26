@@ -2297,7 +2297,7 @@ impl App {
             return;
         }
         if fresh {
-            self.other_views.retain(|view| view.location() != target);
+            self.open_afresh(&target);
         }
         self.back.push(here);
         if self.back.len() > MAX_HISTORY {
@@ -2310,6 +2310,20 @@ impl App {
             self.view.sought = Some(Sought { id, read: true });
         }
         self.prune();
+    }
+
+    /// Put a new view in place of the one open there, if one is, which takes
+    /// over the actions still running in it.
+    fn open_afresh(&mut self, target: &Location) {
+        let open = |view: &View| view.location() == *target;
+        let Some(old) = self.other_views.iter().position(open) else {
+            return;
+        };
+        let old = self.other_views.remove(old);
+        if let Some(mut view) = self.instantiate(target) {
+            view.take_over_actions(old);
+            self.other_views.push(view);
+        }
     }
 
     fn go_back(&mut self) {
