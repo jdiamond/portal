@@ -178,8 +178,8 @@ The built-in [`git-commits`](built-in-views.md#git-commits) view is one, in full
 Nothing is sent to the command, which needs no paging of its own. When Portal
 stops reading, the pipe between them fills and the command waits, as with
 `git log | less`. A script that pages through an API works the same way: print a
-page, then get the next. The title counts the rows read so far, as `200+`, and
-loses the `+` once the list has ended.
+page, then get the next. The status bar counts the rows read so far, as
+`1 of 200+`, and loses the `+` once the list has ended.
 
 Only moving through the list reads more of it:
 
@@ -225,7 +225,7 @@ typed, in the environment like any var: quote it (`"$grep"`), and don't `eval`
 it. The same text applied again runs nothing; `Reload` always lists again.
 
 Portal filters nothing itself in such a view, so every listed row matches, in the
-order listed or sorted, and the title shows one count. `/` still searches the
+order listed or sorted, and the status bar gives no total. `/` still searches the
 rows listed. The var must be declared with a string as its default, which is the
 filter the view opens with, as is a value given by `with`; a
 [startup filter](actions.md#default-action) wins over both, and `Esc` empties it. In an
@@ -234,7 +234,7 @@ expression, `vars.grep` reads the filter in effect.
 The old rows stay until the new list has a row, and the rest stream in after it.
 So until then, or for good if the command fails or you
 [stop it](using-portal.md#stopping-a-list-thats-loading) before that, they are another filter's.
-The title then says `outdated`, and an action with `run_on = "matching"` doesn't
+The status bar then says `outdated`, and an action with `run_on = "matching"` doesn't
 run. The current row and selected rows can still be acted on. Applying the filter
 those rows were listed for makes them current again.
 
@@ -345,7 +345,7 @@ with [`invalidates`](actions.md#invalidating-another-view) and no `item`,
 reloads it when it's next shown, and runs nothing for it before then.
 
 Until a list has ended without failing, its rows may be only part of it. The
-title says so with a `+`, as `12+`, and an action with `run_on = "matching"`
+status bar says so with a `+`, as `3 of 12+`, and an action with `run_on = "matching"`
 doesn't run. This is so while a view is first being listed or a new filter or
 sort is streaming in, after such a listing failed or a reload cut it short, and
 for a list you [stopped](using-portal.md#stopping-a-list-thats-loading).
@@ -455,8 +455,8 @@ The list command runs only when a var's value changes, so switching between two
 view whose `default_sort` has `vars` uses them from its first listing, as does
 `portal --list`. Switching stops a run still going, and rows, cursor, and
 selection behave as with a
-[list command that filters](#letting-the-list-command-filter): the title says
-`outdated` until the rows are the ones listed for the sort in effect.
+[list command that filters](#letting-the-list-command-filter): the status bar
+says `outdated` until the rows are the ones listed for the sort in effect.
 
 ## Columns
 

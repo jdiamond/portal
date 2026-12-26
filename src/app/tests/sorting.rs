@@ -114,7 +114,7 @@ async fn a_view_without_a_default_sort_starts_unsorted() {
 
     assert_eq!(sort_name(&app), None);
     assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
-    assert_eq!(ui::bar::sort_title(&app), None);
+    assert_eq!(ui::bar::words(&app, ui::bar::Slot::Sort), None);
     assert_eq!(app.lists.shown().view().scoring_name(), None);
     assert!(app.lists.shown().view().scores.is_empty());
 }
@@ -125,7 +125,10 @@ async fn a_view_with_a_default_sort_starts_on_it() {
     finish_list(&mut app).await;
 
     assert_eq!(sort_name(&app), Some("used"));
-    assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: Popular"));
+    assert_eq!(
+        ui::bar::words(&app, ui::bar::Slot::Sort).as_deref(),
+        Some("sort: Popular")
+    );
 }
 
 #[tokio::test]
@@ -295,7 +298,7 @@ order = "desc"
 
     press(&mut app, KeyCode::Char('u'));
     assert_eq!(sort_name(&app), None);
-    assert_eq!(ui::bar::sort_title(&app), None);
+    assert_eq!(ui::bar::words(&app, ui::bar::Slot::Sort), None);
     assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
     assert_eq!(current(&app), "charlie", "the current item stays current");
     assert_eq!(app.lists.shown().list_selected(), 1);
@@ -313,7 +316,7 @@ order = "desc"
         None,
         "the score command stops"
     );
-    assert_eq!(ui::bar::sort_title(&app), None);
+    assert_eq!(ui::bar::words(&app, ui::bar::Slot::Sort), None);
     assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
     app.drain_status();
     assert!(app.errors.is_empty());
@@ -354,7 +357,10 @@ label = "A to Z"
     .unwrap();
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;
-    assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: spaces"));
+    assert_eq!(
+        ui::bar::words(&app, ui::bar::Slot::Sort).as_deref(),
+        Some("sort: spaces")
+    );
 
     press(&mut app, KeyCode::Char('S'));
     assert_eq!(
@@ -599,7 +605,10 @@ async fn a_vars_sort_lists_again_and_keeps_the_order_printed() {
     sort_by(&mut app, "down");
     listed(&mut app).await;
     assert_eq!(shown(&app), ["cat", "bee", "ant"]);
-    assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: Z to A"));
+    assert_eq!(
+        ui::bar::words(&app, ui::bar::Slot::Sort).as_deref(),
+        Some("sort: Z to A")
+    );
 
     // `s` cycles through them with the others.
     press(&mut app, KeyCode::Char('s'));
@@ -673,7 +682,7 @@ async fn a_default_sort_with_vars_applies_to_the_first_listing() {
     let (mut app, temp) = sorting_app(r#"default_sort = "down""#, "");
     open(&mut app).await;
     assert_eq!(shown(&app), ["cat", "bee", "ant"]);
-    assert_eq!(title_of(&app), "v · 3");
+    assert_eq!(counts_of(&app), "3");
     assert_eq!(listings(&temp), ["down[]"]);
 }
 
@@ -708,8 +717,8 @@ async fn expressions_read_what_the_sort_set_and_other_views_dont_get_it() {
     app.go_back();
     assert_eq!(sort_name(&app), Some("up"));
     assert_eq!(
-        (var(&app, "order"), title_of(&app)),
-        ("up".into(), "v · 3".into())
+        (var(&app, "order"), counts_of(&app)),
+        ("up".into(), "3".into())
     );
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
     assert!(!app.lists.shown().view().listing);
@@ -724,7 +733,8 @@ async fn what_a_view_was_opened_with_is_kept_whatever_the_sort_sets() {
     listed(&mut app).await;
     sort_by(&mut app, "up");
     listed(&mut app).await;
-    assert_eq!(title_of(&app), "v: down, given · 3");
+    assert_eq!(ui::bar::view_title(&app), "v: down, given");
+    assert_eq!(counts_of(&app), "3");
 
     run_named(&mut app, "away");
     assert!(
@@ -752,31 +762,31 @@ async fn rows_listed_for_other_vars_are_outdated_until_replaced() {
     sort_by(&mut app, "down");
 
     assert_eq!(shown(&app), ["bee", "ant", "cat"]);
-    assert_eq!(title_of(&app), "v · 3 outdated");
+    assert_eq!(counts_of(&app), "3 outdated");
     run_named(&mut app, "each");
     assert_eq!(app.notice.as_ref().unwrap().0, ROWS_OUTDATED);
     assert!(app.lists.shown().view().actions_running.is_empty());
 
     // Back to the vars they were listed with, they're current again.
     sort_by(&mut app, "name");
-    assert_eq!(title_of(&app), "v · 3");
+    assert_eq!(counts_of(&app), "3");
     run_named(&mut app, "each");
     assert_eq!(ran(&mut app, &temp).await, ["ant", "bee", "cat"]);
 
     sort_by(&mut app, "down");
     unflag(&temp, "hold");
     listed(&mut app).await;
-    assert_eq!(title_of(&app), "v · 3");
+    assert_eq!(counts_of(&app), "3");
     assert_eq!(shown(&app), ["cat", "bee", "ant"]);
 
     // A field sort orders the old rows, but they're still old ones.
     flag(&temp, "hold");
     sort_by(&mut app, "name");
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
-    assert_eq!(title_of(&app), "v · 3 outdated");
+    assert_eq!(counts_of(&app), "3 outdated");
     unflag(&temp, "hold");
     listed(&mut app).await;
-    assert_eq!(title_of(&app), "v · 3");
+    assert_eq!(counts_of(&app), "3");
 }
 
 #[tokio::test]
@@ -788,7 +798,7 @@ async fn a_failed_listing_leaves_a_vars_sort_outdated() {
     listed(&mut app).await;
 
     assert_eq!(shown(&app), ["bee", "ant", "cat"]);
-    assert_eq!(title_of(&app), "v · 3 outdated");
+    assert_eq!(counts_of(&app), "3 outdated");
     assert!(app.errors[0].1.contains("broke"));
     run_named(&mut app, "each");
     assert!(app.lists.shown().view().actions_running.is_empty());
@@ -798,7 +808,7 @@ async fn a_failed_listing_leaves_a_vars_sort_outdated() {
     assert!(!app.lists.shown().view().listing);
     unflag(&temp, "fail");
     sort_by(&mut app, "name");
-    assert_eq!(title_of(&app), "v · 3");
+    assert_eq!(counts_of(&app), "3");
     listed(&mut app).await;
     assert_eq!(listings(&temp), ["[]", "down[]", "[]"]);
 }
@@ -1100,7 +1110,7 @@ async fn escape_while_a_sorted_list_loads_shows_what_has_come_in_order() {
 
     press(&mut app, KeyCode::Esc);
     assert_eq!(shown(&app), ["a", "c"]);
-    assert_eq!(title_of(&app), "v · 2+");
+    assert_eq!(counts_of(&app), "2+");
     assert!(!app.lists.shown().loading());
 }
 

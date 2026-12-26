@@ -157,49 +157,12 @@ fn padding(border: Border, selecting: bool) -> Padding {
 }
 
 #[cfg(test)]
-fn title(app: &App, count: usize) -> String {
-    ui::bar::view_title(app, count)
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::App;
     use crate::config::Config;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-
-    fn make_app(filtering: bool, filter: &str) -> App {
-        let config = Config::with_views("", &[("repos", "[list]\ncommand = \"true\"\n")]).unwrap();
-        let mut app = App::new(config, None, None);
-        app.set_filter(filter);
-        if filtering {
-            app.open_filter_prompt();
-        }
-        app
-    }
-
-    #[test]
-    fn title_when_filtering_shows_ratio() {
-        let app = make_app(true, "abc");
-        let t = title(&app, 3);
-        assert!(t.contains("repos · 3 / 0"), "got: {t}");
-    }
-
-    #[test]
-    fn title_when_idle_shows_total() {
-        let app = make_app(false, "");
-        let t = title(&app, 0);
-        assert!(t.contains("repos · 0"), "got: {t}");
-        assert!(!t.contains('/'), "should not show ratio, got: {t}");
-    }
-
-    #[test]
-    fn title_with_active_filter_shows_ratio() {
-        let app = make_app(false, "xyz");
-        let t = title(&app, 5);
-        assert!(t.contains("repos · 5 / 0"), "got: {t}");
-    }
 
     /// The header line of a view with two content-sized columns.
     fn header_line(table: &str) -> String {
@@ -354,7 +317,7 @@ width = "auto"
     fn with_no_rows_the_title_and_headers_stay_and_say_why() {
         let mut app = named_app(&[]);
         let screen = lines(&app, 5);
-        assert_eq!(screen[0].trim_end(), "v · 0");
+        assert_eq!(screen[0].trim_end(), "v");
         assert_eq!(screen[1].trim_end(), "One  Two");
         assert_eq!(screen[3].trim(), "No items found for view 'v'.");
 
@@ -362,7 +325,7 @@ width = "auto"
         app.set_filter("zzz");
         app.lists.shown_mut().recompute_cache();
         let screen = lines(&app, 5);
-        assert_eq!(screen[0].trim_end(), "v · 0 / 3");
+        assert_eq!(screen[0].trim_end(), "v");
         assert_eq!(screen[1].trim_end(), "One  Two");
         assert_eq!(screen[3].trim(), "Nothing matches \"zzz\"");
 
@@ -461,20 +424,20 @@ width = "auto"
     #[test]
     fn a_table_is_framed_as_the_border_setting_says() {
         let (full, rows) = screen(None, 6);
-        assert_eq!(full[0], "┌ Things · 6 ── sort: A to Z ┐");
+        assert_eq!(full[0], "┌ Things ────── sort: A to Z ┐");
         assert_eq!(full[1], "│ a                          │");
         assert_eq!(rows, 4);
 
         let (rounded, _) = screen(Some("rounded"), 6);
-        assert_eq!(rounded[0], "╭ Things · 6 ── sort: A to Z ╮");
+        assert_eq!(rounded[0], "╭ Things ────── sort: A to Z ╮");
 
         let (top, rows) = screen(Some("top"), 6);
-        assert_eq!(top[0], "Things · 6 ────── sort: A to Z");
+        assert_eq!(top[0], "Things ────────── sort: A to Z");
         assert_eq!(top[1], format!("{:<30}", "a"));
         assert_eq!(rows, 5);
 
         let (none, rows) = screen(Some("none"), 6);
-        assert_eq!(none[0], "Things · 6        sort: A to Z");
+        assert_eq!(none[0], "Things            sort: A to Z");
         assert_eq!(none[1], format!("{:<30}", "a"));
         assert_eq!(rows, 5);
     }
@@ -515,8 +478,9 @@ width = "auto"
 
     #[test]
     fn the_title_bar_calls_a_view_by_its_name_unless_it_has_a_label() {
-        let app = make_app(false, "");
-        assert_eq!(title(&app, 0), "repos · 0");
+        let config = Config::with_views("", &[("repos", "[list]\ncommand = \"true\"\n")]).unwrap();
+        let app = App::new(config, None, None);
+        assert_eq!(ui::bar::view_title(&app), "repos");
         let config = Config::with_views(
             "",
             &[(
@@ -525,7 +489,10 @@ width = "auto"
             )],
         )
         .unwrap();
-        assert_eq!(title(&App::new(config, None, None), 0), "Repositories · 0");
+        assert_eq!(
+            ui::bar::view_title(&App::new(config, None, None)),
+            "Repositories"
+        );
     }
 
     #[test]
@@ -533,15 +500,18 @@ width = "auto"
         let config = Config::with_views("", &[("v", "default_sort = \"name\"\n[list]\ncommand = \"true\"\n[sorts.name]\nfield = \"name\"\n[sorts.used]\nscore = \"x\"\nlabel = \"most used\"\n")])
         .unwrap();
         let mut app = App::new(config, None, None);
-        assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: name"));
+        assert_eq!(
+            ui::bar::words(&app, ui::bar::Slot::Sort).as_deref(),
+            Some("sort: name")
+        );
         app.lists.shown_mut().view_mut().active_sort = Some(1);
         assert_eq!(
-            ui::bar::sort_title(&app).as_deref(),
+            ui::bar::words(&app, ui::bar::Slot::Sort).as_deref(),
             Some("sort: most used")
         );
         app.lists.shown_mut().view_mut().active_sort = None;
         assert_eq!(
-            ui::bar::sort_title(&app),
+            ui::bar::words(&app, ui::bar::Slot::Sort),
             None,
             "unsorted has no title text"
         );
@@ -552,9 +522,15 @@ width = "auto"
         let config = Config::with_views("", &[("v", "default_sort = \"empty\"\n[list]\ncommand = \"true\"\n[sorts.empty]\nfield = \"name\"\nlabel = \"\"\n[sorts.spaces]\nfield = \"name\"\nlabel = \"   \"\n")])
         .unwrap();
         let mut app = App::new(config, None, None);
-        assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: empty"));
+        assert_eq!(
+            ui::bar::words(&app, ui::bar::Slot::Sort).as_deref(),
+            Some("sort: empty")
+        );
         app.lists.shown_mut().view_mut().active_sort = Some(1);
-        assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: spaces"));
+        assert_eq!(
+            ui::bar::words(&app, ui::bar::Slot::Sort).as_deref(),
+            Some("sort: spaces")
+        );
     }
 
     #[test]
@@ -562,7 +538,7 @@ width = "auto"
         let config = Config::with_views("border = \"top\"\n", &[("things", "label = \"Things\"\n[list]\ncommand = \"true\"\n[sorts.name]\nfield = \"name\"\nlabel = \"A to Z\"\n")])
         .unwrap();
         let mut app = App::new(config, None, None);
-        assert_eq!(ui::bar::sort_title(&app), None);
+        assert_eq!(ui::bar::words(&app, ui::bar::Slot::Sort), None);
         let mut item = crate::item::Item::new("a");
         item.set_value("name", serde_json::Value::String("a".into()));
         app.lists.shown_mut().view_mut().items.push(item);
@@ -573,7 +549,7 @@ width = "auto"
             .unwrap();
         let buffer = terminal.backend().buffer();
         let top: String = (0..30).map(|x| buffer[(x, 0)].symbol()).collect();
-        assert!(top.starts_with("Things · 1"), "got: {top}");
+        assert!(top.starts_with("Things ─"), "got: {top}");
         assert!(!top.contains("sort"), "got: {top}");
     }
 
@@ -595,7 +571,7 @@ width = "auto"
         mark(&mut app, &["item-01"]);
         let after = lines(&app, 5);
 
-        assert!(after[0].starts_with("v · 3 · 1 selected"), "{after:?}");
+        assert_eq!(after[0], before[0], "the title counts nothing");
         assert!(after[1].starts_with("  One"), "{after:?}");
         assert!(after[2].starts_with("  item-00"), "{after:?}");
         assert!(after[3].starts_with("✓ item-01"), "{after:?}");
@@ -634,124 +610,5 @@ width = "auto"
         assert!(before[1].starts_with("│ a "), "{before:?}");
         assert!(after[1].starts_with("│✓a "), "{after:?}");
         assert_eq!(after[2], before[2]);
-    }
-
-    #[test]
-    fn at_40_columns_the_sort_never_cuts_into_the_counts() {
-        let config = Config::with_views("border = \"rounded\"\n", &[("v", "[vars]\norder = \"\"\n[list]\ncommand = \"true\"\n[sorts.newest]\nvars = { order = \"new\" }\nlabel = \"newest first\"\n")])
-        .unwrap();
-        let mut app = App::new(config, None, None);
-        for i in 0..23456 {
-            let mut item = crate::item::Item::new(i.to_string());
-            item.set_value("name", serde_json::Value::String(i.to_string()));
-            app.lists.shown_mut().view_mut().upsert_item(item);
-        }
-        // These rows were listed without the sort, so they're outdated.
-        app.lists.shown_mut().view_mut().active_sort = Some(0);
-        app.set_filter("2");
-        app.lists.shown_mut().recompute_cache();
-        let title = |app: &App| {
-            let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
-            terminal
-                .draw(|frame| draw(frame, frame.area(), app))
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            (0..40).map(|x| buffer[(x, 0)].symbol()).collect::<String>()
-        };
-
-        let filtered = title(&app);
-        assert!(filtered.contains("10334 / 23456 outdated "), "{filtered}");
-        assert!(
-            filtered.contains("sort: "),
-            "the sort gives way: {filtered}"
-        );
-
-        // Nor does a selection take the sort's place.
-        app.lists.shown_mut().view_mut().items.truncate(3);
-        app.lists.shown_mut().view_mut().config_mut().sorts[0].label = Some("up".into());
-        app.set_filter("");
-        app.lists.shown_mut().recompute_cache();
-        mark(&mut app, &["0", "1"]);
-        assert_eq!(title(&app), "╭ 3 outdated · 2 selected ─── sort: up ╮");
-    }
-
-    #[test]
-    fn at_40_columns_what_is_selected_stays_in_the_title() {
-        let config = Config::with_views("", &[("v", "label = \"Outdated Homebrew packages\"\ndefault_sort = \"name\"\n[list]\ncommand = \"true\"\n[sorts.name]\nfield = \"name\"\nlabel = \"most used\"\n")])
-        .unwrap();
-        let mut app = App::new(config, None, None);
-        for i in 0..12 {
-            let id = format!("item-{i:02}");
-            let mut item = crate::item::Item::new(&id);
-            item.set_value("name", serde_json::Value::String(id.clone()));
-            app.lists.shown_mut().view_mut().items.push(item);
-        }
-        app.lists.shown_mut().recompute_cache();
-        let title = |app: &App| {
-            let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
-            terminal
-                .draw(|frame| draw(frame, frame.area(), app))
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            (0..40).map(|x| buffer[(x, 0)].symbol()).collect::<String>()
-        };
-
-        mark(
-            &mut app,
-            &["item-00", "item-01", "item-02", "item-03", "item-04"],
-        );
-        app.set_filter("item");
-        app.lists.shown_mut().recompute_cache();
-        let filtered = title(&app);
-        assert!(filtered.contains("12 / 12 · 5 selected"), "{filtered}");
-
-        app.set_filter("11");
-        app.lists.shown_mut().recompute_cache();
-        let hidden = title(&app);
-        assert!(
-            hidden.contains("· 1 / 12 · 5 selected, 5 hidden"),
-            "{hidden}"
-        );
-        assert!(hidden.contains('…'), "the label gives way: {hidden}");
-
-        // Counts too long to share the line with the label stand alone, and
-        // say so when even they are cut short.
-        for i in 12..1200 {
-            app.lists
-                .shown_mut()
-                .view_mut()
-                .items
-                .push(crate::item::Item::new(format!("item-{i:04}")));
-        }
-        app.lists.shown_mut().view_mut().marked = app
-            .lists
-            .shown()
-            .view()
-            .items
-            .iter()
-            .map(|item| item.id.clone())
-            .collect();
-        app.set_filter("item-01");
-        app.lists.shown_mut().recompute_cache();
-        let long = title(&app);
-        assert!(long.contains(" / 1200 · 1200 selected, "), "{long}");
-        assert!(long.contains('…'), "{long}");
-        assert!(
-            !long.contains("Out") && !long.contains("… ·"),
-            "the label and its separator go first: {long}"
-        );
-
-        // With room for both, the sort stays beside it.
-        app.lists.shown_mut().view_mut().items.truncate(12);
-        app.lists.shown_mut().view_mut().config_mut().label = Some("Brew".into());
-        app.lists
-            .shown_mut()
-            .view_mut()
-            .marked
-            .retain(|id| id == "item-00");
-        app.set_filter("");
-        app.lists.shown_mut().recompute_cache();
-        app.lists.shown_mut().view_mut().marked.clear();
-        assert!(title(&app).contains("sort: most used"));
     }
 }

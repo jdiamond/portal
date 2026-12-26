@@ -276,7 +276,7 @@ each = {{ run = 'true', mode = "background", run_on = "matching" }}
     app.lists.shown_mut().load();
     drain_until(&mut app, |app| !app.lists.shown().view().items.is_empty()).await;
     let refused = |app: &mut App| {
-        assert_eq!(title_of(app), "v · 1+");
+        assert_eq!(counts_of(app), "1+");
         app.notice = None;
         run_named(app, "each");
         assert_eq!(app.live_notice(), Some(ROWS_PARTIAL));
@@ -297,7 +297,7 @@ each = {{ run = 'true', mode = "background", run_on = "matching" }}
     app.dispatch_action(Action::Reload);
     listed(&mut app).await;
     assert_eq!(app.live_notice(), None, "it no longer holds");
-    assert_eq!(title_of(&app), "v · 2");
+    assert_eq!(counts_of(&app), "2");
     run_named(&mut app, "each");
     assert_eq!(app.lists.shown().view().actions_running.len(), 2);
 
@@ -379,26 +379,26 @@ fn said(app: &App) -> &str {
 #[tokio::test]
 async fn a_lazy_list_is_read_a_few_screens_past_the_cursor() {
     let (mut app, temp) = lazy_app(ENDLESS_WITH_CHILD).await;
-    assert_eq!(title_of(&app), "v · 40+");
+    assert_eq!(counts_of(&app), "40+");
     assert!(list_processes(&temp).iter().all(|&process| alive(process)));
 
     // Steps within a screen read nothing, and the next screen one more.
     app.lists.shown_mut().step(9);
     read_ahead(&mut app).await;
-    assert_eq!(title_of(&app), "v · 40+");
+    assert_eq!(counts_of(&app), "40+");
     app.lists.shown_mut().step(1);
     read_ahead(&mut app).await;
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 50+", "11"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("50+", "11"));
 
     // As does a taller screen.
     app.lists.shown().set_rows_on_screen(20);
     read_ahead(&mut app).await;
-    assert_eq!(title_of(&app), "v · 80+");
+    assert_eq!(counts_of(&app), "80+");
 
     // Moving up needs no more than there is.
     press(&mut app, KeyCode::Char('g'));
     read_ahead(&mut app).await;
-    assert_eq!(title_of(&app), "v · 80+");
+    assert_eq!(counts_of(&app), "80+");
 }
 
 #[tokio::test]
@@ -406,10 +406,10 @@ async fn rows_and_not_lines_are_what_a_lazy_list_is_read_for() {
     // Each number three times, with blank lines between.
     let (mut app, _temp) =
         lazy_app(r#"awk 'BEGIN { while (1) print int(i++ / 3) (i % 2 ? "\\n" : "") }'"#).await;
-    assert_eq!(title_of(&app), "v · 40+");
+    assert_eq!(counts_of(&app), "40+");
     app.lists.shown_mut().step(39);
     read_ahead(&mut app).await;
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 70+", "39"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("70+", "39"));
 }
 
 #[tokio::test]
@@ -445,7 +445,7 @@ async fn only_moving_through_a_lazy_list_reads_more_of_it() {
     for ask in asks {
         ask(&mut app);
         read_ahead(&mut app).await;
-        assert_eq!(title_of(&app), "v · 40+");
+        assert_eq!(counts_of(&app), "40+");
     }
     assert_eq!(filters(&temp), ["[]", "[9]", "[9down]"]);
 }
@@ -453,12 +453,12 @@ async fn only_moving_through_a_lazy_list_reads_more_of_it() {
 #[tokio::test]
 async fn the_bottom_of_a_lazy_list_is_the_last_row_loaded() {
     let (mut app, _temp) = lazy_app(ENDLESS).await;
-    for (on, title) in [("40", "v · 70+"), ("70", "v · 100+")] {
+    for (on, counts) in [("40", "70+"), ("70", "100+")] {
         press(&mut app, KeyCode::Char('G'));
         assert_eq!(cursor(&app), on);
         read_ahead(&mut app).await;
         // It stays there as the next screens come.
-        assert_eq!((title_of(&app).as_str(), cursor(&app)), (title, on));
+        assert_eq!((counts_of(&app).as_str(), cursor(&app)), (counts, on));
     }
 }
 
@@ -512,7 +512,7 @@ async fn the_bottom_of_a_list_still_loading_is_the_last_row_so_far() {
     assert_eq!(cursor(&app), "10");
     unflag(&temp, "hold");
     listed(&mut app).await;
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 1000", "10"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("1000", "10"));
 }
 
 #[tokio::test]
@@ -527,7 +527,7 @@ async fn a_search_covers_the_rows_loaded_and_says_how_many() {
     press(&mut app, KeyCode::Enter);
     assert_eq!(said(&app), "No match below in 40 loaded rows");
     read_ahead(&mut app).await;
-    assert_eq!(title_of(&app), "v · 40+", "it reads nothing more");
+    assert_eq!(counts_of(&app), "40+", "it reads nothing more");
 
     // So moving to the end and looking again misses nothing.
     press(&mut app, KeyCode::Char('n'));
@@ -611,7 +611,7 @@ async fn the_bottom_of_a_list_a_dropped_reload_left_partly_read_lists_it_again()
     app.dispatch_action(Action::Reload);
     press(&mut app, KeyCode::Esc);
     app.drain_status();
-    assert_eq!(title_of(&app), "v · 40+");
+    assert_eq!(counts_of(&app), "40+");
     assert!(!app.lists.shown().view().listing);
     // There may be more, so a search says where it looked.
     type_keys(&mut app, "/555");
@@ -622,7 +622,7 @@ async fn the_bottom_of_a_list_a_dropped_reload_left_partly_read_lists_it_again()
     press(&mut app, KeyCode::Char('G'));
     assert_eq!(cursor(&app), "40");
     read_ahead(&mut app).await;
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 70+", "40"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("70+", "40"));
 }
 
 #[tokio::test]
@@ -740,7 +740,7 @@ async fn escape_stops_a_list_before_its_first_screen_and_does_no_more() {
     press(&mut app, KeyCode::Esc);
     app.drain_status();
     assert!(!app.lists.shown().loading() && app.activity().is_none());
-    assert_eq!(title_of(&app), "v · 5+ · 1 selected");
+    assert_eq!(counts_of(&app), "1 selected │ 5+");
     assert_eq!(
         app.lists.shown().search_text(),
         "3",
@@ -763,7 +763,7 @@ async fn escape_stops_a_list_before_its_first_screen_and_does_no_more() {
     // Asking for the bottom does.
     press(&mut app, KeyCode::Char('G'));
     read_ahead(&mut app).await;
-    assert_eq!(title_of(&app), "v · 40+ · 1 selected");
+    assert_eq!(counts_of(&app), "1 selected │ 40+");
 
     // With nothing loading, it clears as it did.
     press(&mut app, KeyCode::Esc);
@@ -785,7 +785,7 @@ async fn escape_stops_an_ordinary_list_until_more_is_asked_for() {
         (app.lists.shown().filter_text(), app.lists.shown().loading()),
         ("1", false)
     );
-    assert_eq!(title_of(&app), "v · 2 / 10+");
+    assert_eq!(counts_of(&app), "2+ · 10+ total");
 
     // Neither a move nor what Portal filters itself asks for more.
     press(&mut app, KeyCode::Char('j'));
@@ -804,7 +804,7 @@ async fn escape_stops_an_ordinary_list_until_more_is_asked_for() {
     app.drain_status();
     assert!(app.lists.shown().loading());
     listed(&mut app).await;
-    assert_eq!(title_of(&app), "v · 1000");
+    assert_eq!(counts_of(&app), "1000");
 }
 
 #[tokio::test]
@@ -818,12 +818,12 @@ seq $q $((q + 2)); while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
     read_ahead(&mut app).await;
     filter_by(&mut app, "7");
     loaded(&mut app, 3).await;
-    assert_eq!(title_of(&app), "v · 3+");
+    assert_eq!(counts_of(&app), "3+");
 
     press(&mut app, KeyCode::Esc);
     app.drain_status();
     assert_eq!(app.lists.shown().filter_text(), "7");
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 3+", "7"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("3+", "7"));
     assert!(app.lists.shown().view().listing && !app.lists.shown().loading());
 
     // A new filter is a new list, which loads.
@@ -856,7 +856,7 @@ seq 9"#;
             press(&mut app, KeyCode::Esc);
             app.drain_status();
             // The rows are all there were, but for another filter.
-            assert_eq!(title_of(&app), "v · 9 outdated");
+            assert_eq!(counts_of(&app), "9 outdated");
             assert!(
                 !app.lists.shown().view().listing
                     && app.lists.shown().view().whole
@@ -869,7 +869,7 @@ seq 9"#;
             ask(&mut app);
             assert!(app.lists.shown().view().listing, "{filter}");
             listed(&mut app).await;
-            assert_eq!(title_of(&app), "v · 9");
+            assert_eq!(counts_of(&app), "9");
         }
     }
 }
@@ -884,7 +884,7 @@ async fn escape_on_a_first_listing_with_no_rows_says_it_stopped() {
     app.lists.shown_mut().load();
     press(&mut app, KeyCode::Esc);
     app.drain_status();
-    assert_eq!(title_of(&app), "v · 0+");
+    assert_eq!(counts_of(&app), "0+");
     let shown = screen(&mut app);
     assert!(shown.contains("Stopped loading v"), "{shown}");
     assert!(!shown.contains("No items found"), "{shown}");
@@ -905,7 +905,7 @@ echo 7; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 8 9; fi"#;
             flag(&temp, "hold");
             ask(&mut app);
             loaded(&mut app, 1).await;
-            assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 1+", "7"));
+            assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("1+", "7"));
             assert!(
                 app.lists.shown().loading() && !app.lists.shown().view().is_relisting(),
                 "{keys}"
@@ -913,7 +913,7 @@ echo 7; while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 8 9; fi"#;
             unflag(&temp, "hold");
             listed(&mut app).await;
             assert_eq!(shown(&app), ["7", "8", "9"]);
-            assert_eq!(title_of(&app), "v · 3");
+            assert_eq!(counts_of(&app), "3");
         }
     }
 }
@@ -927,7 +927,7 @@ async fn a_new_list_that_fails_keeps_the_rows_it_brought() {
     filter_by(&mut app, "x");
     listed(&mut app).await;
     assert_eq!(shown(&app), ["7"]);
-    assert_eq!(title_of(&app), "v · 1+");
+    assert_eq!(counts_of(&app), "1+");
     assert!(app.lists.shown().view().list_failed);
 }
 
@@ -948,11 +948,11 @@ async fn the_cursor_goes_back_to_its_row_when_a_new_list_reaches_it() {
     filter_by(&mut app, "x");
     loaded(&mut app, 1).await;
     assert_eq!(cursor(&app), "1");
-    assert_eq!(title_of(&app), "v · 1+ · 1 selected, 1 hidden");
+    assert_eq!(counts_of(&app), "1 selected, 1 hidden │ 1+");
     unflag(&temp, "hold");
     listed(&mut app).await;
     assert_eq!(cursor(&app), "5");
-    assert_eq!(title_of(&app), "v · 30 · 1 selected");
+    assert_eq!(counts_of(&app), "1 selected │ 30");
 }
 
 #[tokio::test]
@@ -982,7 +982,7 @@ async fn the_row_the_cursor_was_on_is_not_read_for() {
     app.lists.shown_mut().step(1);
     filter_by(&mut app, "x");
     read_ahead(&mut app).await;
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 40+", "1"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("40+", "1"));
 }
 
 #[tokio::test]
@@ -1150,7 +1150,7 @@ async fn a_row_a_list_ends_without_is_not_gone_back_to() {
     assert_eq!(cursor(&app), "1");
     filter_by(&mut app, "");
     listed(&mut app).await;
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 10", "1"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("10", "1"));
 }
 
 #[tokio::test]
@@ -1181,7 +1181,7 @@ async fn rows_an_action_removed_leave_the_selection_of_a_list_read_in_part() {
     run_named(&mut app, "remove");
     finish_operations(&mut app).await;
     read_ahead(&mut app).await;
-    assert_eq!(title_of(&app), "v · 40+");
+    assert_eq!(counts_of(&app), "40+");
     assert!(marked(&app).is_empty());
 }
 
@@ -1196,7 +1196,7 @@ async fn a_reload_read_in_part_keeps_where_a_range_starts() {
     press(&mut app, KeyCode::Char('g'));
     app.dispatch_action(Action::Reload);
     read_ahead(&mut app).await;
-    assert_eq!(title_of(&app), "v · 40+", "not as far as the range's start");
+    assert_eq!(counts_of(&app), "40+", "not as far as the range's start");
     app.lists.shown_mut().step(39);
     read_ahead(&mut app).await;
     app.lists.shown_mut().step(23);
@@ -1216,17 +1216,17 @@ seq 30"#;
         app.lists.shown_mut().load();
         read_ahead(&mut app).await;
         app.lists.shown_mut().step(3);
-        let title = title_of(&app);
+        let title = counts_of(&app);
 
         flag(&temp, "again");
         app.dispatch_action(Action::Reload);
         loaded(&mut app, 5).await;
-        assert_eq!(title_of(&app), title, "the old rows stay meanwhile");
+        assert_eq!(counts_of(&app), title, "the old rows stay meanwhile");
         drain_until(&mut app, |_| temp.path().join("processes").exists()).await;
         press(&mut app, KeyCode::Esc);
         app.drain_status();
         assert!(!app.lists.shown().view().is_relisting() && !app.lists.shown().view().listing);
-        assert_eq!((title_of(&app), cursor(&app)), (title, "4"), "{keys}");
+        assert_eq!((counts_of(&app), cursor(&app)), (title, "4"), "{keys}");
         assert!(app.errors.is_empty() && !app.lists.shown().view().list_failed);
         ended(&mut app, list_processes(&temp)).await;
     }
@@ -1245,7 +1245,7 @@ seq 3 -1 1; while [ -e "$dir/hold" ]; do sleep 0.01; done; fi"#;
     loaded(&mut app, 3).await;
     press(&mut app, KeyCode::Esc);
     app.drain_status();
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 3+", "2"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("3+", "2"));
     assert_eq!(shown(&app), ["3", "2", "1"]);
 }
 
@@ -1264,16 +1264,16 @@ async fn escape_at_a_prompt_leaves_the_loading_alone() {
 async fn rows_for_another_filter_count_from_the_top() {
     // What matches comes at once, and then it looks for more.
     let list = r#"if [ -z "$q" ]; then seq 3000; else seq 20 220; sleep 10; fi"#;
-    for (row, stays, title) in [(10, "20", "v · 40+"), (35, "36", "v · 50+")] {
+    for (row, stays, title) in [(10, "20", "40+"), (35, "36", "50+")] {
         let (mut app, _temp) = lazy_app_with(list, "");
         app.lists.shown_mut().load();
         read_ahead(&mut app).await;
         app.lists.shown_mut().step(row);
         read_ahead(&mut app).await;
         filter_by(&mut app, "x");
-        assert!(title_of(&app).contains("outdated"));
+        assert!(counts_of(&app).contains("outdated"));
         read_ahead(&mut app).await;
-        assert_eq!((title_of(&app).as_str(), cursor(&app)), (title, stays));
+        assert_eq!((counts_of(&app).as_str(), cursor(&app)), (title, stays));
     }
 }
 
@@ -1295,20 +1295,20 @@ async fn a_reload_of_a_lazy_list_swaps_in_as_much_as_is_wanted() {
     let (mut app, temp) = lazy_app(ENDLESS_WITH_CHILD).await;
     app.lists.shown_mut().step(25);
     read_ahead(&mut app).await;
-    assert_eq!(title_of(&app), "v · 60+");
+    assert_eq!(counts_of(&app), "60+");
 
     let before = list_processes(&temp);
     app.dispatch_action(Action::Reload);
-    assert_eq!(title_of(&app), "v · 60+", "the old rows stay meanwhile");
+    assert_eq!(counts_of(&app), "60+", "the old rows stay meanwhile");
     assert!(app.activity().unwrap().contains("Reloading"));
     read_ahead(&mut app).await;
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 60+", "26"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("60+", "26"));
     ended(&mut app, before).await;
 
     // The rest is added to those.
     app.lists.shown_mut().step(5);
     read_ahead(&mut app).await;
-    assert_eq!(title_of(&app), "v · 70+");
+    assert_eq!(counts_of(&app), "70+");
 }
 
 #[tokio::test]
@@ -1351,7 +1351,11 @@ async fn selected_rows_a_reload_hasnt_reached_stay_selected_and_hidden() {
         "{}",
         app.lists.shown().view().loaded()
     );
-    assert!(title_of(&app).ends_with("+ · 2 selected, 2 hidden"));
+    let counts = counts_of(&app);
+    assert!(
+        counts.starts_with("2 selected, 2 hidden │ ") && counts.ends_with('+'),
+        "{counts}"
+    );
     assert!(app.lost_selected().is_none());
 
     // They turn up, or the whole list says they are gone.
@@ -1359,7 +1363,7 @@ async fn selected_rows_a_reload_hasnt_reached_stay_selected_and_hidden() {
         press(&mut app, KeyCode::Char('G'));
         read_ahead(&mut app).await;
     }
-    assert_eq!(title_of(&app), "v · 2000 · 1 selected");
+    assert_eq!(counts_of(&app), "1 selected │ 2000");
     assert_eq!(app.lost_selected(), Some(1));
 }
 
@@ -1380,7 +1384,7 @@ async fn rows_an_action_removed_leave_the_selection_without_a_word() {
     .await;
     read_ahead(&mut app).await;
     assert!(app.lists.shown().view().index_of("2").is_none());
-    assert_eq!(title_of(&app), "v · 70+");
+    assert_eq!(counts_of(&app), "70+");
     assert!(app.lists.shown().view().marked.is_empty() && app.lost_selected().is_none());
     assert_eq!(filters(&temp).len(), 2);
 }
@@ -1433,10 +1437,10 @@ async fn history_keeps_a_waiting_list_and_goes_on_with_it() {
     run_named(&mut app, "away");
     listed(&mut app).await;
     app.go_back();
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 60+", "26"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("60+", "26"));
     app.lists.shown_mut().step(30);
     read_ahead(&mut app).await;
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 90+", "56"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("90+", "56"));
     assert_eq!(filters(&temp), ["[]"]);
 
     // Quitting drops the app, wherever the list is.
@@ -1456,14 +1460,14 @@ async fn views_in_the_history_read_on_and_take_in_a_reload() {
     run_named(&mut app, "away");
     drain_until(&mut app, |app| !app.lists.others()[0].view().listing).await;
     app.go_back();
-    assert_eq!(title_of(&app), "v · 10000");
+    assert_eq!(counts_of(&app), "10000");
 
     app.dispatch_action(Action::Reload);
     run_named(&mut app, "away");
     assert!(app.lists.others()[0].view().is_relisting());
     drain_until(&mut app, |app| !app.lists.others()[0].view().is_relisting()).await;
     app.go_back();
-    assert_eq!(title_of(&app), "v · 10000");
+    assert_eq!(counts_of(&app), "10000");
 }
 
 #[tokio::test]
@@ -1483,7 +1487,7 @@ async fn a_stopped_list_in_the_history_stays_stopped_until_reloaded() {
 
     app.dispatch_action(Action::Reload);
     listed(&mut app).await;
-    assert_eq!(title_of(&app), "v · 1000");
+    assert_eq!(counts_of(&app), "1000");
 }
 
 #[tokio::test]
@@ -1569,7 +1573,7 @@ async fn a_lazy_list_that_fails_later_on_keeps_its_rows_and_says_so() {
     assert!(app.errors.is_empty());
     press(&mut app, KeyCode::Char('G'));
     listed(&mut app).await;
-    assert_eq!((title_of(&app).as_str(), cursor(&app)), ("v · 50+", "40"));
+    assert_eq!((counts_of(&app).as_str(), cursor(&app)), ("50+", "40"));
     assert!(app.errors[0].1.contains("broke"));
 
     // The same once a reload has put its first rows in place.
@@ -1577,10 +1581,10 @@ async fn a_lazy_list_that_fails_later_on_keeps_its_rows_and_says_so() {
     press(&mut app, KeyCode::Char('g'));
     app.dispatch_action(Action::Reload);
     read_ahead(&mut app).await;
-    assert_eq!(title_of(&app), "v · 40+");
+    assert_eq!(counts_of(&app), "40+");
     press(&mut app, KeyCode::Char('G'));
     listed(&mut app).await;
-    assert_eq!(title_of(&app), "v · 50+");
+    assert_eq!(counts_of(&app), "50+");
 }
 
 #[tokio::test]
@@ -1722,5 +1726,5 @@ async fn moving_down_at_the_filter_prompt_reads_more_of_a_lazy_list() {
     }
     app.schedule_details();
     read_ahead(&mut app).await;
-    assert_eq!((cursor(&app), title_of(&app).as_str()), ("11", "v · 50+"));
+    assert_eq!((cursor(&app), counts_of(&app).as_str()), ("11", "50+"));
 }

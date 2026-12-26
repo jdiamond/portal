@@ -38,23 +38,23 @@ async fn the_position_follows_the_cursor_through_the_rows_shown() {
     assert!(status_line(&mut app).ends_with(" 1 of 4"));
 
     filter_by(&mut app, "o");
-    assert!(status_line(&mut app).ends_with(" 1 of 2"));
+    assert!(status_line(&mut app).ends_with(" 1 of 2 · 4 total"));
     app.lists.shown_mut().step(1);
-    assert!(status_line(&mut app).ends_with(" 2 of 2"));
+    assert!(status_line(&mut app).ends_with(" 2 of 2 · 4 total"));
     filter_by(&mut app, "zzz");
-    assert!(!status_line(&mut app).contains(" of "));
+    assert!(status_line(&mut app).ends_with(" 0 · 4 total"));
 }
 
 #[tokio::test]
-async fn the_position_has_the_titles_plus_as_rows_stream_in() {
+async fn the_position_has_a_plus_as_rows_stream_in() {
     let (mut app, temp) = filtering_app("", "", None);
     flag(&temp, "partial");
     flag(&temp, "hold");
     app.lists.shown_mut().load();
-    assert!(!status_line(&mut app).contains(" of "), "no rows yet");
+    let position = |app: &App| ui::bar::words(app, ui::bar::Slot::Position);
+    assert_eq!(position(&app), None, "0 isn't known yet");
     loaded(&mut app, 1).await;
     assert!(status_line(&mut app).ends_with(" 1 of 1+"));
-    assert!(ui::bar::view_title(&app, 1).ends_with(" · 1+"));
     unflag(&temp, "hold");
     listed(&mut app).await;
     assert!(status_line(&mut app).ends_with(" 1 of 3"));
@@ -87,7 +87,8 @@ async fn a_list_failing_at_the_filter_prompt_leaves_the_typing_alone() {
     assert!(app.error_log().is_none(), "no popup to take the next key");
     assert_eq!(app.errors.len(), 1);
     let line = status_line(&mut app);
-    assert_eq!(line, "Filter: a                   ⚠ 1 │ 1 of 3");
+    // The rows are those from before, and saying so outlasts their numbers.
+    assert_eq!(line, "Filter: a                 ⚠ 1 │ outdated");
 
     unflag(&temp, "fail");
     type_keys(&mut app, "nt");
@@ -160,7 +161,7 @@ async fn the_sign_of_an_error_is_never_cut_off() {
     let line = status_line(&mut app);
     assert!(line.starts_with("Filter: aaa"), "{line}");
     assert!(
-        line.ends_with("…   ⚠ v: broke"),
+        line.ends_with("…   ⚠ v │ 0 · 1 total"),
         "no key is bound here: {line}"
     );
 
@@ -226,10 +227,10 @@ fn opening_a_prompt_withdraws_the_warning_about_leaving() {
 }
 
 #[test]
-fn errors_stay_at_the_right_edge_as_other_things_come_and_go() {
+fn errors_stay_beside_the_position_as_other_things_come_and_go() {
     let mut app = barred_app("");
     app.push_error("v".into(), "broke".into());
-    let error = "⚠ v: broke (1 total) · e to show";
+    let error = "⚠ v: broke (1 total) · e to show │ 0";
     let changes: [fn(&mut App); 5] = [
         |_| {},
         |app| app.lists.shown_mut().view_mut().operations_done_at = Some(Instant::now()),
@@ -240,7 +241,11 @@ fn errors_stay_at_the_right_edge_as_other_things_come_and_go() {
     for change in changes {
         change(&mut app);
         let line = status_line_at(&mut app, 80);
-        let shown = if app.filtering() { "  ⚠ 1" } else { error };
+        let shown = if app.filtering() {
+            "  ⚠ 1 │ 0"
+        } else {
+            error
+        };
         assert!(line.ends_with(shown), "{line}");
     }
     app.prompt = None;
@@ -306,17 +311,17 @@ fn an_error_at_a_prompt_takes_only_the_room_of_its_count() {
             });
             (line, cursor)
         };
-        assert_eq!(draw(&mut app).1, Some(119), "the whole line");
+        assert_eq!(draw(&mut app).1, Some(115), "all but the position");
 
         app.push_error("v".into(), "connection timed out".into());
         let (line, cursor) = draw(&mut app);
-        assert_eq!(cursor, Some(113), "{line}");
-        assert!(line.ends_with("a    ⚠ 1"), "{line}");
+        assert_eq!(cursor, Some(109), "{line}");
+        assert!(line.ends_with("a    ⚠ 1 │ 0"), "{line}");
 
         press(&mut app, KeyCode::Enter);
         let line = status_line_at(&mut app, 120);
         assert!(
-            line.ends_with("⚠ v: connection timed out (1 total) · e to show"),
+            line.ends_with("⚠ v: connection timed out (1 total) · e to show │ 0"),
             "{line}"
         );
     }
@@ -332,9 +337,9 @@ fn the_idle_line_at_40_columns_starts_with_help() {
     let mut app = App::new(config, None, None);
     assert_eq!(
         status_line(&mut app),
-        "? help · / search · = filter · a actions"
+        "? help · / search · = filter           0"
     );
-    assert_eq!(status_line_at(&mut app, 12).trim_end(), "? help");
+    assert_eq!(status_line_at(&mut app, 12), "? help     0");
 }
 
 #[test]
@@ -346,12 +351,12 @@ fn an_error_without_room_for_its_message_keeps_its_name() {
     );
     assert_eq!(
         status_line(&mut app).trim(),
-        "⚠ owner/some-repository-wit… · e to show"
+        "⚠ owner/some-repository… · e to show │ 0"
     );
     // With room for some of the message, that is said instead.
     assert_eq!(
         status_line_at(&mut app, 80),
-        "⚠ owner/some-repository-with-a-long-name: could not reach… (1 total) · e to show"
+        "⚠ owner/some-repository-with-a-long-name: could not r… (1 total) · e to show │ 0"
     );
 }
 
@@ -361,7 +366,7 @@ fn hints_use_the_room_left_and_none_of_a_prompt() {
     app.lists.shown_mut().view_mut().operations_done_at = Some(Instant::now());
     let line = status_line_at(&mut app, 80);
     assert!(line.starts_with("✓ Done │ / search · = filter"), "{line}");
-    assert_eq!(status_line_at(&mut app, 20).trim_end(), "✓ Done │ / search");
+    assert_eq!(status_line_at(&mut app, 24), "✓ Done │ / search      0");
     press(&mut app, KeyCode::Char('='));
     let line = status_line_at(&mut app, 80);
     assert!(!line.contains("search"), "keys are text here: {line}");
@@ -702,4 +707,19 @@ async fn a_long_filter_gives_way_to_a_notice() {
     assert!(line.contains("… │ Copied"), "{line}");
     unflag(&temp, "hold");
     listed(&mut app).await;
+}
+
+#[tokio::test]
+async fn nothing_is_counted_while_the_rows_to_match_are_still_coming() {
+    let (mut app, temp) = list_app_with(HELD, "", "");
+    flag(&temp, "hold");
+    app.lists.shown_mut().load();
+    loaded(&mut app, 10).await;
+    filter_by(&mut app, "zzz");
+    assert!(app.lists.shown().loading());
+    assert_eq!(ui::bar::words(&app, ui::bar::Slot::Position), None);
+
+    unflag(&temp, "hold");
+    listed(&mut app).await;
+    assert!(status_line(&mut app).ends_with(" 0 · 1000 total"));
 }

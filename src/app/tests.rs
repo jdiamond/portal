@@ -687,8 +687,19 @@ fn sort_by(app: &mut App, name: &str) {
         .apply_sort(Some(sort.expect("there is such a sort")));
 }
 
-fn title_of(app: &App) -> String {
-    ui::bar::view_title(app, app.lists.shown().filtered_indices().len())
+/// What the status bar counts: the selected rows, and then the rows shown,
+/// without the cursor's place among them.
+fn counts_of(app: &App) -> String {
+    use ui::bar::{Slot, words};
+    let position = words(app, Slot::Position).map(|position| match position.split_once(" of ") {
+        Some((_, counts)) => counts.to_string(),
+        None => position,
+    });
+    let counts: Vec<String> = words(app, Slot::Selected)
+        .into_iter()
+        .chain(position)
+        .collect();
+    counts.join(" │ ")
 }
 
 /// Ten rows, then nothing until `hold` is gone, and then up to a thousand.

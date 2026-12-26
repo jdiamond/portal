@@ -41,7 +41,7 @@ cancels the prompt without changing the active search. The status bar shows the
 active search with `↓` for forward or `↑` for backward.
 
 A search looks through the rows there are, and never waits for more. While the
-title has a `+`, as with a [lazy list](writing-views.md#reading-a-long-list-as-you-scroll) or
+position in the status bar has a `+`, as with a [lazy list](writing-views.md#reading-a-long-list-as-you-scroll) or
 one still loading, a search doesn't wrap around: with no match in its direction
 the cursor stays, and after `Enter`, `n`, or `N` the status bar says where it
 looked, as `No match below in 200 loaded rows`. So to look further, press `G`,
@@ -103,8 +103,8 @@ Enter** from the `a` picker's **Global** tab.
 `Space` selects the current row, or unselects it, without moving. `X` selects
 everything from the row you last toggled to the cursor, in the order on screen;
 `Shift+Space` does the same in terminals that can tell it apart from `Space`,
-which many can't. A selected row has a `✓` beside it, and the title bar counts
-them.
+which many can't. A selected row has a `✓` beside it, and the status bar counts
+them, as `5 selected`.
 
 An action with `run_on = "selected"` runs once for each selected row, in the
 order shown, or on the current row when none are selected:
@@ -124,9 +124,9 @@ this way. `F` and `P` in `git-repos` are `"matching"` actions. The rest, and `co
   says so, as `3 selected rows no longer listed`, since with none left a
   `"selected"` action runs on the current row. Rows that an action with
   `refresh = "list"` ran on aren't counted: removing them may be what it's for.
-- An action runs only on the selected rows the filter shows. The title counts
-  the others, as `5 selected, 2 hidden`, and clearing the filter brings them
-  back. Selected rows that a [lazy](writing-views.md#reading-a-long-list-as-you-scroll),
+- An action runs only on the selected rows the filter shows. The status bar
+  counts the others, as `5 selected, 2 hidden`, and clearing the filter brings
+  them back. Selected rows that a [lazy](writing-views.md#reading-a-long-list-as-you-scroll),
   [stopped](#stopping-a-list-thats-loading), or still loading list hasn't come to
   count as hidden too, until they turn up or the list ends without them. With all
   of them hidden, the action does nothing.
@@ -153,7 +153,7 @@ on whether the new ones have taken their place yet:
 
 - If the old rows are still on screen, the new list is dropped, its command and
   all, and they stay as they were, `outdated` if they were.
-- Otherwise the rows read stay, and the title keeps its `+`.
+- Otherwise the rows read stay, and the position in the status bar keeps its `+`.
 
 Rows that were [waiting to show](#while-a-view-first-loads) show now, sorted as
 far as can be. Scores still to come are given up on and their command stopped,
@@ -169,16 +169,21 @@ a list, or `outdated`, `G` runs the list command again.
 
 ## The title and status bars
 
-The title bar has the title on the left and the sort on the right. The title
-counts the rows, or those the filter leaves, as `12 / 5000`, with a `+` for as
-long as there may be [more of the list](writing-views.md#refreshing) to come. The status
-bar, the bottom line, has on its left the filter, the search, messages, and what
-Portal is doing, and on its right the last error, as
-`⚠ portal: exited with 1 (2 total) · e to show`, where it stays. At the right
-end is where you are in the list, as `168 of 257`: the current row's place among
-the rows shown, which with a filter are those it leaves, and how many those are.
-It has the title's `+` for as long as that has one, and there's none without
-rows.
+The title bar has the title on the left and the sort on the right. The title is
+the view's label, and what the view was opened with. The status bar, the bottom
+line, has on its left the filter, the search, messages, and what Portal is
+doing, and on its right the last error, as
+`⚠ portal: exited with 1 (2 total) · e to show`, then how many rows are
+[selected](#selecting-rows), and at the end where you are in the list.
+
+That position is as `168 of 257`: the current row's place among the rows shown,
+which with a filter are those it leaves, and how many those are. While Portal
+filters the rows, it also says how many there are in all, as
+`3 of 12 · 32 total`, or `0 · 32 total` when nothing matches. An empty list is
+`0`, and with no rows while the list is loading it says nothing. A `+` follows
+each count for as long as there may be
+[more of the list](writing-views.md#refreshing) to come. It ends in `outdated`
+while the rows were listed for other vars than those in effect.
 
 A dim line of hints shows what you can press, in whatever room the status bar
 has left. It reads your keys, so a rebound key shows as rebound. Hints that don't
@@ -196,14 +201,17 @@ When not everything fits, what matters least gives way first, shortening with
 3. The error. Its message shortens and then goes, leaving the item's name,
    which shortens too; then `⚠ 2 · e to show`, then `⚠ 2`. While you're typing a
    filter or search it is only `⚠ 2`, since `e` is text there.
-4. The filter and search in effect. A long one keeps 20 columns before what is
+4. How many rows are selected, which says that an action may run on more than
+   the current one. It leaves out how many are hidden before it goes.
+5. The filter and search in effect. A long one keeps 20 columns before what is
    below takes any.
-5. Loading, operations in progress, `✓ Done`, and sorting.
-6. The title and the sort. The title loses the start of what the view was opened
-   with, then the end of its label, and keeps its counts, for which the sort
-   shortens or goes.
-7. The position, which is never cut: it shows whole or not at all.
-8. Hints.
+6. Loading, operations in progress, `✓ Done`, and sorting.
+7. The title and the sort. The title loses the start of what the view was opened
+   with, then the end of its label. A long one keeps 20 columns before the sort
+   takes any.
+8. The position, which is never cut. It leaves out the total first, and then the
+   numbers, so that `outdated` alone is what's left of it.
+9. Hints.
 
 `✓ Done` follows the background actions and details commands that ran together,
 from when the view had none running until it has none again, and only if all of

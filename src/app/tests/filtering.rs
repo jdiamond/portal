@@ -255,7 +255,7 @@ async fn every_row_a_filtering_list_command_lists_matches() {
     assert_eq!(filters(&temp), ["[]", "[zzz]"]);
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
     assert_eq!(app.lists.shown().targets(RunOn::Matching).len(), 3);
-    assert_eq!(ui::bar::view_title(&app, 3), "v · 3");
+    assert_eq!(counts_of(&app), "3");
     run_named(&mut app, "each");
     assert_eq!(ran(&mut app, &temp).await, ["ant", "bee", "cat"]);
 
@@ -423,7 +423,7 @@ async fn an_action_on_matching_rows_waits_for_the_filters_own() {
 
     // The old rows are still there, and can be used one by one.
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
-    assert_eq!(ui::bar::view_title(&app, 3), "v · 3 outdated · 1 selected");
+    assert_eq!(counts_of(&app), "1 selected │ 3 outdated");
     run_named(&mut app, "each");
     assert_eq!(app.notice.as_ref().unwrap().0, ROWS_OUTDATED);
     assert!(app.lists.shown().view().actions_running.is_empty());
@@ -437,7 +437,7 @@ async fn an_action_on_matching_rows_waits_for_the_filters_own() {
     listed(&mut app).await;
     let footer = app.footer_text().unwrap_or_default();
     assert!(!footer.contains(ROWS_OUTDATED), "{footer}");
-    assert_eq!(ui::bar::view_title(&app, 2), "v · 2");
+    assert_eq!(counts_of(&app), "2");
     run_named(&mut app, "each");
     assert_eq!(ran(&mut app, &temp).await, ["ant", "cat"]);
 }
@@ -545,10 +545,11 @@ async fn a_view_opened_with_a_filter_follows_what_the_var_holds_now() {
         ("b", vec!["bee"])
     );
     assert_eq!(
-        ui::bar::view_title(&app, 1),
-        "v · 1",
+        ui::bar::view_title(&app),
+        "v",
         "the filter isn't named twice"
     );
+    assert_eq!(counts_of(&app), "1", "and there's no total to give");
 
     filter_by(&mut app, "c");
     listed(&mut app).await;
@@ -1047,20 +1048,19 @@ async fn a_list_that_cant_start_as_the_prompt_closes_opens_the_log() {
 }
 
 #[test]
-fn the_title_counts_shown_of_all_while_a_filter_is_typed() {
+fn a_total_shows_only_once_a_filter_has_text_to_match() {
     let mut app = searchable_app(&["one", "two"]);
-    let count = |app: &App| ui::bar::view_title(app, app.lists.shown().filtered_indices().len());
-    let listed = count(&app);
+    let listed = counts_of(&app);
+    assert_eq!(listed, "2");
 
     press(&mut app, KeyCode::Char('='));
-    assert_eq!(
-        count(&app),
-        listed.replace("2", "2 / 2"),
-        "nothing typed yet"
-    );
+    assert_eq!(counts_of(&app), listed, "nothing typed yet");
+    type_keys(&mut app, "tw");
+    assert_eq!(counts_of(&app), "1 · 2 total");
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('/'));
-    assert_eq!(count(&app), listed, "a search leaves every row");
+    type_keys(&mut app, "tw");
+    assert_eq!(counts_of(&app), listed, "a search leaves every row");
 }
 
 #[test]

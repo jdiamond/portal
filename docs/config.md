@@ -173,10 +173,9 @@ are in [`config/themes/`](../config/themes/).
 
 ## Frame
 
-The title bar, the top line, says what the view is and how many items it
-shows (`Repositories · 3 / 40` while filtering), with the sort in use on the
-right, or nothing there when unsorted. A view sets its own words with `label`,
-and a sort with its own `label`. Without one, the name is shown:
+The title bar, the top line, says what the view is, and what it was opened
+with, with the sort in use on the right, or nothing there when unsorted. A view
+sets its own words with `label`, and a sort with its own `label`. Without one, the name is shown:
 
 ```toml
 label = "Repositories"

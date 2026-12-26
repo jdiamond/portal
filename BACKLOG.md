@@ -77,7 +77,7 @@ the selected rows that are among the rows loaded, and drop the rest. That would
 remove reading further down for selected rows, rows that are selected but hidden
 because they haven't been read, and telling rows an action removed from rows that
 went away by themselves (`acted_on`). The worst case is an action on fewer rows
-than were selected, and the title counts them.
+than were selected, and the status bar counts them.
 
 Clearing the whole selection and going to the top, as a web page does, would be
 simpler still. But Portal also reloads by itself, after an action with `refresh =
@@ -190,9 +190,8 @@ changed one lists again. Rows listed for other vars are `outdated` already (see
 
 In order, each its own change:
 
-1. `status-counts`, so that the title is only text.
-2. `title-format`, so that a view can say what is in effect.
-3. `set` itself. A var keeps the type of its default (see `typed-vars`), so a
+1. `title-format`, so that a view can say what is in effect.
+2. `set` itself. A var keeps the type of its default (see `typed-vars`), so a
    toggle can use `!`.
 
 Decided:
@@ -280,28 +279,6 @@ same facts, so define them once. The hints are one piece of a bar (see `bars`).
 
 Read the two lists of each bar from config (see `bars`). Nobody needs it yet.
 
-### status-counts — Move the title's counts to the status bar
-
-The title packs the view's name, the counts, `outdated`, and how many rows are
-selected into one text, and the position in the status bar repeats some of it. The
-title keeps the name, and the rest goes to the right of the status bar:
-
-| When | Right end of the status bar |
-|---|---|
-| No filter | `3 of 32` |
-| Filtering | `3 of 12 · 32 total` |
-| Rows selected | `5 selected │ 3 of 12 · 32 total` |
-| Nothing matches | `0 · 32 total` |
-| An empty list | `0` |
-| Rows are outdated | `3 of 12 outdated` |
-
-Where the list command filters there is no total to give. Without room, `total`
-goes first and then the position. How many are selected, and how many of those are
-hidden, is a piece of its own that stays longer than both, as it says that an
-action may run on more than the current row. Counts beside the filter, as
-`Filter: abc (12 of 32)`, were turned down: two pieces saying `x of y` would mean
-different things.
-
 ### position-later — Decide the rest after using the position
 
 Whether the end of the list needs more than equal numbers in `257 of 257`, such as
@@ -328,9 +305,9 @@ title = '{"Directories: " + absolute(vars.root) + (vars.hidden ? " (with hidden)
 
 Portal stops adding what a view was opened with by itself, as it can't know which
 values matter or how to say them. The built-in views that are given values get a
-`title` each. It is plain text, after `status-counts`, and only the sort shares
-the bar with it. One too long is cut at its start, in every view, so a title ends
-with what is most particular to it.
+`title` each. It is plain text, and only the sort shares the bar with it. One
+too long is cut at its start, in every view, so a title ends with what is most
+particular to it.
 
 Later, if wanted: which end to cut, or the room there is for the title as a
 variable of the expression, with functions to shorten text to it; and counts over
@@ -955,6 +932,12 @@ for each view that sends copies of its rows.
   default, so `!vars.hidden` works however often it was set, where it was text
   before. Text that doesn't fit is an error: at load for a sort, and in the log
   for `with`. A list that is set has one entry, or none when set to nothing
+- `status-counts` — the counts, `outdated`, and how many rows are selected left
+  the title, which is the view's label and what it was opened with, for the right
+  end of the status bar: `3 of 12 · 32 total outdated`, the total only while
+  Portal filters. The selected rows are a piece of their own that stays longer
+  than the position. Counts beside the filter, as `Filter: abc (12 of 32)`, were
+  turned down: two pieces saying `x of y` would mean different things
 - `open-lists` — a step of `decompose-app`: `OpenLists` in `src/open_lists.rs`
   owns the view on screen, the others, the view files read, and `back` and
   `forward`, so the rules of opening, returning to, and letting go of views are

@@ -21,6 +21,9 @@ pub(crate) enum Slot {
     /// That a new list dropped selected rows.
     LostRows,
     Errors,
+    /// How many rows are selected, which says an action may run on more than
+    /// the current one.
+    Selected,
     Filter,
     Search,
     /// Loading, operations in progress, or done.
@@ -28,7 +31,8 @@ pub(crate) enum Slot {
     Sorting,
     Title,
     Sort,
-    /// Which of the rows shown the cursor is on, and how many there are.
+    /// Which of the rows shown the cursor is on, how many there are, and
+    /// whether they're outdated.
     Position,
     Hints,
 }
@@ -56,7 +60,7 @@ const STATUS_BAR: Bar = Bar {
         Slot::Sorting,
         Slot::Hints,
     ],
-    right: &[Slot::Errors, Slot::Position],
+    right: &[Slot::Errors, Slot::Selected, Slot::Position],
 };
 
 /// The fewest cells between two pieces, which is what a separator takes.
@@ -342,23 +346,25 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
         }
         Slot::Activity => all(vec![Form::message(app.activity()?)]),
         Slot::Sorting => all(vec![Form::message(app.sorting()?)]),
-        Slot::Title => {
-            let forms = title(app, app.lists.shown().filtered_indices().len());
-            // The last form is the counts alone, which are never cut to make room
-            // for what is below.
-            let counts = forms.last().map_or(0, |form| cells(&form.full()));
-            Piece::text(slot, USEFUL.max(counts), forms)
+        Slot::Selected => {
+            let selected = app.lists.shown().view().marked.len();
+            if selected == 0 {
+                return None;
+            }
+            let hidden = app.lists.shown().hidden_selected();
+            let mut forms = Vec::new();
+            if hidden > 0 {
+                forms.push(Form::whole(format!("{selected} selected, {hidden} hidden")));
+            }
+            forms.push(Form::whole(format!("{selected} selected")));
+            all(forms)
         }
+        Slot::Title => Piece::text(slot, USEFUL, title(app)),
         Slot::Sort => all(vec![Form::cut(
             "sort: ",
             app.lists.shown().view().sort_label()?,
         )]),
-        Slot::Position => {
-            let row = app.lists.shown().current_row()? + 1;
-            let shown = app.lists.shown().filtered_indices().len();
-            let place = crate::ui::place(row, shown);
-            all(vec![Form::whole(format!("{place}{}", more(app)))])
-        }
+        Slot::Position => all(position(app)?),
         Slot::Hints => {
             // At a prompt the keys are text.
             if app.prompt().is_some() {
@@ -430,65 +436,66 @@ fn more(app: &App) -> &'static str {
     }
 }
 
-/// What the view is called, what it was opened with, and how many items it shows
-/// and has selected. What it was opened with gives way first, from its start,
-/// since the end of a path says the most, then the label, and the counts stay.
-fn title(app: &App, shown: usize) -> Vec<Form> {
-    let total = app.lists.shown().view().items.len();
+/// Where the cursor is among the rows shown, how many rows there are in all
+/// where the filter leaves some out, and whether they're outdated. Without room
+/// the total goes first, and `outdated`, which is a warning, outlasts the rest.
+fn position(app: &App) -> Option<Vec<Form>> {
+    let list = app.lists.shown();
+    let view = list.view();
+    let shown = list.filtered_indices().len();
+    // While rows are on their way, none isn't known yet, and the loading
+    // message is there.
+    if shown == 0 && list.loading() {
+        return None;
+    }
+    let more = more(app);
+    let place = if shown == 0 {
+        format!("0{more}")
+    } else {
+        format!("{}{more}", crate::ui::place(list.current_row()? + 1, shown))
+    };
+    let outdated = view.outdated();
+    let warning = if outdated { " outdated" } else { "" };
+    let mut forms = Vec::new();
     // Where the list command filters, there's nothing to count but what it
     // listed.
-    let filter_var = app.lists.shown().view().filter_var();
-    let mut count =
-        if filter_var.is_some() || !app.filtering() && app.lists.shown().filter_text().is_empty() {
-            total.to_string()
-        } else {
-            format!("{shown} / {total}")
-        };
-    count.push_str(more(app));
-    if app.lists.shown().view().outdated() {
-        count.push_str(" outdated");
+    if !list.filter_text().is_empty() && view.filter_var().is_none() && !view.items.is_empty() {
+        let total = view.items.len();
+        forms.push(Form::whole(format!(
+            "{place} · {total}{more} total{warning}"
+        )));
     }
-    let selected = app.lists.shown().view().marked.len();
-    if selected > 0 {
-        count.push_str(&format!(" · {selected} selected"));
-        let hidden = app.lists.shown().hidden_selected();
-        if hidden > 0 {
-            count.push_str(&format!(", {hidden} hidden"));
-        }
+    forms.push(Form::whole(format!("{place}{warning}")));
+    if outdated {
+        forms.push(Form::whole("outdated"));
     }
+    Some(forms)
+}
+
+/// What the view is called and what it was opened with, which gives way first,
+/// from its start, since the end of a path says the most, and then the label.
+fn title(app: &App) -> Vec<Form> {
+    let view = app.lists.shown().view();
     // What it was opened with says which one this is. The filter is left out:
     // it shows along the bottom, and may have changed since.
-    let args: Vec<&str> = app
-        .lists
-        .shown()
-        .view()
+    let filter_var = view.filter_var();
+    let args: Vec<&str> = view
         .args
         .iter()
         .filter(|(var, _)| Some(var.as_str()) != filter_var)
         .map(|(_, arg)| arg.as_str())
         .collect();
 
-    let label = app.lists.shown().view().config.display_label();
-    let tail = format!(" · {count}");
-    let named = Form {
-        tail: tail.clone(),
-        ..Form::cut("", label)
-    };
+    let label = view.config.display_label();
     let mut forms = Vec::new();
     if !args.is_empty() {
         forms.push(Form {
-            tail,
             cut: Cut::Start,
             keep: 0,
             ..Form::cut(format!("{label}: "), args.join(", "))
         });
     }
-    forms.push(named);
-    // With no room for any of the label, the counts stand alone.
-    forms.push(Form {
-        keep: 0,
-        ..Form::cut("", count)
-    });
+    forms.push(Form::cut("", label));
     forms
 }
 
@@ -605,8 +612,8 @@ fn draw_piece(frame: &mut Frame, line: Rect, app: &App, placed: &Placed) {
     }
 }
 
-/// What the status bar says besides the filter, search, position, and hints:
-/// each piece's preferred words, in the order shown.
+/// What the status bar says besides the filter, search, selection, position, and
+/// hints: each piece's preferred words, in the order shown.
 #[cfg(test)]
 pub(crate) fn messages(app: &App) -> Vec<String> {
     let slots = [STATUS_BAR.left, STATUS_BAR.right].concat();
@@ -615,34 +622,33 @@ pub(crate) fn messages(app: &App) -> Vec<String> {
         .filter(|p| {
             !matches!(
                 p.slot,
-                Slot::Filter | Slot::Search | Slot::Position | Slot::Hints
+                Slot::Filter | Slot::Search | Slot::Selected | Slot::Position | Slot::Hints
             )
         })
         .filter_map(|p| p.within(usize::MAX).map(|(_, text)| text))
         .collect()
 }
 
-/// The title in full, counting `shown` rows.
+/// The title in full.
 #[cfg(test)]
-pub(crate) fn view_title(app: &App, shown: usize) -> String {
-    title(app, shown)[0].full()
+pub(crate) fn view_title(app: &App) -> String {
+    title(app)[0].full()
 }
 
 /// The title within `width` cells.
 #[cfg(test)]
-pub(crate) fn view_title_within(app: &App, shown: usize, width: usize) -> String {
-    let piece = Piece::text(Slot::Title, usize::MAX, title(app, shown));
+pub(crate) fn view_title_within(app: &App, width: usize) -> String {
+    let piece = Piece::text(Slot::Title, usize::MAX, title(app));
     piece
         .within(width)
         .map(|(_, text)| text)
         .unwrap_or_default()
 }
 
+/// A piece's preferred words, if it has any.
 #[cfg(test)]
-pub(crate) fn sort_title(app: &App) -> Option<String> {
-    piece(app, Slot::Sort)?
-        .within(usize::MAX)
-        .map(|(_, text)| text)
+pub(crate) fn words(app: &App, slot: Slot) -> Option<String> {
+    piece(app, slot)?.within(usize::MAX).map(|(_, text)| text)
 }
 
 #[cfg(test)]
@@ -977,6 +983,177 @@ mod tests {
             (0..40).map(|x| buffer[(x, 0)].symbol()).collect::<String>()
         };
         // The box's rule doesn't show through the input.
-        assert_eq!(top(&app), "  v · 0 / 0   Filter: an                ");
+        assert_eq!(top(&app), "  v   Filter: an                        ");
+    }
+
+    /// An app over these rows, sorting by `newest` making them outdated, and `e`
+    /// showing the errors.
+    fn listing(names: impl IntoIterator<Item = String>) -> App {
+        let config = Config::with_views(
+            "[keybindings]\n\"e\" = \"show_errors\"\n\"q\" = \"quit\"\n",
+            &[(
+                "v",
+                "[vars]\norder = \"\"\n[list]\ncommand = \"true\"\n[sorts.newest]\nvars = { order = \"new\" }\n",
+            )],
+        )
+        .unwrap();
+        let mut app = App::new(config, None, None);
+        for name in names {
+            let mut item = crate::item::Item::new(&name);
+            item.set_value("name", serde_json::Value::String(name.clone()));
+            app.lists.shown_mut().view_mut().upsert_item(item);
+        }
+        app.lists.shown_mut().recompute_cache();
+        app
+    }
+
+    /// Twelve rows that `abc` matches, and twenty it doesn't.
+    fn thirty_two() -> App {
+        listing((0..32).map(|i| format!("{}-{i:02}", if i < 12 { "abc" } else { "xyz" })))
+    }
+
+    fn filter(app: &mut App, text: &str) {
+        app.set_filter(text);
+        app.lists.shown_mut().recompute_cache();
+    }
+
+    fn outdate(app: &mut App) {
+        app.lists.shown_mut().view_mut().active_sort = Some(0);
+    }
+
+    fn select(app: &mut App, names: &[&str]) {
+        let marked = &mut app.lists.shown_mut().view_mut().marked;
+        marked.extend(names.iter().map(|name| name.to_string()));
+    }
+
+    fn position(app: &App) -> String {
+        words(app, Slot::Position).unwrap_or_default()
+    }
+
+    /// The status bar as drawn this wide.
+    fn status(app: &App, width: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+        terminal
+            .draw(|frame| draw_status(frame, frame.area(), app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..width).map(|x| buffer[(x, 0)].symbol()).collect()
+    }
+
+    #[test]
+    fn the_position_gives_a_total_only_while_a_filter_is_in_effect() {
+        let mut app = thirty_two();
+        assert_eq!(position(&app), "1 of 32");
+        // An open prompt with nothing typed filters nothing.
+        app.open_filter_prompt();
+        assert_eq!(position(&app), "1 of 32");
+        filter(&mut app, "abc");
+        app.put_cursor(2);
+        assert_eq!(position(&app), "3 of 12 · 32 total");
+        filter(&mut app, "qqq");
+        assert_eq!(position(&app), "0 · 32 total");
+    }
+
+    #[test]
+    fn an_empty_list_is_at_0_with_no_total() {
+        let mut app = listing([]);
+        assert_eq!(position(&app), "0");
+        filter(&mut app, "abc");
+        assert_eq!(position(&app), "0");
+    }
+
+    #[test]
+    fn outdated_rows_are_said_to_be_so_at_the_very_end_of_the_position() {
+        let mut app = thirty_two();
+        outdate(&mut app);
+        assert_eq!(position(&app), "1 of 32 outdated");
+        filter(&mut app, "abc");
+        app.put_cursor(2);
+        assert_eq!(position(&app), "3 of 12 · 32 total outdated");
+        filter(&mut app, "qqq");
+        assert_eq!(position(&app), "0 · 32 total outdated");
+    }
+
+    #[test]
+    fn a_plus_follows_each_count_that_may_grow() {
+        let mut app = thirty_two();
+        app.lists.shown_mut().view_mut().whole = false;
+        assert_eq!(position(&app), "1 of 32+");
+        filter(&mut app, "abc");
+        app.put_cursor(2);
+        assert_eq!(position(&app), "3 of 12+ · 32+ total");
+        filter(&mut app, "qqq");
+        assert_eq!(position(&app), "0+ · 32+ total");
+    }
+
+    #[test]
+    fn the_position_gives_up_the_total_first_and_outdated_last() {
+        let mut app = thirty_two();
+        filter(&mut app, "abc");
+        app.put_cursor(2);
+        let at = |app: &App, width| {
+            let position = piece(app, Slot::Position).unwrap();
+            position.within(width).map(|(_, text)| text)
+        };
+        let says = |text: &str| Some(text.to_string());
+        assert_eq!(at(&app, 18), says("3 of 12 · 32 total"));
+        assert_eq!(at(&app, 17), says("3 of 12"));
+        assert_eq!(at(&app, 6), None);
+        outdate(&mut app);
+        assert_eq!(at(&app, 27), says("3 of 12 · 32 total outdated"));
+        assert_eq!(at(&app, 26), says("3 of 12 outdated"));
+        assert_eq!(at(&app, 15), says("outdated"));
+        assert_eq!(at(&app, 7), None);
+    }
+
+    #[test]
+    fn selected_rows_are_counted_with_those_the_filter_hides() {
+        let mut app = thirty_two();
+        assert_eq!(words(&app, Slot::Selected), None);
+        select(
+            &mut app,
+            &["abc-00", "abc-01", "abc-02", "xyz-12", "xyz-13"],
+        );
+        assert_eq!(words(&app, Slot::Selected).unwrap(), "5 selected");
+        filter(&mut app, "abc");
+        let selected = piece(&app, Slot::Selected).unwrap();
+        let at = |width| selected.within(width).map(|(_, text)| text);
+        assert_eq!(at(20).as_deref(), Some("5 selected, 2 hidden"));
+        assert_eq!(at(19).as_deref(), Some("5 selected"));
+        assert_eq!(at(9), None);
+        assert_eq!(class(Slot::Selected), "status");
+    }
+
+    #[test]
+    fn the_total_then_the_position_then_the_selection_give_way_on_the_status_bar() {
+        let mut app = thirty_two();
+        filter(&mut app, "abc");
+        app.put_cursor(2);
+        select(
+            &mut app,
+            &["abc-00", "abc-01", "abc-02", "xyz-12", "xyz-13"],
+        );
+        app.errors.push_back(("x".into(), "no".into()));
+
+        assert_eq!(
+            status(&app, 100),
+            "Filter: abc │ q quit       ⚠ x: no (1 total) · e to show │ 5 selected, 2 hidden │ 3 of 12 · 32 total"
+        );
+        assert_eq!(
+            status(&app, 80),
+            "Filter: abc      ⚠ x: no · e to show │ 5 selected, 2 hidden │ 3 of 12 · 32 total"
+        );
+        // The selection says an action may run on more than the current row, so
+        // it outlasts the filter and the position.
+        assert_eq!(status(&app, 40), "  ⚠ x · e to show │ 5 selected, 2 hidden");
+        outdate(&mut app);
+        assert_eq!(
+            status(&app, 80),
+            "Filter: abc        ⚠ x: no · e to show │ 5 selected, 2 hidden │ 3 of 12 outdated"
+        );
+        app.errors.clear();
+        assert_eq!(status(&app, 40), "Filter: abc         5 selected, 2 hidden");
+        app.lists.shown_mut().view_mut().marked.clear();
+        assert_eq!(status(&app, 40), "Filter: abc │ q quit    3 of 12 outdated");
     }
 }

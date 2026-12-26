@@ -189,37 +189,34 @@ async fn going_to_a_view_hands_it_values_from_the_current_item() {
 #[tokio::test]
 async fn the_title_bar_says_what_a_view_was_opened_with() {
     let mut app = app_on_repos(&["/code/one"]);
-    assert_eq!(ui::bar::view_title(&app, 1), "repos · 1");
+    assert_eq!(ui::bar::view_title(&app), "repos");
 
     press(&mut app, KeyCode::Char('b'));
 
-    assert_eq!(ui::bar::view_title(&app, 0), "branches: /code/one · 0+");
+    assert_eq!(ui::bar::view_title(&app), "branches: /code/one");
 }
 
 #[tokio::test]
 async fn a_long_title_gives_up_the_start_of_what_the_view_was_opened_with() {
     let mut app = app_on_repos(&["/home/someone/code/portal/src/ui"]);
     press(&mut app, KeyCode::Char('b'));
-    app.lists.shown_mut().view_mut().whole = true;
     let width = |text: &str| ratatui::text::Line::from(text).width();
 
-    let room = |cells| ui::bar::view_title_within(&app, 7, cells);
+    let room = |cells| ui::bar::view_title_within(&app, cells);
     assert_eq!(
         room(80),
-        "branches: /home/someone/code/portal/src/ui · 0",
+        "branches: /home/someone/code/portal/src/ui",
         "when it fits it is whole"
     );
-    let short = room(30);
+    let short = room(28);
     assert_eq!(
-        short, "branches: …e/portal/src/ui · 0",
+        short, "branches: …ode/portal/src/ui",
         "cut to fit, whole cells"
     );
-    assert!(width(&short) <= 30, "{short}");
-    assert!(short.ends_with("/src/ui · 0"), "the count stays: {short}");
-    // With no room to say anything of it, the label goes next, and then
-    // the counts stand alone.
-    assert_eq!(room(8), "bra… · 0");
-    assert_eq!(room(4), "0");
+    assert!(width(&short) <= 28, "{short}");
+    // With no room to say anything of it, the label goes next.
+    assert_eq!(room(8), "branches");
+    assert_eq!(room(4), "bra…");
 }
 
 #[tokio::test]

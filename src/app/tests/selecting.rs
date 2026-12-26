@@ -198,16 +198,10 @@ fn matching_runs_every_row_shown_in_the_foreground_too() {
 fn hidden_selected_rows_are_left_out_and_counted() {
     let (mut app, _temp) = selecting_app(&FOUR);
     toggle(&mut app, &["alpha", "bravo"]);
-    assert_eq!(
-        ui::bar::view_title(&app, app.lists.shown().filtered_indices().len()),
-        "v · 4 · 2 selected"
-    );
+    assert_eq!(counts_of(&app), "2 selected │ 4");
 
     app.apply_filter("alpha");
-    assert_eq!(
-        ui::bar::view_title(&app, app.lists.shown().filtered_indices().len()),
-        "v · 1 / 4 · 2 selected, 1 hidden"
-    );
+    assert_eq!(counts_of(&app), "2 selected, 1 hidden │ 1 · 4 total");
     press(&mut app, KeyCode::Char('u'));
     assert_eq!(waiting(&app), ["alpha"]);
 
