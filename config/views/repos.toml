@@ -675,8 +675,8 @@ up = { view = "repos", select = '{absolute(vars.repo)}', help = "List the reposi
 switch = { run = 'git -C "$repo" switch --quiet --no-guess -- {{name}}', mode = "background", refresh = "list", invalidates = { view = "repos", item = '{absolute(vars.repo)}' }, help = "Switch to branch" }
 # `git branch -d` refuses one that isn't merged into its upstream, or into
 # `HEAD` without one. A squash merge never looks merged, so a branch whose
-# remote is gone is deleted with `-D` instead. Leave `background_limit` unset: each
-# writes `.git/config`, and Git fails rather than wait while another does.
+# remote is gone is deleted with `-D` instead. Leave `background_limit` unset:
+# each writes `.git/config`, and Git fails rather than wait while another does.
 delete = { confirm = '''{count > 1
   ? "Delete " + string(count) + " branches, if they are merged, forcing those whose remote is gone?"
   : "Delete branch " + item.name

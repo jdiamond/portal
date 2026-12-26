@@ -359,7 +359,7 @@ command = "printf 'c\\na\\nb\\n'"
 
 [views.v.actions]
 one = {{ run = "echo {{{{id}}}} >> {dir}/one; {wait}", mode = "background", run_on = "matching" }}
-two = {{ run = "echo {{{{id}}}} >> {dir}/two; {wait}", mode = "background", run_on = "matching", background_limit = 2 }}
+two = {{ run = "echo {{{{id}}}} >> {dir}/two; {wait}", mode = "background", run_on = "matching", background_limit = 2, foreground_pause = true }}
 again = {{ view = "v", with = {{ x = "two" }} }}
 
 [views.v.keybindings]
@@ -413,6 +413,8 @@ async fn an_action_runs_only_as_many_at_once_as_its_background_limit_says() {
 
     press(&mut app, KeyCode::Char('2'));
 
+    // Its `foreground_pause` doesn't send it to the terminal to wait there.
+    assert!(app.pending_spawn.is_none());
     assert_eq!(waiting_once_started(&mut app, &temp, "two", 2).await, 1);
     let_go(&mut app, &temp).await;
     assert_eq!(logged(&temp, "two").len(), 3);

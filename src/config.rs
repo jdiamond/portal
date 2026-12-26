@@ -3308,41 +3308,27 @@ act = {action}
     }
 
     #[test]
-    fn a_setting_named_after_a_mode_has_no_effect_in_the_others() {
+    fn a_command_in_any_mode_takes_the_settings_of_every_mode() {
         let load = |settings: &str| {
             Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
+                .map(|_| ())
                 .map_err(|error| format!("{error:#}"))
         };
-        let settings = "foreground_pause = true, background_limit = 4";
-        for (mode, pause, limit) in [
-            ("foreground", true, 1),
-            ("background", false, 4),
-            ("handoff", false, 1),
-        ] {
-            let config = load(&format!(
-                "[views.v.actions]\nact = {{ run = \"x\", mode = \"{mode}\", {settings} }}\n\
-                 [views.v.keybindings]\nz = {{ shell = \"x\", mode = \"{mode}\", {settings} }}"
-            ))
-            .unwrap();
-            let view = &config.views[0];
-            let named = crate::keymap::Action::from(&view.actions["act"]);
-            let inline =
-                crate::keymap::parse_action(&view.keybindings["z"], &IndexMap::new()).unwrap();
-            // The action picker tells commands apart by all they say.
-            assert_eq!(named.clone().unlabelled(), inline, "{mode}");
-            assert!(
-                matches!(
-                    &named,
-                    crate::keymap::Action::Shell { foreground_pause, background_limit, .. }
-                        if *foreground_pause == pause && background_limit.limit() == limit
-                ),
-                "{mode}: {named:?}"
-            );
+        for mode in ["foreground", "background", "handoff"] {
+            let settings =
+                format!("mode = \"{mode}\", foreground_pause = true, background_limit = 4");
+            for toml in [
+                format!("[views.v.actions]\nact = {{ run = \"x\", {settings} }}"),
+                format!("[views.v.keybindings]\nz = {{ shell = \"x\", {settings} }}"),
+                format!("[keybindings]\nz = {{ shell = \"x\", {settings} }}"),
+            ] {
+                assert_eq!(load(&toml), Ok(()), "{toml}");
+            }
         }
         // More than there can be turns for is as good as no limit.
         let huge = "[views.v.actions]\n\
                     act = { run = \"x\", mode = \"background\", background_limit = 9223372036854775807 }";
-        assert!(load(huge).is_ok());
+        assert_eq!(load(huge), Ok(()));
     }
 
     #[test]
@@ -3398,27 +3384,17 @@ act = {action}
 
     #[test]
     fn a_tweak_of_the_mode_alone_moves_a_built_in_action() {
-        let moved = |view: &str, action: &str, mode: &str| {
+        for (view, action, mode, moved) in [
+            ("repos", "fetch", "foreground", ShellMode::Foreground),
+            ("brew", "upgrade", "background", ShellMode::Background),
+        ] {
             let (_temp, path) = config_dir(&format!(
                 "default_view = \"{view}\"\n[views.{view}.actions]\n\
                  {action} = {{ mode = \"{mode}\" }}\n"
             ));
             let config = Config::load(Some(path)).unwrap();
-            crate::keymap::Action::from(&config.views[0].actions[action])
-        };
-        assert!(matches!(
-            moved("repos", "fetch", "foreground"),
-            crate::keymap::Action::Shell { mode: ShellMode::Foreground, background_limit, .. }
-                if background_limit.limit() == 1
-        ));
-        assert!(matches!(
-            moved("brew", "upgrade", "background"),
-            crate::keymap::Action::Shell {
-                mode: ShellMode::Background,
-                foreground_pause: false,
-                ..
-            }
-        ));
+            assert_eq!(shell(&config.views[0].actions[action]).mode, moved);
+        }
     }
 
     #[test]

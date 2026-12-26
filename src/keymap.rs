@@ -472,8 +472,7 @@ impl From<&ActionConfig> for Action {
                 background_limit: command.background_limit.clone(),
                 invalidates: command.invalidates.clone(),
                 help: command.help.clone(),
-            }
-            .in_its_mode(),
+            },
             ActionConfig::Goto(goto) => Action::Goto {
                 view: goto.view.clone(),
                 with: goto.with.clone(),
@@ -681,20 +680,17 @@ pub fn parse_action(
             run_on,
             foreground_pause,
             background_limit,
-        } => Some(
-            Action::Shell {
-                command: shell.clone(),
-                mode: *mode,
-                refresh: *refresh,
-                run_on: *run_on,
-                confirm: None,
-                foreground_pause: *foreground_pause,
-                background_limit: background_limit.clone(),
-                invalidates: None,
-                help: None,
-            }
-            .in_its_mode(),
-        ),
+        } => Some(Action::Shell {
+            command: shell.clone(),
+            mode: *mode,
+            refresh: *refresh,
+            run_on: *run_on,
+            confirm: None,
+            foreground_pause: *foreground_pause,
+            background_limit: background_limit.clone(),
+            invalidates: None,
+            help: None,
+        }),
     }
 }
 
@@ -714,24 +710,6 @@ pub fn key_display(key: &Key) -> String {
 }
 
 impl Action {
-    /// Without the settings of modes the command isn't in, so that they don't
-    /// tell apart two actions that do the same.
-    fn in_its_mode(mut self) -> Self {
-        if let Action::Shell {
-            mode,
-            foreground_pause,
-            background_limit,
-            ..
-        } = &mut self
-        {
-            *foreground_pause &= *mode == ShellMode::Foreground;
-            if *mode != ShellMode::Background {
-                *background_limit = BackgroundLimit::default();
-            }
-        }
-        self
-    }
-
     /// What the action does, without what its `help` calls it.
     pub fn unlabelled(mut self) -> Self {
         if let Action::Goto { help, .. } | Action::Copy { help, .. } | Action::Shell { help, .. } =
