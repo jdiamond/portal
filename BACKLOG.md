@@ -210,15 +210,17 @@ config can set or unset it for any view. `Ctrl+H` in the picker already shows
 hidden ones. A second word, such as `secondary`, for what an author left out as
 opposed to what the user hid, was considered and isn't needed.
 
-To decide:
+Decided:
 
-- Where a view opened by a path looks for the views it names: probably beside
-  its own file, then where any name is looked for.
-- Whether the vars a view was opened with still carry over to the next one that
-  declares them. Between unrelated views the same name may mean something else,
-  so `with` could be the only way.
-- What to do about a `[views.NAME]` in the config that no file matches (see
-  `tweak-names`). File names tell, without reading the files.
+- A view opened by a path looks for the views it names beside its own file, then
+  where any name is looked for: `view_files`, in order, then the built-in views.
+  A folder of related views then works without being in `view_files`.
+- The vars a view was opened with don't carry over to the next one. Between
+  unrelated views the same name may mean something else, so `with` is the only
+  way. No built-in view relies on carrying: each says what it passes.
+- A `[views.NAME]` in the config that no file matches is still ignored without a
+  word. File names could tell, but one config is shared between machines that
+  don't have the same view files, and there it would complain at every start.
 
 ### details-manual — Load details only when asked
 
@@ -381,16 +383,12 @@ keybindings for modes or popups (for example errors, help, and pickers),
 keeping in mind that pickers type-to-filter from an insert-mode-like state while
 normal mode does not. Low priority: hardcoded local keys are practical for now.
 
-### tweak-names — Catch misspelled names in tweaks and global keys
+### tweak-names — Catch misspelled action names in global keys
 
-With `view-per-file`, a tweak's name can be checked against the names of the
-files, without reading them. What follows is how it stands until then.
-
-A `[views.NAME]` tweak that matches no view, and a global key naming an action no
-view has, do nothing and say nothing. Telling takes parsing the other view files,
-though only when a name misses the opened one. The catch: a tweak for a view in
-a file outside `view_files` would be refused whenever another file is opened. Low
-priority, and maybe not worth it.
+A global key naming an action no view has does nothing and says nothing. Telling
+takes parsing every view file, though only when a name misses the opened one. Low
+priority, and maybe not worth it. A `[views.NAME]` tweak that matches no view
+stays ignored on purpose (see `view-per-file`).
 
 ### flaky-ctrl-c-test — A Ctrl+C test that fails on a busy machine
 
