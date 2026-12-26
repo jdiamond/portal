@@ -353,23 +353,65 @@ been reaped. Find out whether it's the test or Portal.
 An `app(toml)` helper for the 63 places that end in
 `App::new(config, None, None)`, and one name for each helper written twice.
 
-### decompose-modules — Take what belongs together out of App
+### decompose-app — Give what belongs to one open view a type of its own
 
-`App` has 36 fields and 134 methods, and any method can change any field.
-Spreading `impl App` over files would hide that, not fix it. Take out types that
-own their fields and rules and say what happened, as `Rows` and `ActionMenu` do;
-none is given `&mut App`. See `cursor-verbs`, `view-updates`, `popups`, and
-`prompt` under Done for the steps taken. Stop here and see; these may follow,
-each on its own:
+`App` has 33 fields and 137 methods, and any method can change any field. A map of
+which method touches which field shows why: `App` holds the rows, cursor, filter,
+search, and keys of the view on screen, and packs and unpacks them by hand
+whenever another is shown. Views off screen then follow rules of their own.
 
-- The terminal, command text, and `run_rows` to files of their own; `run_rows`
-  needs only a way to report errors.
-- What the pickers offer: about 200 lines that only read.
+Spreading `impl App` over files would hide that, not fix it. A type earns its
+place by owning state and rules, and none is given `&mut App`. The aim is parts
+that can be read and reviewed alone; the total hardly shrinks. In order, each step
+its own change that leaves everything working:
 
-Looked at and left alone: `config.rs` and `keymap.rs`, long but read in order;
-`back` and `forward`, about 40 lines; components, a strict message and update
-loop, and a state machine for modes, which are for apps with more screens than one
-list and four popups.
+1. **`reopened-view`**, a bug: `visit` drops the old copy of a view opened afresh
+   even while an action runs in it. The action's failure is then never told, and
+   leaving doesn't warn that it would be stopped. `prune` already promises to keep
+   such a view.
+2. **`wait-to-relist`**: when an action with `refresh = "list"` ends off screen, its
+   view lists again once it's shown, not at once, as `invalidates` does already.
+   That is one rule in place of two, and no command runs for what nobody sees.
+3. **`commands.rs` and `terminal.rs`**: working out command text for rows, running
+   it in the foreground, and opening and closing the terminal need almost nothing
+   of `App`. Errors come back in the result.
+4. **`list.rs`**: `List` is one open view as the user sees it, with its `View`,
+   `Rows`, filter, search, keymap, and column widths. Showing another view swaps
+   one for another, and taking in updates is the same on and off screen. `Prompt`
+   loses where a search started. A list command that can't start says so with the
+   same update as one that failed. The local branch `list-prototype` has all of
+   this working, from before steps 1 to 3, with `app.rs` at 2,174 lines from 2,849.
+   There `App` still reaches into `List` a lot; hide more of it. Two things to
+   know: a view comes back exactly as it was left, and placing the rows of a long
+   sorted list as they arrive costs as much off screen as on (3.3 s for a million,
+   where it was 0.5 s), so look at placing them only when shown.
+5. **One filter**: the filter text is in `App` and also in the view's var where the
+   list command filters. Keep one. `cli.rs` builds the same matcher as the list
+   does; share it.
+6. **`open_lists.rs`**: `OpenLists` owns the open views, the configs read, and `back`
+   and `forward`, which are only right together.
+7. Optional: the theme in use and the one to go back to as a `ThemeChoice`, and
+   pickers as functions that return an `ActionMenu`.
+
+`steady-rows` goes well right after step 4, as it would then all be in `List`.
+
+Looked at and left alone: `dispatch_action`, which reads as a table; `Popups`,
+`Prompt`, `ActionMenu`, `Rows`, and how `View` replaces a list; `config.rs` and
+`keymap.rs`, long but read in order. Working out when to wake from the pieces of
+the bars, and how many rows fit before drawing, would touch how Portal sleeps, for
+little. Turned down: messages with one update function, since the state would
+still be one struct; listing again on `back` in place of keeping views; and a task
+for each view that sends copies of its rows.
+
+### small-oddities — Found while studying `App`
+
+- "✓ Done" is timed with the system clock, so it stays if the clock is set back.
+  The other messages use `Instant`.
+- `select` does nothing when an action goes to the view it is in, opened with the
+  same values. Decide whether it should move the cursor, or say so in
+  `docs/actions.md`.
+- "✓ Done" can come late for a view off screen while the one on screen loads. Read
+  in the code, not reproduced.
 
 ## Done
 
