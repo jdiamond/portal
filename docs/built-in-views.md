@@ -1,7 +1,7 @@
 # Built-in views
 
-The keys and columns of `git-repos`, `dirs`, and the views reached from
-`git-repos`.
+The keys and columns of `git-repos`, `file-system`, `dirs`, and the views
+reached from `git-repos`.
 The [README](../README.md#built-in-views) lists every built-in view and says how to change
 one.
 
@@ -71,6 +71,61 @@ roots = ["~/work"]
 
 It has the keys and columns of `git-repos`, and `h` in the worktrees, branches, or
 commits of one of its repositories comes back to it.
+
+## `file-system`
+
+`p -v file-system` lists the directory you're in: directories first, then the
+rest, each by name, with sizes and the dates they were last changed. `s` sorts by
+name, newest first, or largest first. A symlink to a directory counts as a
+directory, and anything else that isn't one, a broken link included, as a file.
+Names with a line break in them are left out.
+
+| Key | Action in `file-system` |
+|---|---|
+| `Enter` | Go into the directory, or edit the file in `$VISUAL`, else `$EDITOR`, else `vi` |
+| `l` / `h` | Go into the directory / go to the one above, with the cursor on the one you left |
+| `c` | Leave Portal and go to the directory, or to the one the file is in (with zoxide's `z` if your shell has it) |
+| `.` | Show or hide hidden entries, those whose names start with a dot |
+| `L` | List everything below, or one level |
+| `f` | List everything, only files, or only directories, in turn |
+| `d` | Move the [selected entries](using-portal.md#selecting-rows), or this one, to the trash, after asking |
+
+`d` runs `trash`, which recent macOS has, or else `gio trash`, as on many Linux
+desktops. Without either it fails; nothing is ever deleted.
+
+The title bar says what is listed and the full path, as
+`Files: /home/ada/code (with hidden)`. `[` comes back, and `]` goes forward
+again. What `.`, `L`, and `f` set is passed on by `l` and `h`.
+
+These vars can be set, and are what the keys change:
+
+| Var | Value |
+|---|---|
+| `root` | The directory to list. `.` is where Portal started |
+| `hidden` | `true` lists hidden entries too |
+| `deep` | `true` lists everything below `root`, the shallowest levels first. It doesn't go into symlinked directories |
+| `show` | `all`, `files`, or `directories` |
+| `skip` | Directories a deep list leaves out, with everything in them: `.git`, `node_modules`, `target`, and `~/Library` unless you give your own. A name leaves out every directory called that; `~/name` only that one. One level lists them like anything else |
+| `links` | `false` leaves out symlinks to directories |
+| `stat` | `false` skips looking up sizes and times when `show` is `directories`, which is quicker |
+
+A view of your own can [extend](writing-views.md#basing-a-view-on-another) it, as
+`dirs` does. This one, saved as `~/.config/portal/views/recent.toml`, lists the
+files below the one you're in, newest first:
+
+```toml
+extends = "file-system"
+label = "Recent files"
+default_sort = "newest"
+
+[vars]
+deep = true
+show = "files"
+```
+
+Its rows have `id` (the full path), `name` (the path below `root`), `kind`
+(`directory` or `file`), `size` in bytes, `modified` in seconds since 1970, and
+`date`.
 
 ## `dirs`
 

@@ -1,0 +1,260 @@
+# The `file-system` view: the files and directories in one directory, or in all
+# below it, starting with the one you started Portal in. `dirs` extends it.
+label = "File system"
+title = '''{(vars.show == "files" ? "Files: " : vars.show == "directories" ? "Directories: " : "File system: ")
+  + absolute(vars.root) + (vars.hidden ? " (with hidden)" : "")}'''
+empty = "Nothing to list here"
+# `Enter` goes into a directory and edits a file.
+default_action = ["into", "edit"]
+search_fields = ["name"]
+
+# `root` is the directory to list: `.` is where Portal started, and `l` goes
+# into the current directory, which sets it. `deep` lists everything below it,
+# and `show` is `all`, `files`, or `directories`. `hidden` lists what has a name
+# starting with a dot too. `skip` names directories to leave out of a deep list,
+# with everything in them. A name leaves out every one called that; `~/name`
+# leaves out only that one.
+#
+# The other two are for views that extend this one. `links` counts a symlink to
+# a directory as a directory, and leaves it out if false. `stat` looks up sizes
+# and times; a list of only directories is quicker without.
+[vars]
+root = "."
+skip = [".git", "node_modules", "target", "~/Library"]
+hidden = false
+deep = false
+show = "all"
+links = true
+stat = true
+
+# One row per entry:
+#
+#   id        the full path
+#   name      the path below `root`
+#   kind      `directory`, or `file` for anything else
+#   size      in bytes; none for a directory
+#   modified  in seconds since 1970
+#   date      the same, as the local date and time
+[list]
+format = "jsonl"
+key_field = "id"
+command = '''
+case $show in
+  all | files | directories) ;;
+  *) echo "show is all, files, or directories, not $show" >&2; exit 1 ;;
+esac
+# Keep `*` literal, and split only between entries.
+set -f
+nl='
+'
+IFS=$nl
+# Between the parts of a line. No name listed has one, or a line break.
+s=$(printf '\001')
+# A relative `root` is relative to where Portal started.
+resolved=$(cd -- "$root" 2>/dev/null && pwd) || {
+  if [ -d "$root" ]; then problem="can't read directory"; else problem="there is no directory"; fi
+  echo "$problem $root" >&2
+  exit 1
+}
+ls -- "$resolved" >/dev/null 2>&1 || { echo "can't read directory $root" >&2; exit 1; }
+root=$resolved
+
+# What to leave out. Hidden entries are, and no name matches ''.
+dotted='.?*'
+if [ "$hidden" = true ]; then dotted=; fi
+set -- -name "$dotted" -o -name "*$nl*" -o -name "*$s*"
+depths=1
+if [ "$deep" = true ]; then
+  # The two shallowest levels are listed first, so they lead any unscored list.
+  # The last pass repeats them, and Portal drops the repeats.
+  depths="1${nl}2${nl}999"
+  for entry in $skip; do
+    case $entry in
+      # Matched as a directory, so it doesn't matter which path leads there.
+      "~/"*) if [ -e "$HOME/${entry#??}" ]; then set -- "$@" -o -samefile "$HOME/${entry#??}"; fi ;;
+      *) set -- "$@" -o -name "$entry" ;;
+    esac
+  done
+fi
+case $show in
+  all) kinds="-name$nl*" ;;
+  files) kinds="!$nl-type${nl}d" ;;
+  directories) kinds="($nl-type${nl}d$nl-o$nl-type${nl}l$nl)" ;;
+esac
+# Prints, after `$1`, each of the symlinks that leads to a directory. It is run
+# for many at once, so nothing here starts a process for each file.
+linked='mark=$1; shift; for path; do if [ -d "$path" ]; then printf "%s%s\n" "$mark" "$path"; fi; done'
+
+# The entries down to a depth of `$1`, leaving out what the rest of the
+# arguments match. `-H` goes into a `root` that is itself a symlink.
+if [ "$stat" = false ] && [ "$show" = directories ]; then
+  # Only the paths, which `find` can tell are directories by itself.
+  look() {
+    depth=$1
+    shift
+    if [ "$links" = true ]; then
+      find -H "$root" -mindepth 1 -maxdepth "$depth" \( "$@" \) -prune -o \
+        \( -type d -print \) -o \( -type l -exec sh -c "$linked" sh '' {} + \) |
+        LC_ALL=C sort
+    else
+      find -H "$root" -mindepth 1 -maxdepth "$depth" \( "$@" \) -prune -o -type d -print |
+        LC_ALL=C sort
+    fi
+  }
+else
+  # GNU `stat` and the BSD one that comes with macOS are told the same things
+  # in different ways.
+  if stat -c %s / >/dev/null 2>&1; then
+    how="-c$nl%F$s%s$s%Y$s%y$s%n"
+  else
+    how="-f$nl%HT$s%z$s%m$s%Sm$s%N$nl-t$nl%Y-%m-%d %H:%M"
+  fi
+  look() {
+    depth=$1
+    shift
+    find -H "$root" -mindepth 1 -maxdepth "$depth" \( "$@" \) -prune -o $kinds \
+      \( ! -type l -o -exec sh -c "$linked" sh "L$s" {} + \) -exec stat $how {} + |
+      # Directories are marked to sort ahead of the rest.
+      LC_ALL=C awk -F "$s" -v OFS="$s" '
+        $1 == "L" { link[$2] = 1; next }
+        { n++; type[n] = tolower($1); size[n] = $2; mtime[n] = $3; date[n] = substr($4, 1, 16); path[n] = $5 }
+        END {
+          for (i = 1; i <= n; i++) {
+            directory = type[i] == "directory"
+            if (path[i] in link) {
+              if (ENVIRON["links"] != "true") continue
+              directory = 1
+            }
+            if (ENVIRON["show"] == (directory ? "files" : "directories")) continue
+            print (directory ? 0 : 1), path[i], (directory ? "" : size[i]), mtime[i], date[i]
+          }
+        }' |
+      LC_ALL=C sort
+  }
+fi
+
+for depth in $depths; do
+  look "$depth" "$@"
+done | base="${root%/}/" LC_ALL=C awk -F "$s" '
+  BEGIN {
+    base = ENVIRON["base"]
+    for (i = 1; i < 32; i++) control[sprintf("%c", i)] = sprintf("\\u%04x", i)
+  }
+  # As a JSON string. Few names need any of it escaped.
+  function json(text,   i, c, out) {
+    if (text !~ /[\\"\001-\037]/) return "\"" text "\""
+    for (i = 1; i <= length(text); i++) {
+      c = substr(text, i, 1)
+      if (c == "\\" || c == "\"") out = out "\\" c
+      else if (c in control) out = out control[c]
+      else out = out c
+    }
+    return "\"" out "\""
+  }
+  {
+    # A line with only a path is a directory.
+    if (substr($0, 1, 1) == "/") { path = $0; kind = "directory"; more = "" }
+    else {
+      path = $2
+      kind = $1 == 0 ? "directory" : "file"
+      more = ",\"size\":" ($3 == "" ? "null" : $3) ",\"modified\":" $4 ",\"date\":\"" $5 "\""
+    }
+    print "{\"id\":" json(path) ",\"name\":" json(substr(path, length(base) + 1)) ",\"kind\":\"" kind "\"" more "}"
+    fflush()
+  }'
+'''
+
+# `s` cycles through these. Unsorted, directories come first, by name.
+[sorts.name]
+field = "name"
+
+[sorts.newest]
+label = "newest first"
+field = "modified"
+order = "desc"
+
+[sorts.largest]
+label = "largest first"
+field = "size"
+order = "desc"
+
+[table]
+show_header = true
+
+[[table.columns]]
+header = "Name"
+selector = "name"
+format = '{item.kind == "directory" ? value + "/" : value}'
+class = '{item.kind == "directory" ? "info" : ""}'
+width = "fill"
+
+[[table.columns]]
+header = "Size"
+selector = "size"
+format = '''{value == null ? ""
+  : value < 1024 ? string(value) + " B"
+  : value < 1048576 ? fixed(double(value) / 1024.0, 1) + " KB"
+  : value < 1073741824 ? fixed(double(value) / 1048576.0, 1) + " MB"
+  : fixed(double(value) / 1073741824.0, 1) + " GB"}'''
+width = "auto"
+align = "right"
+
+[[table.columns]]
+header = "Modified"
+selector = "date"
+class = "muted"
+width = "auto"
+
+[actions]
+# The same view again, below the current directory. `[` comes back.
+into = { view = '{view.name}', with = { root = '{item.id}', hidden = '{vars.hidden}', deep = '{vars.deep}', show = '{vars.show}' }, when = '{item.kind == "directory"}', help = "List the directory" }
+# The same view again, above the directory it lists, with the cursor on the one
+# you came from. It needs no current item, so it works in a directory with
+# nothing in it, and `absolute` works out `..` so that `root` stays a plain path.
+up = { view = '{view.name}', with = { root = '{absolute(vars.root + "/..")}', hidden = '{vars.hidden}', deep = '{vars.deep}', show = '{vars.show}' }, select = '{absolute(vars.root)}', help = "List the directories above" }
+
+edit = { run = '${VISUAL:-${EDITOR:-vi}} {{id}}', mode = "foreground", refresh = "list", when = '{item.kind == "file"}', help = "Edit file" }
+# Goes to the directory, or to the one a file is in. Uses zoxide's `z` if your
+# shell has it, and plain `cd` otherwise. It runs in your shell, so it sets
+# nothing there.
+cd = { run = '''
+if [ {{kind}} = directory ]; then
+  if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi
+else
+  if command -v z >/dev/null; then z "$(dirname -- {{id}})"; else cd -- "$(dirname -- {{id}})"; fi
+fi
+''', mode = "handoff", help = "Go to directory" }
+
+toggle_hidden = { set = { hidden = "{!vars.hidden}" }, help = "Show or hide hidden entries" }
+toggle_deep = { set = { deep = "{!vars.deep}" }, help = "List everything below, or one level" }
+next_show = { set = { show = '{vars.show == "all" ? "files" : vars.show == "files" ? "directories" : "all"}' }, help = "List all, files, or directories" }
+
+# Never deletes: without a trash to move to, it fails. The paths are full ones,
+# so none can be taken for an option.
+[actions.trash]
+help = "Move to the trash"
+run_on = "selected"
+mode = "background"
+refresh = "list"
+confirm = '''{count == 1
+  ? "Move " + item.name + (item.kind == "directory" ? "/" : "") + " to the trash?"
+  : "Move " + string(count) + " entries to the trash?"}'''
+run = '''
+if command -v trash >/dev/null 2>&1; then
+  trash {{id}}
+elif command -v gio >/dev/null 2>&1; then
+  gio trash {{id}}
+else
+  echo 'There is no `trash` or `gio` command to move it to the trash with' >&2
+  exit 1
+fi
+'''
+
+[keybindings]
+"h" = "up"
+"l" = "into"
+"c" = "cd"
+"." = "toggle_hidden"
+"L" = "toggle_deep"
+"f" = "next_show"
+"d" = "trash"

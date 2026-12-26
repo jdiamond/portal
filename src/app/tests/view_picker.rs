@@ -75,6 +75,7 @@ async fn the_view_picker_shows_labels_and_opens_by_name() {
             "Outdated Homebrew packages",
             "broken",
             "Directories",
+            "File system",
             "Repositories",
             "Outdated global npm packages",
             "plain",
@@ -225,6 +226,7 @@ fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
         [
             "brew",
             "dirs",
+            "file-system",
             "git",
             "git-repos",
             "npm-global",
@@ -266,7 +268,7 @@ fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
     let builtin = picker_entries(&app);
     assert_eq!(
         picker_names(&builtin),
-        ["brew", "git-repos", "npm-global", "ssh"],
+        ["brew", "file-system", "git-repos", "npm-global", "ssh"],
         "the shadowed built-in is not listed"
     );
     assert!(

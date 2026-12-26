@@ -107,6 +107,7 @@ Read a view before you use it: it's a shell script with a few columns around it.
 | View | Lists | Needs |
 |---|---|---|
 | [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one | Optional: `zoxide`, without which there's no frecency order |
+| [`file-system`](config/views/file-system.toml) | The files and directories in the current one: `l` goes into a directory, `Enter` edits a file | Optional: `zoxide`'s `z` for `c`, and `trash` or `gio` for `d` |
 | [`git-repos`](config/views/git-repos.toml) | Repositories and their Git status, `w` goes to a repository's worktrees, `b` to its branches, and `c` to its commits | `git`, `jq`. Optional: `zoxide` for frecency order, `lazygit` for `l`, `yazi` for `y` |
 | [`git-worktrees`](config/views/git-worktrees.toml), [`git-branches`](config/views/git-branches.toml), [`git-commits`](config/views/git-commits.toml) | A repository's worktrees, branches, and history, reached from `git-repos`. Hidden from the view picker | `git` |
 | [`npm-global`](config/views/npm-global.toml) | Outdated global npm packages, upgraded with `u` | `npm`, `jq` |
@@ -116,7 +117,7 @@ Read a view before you use it: it's a shell script with a few columns around it.
 ## Documentation
 
 - [Built-in views](docs/built-in-views.md): the keys and columns of
-  `git-repos`, `dirs`, and the views reached from `git-repos`.
+  `git-repos`, `file-system`, `dirs`, and the views reached from `git-repos`.
 - [Using Portal](docs/using-portal.md): switching views, searching, selecting
   rows, the bars, and shell integration.
 - [Writing views](docs/writing-views.md): view files, list commands, details,

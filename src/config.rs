@@ -333,10 +333,14 @@ struct Builtin {
 }
 
 /// Views that ship with Portal. A view file of the same name replaces one.
-const BUILTIN_VIEWS: [Builtin; 8] = [
+const BUILTIN_VIEWS: [Builtin; 9] = [
     Builtin {
         name: "dirs",
         contents: include_str!("../config/views/dirs.toml"),
+    },
+    Builtin {
+        name: "file-system",
+        contents: include_str!("../config/views/file-system.toml"),
     },
     Builtin {
         name: "git-repos",
@@ -3384,7 +3388,15 @@ drop = false
         assert_eq!(default["current"], "on 237");
         assert_eq!(
             config.available().unwrap(),
-            ["aaa", "brew", "dirs", "git-repos", "npm-global", "ssh"]
+            [
+                "aaa",
+                "brew",
+                "dirs",
+                "file-system",
+                "git-repos",
+                "npm-global",
+                "ssh"
+            ]
         );
     }
 
@@ -3425,7 +3437,7 @@ drop = false
             "your file replaces the built-in"
         );
         assert_eq!(entries["git-repos"], ViewOrigin::Builtin);
-        assert_eq!(entries.len(), 9, "a shadowed built-in appears once");
+        assert_eq!(entries.len(), 10, "a shadowed built-in appears once");
     }
 
     #[test]
@@ -3653,6 +3665,7 @@ drop = false
                 "brew",
                 "deploys",
                 "dirs",
+                "file-system",
                 "git-repos",
                 "npm-global",
                 "one",
@@ -4793,7 +4806,14 @@ open = {{ run = "true", mode = "handoff" }}
 
         assert_eq!(
             config.available().unwrap(),
-            ["brew", "dirs", "git-repos", "npm-global", "ssh"]
+            [
+                "brew",
+                "dirs",
+                "file-system",
+                "git-repos",
+                "npm-global",
+                "ssh"
+            ]
         );
         let entries = config.available_entries().unwrap();
         let entry = entries
