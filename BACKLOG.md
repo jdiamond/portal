@@ -140,9 +140,8 @@ go on, as in a list.
 ### view-cookbook — More views to ship
 
 Views for `config/`, built in, where a row has a status to show or something to do to it: SSH hosts
-first; then Git branches (reached from `repos` with a
-`goto`, as `worktrees` is), containers, and `just` recipes. Not plain searches, such as shell history, where fzf and
-television are better.
+first; then containers, and `just` recipes. Not plain searches, such as shell
+history, where fzf and television are better.
 
 ### goto-later — What goto leaves out
 
@@ -392,6 +391,11 @@ list and four popups.
 
 ## Done
 
+- `branches-view` — a built-in `branches` view of one repository's local
+  branches, reached with `b` from `repos` and `worktrees`: how each stands with
+  its remote and the default branch, with actions to switch to one and delete
+  one. It asks Git about all of them at once, so hundreds list quickly. `commits`
+  gained a `rev` var to list a branch's history
 - `cursor-verbs` — a step of `decompose-modules`: `Rows` owns the cursor, whether
   it stays with its item or follows the top row (held), and how many rows fit.
   What changes it says why: `go_to`, `step`, and `go_to_top` for the user,

@@ -3727,7 +3727,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
                 .iter()
                 .map(|view| view.name.as_str())
                 .collect::<Vec<_>>(),
-            ["repos", "worktrees", "commits"]
+            ["repos", "worktrees", "branches", "commits"]
         );
         let ActionConfig::Goto(goto) = &views[0].actions["worktrees"] else {
             panic!("`worktrees` goes to a view");
@@ -3771,6 +3771,47 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             assert_eq!(command.mode, ShellMode::Background, "{name}");
             assert_eq!(command.refresh, Refresh::List, "{name}");
         }
+    }
+
+    #[test]
+    fn the_branches_view_is_reached_from_two_views_and_deletes_with_a_question() {
+        let (_temp, path) = config_dir("");
+        let config = Config::load(Some(path)).unwrap();
+        let (_, views) = config.open("repos").unwrap();
+        let named = |name: &str| views.iter().find(|view| view.name == name).unwrap();
+        let view = named("branches");
+
+        for from in ["repos", "worktrees"] {
+            let ActionConfig::Goto(goto) = &named(from).actions["branches"] else {
+                panic!("`branches` goes to a view");
+            };
+            assert_eq!(goto.view, "branches", "{from}");
+            assert_eq!(goto.with["repo"], "{item.path}", "{from}");
+            assert!(matches!(
+                named(from).keybindings.get("b"),
+                Some(KeyBindingConfig::Action(name)) if name == "branches"
+            ));
+        }
+        assert_eq!(view.default_action.as_deref(), Some("switch"));
+        assert_eq!(view.default_sort.as_deref(), Some("newest"));
+        assert_eq!(
+            view.sorts.keys().collect::<Vec<_>>(),
+            ["newest", "name", "oldest"]
+        );
+        let ActionConfig::Goto(commits) = &view.actions["commits"] else {
+            panic!("`commits` goes to a view");
+        };
+        assert_eq!(commits.with["rev"], "{item.id}");
+        assert_eq!(named("commits").vars["rev"].as_str(), Some("HEAD"));
+        for name in ["switch", "delete", "fetch"] {
+            let command = shell(&view.actions[name]);
+            assert_eq!(command.mode, ShellMode::Background, "{name}");
+            assert_eq!(command.refresh, Refresh::List, "{name}");
+            assert_eq!(command.run_on, RunOn::Current, "{name}");
+        }
+        assert!(shell(&view.actions["delete"]).confirm.is_some());
+        let invalidates = shell(&view.actions["switch"]).invalidates.as_ref();
+        assert_eq!(invalidates.unwrap().view, "repos");
     }
 
     #[test]

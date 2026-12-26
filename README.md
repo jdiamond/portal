@@ -88,7 +88,7 @@ Read a view before you use it: it's a shell script with a few columns around it.
 | View | Lists | Needs |
 |---|---|---|
 | [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one | |
-| [`repos`](config/views/repos.toml) | Directories and their Git status, `w` goes to a repository's worktrees, and `c` to its commits | `git`, `jq` |
+| [`repos`](config/views/repos.toml) | Directories and their Git status, `w` goes to a repository's worktrees, `b` to its branches, and `c` to its commits | `git`, `jq` |
 | [`npm-global`](config/views/npm-global.toml) | Outdated global npm packages, upgraded with `u` | `npm`, `jq` |
 | [`brew`](config/views/brew.toml) | Outdated Homebrew formulae and casks: `u` upgrades the selected ones, `U` all, `o` opens release notes | `brew`, `jq` |
 
@@ -109,6 +109,7 @@ folders) for Git repositories. To start on it every time, set
 | `R` | Refresh the status of all repos, or only matching repos while filtering |
 | `l` | Open Lazygit |
 | `w` | Go to the repository's [worktrees](#worktrees) |
+| `b` | Go to the repository's [branches](#branches) |
 | `c` | Go to the repository's [commits](#commits) |
 | `s` / `S` | Sort by frecency or by name / choose a sort |
 
@@ -138,8 +139,8 @@ the title bar says where you are.
 ### `worktrees`
 
 `w` on a repository in `repos` goes here, to look over its worktrees and remove
-the ones left behind. The same file holds `repos`, `worktrees`, and
-[`commits`](#commits). Nothing is fetched, so press `f` first to learn which
+the ones left behind. The same file holds `repos`, `worktrees`,
+[`branches`](#branches), and [`commits`](#commits). Nothing is fetched, so press `f` first to learn which
 branches were deleted on the remote.
 
 | Column | Says |
@@ -158,14 +159,45 @@ branches were deleted on the remote.
 | `d` | Remove the worktree, after asking. Git refuses one with changes in it, and the branch stays |
 | `D` | Remove the worktree and delete its branch, after asking. A branch whose remote is `gone` is deleted with `-D`, since a squash merge never looks merged to `-d`; any other with `-d`, which refuses an unmerged one |
 | `f` | Fetch, dropping the branches that were deleted on the remote |
+| `b` | Go to the [branches](#branches), as seen from this worktree |
 | `c` | Go to the worktree's [commits](#commits), from its own `HEAD` |
+
+The repository is the `repo` var, which `.` makes the one Portal started in.
+
+### `branches`
+
+`b` on a repository in `repos`, or on a worktree in `worktrees`, goes here: its
+local branches, newest first, to see which can go and to switch to one. A `*`
+marks the one checked out where you came from. As in `worktrees`, nothing is
+fetched, so press `f` first to learn which branches were deleted on the remote.
+
+| Column | Says |
+|---|---|
+| Remote | `gone`, `local`, `pushed`, or `tracking`, as in [`worktrees`](#worktrees). Tracking another local branch doesn't count |
+| Ahead/Behind | Commits ahead of and behind its upstream, or `—` when even with it; blank without one |
+| Merged | Its commit is already part of the default branch |
+| Last commit | How long ago the tip commit was made; `s` sorts newest first, by name, or oldest first |
+| Worktree | The directory of another worktree that has it checked out |
+
+A narrow terminal leaves out the columns on the right.
+
+| Key | Action in `branches` |
+|---|---|
+| `Enter` | Switch to the branch. Git refuses if changes would be lost or another worktree has it; `e` shows what it said |
+| `d` | Delete the branch, after asking. A branch whose remote is `gone` is deleted with `-D`; any other with `-d`, which refuses one that isn't merged into its upstream, or into `HEAD` if it has none, whatever the Merged column says |
+| `f` | Fetch, dropping the branches that were deleted on the remote |
+| `c` | Go to the branch's [commits](#commits) |
+| `w` | Go to the [worktrees](#worktrees) |
+| `y` | Copy the branch's name |
+| `h` | Go up to the list of repositories, listed afresh, with the cursor on this one |
 
 The repository is the `repo` var, which `.` makes the one Portal started in.
 
 ### `commits`
 
 `c` on a repository in `repos`, or on a worktree in `worktrees`, goes here: the
-history of its `HEAD`, newest first. It is a
+history of its `HEAD`, newest first. From [`branches`](#branches) it is the
+history of that branch; the `rev` var says what to list, `HEAD` unless set. It is a
 [lazy list](#reading-a-long-list-as-you-scroll), so it opens at once however
 long the history is. Branch and tag names come before the subject. A narrow
 terminal leaves out the author and age.

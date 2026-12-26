@@ -158,6 +158,11 @@ fn worktrees_view() -> ViewConfig {
     repos_file_view("worktrees")
 }
 
+/// The `branches` view of the `repos` file.
+fn branches_view() -> ViewConfig {
+    repos_file_view("branches")
+}
+
 /// The `commits` view of the `repos` file.
 fn commits_view() -> ViewConfig {
     repos_file_view("commits")
@@ -848,6 +853,314 @@ fn fetching_drops_the_branches_deleted_on_the_remote() {
     assert!(output.status.success());
 
     assert_eq!(listed_worktrees(&home, &repo)["topic"]["remote"], "gone");
+}
+
+/// Branch names that a shell, Git's options, or a path could mistake.
+const AWKWARD: [&str; 6] = [
+    "zoë/張#1",
+    "say\"hi\"-'x'",
+    "$HOME-`ls`",
+    "a;b|c&d",
+    "%h(1)",
+    "file",
+];
+
+/// A clone, `local`, on `main`, with a branch for each way one can stand with
+/// its remote, and `elsewhere`, checked out in another worktree.
+fn repo_with_branches(home: &Home) -> PathBuf {
+    let repo = home.repo_with_remote();
+    home.run(
+        "cd code/local \
+         && new() { git switch -q -c \"$1\" main && git commit -q --allow-empty -m \"$1\"; } \
+         && new gone && git push -q -u origin gone && git -C ../../remote.git update-ref -d refs/heads/gone \
+         && new tracked && git push -q -u origin tracked && git commit -q --allow-empty -m more \
+         && new pushed && git push -q origin pushed \
+         && new wip \
+         && git switch -q main && git branch merged \
+         && git worktree add -q ../../other-tree -b elsewhere \
+         && git fetch -q --prune",
+    );
+    repo
+}
+
+/// The `branches` list command, run on `repo`.
+fn branches_list(home: &Home, repo: &Path) -> Output {
+    let view = branches_view();
+    home.command(&view.list.command)
+        .envs(view.env().unwrap())
+        .env("repo", repo)
+        .output()
+        .unwrap()
+}
+
+/// What the `branches` list reports for a repository, by branch name.
+fn listed_branches(home: &Home, repo: &Path) -> std::collections::HashMap<String, Value> {
+    let output = branches_list(home, repo);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .map(|row| (row["name"].as_str().unwrap().to_string(), row))
+        .collect()
+}
+
+/// Run a git command on `repo` with `name` as `$name`, so it needs no quoting.
+fn git_on(home: &Home, repo: &Path, script: &str, name: &str) -> Output {
+    home.command(script)
+        .current_dir(repo)
+        .env("name", name)
+        .output()
+        .unwrap()
+}
+
+fn current_branch(home: &Home, repo: &Path) -> String {
+    let output = git_on(home, repo, "git branch --show-current", "");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+/// Run one of the `branches` view's actions on a row, as Portal does.
+fn act_on_branch(home: &Home, repo: &Path, action: &str, row: &Value) -> Output {
+    let command = branches_view().actions[action].run().unwrap().to_string();
+    home.act(&fill_item(&command, row), repo)
+}
+
+#[test]
+fn the_branches_view_says_how_each_branch_stands() {
+    let home = Home::new();
+    let repo = repo_with_branches(&home);
+
+    let rows = listed_branches(&home, &repo);
+
+    assert_eq!(rows.len(), 7, "{rows:?}");
+    let remote = |name: &str| rows[name]["remote"].as_str().unwrap();
+    assert_eq!(remote("gone"), "gone");
+    assert_eq!(remote("tracked"), "tracking");
+    assert_eq!(remote("pushed"), "pushed");
+    assert_eq!(remote("wip"), "local");
+    assert_eq!(remote("main"), "tracking");
+    for (name, merged) in [("main", true), ("merged", true), ("elsewhere", true)] {
+        assert_eq!(rows[name]["merged"], merged, "{name}");
+    }
+    for name in ["gone", "tracked", "pushed", "wip"] {
+        assert_eq!(rows[name]["merged"], false, "{name}");
+    }
+    assert_eq!(rows["tracked"]["ahead"], 1);
+    assert!(rows["tracked"]["behind"].is_null());
+    assert_eq!(rows["tracked"]["even"], false);
+    assert_eq!(rows["main"]["even"], true);
+    assert_eq!(rows["wip"]["even"], false);
+    // Only the branch checked out here is marked, and only the one checked out
+    // in another worktree names it.
+    for (name, row) in &rows {
+        assert_eq!(row["current"], name == "main", "{name}");
+        assert_eq!(row["id"], format!("refs/heads/{name}"));
+        assert!(row["committed"].is_number() && row["age"].is_string());
+        let worktree = (name == "elsewhere").then_some("other-tree");
+        assert_eq!(row["worktree"].as_str(), worktree, "{name}");
+    }
+    // Seen from that worktree it's the other way round.
+    let rows = listed_branches(&home, &home.path("other-tree"));
+    assert_eq!(rows["elsewhere"]["current"], true);
+    assert!(rows["elsewhere"]["worktree"].is_null());
+    assert_eq!(rows["main"]["worktree"], "local");
+}
+
+#[test]
+fn a_branch_behind_and_one_tracking_a_local_branch_are_told_apart() {
+    let home = Home::new();
+    let repo = home.repo_with_remote();
+    home.push_from_other();
+    home.run(
+        "cd code/local && git fetch -q && git branch --track child main \
+         && git branch base && git branch --track orphan base && git branch -q -D base",
+    );
+
+    let rows = listed_branches(&home, &repo);
+
+    assert_eq!(rows["main"]["behind"], 1);
+    // Another local branch is no remote, and one that was deleted leaves no
+    // reason to force deleting what tracked it.
+    assert_eq!(rows["child"]["remote"], "local");
+    assert_eq!(rows["orphan"]["remote"], "local");
+}
+
+#[test]
+fn the_branches_view_lists_what_it_can_of_unusual_repositories() {
+    let home = Home::new();
+    home.run("git init -q code/unborn");
+    assert!(listed_branches(&home, &home.path("code/unborn")).is_empty());
+
+    // Detached, so no branch is checked out, and with no default branch there
+    // is nothing to have merged into.
+    let repo = home.repo("code/solo");
+    home.run("cd code/solo && git branch -m topic && git switch -q --detach");
+    let rows = listed_branches(&home, &repo);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows["topic"]["current"], false);
+    assert_eq!(rows["topic"]["remote"], "local");
+    assert!(rows["topic"]["merged"].is_null());
+
+    // A bare repository has a `HEAD` but nothing checked out.
+    home.run("git clone -q --bare code/solo bare.git && git -C bare.git branch other topic");
+    home.run("git -C bare.git symbolic-ref HEAD refs/heads/topic");
+    let rows = listed_branches(&home, &home.path("bare.git"));
+    for row in rows.values() {
+        assert_eq!(row["current"], false, "{row}");
+        assert!(row["worktree"].is_null(), "{row}");
+    }
+    assert_eq!(rows.len(), 2);
+
+    let output = branches_list(&home, &home.path("code"));
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("is not a Git repository"));
+}
+
+#[test]
+fn awkward_branch_names_are_listed_switched_to_and_deleted() {
+    let home = Home::new();
+    let repo = home.repo("code/odd");
+    for name in AWKWARD {
+        assert!(
+            git_on(&home, &repo, "git branch -- \"$name\"", name)
+                .status
+                .success()
+        );
+    }
+    // `git branch` won't make this one, but plumbing and remotes can.
+    home.run("git -C code/odd update-ref refs/heads/-f HEAD");
+    // A tag of the same name doesn't take its place.
+    home.run("git -C code/odd tag file");
+
+    let rows = listed_branches(&home, &repo);
+
+    for name in AWKWARD.into_iter().chain(["-f"]) {
+        let row = &rows[name];
+        let switched = act_on_branch(&home, &repo, "switch", row);
+        assert!(
+            switched.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&switched.stderr)
+        );
+        assert_eq!(current_branch(&home, &repo), name);
+        home.run("git -C code/odd switch -q main");
+        let deleted = act_on_branch(&home, &repo, "delete", row);
+        assert!(
+            deleted.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&deleted.stderr)
+        );
+    }
+    assert_eq!(branches(&home, &repo), ["main"]);
+}
+
+#[test]
+fn switching_neither_creates_a_branch_nor_loses_changes() {
+    let home = Home::new();
+    let repo = repo_with_branches(&home);
+    let rows = listed_branches(&home, &repo);
+    let refused = |row: &Value| {
+        let output = act_on_branch(&home, &repo, "switch", row);
+        assert!(!output.status.success(), "{row}");
+        assert_eq!(current_branch(&home, &repo), "main", "{row}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+
+    // Another worktree has it.
+    assert!(refused(&rows["elsewhere"]).contains("elsewhere"));
+    // Deleted since it was listed: the remote's isn't used to make it again.
+    home.run("git -C code/local branch -q -D pushed");
+    refused(&rows["pushed"]);
+    assert!(!branches(&home, &repo).contains(&"pushed".to_string()));
+    // To Git, the previous branch.
+    home.run("git -C code/local switch -q wip && git -C code/local switch -q main");
+    refused(&json!({ "name": "-" }));
+    // Changes that would be lost.
+    home.run("cd code/local && git switch -q wip && echo mine > file && git commit -qam mine && git switch -q main && echo dirty > file");
+    assert!(refused(&rows["wip"]).contains("overwritten"));
+    assert_eq!(
+        std::fs::read_to_string(repo.join("file")).unwrap(),
+        "dirty\n"
+    );
+}
+
+#[test]
+fn deleting_a_branch_forces_only_where_the_remote_is_gone() {
+    let home = Home::new();
+    let repo = repo_with_branches(&home);
+    let rows = listed_branches(&home, &repo);
+    let delete = |name: &str| act_on_branch(&home, &repo, "delete", &rows[name]);
+    let kept = |name: &str| branches(&home, &repo).contains(&name.to_string());
+
+    // Never merged, as after a squash, but its remote is gone.
+    assert!(delete("gone").status.success());
+    assert!(!kept("gone"));
+    // Merged, so the safe delete does it.
+    assert!(delete("merged").status.success());
+    assert!(!kept("merged"));
+    // Never pushed and not merged.
+    let refused = delete("wip");
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not fully merged"));
+    assert!(kept("wip"));
+    // Checked out, here or elsewhere.
+    for name in ["main", "elsewhere"] {
+        assert!(!delete(name).status.success(), "{name}");
+        assert!(kept(name), "{name}");
+    }
+}
+
+#[test]
+fn deleting_a_branch_asks_and_says_when_it_forces() {
+    let home = Home::new();
+    let repo = repo_with_branches(&home);
+    let rows = listed_branches(&home, &repo);
+    let view = branches_view();
+    let ActionConfig::Shell(command) = &view.actions["delete"] else {
+        panic!("`delete` runs a command");
+    };
+    let ask = |name: &str| {
+        let mut item = Item::new(rows[name]["id"].as_str().unwrap());
+        for (field, value) in rows[name].as_object().unwrap() {
+            item.set_value(field, value.clone());
+        }
+        Argument::question(command.confirm.as_ref().expect("it asks"), "confirm")
+            .unwrap()
+            .ask(Some(&item), &view.vars, &[], 1)
+            .unwrap()
+    };
+
+    assert_eq!(ask("merged"), "Delete branch merged, if it is merged?");
+    assert_eq!(
+        ask("gone"),
+        "Delete branch gone, forcing it, since its remote is gone?"
+    );
+}
+
+#[test]
+fn the_commits_view_lists_the_branch_it_is_given() {
+    let home = Home::new();
+    let repo = repo_with_branches(&home);
+    // A tag of the same name is another commit.
+    home.run("git -C code/local tag wip main");
+    let rows = listed_branches(&home, &repo);
+    let rev = rows["wip"]["id"].as_str().unwrap();
+
+    let listed = subjects(commits_command(&home, &repo).env("rev", rev));
+
+    assert_eq!(listed, ["wip", "one"]);
+    assert_eq!(subjects(&mut commits_command(&home, &repo)), ["one"]);
+    // A branch deleted since is a mistake, not a history with nothing in it.
+    let output = commits_command(&home, &repo)
+        .env("rev", "refs/heads/nope")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("is not a commit"));
 }
 
 #[test]
