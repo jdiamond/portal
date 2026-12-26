@@ -170,11 +170,10 @@ a list, or `outdated`, `G` runs the list command again.
 ## The title and status bars
 
 The title bar has the title on the left and the sort on the right. The title is
-the view's label, unless the view [says its own](writing-views.md#the-title),
-as the built-in views that are about a directory or a repository do to show its
-path. The status bar, the bottom
-line, has on its left the filter, the search, messages, and what Portal is
-doing, and on its right the last error, as
+the view's label, unless the view [says its own](writing-views.md#the-title), as
+the built-in views that are about a directory or a repository do to show its
+path. The status bar, the bottom line, has on its left the filter, the search,
+messages, and what Portal is doing, and on its right the last error, as
 `⚠ portal: exited with 1 (2 total) · e to show`, then how many rows are
 [selected](#selecting-rows), then `outdated` while the rows were listed for
 other vars than those in effect, and at the end where you are in the list.

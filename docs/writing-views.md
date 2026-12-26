@@ -69,6 +69,9 @@ Values are single-line strings, numbers, booleans, or lists of them. `PATH`,
 `HOME`, `IFS`, `ITEM`, `ITEM_NAME`, `PORTAL`, and `PORTAL_CONFIG_DIR` can't be
 used as names.
 
+Portal sets the last two for every view: the path of the running `portal`, and
+the folder of its config file.
+
 A var keeps the type of its default. When an [action](actions.md#going-to-another-view)
 or a [sort](#letting-the-list-command-sort) sets it, a boolean must be set to `true`
 or `false`, and a number to a number, and an expression sees it as one. A list is
@@ -102,9 +105,6 @@ Portal works the title out with the default vars when it reads the view, so a va
 that doesn't exist, or a result that is `null`, a list, or a map, is an error
 then. If it fails later, with other values, the title bar shows the label, and
 the [error log](using-portal.md#the-error-log) says why.
-
-Portal sets the last two for every view: the path of the running `portal`, and
-the folder of its config file.
 
 ## List commands
 
