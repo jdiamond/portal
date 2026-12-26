@@ -199,6 +199,29 @@ To decide:
 - Whether to pick a value from a list too, as `S` does for sorts, or only go to
   the next.
 
+### steady-rows — Don't move rows while a view first loads
+
+A sorted or filtered view draws rows as they are listed, each in its place, so
+better ones push the others down, and when scores come after the list, all of it
+is reordered. Seen in `git-repos` with many repositories. Measured at startup
+with 600: about 20 changes of order in 5 ms, and with scores 300 ms late, 36 of
+the 42 rows on screen replaced at once, after details had been run for 27 rows
+that were then pushed off. A list in the order it's printed only grows at the end,
+so it can go on showing rows at once.
+
+To decide:
+
+- **Wait until the list and the scores are there**, then draw once. Probably the
+  simpler one: no clock, and a reload already keeps the old rows until the new
+  list is whole. A slow command means an empty screen with only the status bar to
+  say it's loading, and `clear`, which stops a list, should then show what came.
+- **Wait, but no longer than some 200 ms** from the first row. Something slow
+  shows what there is, and rows can still move then. It takes one more deadline
+  among those the event loop already sleeps until.
+
+In both, details wait too, so that none run for rows about to leave the screen.
+Look at whether a filter typed while the list loads needs the same.
+
 ### hint-config — Choose the hints and when they show
 
 The line along the bottom shows a fixed set of hints, read from the live keymap.

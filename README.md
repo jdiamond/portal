@@ -46,10 +46,13 @@ function this defines. It runs `portal` and passes its arguments on. See
 [shell integration](docs/using-portal.md#shell-integration) for what else you get.
 
 ```bash
-p            # your default view
-p stickr     # one match jumps straight there; several open the list
+p              # your default view
+p stickr       # one match jumps straight there; several open the list
 p -v git-repos # another view, by name
 ```
+
+Portal never guesses where you meant to go: it jumps only when a single row
+matches, and with more than one, how often you go to each only orders the list.
 
 With no config, Portal shows the [`dirs`](config/views/dirs.toml) view: every
 directory below the one you're in, leaving out hidden ones, `node_modules`,
