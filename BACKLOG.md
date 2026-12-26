@@ -324,6 +324,14 @@ keybindings for modes or popups (for example errors, help, and pickers),
 keeping in mind that pickers type-to-filter from an insert-mode-like state while
 normal mode does not. Low priority: hardcoded local keys are practical for now.
 
+### tweak-names — Catch misspelled names in tweaks and global keys
+
+A `[views.NAME]` tweak that matches no view, and a global key naming an action no
+view has, do nothing and say nothing. Telling takes parsing the other view files,
+though only when a name misses the opened one. The catch: a tweak for a view in
+a file outside `view_files` would be refused whenever another file is opened. Low
+priority, and maybe not worth it.
+
 ### flaky-ctrl-c-test — A Ctrl+C test that fails on a busy machine
 
 `ctrl_c_stops_the_rest_even_when_the_command_carries_on` fails now and then when
@@ -358,12 +366,20 @@ list and four popups.
 
 ## Done
 
+- `view-keys-off` — `"j" = false` in a view's keybindings turns `j` off in that
+  view, a global `j` included, where it did nothing to a global key before. A
+  shifted key that's off doesn't act as the unshifted one. A key that goes with
+  a removed action is only no longer the view's, so a global binding applies
 - `strict-config` — Portal doesn't start with a setting it doesn't understand:
   an unknown setting, a column width, color, or key that isn't one, two
   spellings of one key, an empty sort `field` or inline `shell`. A view file
   opened later is checked then. A tweak for a view the open file doesn't have is
-  still left alone, as it may be for another file. Chosen instead of warnings,
-  and may be relaxed
+  still left alone, as it may be for another file. Also refused: a theme class
+  that isn't one of Portal's, in a theme or written on a column or element;
+  `false` for an action or sort the view doesn't have; and a var a tweak gives a
+  view that doesn't declare it, even for something else the tweak adds. The old
+  action names `search_forward`, `next_match`, and `previous_match` are gone.
+  Chosen instead of warnings, and may be relaxed
 - `action-parallel` — `parallel` on a background action or inline keybinding
   says how many of its commands run at once. Unset is 1, as with `xargs`: one at
   a time is safe whatever the command does, and running several is for the

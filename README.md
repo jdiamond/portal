@@ -293,7 +293,7 @@ help = "Fast-forward"       # change one setting of an action
 
 [views.repos.keybindings]
 "g" = "fetch"               # add a key
-"P" = false                 # remove one
+"P" = false                 # turn one off here
 ```
 
 These apply when the file you open has a view of that name. Otherwise they are
@@ -302,9 +302,14 @@ spelling if a change seems to do nothing.
 
 - Tables merge key by key. Other values, including lists (such as
   `table.columns`) and scripts, are replaced whole.
-- `false` removes an action, a sort, a key (global keys too), `default_action`,
-  `default_sort`, or `details`, and turns off a view's
-  `startup_single_match_action`.
+- `false` removes an action, a sort, `default_action`, `default_sort`, or
+  `details`, and turns off a view's `startup_single_match_action`. Removing an
+  action or a sort the view doesn't have is an error.
+- A key set to `false` does nothing: in a view's `keybindings`, in that view,
+  even if it is bound globally; in the global `[keybindings]`, anywhere a view
+  doesn't bind it. A key of a removed action is only no longer the view's, so a
+  global binding of it applies.
+- A tweak can set the vars a view declares, and can't add one.
 - `hidden = true` hides a view; `hidden = false` unhides a hidden view through
   an overlay. To hide a built-in, set it in `config.toml`:
 
@@ -1072,7 +1077,8 @@ inside the expression (`'{"↑" + string(value)}'`), not around it.
   lists show as themselves. A tab shows as a space; copying and commands still
   get the tab. Booleans have no text of their own: map them with
   a condition, such as `'{value == true ? "S" : ""}'`.
-- `class` is a theme class, or an expression that gives one, or `""` for none.
+- `class` is one of the [theme classes](#theme), or an expression that gives
+  one, or `""` for none.
 
 Expressions are [CEL](https://cel.dev). They see `item`, the item's fields as a
 map, and in `format` and `class` also `value`, the selector's raw result. A field
@@ -1239,7 +1245,8 @@ it moves with `Up`, `Down`, `PageUp`, `PageDown`, `Home`, and `End` (and
 A theme says how Portal looks: a style for each *class*. A view doesn't pick
 colors. It gives an element a class, as in `{ selector = "behind", class =
 "error" }`, and whichever theme is in use says what `error` looks like. Every
-theme styles the same classes, so every theme works with every view.
+theme styles the same classes, so every theme works with every view. These are
+all there are, and any other written in a theme or a view is an error:
 
 | Class | What it styles |
 |---|---|
@@ -1398,7 +1405,8 @@ There are two levels, with the same syntax. A view's `[views.NAME.keybindings]` 
 only while it is on screen and take precedence over the global `[keybindings]`,
 which belong in `config.toml`. A global key can name a built-in action such as
 `quit`, an inline shell command, or an action of the view on screen; a view key
-can name its view's actions or built-ins.
+can name its view's actions or built-ins. `false` in place of either turns a key
+off: in a view, a global key too.
 
 Global keys:
 
