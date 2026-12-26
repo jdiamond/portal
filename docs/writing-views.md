@@ -104,7 +104,7 @@ root = "."
 The expression sees `vars`: the view's vars as it was opened, and with what its
 filter, [sort](#letting-the-list-command-sort), and
 [`set` actions](actions.md#setting-the-views-vars) have set since. It has no
-`item`. Without a `title`, or where it comes to blank text, the title bar shows
+`item`, and no `view`. Without a `title`, or where it comes to blank text, the title bar shows
 the `label`. Lists and messages always use the label. Two views of the same file
 opened with different values therefore look alike in the title bar unless
 `title` tells them apart.

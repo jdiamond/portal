@@ -209,11 +209,14 @@ impl Expression {
         let references = program.references();
         for variable in references.variables() {
             if !variables.contains(&variable) {
-                let names: Vec<String> = variables.iter().map(|name| format!("`{name}`")).collect();
-                anyhow::bail!(
-                    "there is no variable `{variable}`; use {}",
-                    names.join(" and ")
-                );
+                let mut names: Vec<String> =
+                    variables.iter().map(|name| format!("`{name}`")).collect();
+                let last = names.pop().unwrap_or_default();
+                let names = match names.is_empty() {
+                    true => last,
+                    false => format!("{} and {last}", names.join(", ")),
+                };
+                anyhow::bail!("there is no variable `{variable}`; use {names}");
             }
         }
         for function in references.functions() {
@@ -300,10 +303,23 @@ fn item_map(item: &Item, named: &[&str]) -> Cel {
     })
 }
 
+/// What the expression of an `Argument` sees.
+#[derive(Debug, Clone, Copy)]
+pub struct Scope<'a> {
+    /// The current item, if there is one.
+    pub item: Option<&'a Item>,
+    /// The name of the view.
+    pub view: &'a str,
+    /// The vars the view declares, with their defaults.
+    pub vars: &'a toml::Table,
+    /// What those vars have been set to since, which stands in for the defaults.
+    pub args: &'a [(String, String)],
+}
+
 /// A value an action works out when it runs: literal text, or one expression
-/// that sees `item`, the current item, and `vars`, the vars of the view it runs
-/// in, with what that was opened with. It compiles as the config is read, so a
-/// mistake in it shows then.
+/// that sees `item`, the current item, `vars`, the vars of the view it runs in,
+/// with what that was opened with, and `view`, which has that view's `name`. It
+/// compiles as the config is read, so a mistake in it shows then.
 #[derive(Debug, Clone)]
 pub struct Argument {
     source: String,
@@ -312,13 +328,14 @@ pub struct Argument {
 
 impl Argument {
     pub fn compile(source: &str) -> Result<Self> {
-        Self::seeing(source, &["item", "vars"])
+        Self::seeing(source, &["item", "vars", "view"])
     }
 
-    /// Compile a question to ask before an action runs. As well as `item` and
-    /// `vars` it sees `count`, how many items the action will run on.
+    /// Compile a question to ask before an action runs. As well as what any
+    /// action's value sees, it sees `count`, how many items the action will run
+    /// on.
     pub fn question(source: &str) -> Result<Self> {
-        Self::seeing(source, &["item", "vars", "count"])
+        Self::seeing(source, &["item", "vars", "view", "count"])
     }
 
     /// Compile a view's title, which is about the view and not an item, so it
@@ -339,6 +356,14 @@ impl Argument {
         &self.source
     }
 
+    /// The text, where it is written as text and not an expression.
+    pub fn literal(&self) -> Option<&str> {
+        match &self.text {
+            Text::Literal(text) => Some(text),
+            Text::Expression(_) => None,
+        }
+    }
+
     /// Whether it reads the current item, so that it can't be worked out with
     /// none.
     pub fn needs_item(&self) -> bool {
@@ -352,50 +377,28 @@ impl Argument {
         }
     }
 
-    /// The text to set the var to. `args` stand in for the defaults in `vars`.
-    /// A result that is `null` or a list or map is an error, since the var
-    /// would have no text.
-    pub fn evaluate(
-        &self,
-        item: Option<&Item>,
-        vars: &toml::Table,
-        args: &[(String, String)],
-    ) -> Result<String, String> {
-        self.evaluate_optional(item, vars, args)?
+    /// The text it comes to. A result that is `null` or a list or map is an
+    /// error, since there is no text for it.
+    pub fn evaluate(&self, scope: &Scope) -> Result<String, String> {
+        self.evaluate_optional(scope)?
             .ok_or_else(|| "gave no value (`null`)".to_string())
     }
 
     /// As `evaluate`, but `null` is no value and not an error.
-    pub fn evaluate_optional(
-        &self,
-        item: Option<&Item>,
-        vars: &toml::Table,
-        args: &[(String, String)],
-    ) -> Result<Option<String>, String> {
-        self.evaluate_counting(item, vars, args, None)
+    pub fn evaluate_optional(&self, scope: &Scope) -> Result<Option<String>, String> {
+        self.evaluate_counting(scope, None)
     }
 
     /// The text of a question, with `count` items to act on.
-    pub fn ask(
-        &self,
-        item: Option<&Item>,
-        vars: &toml::Table,
-        args: &[(String, String)],
-        count: usize,
-    ) -> Result<String, String> {
-        self.evaluate_counting(item, vars, args, Some(count))?
+    pub fn ask(&self, scope: &Scope, count: usize) -> Result<String, String> {
+        self.evaluate_counting(scope, Some(count))?
             .ok_or_else(|| "gave no text (`null`)".to_string())
     }
 
     /// The IDs it comes to: none for `null`, those of a list, or the one a text
     /// or number is. Whatever else a list holds is an error.
-    pub fn evaluate_ids(
-        &self,
-        item: Option<&Item>,
-        vars: &toml::Table,
-        args: &[(String, String)],
-    ) -> Result<Vec<String>, String> {
-        match self.value(item, vars, args, None)? {
+    pub fn evaluate_ids(&self, scope: &Scope) -> Result<Vec<String>, String> {
+        match self.value(scope, None)? {
             Cel::Null => Ok(Vec::new()),
             Cel::List(list) => list
                 .iter()
@@ -413,12 +416,10 @@ impl Argument {
 
     fn evaluate_counting(
         &self,
-        item: Option<&Item>,
-        vars: &toml::Table,
-        args: &[(String, String)],
+        scope: &Scope,
         count: Option<usize>,
     ) -> Result<Option<String>, String> {
-        match self.value(item, vars, args, count)? {
+        match self.value(scope, count)? {
             Cel::Null => Ok(None),
             Cel::List(_) | Cel::Map(_) => {
                 Err("must give text or a number, not a list or a map".into())
@@ -428,13 +429,7 @@ impl Argument {
     }
 
     /// What it comes to, as CEL has it.
-    fn value(
-        &self,
-        item: Option<&Item>,
-        vars: &toml::Table,
-        args: &[(String, String)],
-        count: Option<usize>,
-    ) -> Result<Cel, String> {
+    fn value(&self, scope: &Scope, count: Option<usize>) -> Result<Cel, String> {
         let expression = match &self.text {
             Text::Literal(text) => return Ok(Cel::String(Arc::new(text.clone()))),
             Text::Expression(expression) => expression,
@@ -444,9 +439,17 @@ impl Argument {
         let named: Vec<&str> = expression.fields.iter().map(String::as_str).collect();
         context.add_variable_from_value(
             "item",
-            item.map_or(Cel::Null, |item| item_map(item, &named)),
+            scope.item.map_or(Cel::Null, |item| item_map(item, &named)),
         );
-        context.add_variable_from_value("vars", vars_map(vars, args));
+        context.add_variable_from_value("vars", vars_map(scope.vars, scope.args));
+        let name = Cel::String(Arc::new(scope.view.to_string()));
+        let view = HashMap::from([(Key::from("name"), name)]);
+        context.add_variable_from_value(
+            "view",
+            Cel::Map(Map {
+                map: Arc::new(view),
+            }),
+        );
         if let Some(count) = count {
             context.add_variable_from_value(
                 "count",
@@ -497,18 +500,15 @@ pub(crate) fn var_value(default: &toml::Value, text: &str) -> Result<Cel, String
 }
 
 /// The text to set each of these vars to, among `declared`, those of the view
-/// whose vars they are, worked out as `evaluate` does from `item` and the
-/// `vars` and `args` of the view on screen. All of them or none: an error names
-/// the var that failed.
+/// whose vars they are, worked out as `evaluate` does from `scope`, that of the
+/// view on screen. All of them or none: an error names the var that failed.
 pub(crate) fn var_values(
     values: &BTreeMap<String, Argument>,
     declared: &toml::Table,
-    item: Option<&Item>,
-    vars: &toml::Table,
-    args: &[(String, String)],
+    scope: &Scope,
 ) -> Result<Vec<(String, String)>, String> {
     let value = |(var, argument): (&String, &Argument)| {
-        let value = argument.evaluate(item, vars, args).and_then(|value| {
+        let value = argument.evaluate(scope).and_then(|value| {
             if value.contains('\0') {
                 return Err("holds a NUL, which can't be passed on".to_string());
             }
@@ -1069,6 +1069,16 @@ mod tests {
         Argument::compile(source).unwrap()
     }
 
+    /// What an expression sees in view `v`, with its vars at their defaults.
+    fn scope<'a>(item: Option<&'a Item>, vars: &'a toml::Table) -> Scope<'a> {
+        Scope {
+            item,
+            view: "v",
+            vars,
+            args: &[],
+        }
+    }
+
     fn vars(toml: &str) -> toml::Table {
         toml::from_str(toml).unwrap()
     }
@@ -1080,7 +1090,7 @@ mod tests {
             ("count", Value::from(3)),
         ]);
         let vars = vars("root = \".\"\nroots = [\"a\", \"b\"]\nlimit = 5\n");
-        let evaluate = |source: &str| argument(source).evaluate(Some(&item), &vars, &[]);
+        let evaluate = |source: &str| argument(source).evaluate(&scope(Some(&item), &vars));
 
         assert_eq!(evaluate("path"), Ok("path".into()), "text is text");
         assert_eq!(evaluate("{item.path}"), Ok("/code/one".into()));
@@ -1096,7 +1106,10 @@ mod tests {
         let vars = vars("root = \".\"\n");
         let args = [("root".to_string(), "/a/b".to_string())];
         assert_eq!(
-            argument("{vars.root + \"/..\"}").evaluate(None, &vars, &args),
+            argument("{vars.root + \"/..\"}").evaluate(&Scope {
+                args: &args,
+                ..scope(None, &vars)
+            }),
             Ok("/a/b/..".into())
         );
     }
@@ -1106,7 +1119,10 @@ mod tests {
         let vars = vars("on = false\nlimit = 5\nratio = 0.5\nroots = [\"a\", \"b\"]\nid = \"1\"\n");
         let evaluate = |source: &str, var: &str, text: &str| {
             let args = [(var.to_string(), text.to_string())];
-            argument(source).evaluate(None, &vars, &args)
+            argument(source).evaluate(&Scope {
+                args: &args,
+                ..scope(None, &vars)
+            })
         };
         assert_eq!(evaluate("{!vars.on}", "on", "true"), Ok("false".into()));
         assert_eq!(evaluate("{!vars.on}", "on", "false"), Ok("true".into()));
@@ -1130,6 +1146,21 @@ mod tests {
     }
 
     #[test]
+    fn an_argument_reads_the_name_of_the_view_and_nothing_else_of_it() {
+        let vars = vars("");
+        let evaluate = |source: &str| argument(source).evaluate(&scope(None, &vars));
+
+        assert_eq!(evaluate("{view.name}"), Ok("v".into()));
+        assert!(evaluate("{view.label}").is_err());
+        assert!(!argument("{view.name}").needs_item());
+        let question = Argument::question("{view.name}").unwrap();
+        assert_eq!(question.ask(&scope(None, &vars), 1), Ok("v".into()));
+        // A title is about the view it is written in.
+        let error = Argument::title("{view.name}").unwrap_err();
+        assert!(error.to_string().contains("no variable `view`"), "{error}");
+    }
+
+    #[test]
     fn an_argument_says_when_it_needs_the_item() {
         assert!(argument("{item.path}").needs_item());
         assert!(argument("{vars.root + item.id}").needs_item());
@@ -1144,7 +1175,7 @@ mod tests {
             ("tags", Value::from(vec!["a"])),
         ]);
         let vars = vars("");
-        let evaluate = |source: &str| argument(source).evaluate(Some(&item), &vars, &[]);
+        let evaluate = |source: &str| argument(source).evaluate(&scope(Some(&item), &vars));
 
         let missing = evaluate("{item.nothing}").unwrap_err();
         assert!(missing.contains("no value"), "{missing}");
@@ -1160,7 +1191,7 @@ mod tests {
         let error = Argument::compile("{value}").unwrap_err();
         let error = error.to_string();
         assert!(error.contains("no variable `value`"), "{error}");
-        assert!(error.contains("use `item` and `vars`"), "{error}");
+        assert!(error.contains("use `item`, `vars` and `view`"), "{error}");
         // `vars` is no variable of an element.
         let error = Element::compile("{vars.x}", None, None, "test").unwrap_err();
         assert!(error.to_string().contains("use `item`"), "{error}");
@@ -1169,7 +1200,7 @@ mod tests {
     #[test]
     fn absolute_works_out_dots_without_looking_at_the_disk() {
         let vars = vars("");
-        let evaluate = |source: &str| argument(source).evaluate(None, &vars, &[]);
+        let evaluate = |source: &str| argument(source).evaluate(&scope(None, &vars));
 
         assert_eq!(evaluate("{absolute(\"/a/b/../c/.\")}"), Ok("/a/c".into()));
         assert_eq!(evaluate("{absolute(\"/a//b/\")}"), Ok("/a/b".into()));
@@ -1194,7 +1225,8 @@ mod tests {
     fn an_optional_argument_may_come_to_nothing() {
         let item = item(&[("path", Value::from("/x"))]);
         let vars = vars("");
-        let optional = |source: &str| argument(source).evaluate_optional(Some(&item), &vars, &[]);
+        let optional =
+            |source: &str| argument(source).evaluate_optional(&scope(Some(&item), &vars));
 
         assert_eq!(optional("{item.nothing}"), Ok(None));
         assert_eq!(optional("{item.path}"), Ok(Some("/x".into())));
@@ -1211,7 +1243,7 @@ mod tests {
         let ask = |source: &str, count| {
             Argument::question(source)
                 .unwrap()
-                .ask(Some(&item), &vars, &[], count)
+                .ask(&scope(Some(&item), &vars), count)
         };
 
         assert_eq!(ask("Sure?", 1), Ok("Sure?".into()));
@@ -1236,7 +1268,7 @@ mod tests {
             ("tags", Value::from(vec!["a", "b"])),
         ]);
         let vars = vars("");
-        let ids = |source: &str| argument(source).evaluate_ids(Some(&item), &vars, &[]);
+        let ids = |source: &str| argument(source).evaluate_ids(&scope(Some(&item), &vars));
 
         assert_eq!(ids("{item.path}"), Ok(vec!["/x".to_string()]));
         assert_eq!(ids("literal"), Ok(vec!["literal".to_string()]));

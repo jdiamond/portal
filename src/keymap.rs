@@ -201,8 +201,8 @@ pub struct Invalidates {
     /// The view whose rows are made stale.
     pub view: String,
     /// The ID or IDs of the rows, as an expression like a `with` value, over the
-    /// item the action ran on and the vars of the view it ran in. Without it,
-    /// the whole view is listed again.
+    /// item the action ran on and the vars and name of the view it ran in.
+    /// Without it, the whole view is listed again.
     #[serde(default)]
     pub item: Option<Argument>,
 }
@@ -233,9 +233,10 @@ pub struct CommandConfig {
 /// Where an action takes you: another view.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GotoConfig {
-    pub view: String,
+    /// The name of the view, as text or an expression like a `with` value.
+    pub view: Argument,
     /// The vars to set in the view, each with what to set it to: literal text,
-    /// or an expression over the current item and this view's vars.
+    /// or an expression over the current item, this view's vars, and its name.
     pub with: BTreeMap<String, Argument>,
     /// The ID of the item of the view to put the cursor on, as text or an
     /// expression like a `with` value. Nothing happens if the view has no such
@@ -247,8 +248,8 @@ impl GotoConfig {
     /// Whether any value reads the current item, so that it can't go anywhere
     /// without one.
     pub fn needs_item(&self) -> bool {
-        self.with
-            .values()
+        std::iter::once(&self.view)
+            .chain(self.with.values())
             .chain(&self.select)
             .any(Argument::needs_item)
     }
@@ -274,7 +275,7 @@ pub enum ActionKind {
     /// `copy`: copy text to the clipboard, worked out from the current item.
     Copy(Argument),
     /// `set`: set vars of the view on screen, each to literal text, or an
-    /// expression over the current item and the view's vars.
+    /// expression like a `with` value.
     Set(BTreeMap<String, Argument>),
 }
 
@@ -292,7 +293,10 @@ impl ActionConfig {
     pub fn desc(&self) -> String {
         let plain = match &self.kind {
             ActionKind::Run(command) => command.run.clone(),
-            ActionKind::Goto(goto) => format!("Go to {}", goto.view),
+            ActionKind::Goto(goto) => match goto.view.literal() {
+                Some(view) => format!("Go to {view}"),
+                None => "Go to another view".into(),
+            },
             ActionKind::Copy(value) => format!("Copy {}", value.source()),
             ActionKind::Set(set) => {
                 let vars: Vec<&str> = set.keys().map(String::as_str).collect();
@@ -363,7 +367,7 @@ struct RawAction {
     background_limit: Option<BackgroundLimit>,
     invalidates: Option<Invalidates>,
     help: Option<String>,
-    view: Option<String>,
+    view: Option<Argument>,
     with: Option<BTreeMap<String, Argument>>,
     select: Option<Argument>,
     copy: Option<Argument>,
@@ -1246,7 +1250,7 @@ mod tests {
         let ActionKind::Goto(goto) = action.kind else {
             panic!("it goes to a view");
         };
-        assert_eq!(goto.view, "branches");
+        assert_eq!(goto.view.literal(), Some("branches"));
         assert_eq!(goto.with["repo"].source(), "{item.path}");
         assert_eq!(goto.select, None);
     }
@@ -1256,6 +1260,15 @@ mod tests {
         let action = action("view = \"branches\"").unwrap();
         assert_eq!(action.desc(), "Go to branches");
         assert!(!action.needs_item());
+    }
+
+    #[test]
+    fn a_goto_that_works_out_its_view_doesnt_show_how() {
+        for (view, needs_item) in [("{view.name}", false), ("{item.viewer}", true)] {
+            let action = action(&format!("view = \"{view}\"")).unwrap();
+            assert_eq!(action.desc(), "Go to another view", "{view}");
+            assert_eq!(action.needs_item(), needs_item, "{view}");
+        }
     }
 
     /// The command an action written as this runs.

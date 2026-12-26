@@ -106,8 +106,8 @@ is reported, the rest still run, and what the action refreshes is refreshed.
 
 An action with `copy` copies a value for the current item to the system
 clipboard instead of running a shell command. The value is literal text or one
-CEL expression in curlies, like a `with` value, seeing `item` and the view's
-`vars` as a `with` value does:
+CEL expression in curlies, like a [`with` value](#going-to-another-view), seeing
+what one does:
 
 ```toml
 [actions]
@@ -131,8 +131,7 @@ picker's **Item** tab. There is no default key.
 ## Setting the view's vars
 
 An action with `set` gives [vars](writing-views.md#variables) of the view on
-screen new values, each written like a `with` value, and seeing the same `item`
-and `vars`:
+screen new values, each written like a `with` value, and seeing what one does:
 
 ```toml
 [vars]
@@ -186,7 +185,7 @@ remove = { run = 'git worktree remove {{path}}', confirm = '{"Remove worktree " 
 ```
 
 The question is literal text or one expression in curlies, like an element's
-fields. It sees `item`, `vars` as a `with` value does, and `count`,
+fields. It sees what a `with` value does, and `count`,
 how many rows the action will run on. It asks once, however many that is, so say
 what the action will do, such as `'{"Delete " + string(count) + " files?"}'`.
 `item` is the current item if the action will run on it, and otherwise the first
@@ -228,11 +227,16 @@ command = 'git -C "$repo" branch --format "%(refname:short)"'
 Each name in `with` is a [var](writing-views.md#variables) of the view, and each value is what
 to set it to, written like an [element's](writing-views.md#columns) fields: literal text, or one
 expression in curlies. Here `$repo` is the current item's `path`. An expression
-sees `item`, the current item's fields, and `vars`, the vars of the view you're
-leaving, as it was opened and with what its filter,
-[sort](writing-views.md#letting-the-list-command-sort), or
-[`set` actions](#setting-the-views-vars) have set since. A `with` that reads `item`
-needs a current one, and that needs nothing else does not:
+sees:
+
+- `item`, the current item's fields.
+- `vars`, the vars of the view you're leaving, as it was opened and with what its
+  filter, [sort](writing-views.md#letting-the-list-command-sort), or
+  [`set` actions](#setting-the-views-vars) have set since.
+- `view.name`, the name of the view you're leaving.
+
+An action that reads `item` needs a current one, and one that doesn't can run
+without:
 
 ```toml
 # Above the directory the view lists, even where it lists nothing.
@@ -241,7 +245,22 @@ up = { view = "dirs", with = { root = '{vars.root + "/.."}' } }
 log = { view = "commits", with = { rev = "main" } }
 ```
 
-The result must be a single value: a `null`, such as `item.path` for an item
+`view` can be an expression too, seeing the same: the name of the view can come
+from the item, a var, or the view you're in. A view that hands over its name can
+be gone back to, even by a copy of it under another name:
+
+```toml
+# repos.toml
+branches = { view = "branches", with = { repo = '{item.path}', repos_view = '{view.name}' } }
+
+# branches.toml, which also has `repos_view = "repos"` in its `vars`
+up = { view = '{vars.repos_view}' }
+```
+
+`'{view.name}'` alone opens the view you're in, such as for another directory.
+Without `help`, the action picker calls a `view` expression `Go to another view`.
+
+The result of a `with` value must be a single value: a `null`, such as `item.path` for an item
 without one, or a list or map, is an error, and you stay where you are.
 
 `select` puts the cursor on an item of the view you go to, once it's listed: the
@@ -259,8 +278,9 @@ cursor moves to the item without the view being listed again.
 
 The view's own `vars` are its parameters, with defaults for when nothing is
 passed, and values come only from these, never from a prompt. Loading checks
-that the expressions compile. The view you name isn't read until you go to it,
-so that it exists, and declares each var in `with`, is checked then. If not, the
+that the expressions compile. A view isn't read until you go to it, so what
+`view` comes to, that there is a view of that name, and that it declares each var
+in `with` are checked then. If not, the
 [error log](using-portal.md#the-error-log) says why, and you stay where you are.
 
 - The view is listed afresh each time. `[` goes back to where you were, with
@@ -295,10 +315,11 @@ again the next time they're on screen, in every instance of the view that is
 open, however it was reached. Here the `Trees` count of a repository is right
 when you go back after removing one of its worktrees. In a view with
 [`load = "manual"`](writing-views.md#refreshing), only rows whose details were
-asked for before run again. `view` is the name of a view; one that isn't open
-has nothing to run again, and isn't read. `item` is literal text or an
-expression like a `with` value, over `item`, the item the action ran on, and
-`vars`, the vars of the view it ran in, and gives one ID or a list of them. A
+asked for before run again. `view` is the name of a view, never an expression;
+one that isn't open has nothing to run again, and isn't read. `item` is literal
+text or an expression like a `with` value, where `item` is the item the action
+ran on, and `vars` and `view` are of the view it ran in. It gives one ID or a
+list of them. A
 background action on several items names the rows of all of them, and it
 invalidates once, after the last. Without `item`, the whole view is listed again
 the next time it's shown. A handoff can't use it.

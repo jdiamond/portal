@@ -65,11 +65,11 @@ order = "desc"
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi', mode = "handoff", help = "Go to directory" }
 # The same view again, below the current directory. `[` comes back.
-into = { view = "dirs", with = { root = '{item.id}', hidden = '{vars.hidden}' }, help = "List the directories in it" }
+into = { view = '{view.name}', with = { root = '{item.id}', hidden = '{vars.hidden}' }, help = "List the directories in it" }
 # The same view again, above the directory it lists, with the cursor on the one
 # you came from. It needs no current item, so it works in a directory with
 # nothing in it, and `absolute` works out `..` so that `root` stays a plain path.
-up = { view = "dirs", with = { root = '{absolute(vars.root + "/..")}', hidden = '{vars.hidden}' }, select = '{absolute(vars.root)}', help = "List the directories above" }
+up = { view = '{view.name}', with = { root = '{absolute(vars.root + "/..")}', hidden = '{vars.hidden}' }, select = '{absolute(vars.root)}', help = "List the directories above" }
 
 toggle_hidden = { set = { hidden = "{!vars.hidden}" }, help = "Show or hide hidden directories" }
 

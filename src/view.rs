@@ -16,7 +16,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
 use crate::config::{DetailsLoad, ListFormat, SortBy, ViewConfig, set_var};
-use crate::expr::{Element, Rendered, Reports, Row};
+use crate::expr::{Element, Rendered, Reports, Row, Scope};
 use crate::item::Item;
 use crate::process::{self, Running};
 use crate::sort::{self, SortKey};
@@ -556,7 +556,13 @@ impl View {
         {
             return titled.text.clone();
         }
-        let text = match title.evaluate(None, &self.config.vars, &args) {
+        let scope = Scope {
+            item: None,
+            view: &self.config.name,
+            vars: &self.config.vars,
+            args: &args,
+        };
+        let text = match title.evaluate(&scope) {
             // As in a cell, a tab would take no room and join what it parts.
             Ok(text) => Some(text.replace('\t', " ")).filter(|text| !text.trim().is_empty()),
             Err(message) => {

@@ -139,27 +139,25 @@ history, where fzf and television are better.
 
 Each on its own, when someone needs it:
 
-- A target chosen per item, such as a viewer by extension: `view` as an
-  expression, like `with`, reading the item's fields. A key names one action, so
-  the action has to choose.
 - A way to set a view's vars from the command line for one run.
 - `when`, to say that an action doesn't apply to some rows.
 - Prompting for a value, typing a path to open, say (see `source-prompts`).
 
-The target and `when` are CEL over `item` and `vars`, like `with`
-(see `cel-uniform`); `when` is a boolean, such as `'{item.remote == "gone"}'`.
+`when` is CEL over `item`, `vars`, and `view`, like `with` (see `cel-uniform`),
+and a boolean, such as `'{item.remote == "gone"}'`.
 
 ### cel-uniform — Use CEL wherever Portal takes a value
 
 A value is literal text or one whole-field `{expression}`, so the expression
-language is one thing to learn. Elements read `item` and `value`; the rest read
-`item` and `vars` (the vars of the view you leave, with what it was opened with).
+language is one thing to learn. Elements read `item` and `value`; actions read
+`item`, `vars` (the vars of the view they run in, with what it was opened with),
+and `view.name`; a title reads `vars`.
 The rest of Portal's values should follow, each its own change:
 
-- `view` on a goto, and `when` on an action (see `goto-later`).
+- `when` on an action (see `goto-later`).
 
-Already CEL: elements, `with`, `select`, `confirm`, `invalidates.item`, and
-`title`.
+Already CEL: elements, a goto's `view`, `with`, and `select`, `set`, `copy`,
+`confirm`, `invalidates.item`, and `title`.
 
 Left alone: the `{{field}}` placeholders in a command's `run`. They are text
 with holes in it, so the whole-field rule can't fit, and they shell-quote what
@@ -169,36 +167,6 @@ that is its own item.
 
 Also decide then: what an expression sees when there is no current item (`item` is
 `null` now, and an expression that reads it isn't run).
-
-### goto-view-name — Work out which view to go to
-
-Before `extends`, so that a view based on another keeps its place among the
-views around it. `view` on a goto becomes a value like those in `with`: literal
-text, or an expression over `item` and `vars`. Expressions of actions can also
-read `view.name`, the view the action runs in.
-
-A view hands over its own name, and the views it opens go back to that:
-
-```toml
-# git-repos
-worktrees = { view = "git-worktrees", with = { repo = '{item.path}', repos_view = '{view.name}' } }
-
-# git-worktrees
-[vars]
-repos_view = "git-repos"
-
-[actions]
-up = { view = '{vars.repos_view}', select = '{absolute(vars.repo)}' }
-branches = { view = "git-branches", with = { repo = '{item.path}', repos_view = '{vars.repos_view}' } }
-```
-
-A `work-repos` that extends `git-repos` inherits `worktrees` as it is, and `h`
-comes back to `work-repos`. `l` and `h` in `dirs` go to `'{view.name}'`, so a view
-based on it stays in itself. `repos_view` is only a var those views share: Portal
-knows nothing of parents.
-
-A `view = "self"` was the other idea. It is a word and a reserved name to learn,
-and can't be handed to another view.
 
 ### extends — Base a view on another
 
@@ -990,6 +958,12 @@ for each view that sends copies of its rows.
   `forward`, so the rules of opening, returning to, and letting go of views are
   in one place. A visit says whether another view took the screen, and `App`
   then does what follows: the notice, the prompt, and the row to select
+- `goto-view-name` — a goto's `view` is literal text or an expression, and an
+  action's expressions read `view.name`, the view it runs in. A view hands its
+  name to the views it opens, in a var such as `repos_view`, and they go back to
+  that, so a copy of `git-repos` or `dirs` keeps its place. A `view = "self"`
+  was turned down: a reserved word to learn, and it can't be handed on. Portal
+  knows nothing of parents
 
 ## Rejected (don't re-litigate)
 

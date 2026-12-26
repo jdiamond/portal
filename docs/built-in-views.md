@@ -107,6 +107,12 @@ which branches were deleted on the remote.
 The repository is the `repo` var, which `.` makes the one Portal started in. The
 title bar shows its full path.
 
+`h` goes back to the list you came from. `git-repos` hands its own name to the
+views it opens, in their `repos_view` var, and `git-worktrees`, `git-branches`,
+and `git-commits` pass it on, so a copy of `git-repos` under another name is
+gone back to as well. Opened on their own, they go to `git-repos`. A view of
+yours that replaces one of the three has to declare `repos_view`.
+
 ## `git-branches`
 
 `b` on a repository in `git-repos`, or on a worktree in `git-worktrees`, goes

@@ -640,7 +640,7 @@ fn go_to(app: &mut App, view: &str, with: &[(&str, &str)]) {
         .iter()
         .map(|(var, value)| (var.to_string(), Argument::compile(value).unwrap()));
     app.goto(&GotoConfig {
-        view: view.into(),
+        view: Argument::compile(view).unwrap(),
         with: with.collect(),
         select: None,
     });

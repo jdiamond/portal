@@ -8,6 +8,7 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 
 use portal::config::{Config, ListFormat, SortBy, ViewConfig};
+use portal::expr::Scope;
 use portal::item::Item;
 use portal::keymap::{ActionConfig, ActionKind, KeyBindingConfig, RunOn};
 use serde_json::{Value, json};
@@ -279,6 +280,16 @@ fn the_dirs_view_lists_hidden_directories_when_asked_but_never_git_ones() {
     );
 }
 
+/// What an action's expression sees in a view with its vars at their defaults.
+fn scope<'a>(view: &'a ViewConfig, item: Option<&'a Item>) -> Scope<'a> {
+    Scope {
+        item,
+        view: &view.name,
+        vars: &view.vars,
+        args: &[],
+    }
+}
+
 /// What a view's title says when it was opened with these values.
 fn title(view: &ViewConfig, args: &[(&str, &str)]) -> String {
     let args: Vec<(String, String)> = args
@@ -286,7 +297,11 @@ fn title(view: &ViewConfig, args: &[(&str, &str)]) -> String {
         .map(|(var, value)| (var.to_string(), value.to_string()))
         .collect();
     let title = view.title.as_ref().expect("the view has a title");
-    title.evaluate(None, &view.vars, &args).unwrap()
+    let opened = Scope {
+        args: &args,
+        ..scope(view, None)
+    };
+    title.evaluate(&opened).unwrap()
 }
 
 #[test]
@@ -367,6 +382,7 @@ fn the_dirs_view_toggles_hidden_directories_with_a_dot_and_keeps_that_going_in_a
         let ActionKind::Goto(goto) = &view.actions[action].kind else {
             panic!("`{action}` goes to a view");
         };
+        assert_eq!(goto.view.source(), "{view.name}", "{action}");
         assert_eq!(goto.with["hidden"].source(), "{vars.hidden}", "{action}");
     }
 }
@@ -913,7 +929,7 @@ fn removing_asks_what_it_will_do_before_it_does() {
             item.set_value(field, value.clone());
         }
         let question = command.confirm.as_ref().expect("it asks");
-        question.ask(Some(&item), &view.vars, &[], 1).unwrap()
+        question.ask(&scope(&view, Some(&item)), 1).unwrap()
     };
 
     assert_eq!(ask("remove", "merged"), "Remove worktree merged?");
@@ -1283,7 +1299,7 @@ fn deleting_a_branch_asks_and_says_when_it_forces() {
             item.set_value(field, value.clone());
         }
         let question = command.confirm.as_ref().expect("it asks");
-        question.ask(Some(&item), &view.vars, &[], count).unwrap()
+        question.ask(&scope(&view, Some(&item)), count).unwrap()
     };
 
     assert_eq!(ask("merged", 1), "Delete branch merged, if it is merged?");
@@ -1594,7 +1610,7 @@ fn copying_a_commit_copies_its_full_hash() {
         panic!("`copy` copies");
     };
 
-    let copied = copy.evaluate(Some(&item), &view.vars, &[]).unwrap();
+    let copied = copy.evaluate(&scope(&view, Some(&item))).unwrap();
 
     assert_eq!(
         copied,

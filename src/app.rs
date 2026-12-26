@@ -23,7 +23,7 @@ use crate::config::{
     Config, DEFAULT_THEME, DefaultMode, FilterOn, ViewEntry, ViewOrigin, ViewStartupAction,
     check_set, declared_vars,
 };
-use crate::expr::{Argument, var_values};
+use crate::expr::{Argument, Scope, var_values};
 use crate::keymap::{
     self, Action, ActionConfig, ActionKind, CommandConfig, GotoConfig, RunOn, ShellMode,
 };
@@ -1009,14 +1009,18 @@ impl App {
         };
         self.lists.shown_mut().hold();
         let name = item.display_name().to_string();
-        let vars = &self.lists.shown().view().config.vars;
-        let text =
-            match value.evaluate(Some(&item), vars, &self.lists.shown().view().current_args()) {
-                Ok(text) => text,
-                Err(message) => {
-                    return self.report(name, anyhow::anyhow!("copy: {message}"));
-                }
-            };
+        let view = self.lists.shown().view();
+        let text = match value.evaluate(&Scope {
+            item: Some(&item),
+            view: &view.config.name,
+            vars: &view.config.vars,
+            args: &view.current_args(),
+        }) {
+            Ok(text) => text,
+            Err(message) => {
+                return self.report(name, anyhow::anyhow!("copy: {message}"));
+            }
+        };
         match self.clipboard.copy(&text) {
             Ok(()) => {
                 self.notice = Some(("Copied".into(), Instant::now()));
@@ -1036,10 +1040,15 @@ impl App {
             return;
         }
         let view = self.lists.shown().view();
-        let own = &view.config.vars;
+        let scope = Scope {
+            item,
+            view: &view.config.name,
+            vars: &view.config.vars,
+            args: &view.current_args(),
+        };
         // One written in the global keys couldn't be checked against the view.
-        let values = check_set(set, &view.config)
-            .and_then(|()| var_values(set, own, item, own, &view.current_args()));
+        let values =
+            check_set(set, &view.config).and_then(|()| var_values(set, &view.config.vars, &scope));
         match values {
             Ok(values) => self.lists.shown_mut().set_vars(values),
             Err(message) => {
@@ -1076,11 +1085,14 @@ impl App {
     /// decides whether it runs.
     fn ask(&mut self, question: &Argument, action: &CommandConfig, targets: Vec<usize>) {
         let item = self.lists.shown().item_asked_about(&targets).cloned();
-        let (vars, args) = (
-            &self.lists.shown().view().config.vars,
-            self.lists.shown().view().current_args(),
-        );
-        match question.ask(item.as_ref(), vars, &args, targets.len()) {
+        let view = self.lists.shown().view();
+        let scope = Scope {
+            item: item.as_ref(),
+            view: &view.config.name,
+            vars: &view.config.vars,
+            args: &view.current_args(),
+        };
+        match question.ask(&scope, targets.len()) {
             Ok(question) => {
                 // What it runs on is decided now, whatever the answer takes.
                 self.popups.open(Popup::Confirm(Confirm {
@@ -1457,49 +1469,61 @@ impl App {
         self.visit(target, false, None);
     }
 
-    /// Open another view, with values worked out from the current item and this
-    /// view's vars, and the cursor on the item `select` names.
+    /// Open another view, with its name and values worked out from the current
+    /// item and this view's vars and name, and the cursor on the item `select`
+    /// names.
     fn goto(&mut self, goto: &GotoConfig) {
         let GotoConfig { view, with, select } = goto;
         let item = self.lists.shown().current_item().cloned();
         if item.is_none() && goto.needs_item() {
             return;
         }
-        let target = match self.lists.view_config(view, &self.config) {
+        let here = self.lists.shown().view().config.clone();
+        let current = self.lists.shown().view().current_args();
+        let scope = Scope {
+            item: item.as_ref(),
+            view: &here.name,
+            vars: &here.vars,
+            args: &current,
+        };
+        let name = view
+            .evaluate(&scope)
+            .and_then(|name| match name.is_empty() {
+                true => Err("gave no name".to_string()),
+                false => Ok(name),
+            });
+        let name = match name {
+            Ok(name) => name,
+            Err(message) => {
+                return self.report(here.name.clone(), anyhow::anyhow!("view: {message}"));
+            }
+        };
+        let target = match self.lists.view_config(&name, &self.config) {
             Ok(target) => target,
-            Err(error) => return self.report(view.clone(), error),
+            Err(error) => return self.report(name, error),
         };
         if let Some(var) = with.keys().find(|var| !target.vars.contains_key(*var)) {
             let vars = declared_vars(&target);
-            return self.report(
-                view.clone(),
-                anyhow::anyhow!(
-                    "with.{var}: view `{view}` has no var `{var}`; its vars are {vars}"
-                ),
+            let error = anyhow::anyhow!(
+                "with.{var}: view `{name}` has no var `{var}`; its vars are {vars}"
             );
+            return self.report(name, error);
         }
-        let (own, current) = (
-            &self.lists.shown().view().config.vars,
-            self.lists.shown().view().current_args(),
-        );
-        let args = match var_values(with, &target.vars, item.as_ref(), own, &current) {
+        let args = match var_values(with, &target.vars, &scope) {
             Ok(args) => args,
             Err(message) => {
-                return self.report(view.clone(), anyhow::anyhow!("with.{message}"));
+                return self.report(name, anyhow::anyhow!("with.{message}"));
             }
         };
         // A cursor with nowhere to go is no reason to stay put.
-        let value = |argument: &Argument| argument.evaluate_optional(item.as_ref(), own, &current);
+        let value = |argument: &Argument| argument.evaluate_optional(&scope);
         let select = match select.as_ref().map(value).transpose() {
             Ok(select) => select.flatten(),
             Err(message) => {
-                return self.report(view.clone(), anyhow::anyhow!("select: {message}"));
+                return self.report(name, anyhow::anyhow!("select: {message}"));
             }
         };
-        let target = Location {
-            view: view.to_string(),
-            args,
-        };
+        let target = Location { view: name, args };
         // Going somewhere lists it afresh; going back shows what was left.
         self.visit(target, true, select);
     }

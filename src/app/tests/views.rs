@@ -136,7 +136,8 @@ async fn a_key_in_the_config_can_go_to_a_view() {
 
 #[tokio::test]
 async fn your_view_replaces_the_built_in_one_of_its_name_where_another_goes_to_it() {
-    let mine = "label = \"Mine\"\n[vars]\nrepo = \".\"\n[list]\ncommand = \"true\"\n";
+    let mine = "label = \"Mine\"\n[vars]\nrepo = \".\"\nrepos_view = \"\"\n\
+                [list]\ncommand = \"true\"\n";
     let (_temp, mut app) = folder("default_view = \"git-repos\"\n", &[("git-branches", mine)]);
     let mut item = Item::new("a");
     item.set_value("path", serde_json::Value::String("/code/a".into()));
@@ -155,4 +156,187 @@ async fn your_view_replaces_the_built_in_one_of_its_name_where_another_goes_to_i
         app.lists.shown().view().config.label.as_deref(),
         Some("Mine")
     );
+}
+
+/// Views that work out where to go and what to hand over, the first of them
+/// with one item.
+fn working_out() -> (tempfile::TempDir, App) {
+    let first = r#"
+[vars]
+next = "second"
+from = ""
+[list]
+command = "true"
+[actions]
+named = { view = '{view.name}', with = { from = '{view.name}' } }
+by_var = { view = '{vars.next}', with = { from = '{view.name}' } }
+by_item = { view = '{item.viewer}' }
+failing = { view = '{item.viewer + 1}' }
+missing = { view = '{item.nothing}' }
+blank = { view = '{item.blank}' }
+unknown = { view = '{"nowhere"}' }
+other_field = { view = '{view.label}' }
+set = { set = { from = '{view.name}' } }
+copy = { copy = '{view.name}' }
+ask = { run = "true", confirm = '{view.name}' }
+touch = { run = "true", invalidates = { view = "second", item = '{view.name}' } }
+"#;
+    let second = "[vars]\nfrom = \"\"\n[list]\ncommand = \"true\"\n";
+    let (temp, mut app) = folder(
+        "default_view = \"first\"\n",
+        &[("first", first), ("second", second)],
+    );
+    let mut item = Item::new("a");
+    item.set_value("viewer", serde_json::Value::String("second".into()));
+    item.set_value("blank", serde_json::Value::String(String::new()));
+    app.lists.shown_mut().view_mut().upsert_item(item);
+    app.lists.shown_mut().recompute_cache();
+    (temp, app)
+}
+
+#[tokio::test]
+async fn a_goto_can_work_out_which_view_to_go_to() {
+    for (action, view, from) in [
+        ("named", "first", Some("first")),
+        ("by_var", "second", Some("first")),
+        ("by_item", "second", None),
+    ] {
+        let (_temp, mut app) = working_out();
+
+        run_named(&mut app, action);
+
+        assert!(app.errors.is_empty(), "{action}: {:?}", app.errors);
+        let shown = app.lists.shown().view();
+        assert_eq!(shown.config.name, view, "{action}");
+        let args: Vec<_> = from
+            .map(|from| ("from".to_string(), from.to_string()))
+            .into_iter()
+            .collect();
+        assert_eq!(shown.args, args, "{action}");
+    }
+}
+
+#[tokio::test]
+async fn a_goto_whose_view_cant_be_had_stays_put_and_says_so() {
+    for (action, says) in [
+        ("failing", "view: "),
+        ("other_field", "view: "),
+        ("missing", "view: gave no value (`null`)"),
+        ("blank", "view: gave no name"),
+        ("unknown", "there is no view `nowhere`"),
+    ] {
+        let (_temp, mut app) = working_out();
+
+        run_named(&mut app, action);
+
+        assert_eq!(app.lists.shown().view().config.name, "first", "{action}");
+        assert!(app.lists.back().is_empty(), "{action}");
+        let error = only_error(&app);
+        assert!(error.contains(says), "{action}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn what_an_action_works_out_can_read_the_name_of_its_view() {
+    let (_temp, mut app) = working_out();
+    let (clipboard, copied) = recording_clipboard();
+    app.clipboard = clipboard;
+
+    run_named(&mut app, "copy");
+    assert_eq!(*copied.lock().unwrap(), ["first"]);
+
+    run_named(&mut app, "ask");
+    assert_eq!(question(&app), Some("first"));
+    press(&mut app, KeyCode::Esc);
+
+    let view = app.lists.shown().view();
+    let ActionKind::Run(touch) = &view.config.actions["touch"].kind else {
+        panic!("`touch` runs a command");
+    };
+    let commands = crate::commands::row_commands(view, touch, &[0]);
+    let invalidation = commands.rows[0].1.as_ref().unwrap();
+    assert_eq!(invalidation.items, Some(vec!["first".to_string()]));
+
+    run_named(&mut app, "set");
+    assert_eq!(
+        app.lists.shown().view().current_args(),
+        [("from".to_string(), "first".to_string())]
+    );
+    assert!(app.errors.is_empty(), "{:?}", app.errors);
+}
+
+/// An app on `view`, a copy of a built-in view under another name, with these
+/// values for its vars and one item whose `path` is `dir`.
+fn on_a_copy(
+    view: &str,
+    contents: &str,
+    vars: &str,
+    dir: &std::path::Path,
+) -> (tempfile::TempDir, App) {
+    let config = format!("default_view = \"{view}\"\n[views.{view}.vars]\n{vars}\n");
+    let (temp, mut app) = folder(&config, &[(view, contents)]);
+    put_item(&mut app, dir);
+    (temp, app)
+}
+
+/// Stand in for a listing with one item for this directory.
+fn put_item(app: &mut App, dir: &std::path::Path) {
+    // A sort by a field shows no rows until a listing has ended.
+    app.unsort();
+    let dir = dir.display().to_string();
+    let mut item = Item::new(dir.clone());
+    item.set_value("name", serde_json::Value::String(dir.clone()));
+    item.set_value("path", serde_json::Value::String(dir));
+    app.lists.shown_mut().view_mut().upsert_item(item);
+    app.lists.shown_mut().recompute_cache();
+}
+
+#[tokio::test]
+async fn a_copy_of_the_repositories_view_is_where_the_views_it_opens_go_up_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let repos = include_str!("../../../config/views/git-repos.toml");
+    let roots = format!("roots = [{:?}]", dir.path());
+    // Each way through the views about one repository, ending on each of them.
+    for way in [
+        &["worktrees"][..],
+        &["branches"],
+        &["commits"],
+        &["worktrees", "branches", "commits"],
+        &["worktrees", "commits"],
+        &["branches", "worktrees", "branches"],
+    ] {
+        let (_temp, mut app) = on_a_copy("work-repos", repos, &roots, dir.path());
+        for action in way {
+            run_named(&mut app, action);
+            assert!(app.errors.is_empty(), "{way:?}: {:?}", app.errors);
+            let shown = &app.lists.shown().view().config.name;
+            assert_eq!(*shown, format!("git-{action}"), "{way:?}");
+            put_item(&mut app, dir.path());
+        }
+
+        run_named(&mut app, "up");
+
+        assert_eq!(
+            app.lists.shown().view().config.name,
+            "work-repos",
+            "{way:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_copy_of_the_directories_view_stays_in_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let below = dir.path().join("below");
+    std::fs::create_dir(&below).unwrap();
+    let dirs = include_str!("../../../config/views/dirs.toml");
+    let root = format!("root = {:?}", dir.path());
+    let (_temp, mut app) = on_a_copy("my-dirs", dirs, &root, &below);
+
+    for (moves, action) in [(1, "into"), (2, "up")] {
+        run_named(&mut app, action);
+        assert_eq!(app.lists.back().len(), moves, "{action} goes somewhere");
+        assert!(app.errors.is_empty(), "{action}: {:?}", app.errors);
+        assert_eq!(app.lists.shown().view().config.name, "my-dirs", "{action}");
+    }
 }

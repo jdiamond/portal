@@ -217,9 +217,9 @@ pull_all = { run = 'git -C {{path}} rev-parse -q --verify "@{upstream}" >/dev/nu
 lazygit = { run = "lazygit", mode = "foreground", refresh = "details", help = "Open Lazygit" }
 yazi = { run = "yazi", mode = "foreground", refresh = "details", help = "Open Yazi" }
 # Goes to the `git-worktrees` view, for this repository. `[` comes back.
-worktrees = { view = "git-worktrees", with = { repo = '{item.path}' }, help = "List its worktrees" }
-branches = { view = "git-branches", with = { repo = '{item.path}' }, help = "List its branches" }
-commits = { view = "git-commits", with = { repo = '{item.path}' }, help = "List its commits" }
+worktrees = { view = "git-worktrees", with = { repo = '{item.path}', repos_view = '{view.name}' }, help = "List its worktrees" }
+branches = { view = "git-branches", with = { repo = '{item.path}', repos_view = '{view.name}' }, help = "List its branches" }
+commits = { view = "git-commits", with = { repo = '{item.path}', repos_view = '{view.name}' }, help = "List its commits" }
 
 [keybindings]
 "f" = "fetch"

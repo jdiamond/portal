@@ -13,6 +13,9 @@ search_fields = ["name", "branch"]
 # The repository to list. `.` is where Portal started, and going here from
 # `git-repos` sets it.
 repo = "."
+# The list of repositories `up` goes back to: the view this one was reached from,
+# which every view between them passes on.
+repos_view = "git-repos"
 
 # One row per worktree, the repository itself first. Reads:
 #
@@ -242,7 +245,7 @@ elements = [
 [actions]
 # Back to the list of repositories, listed afresh so counts are current, with
 # the cursor on this one.
-up = { view = "git-repos", select = '{absolute(vars.repo)}', help = "List the repositories" }
+up = { view = '{vars.repos_view}', select = '{absolute(vars.repo)}', help = "List the repositories" }
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to worktree" }
 # Asks first, and Git itself refuses a worktree with changes in it. The branch
@@ -273,9 +276,9 @@ git -C "$repo" worktree remove {{path}} && git -C "$repo" branch "$flag" -- {{br
 ''', mode = "background", refresh = "list", invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree and branch" }
 fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }
 # The branches as seen from this worktree, so switching there switches it.
-branches = { view = "git-branches", with = { repo = '{item.path}' }, help = "List its branches" }
+branches = { view = "git-branches", with = { repo = '{item.path}', repos_view = '{vars.repos_view}' }, help = "List its branches" }
 # The commits of this worktree's own `HEAD`, in the `git-commits` view.
-commits = { view = "git-commits", with = { repo = '{item.path}' }, help = "List its commits" }
+commits = { view = "git-commits", with = { repo = '{item.path}', repos_view = '{vars.repos_view}' }, help = "List its commits" }
 
 [keybindings]
 "h" = "up"

@@ -13,6 +13,9 @@ search_fields = ["name"]
 # The repository to list. `.` is where Portal started, and going here from
 # `git-repos` or `git-worktrees` sets it.
 repo = "."
+# The list of repositories `up` goes back to: the view this one was reached from,
+# which every view between them passes on.
+repos_view = "git-repos"
 
 # One row per local branch. `remote` and `merged` mean what they do in
 # `git-worktrees`.
@@ -151,7 +154,7 @@ class = "info"
 width = "pct:10"
 
 [actions]
-up = { view = "git-repos", select = '{absolute(vars.repo)}', help = "List the repositories" }
+up = { view = '{vars.repos_view}', select = '{absolute(vars.repo)}', help = "List the repositories" }
 # Git refuses where changes would be lost or another worktree has the branch,
 # and what it says is the error to read (`e`). `--no-guess` keeps a name that is
 # gone from being made again from a remote's.
@@ -170,8 +173,8 @@ git -C "$repo" branch --quiet "$flag" -- {{name}}
 ''', mode = "background", run_on = "selected", refresh = "list", help = "Delete selected branches" }
 fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }
 # The full name of the branch, so that a tag of the same name isn't taken.
-commits = { view = "git-commits", with = { repo = '{vars.repo}', rev = '{item.id}', rev_name = '{item.name}' }, help = "List its commits" }
-worktrees = { view = "git-worktrees", with = { repo = '{vars.repo}' }, help = "List the worktrees" }
+commits = { view = "git-commits", with = { repo = '{vars.repo}', rev = '{item.id}', rev_name = '{item.name}', repos_view = '{vars.repos_view}' }, help = "List its commits" }
+worktrees = { view = "git-worktrees", with = { repo = '{vars.repo}', repos_view = '{vars.repos_view}' }, help = "List the worktrees" }
 copy = { copy = '{item.name}', help = "Copy name" }
 
 [keybindings]

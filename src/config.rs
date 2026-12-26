@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use ratatui::layout::Constraint;
 
-use crate::expr::{Argument, Element, var_value};
+use crate::expr::{Argument, Element, Scope, var_value};
 use crate::keymap::{
     ActionConfig, ActionKind, KeyBindingConfig, Refresh, check_keys, parse_action, parse_key,
 };
@@ -1297,10 +1297,16 @@ fn check_view(view: &ViewConfig) -> Result<()> {
     view.env()?;
     // All it reads is known, so what is wrong with it for the defaults is
     // told now.
-    if let Some(title) = &view.title
-        && let Err(message) = title.evaluate(None, &view.vars, &[])
-    {
-        anyhow::bail!("views.{}.title: {message}", view.name);
+    if let Some(title) = &view.title {
+        let defaults = Scope {
+            item: None,
+            view: &view.name,
+            vars: &view.vars,
+            args: &[],
+        };
+        if let Err(message) = title.evaluate(&defaults) {
+            anyhow::bail!("views.{}.title: {message}", view.name);
+        }
     }
     for (name, sort) in &view.sorts {
         validate_sort(sort, view, &format!("views.{}.sorts.{name}", view.name))?;
@@ -3138,6 +3144,7 @@ drop = false
         }
         for (title, what) in [
             ("{item.name}", "there is no variable `item`; use `vars`"),
+            ("{view.name}", "there is no variable `view`; use `vars`"),
             ("{vars.root +}", "Syntax error"),
             ("{nope(vars.root)}", "there is no function `nope`"),
             ("{vars.rot}", "No such key: rot"),
@@ -3693,7 +3700,7 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
             "{unknown}"
         );
         assert!(
-            unknown.contains("no variable `row`; use `item` and `vars`"),
+            unknown.contains("no variable `row`; use `item`, `vars` and `view`"),
             "{unknown}"
         );
 
@@ -3819,7 +3826,7 @@ branches = { view = "branches", with = { repo = '{item.path}' } }
         let ActionKind::Goto(goto) = &config.active_view().actions["branches"].kind else {
             panic!("a view and no command");
         };
-        assert_eq!(goto.view, "branches");
+        assert_eq!(goto.view.literal(), Some("branches"));
         assert_eq!(goto.with["repo"].source(), "{item.path}");
     }
 
@@ -3865,7 +3872,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         let unknown = error(&GOTO.replace("{item.path}", "{row.path}"));
         assert!(unknown.contains("with.repo"), "{unknown}");
         assert!(
-            unknown.contains("no variable `row`; use `item` and `vars`"),
+            unknown.contains("no variable `row`; use `item`, `vars` and `view`"),
             "{unknown}"
         );
 
@@ -3901,7 +3908,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             "{unknown}"
         );
         assert!(
-            unknown.contains("use `item` and `vars` and `count`"),
+            unknown.contains("use `item`, `vars`, `view` and `count`"),
             "{unknown}"
         );
         assert!(error("{item.name +}").unwrap_err().contains("confirm"));
@@ -3975,6 +3982,17 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         );
     }
 
+    /// The view a goto of `view` leads to, with the vars at their defaults.
+    fn view_of(goto: &crate::keymap::GotoConfig, view: &ViewConfig) -> String {
+        let defaults = Scope {
+            item: None,
+            view: &view.name,
+            vars: &view.vars,
+            args: &[],
+        };
+        goto.view.evaluate(&defaults).unwrap()
+    }
+
     #[test]
     fn every_built_in_view_goes_to_and_invalidates_views_that_exist() {
         let (_temp, path) = config_dir("");
@@ -3990,13 +4008,13 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             for action in view.actions.values().map(Arc::as_ref).chain(inline) {
                 match &action.kind {
                     ActionKind::Goto(goto) => {
-                        let target = config.open(&goto.view).unwrap();
+                        let name = view_of(goto, &view);
+                        let target = config.open(&name).unwrap();
                         for var in goto.with.keys() {
                             assert!(
                                 target.vars.contains_key(var),
-                                "{}: {} has no var `{var}`",
-                                view.name,
-                                goto.view
+                                "{}: {name} has no var `{var}`",
+                                view.name
                             );
                         }
                     }
@@ -4021,7 +4039,8 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         let ActionKind::Goto(goto) = &repos.actions["worktrees"].kind else {
             panic!("`worktrees` goes to a view");
         };
-        assert_eq!(goto.view, "git-worktrees");
+        assert_eq!(view_of(goto, &repos), "git-worktrees");
+        assert_eq!(goto.with["repos_view"].source(), "{view.name}");
         assert_eq!(goto.with["repo"].source(), "{item.path}");
     }
 
@@ -4037,7 +4056,8 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         let ActionKind::Goto(up) = &view.actions["up"].kind else {
             panic!("`up` goes to a view");
         };
-        assert_eq!(up.view, "git-repos");
+        assert_eq!(up.view.source(), "{vars.repos_view}");
+        assert_eq!(view_of(up, &view), "git-repos");
         assert!(up.with.is_empty(), "repos has vars of its own");
         assert!(up.select.is_some(), "it lands on the repository it left");
         assert!(matches!(
@@ -4072,7 +4092,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             let ActionKind::Goto(goto) = &from_view.actions["branches"].kind else {
                 panic!("`branches` goes to a view");
             };
-            assert_eq!(goto.view, "git-branches", "{from}");
+            assert_eq!(view_of(goto, &from_view), "git-branches", "{from}");
             assert_eq!(goto.with["repo"].source(), "{item.path}", "{from}");
             assert!(matches!(
                 from_view.keybindings.get("b"),
@@ -4124,7 +4144,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             let ActionKind::Goto(goto) = &from_view.actions["commits"].kind else {
                 panic!("`commits` goes to a view");
             };
-            assert_eq!(goto.view, "git-commits", "{from}");
+            assert_eq!(view_of(goto, &from_view), "git-commits", "{from}");
             assert_eq!(goto.with["repo"].source(), "{item.path}", "{from}");
             assert!(matches!(
                 from_view.keybindings.get("c"),
@@ -4134,7 +4154,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         let ActionKind::Goto(up) = &view.actions["up"].kind else {
             panic!("`up` goes to a view");
         };
-        assert_eq!(up.view, "git-repos");
+        assert_eq!(view_of(up, &view), "git-repos");
         assert!(up.select.is_some(), "it lands on the repository it left");
         assert_eq!(view.default_action.as_deref(), Some("show"));
         assert_eq!(shell(&view.actions["show"]).mode, ShellMode::Foreground);
