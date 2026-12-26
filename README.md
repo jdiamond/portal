@@ -28,18 +28,34 @@ I wanted a slightly different set of features, and Portal is what came out.
 
 ## Quick start
 
+Install it with Cargo, from GitHub or from a clone:
+
 ```bash
 cargo install --locked --git https://github.com/jdiamond/portal
-portal            # your default view; or `p`, see shell integration
-portal stickr     # one match jumps straight there; several open the list
-portal -v repos   # another view, by name
+cargo install --locked --path .     # in a clone
+```
+
+Then add this to `~/.zshrc`:
+
+```zsh
+eval "$(portal --init zsh)"
+```
+
+Only your shell can change its own directory, so going to one needs the `p`
+function this defines. It runs `portal` and passes its arguments on. See
+[shell integration](#shell-integration) for what else you get.
+
+```bash
+p            # your default view
+p stickr     # one match jumps straight there; several open the list
+p -v repos   # another view, by name
 ```
 
 With no config, Portal shows the [`dirs`](config/views/dirs.toml) view: every
 directory below the one you're in, leaving out hidden ones, `node_modules`,
-`target`, and `~/Library`. `Enter` goes to the directory under the cursor (which
-needs [shell integration](#shell-integration)), `s` sorts by frecency (with
-zoxide) or by name, `S` opens a picker of the sorts, and `v` opens another view.
+`target`, and `~/Library`. `Enter` goes to the directory under the cursor, `s`
+sorts by frecency (with zoxide) or by name, `S` opens a picker of the sorts, and
+`v` opens another view.
 
 To leave out other directories, set them in `~/.config/portal/config.toml`:
 
@@ -683,8 +699,8 @@ handoff, which runs where your shell is.
 | Option | Meaning |
 |---|---|
 | `mode` | See [shell modes](#shell-modes) |
-| `foreground_pause = true` | Wait for `Enter` before returning, so what a foreground command printed can be read (default `false`; no effect in the other modes) |
-| `background_limit` | How many of the action's commands run at once in the background (default `1`, as with `xargs`, which is safe whatever the command does; no effect in the other modes, and never `0`). The limit holds however many times the action is run, for as long as Portal runs. With `1`, one run's rows go in the order listed |
+| `foreground_pause = true` | Wait for `Enter` before returning from a [foreground](#shell-modes) command (default `false`) |
+| `background_limit` | How many of the action's commands run at once in the background (default `1`, as with `xargs`, which is safe whatever the command does; never `0`). The limit holds however many times the action is run, for as long as Portal runs. With `1`, one run's rows go in the order listed |
 | `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](#selecting-rows); or `"matching"`, every row the filter leaves, once [the whole list](#refreshing) is there. A handoff takes only `"current"` |
 | `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on |
 | `refresh = "details"` | Rerun details for the items it ran on |
@@ -1436,37 +1452,15 @@ can name its view's actions or built-ins, or hold an inline command too.
 `false` in place of any of these turns a key off: in a view, a global key
 too.
 
-Global keys:
+The global keys Portal ships with are in
+[`config/defaults.toml`](config/defaults.toml). Yours add to them or replace
+them:
 
 ```toml
 [keybindings]
-"j" = "navigate_down"
-"<Down>" = "navigate_down"
-"v" = "select_view"
-"t" = "select_theme"
-"[" = "back"
-"]" = "forward"
-"<Esc>" = "clear"
-"<C-c>" = "clear"
-"<Space>" = "toggle_select"
-"X" = "select_range"
-"<S-Space>" = "select_range"
-"r" = "refresh_current"
-"R" = "refresh"
-# "L" = "reload"             # reload has no default key
-"s" = "next_sort"
-"S" = "select_sort"
-"/" = "search"
-"n" = "search_next"
-"N" = "search_previous"
-"=" = "filter"
-"?" = "help"
-"q" = "quit"
-"<Enter>" = "default_action"
-"a" = "action_menu"
-"l" = { shell = "lazygit", mode = "foreground" }
-"m" = { shell = "nvim .", mode = "foreground" }
-"o" = { shell = "open .", mode = "background" }
+"L" = "reload"                                   # a built-in action
+"m" = { shell = "nvim .", mode = "foreground" }  # a command of your own
+"t" = false                                      # turn a key off
 ```
 
 Key notation: a character (`j`, `q`, `[`) or a name in angle brackets (`<Enter>`,
@@ -1490,46 +1484,33 @@ when there are tabs, and [these move](#popups-that-scroll).
 
   With `foreground_pause = true`, on an action or an inline keybinding, Portal returns only after `Press Enter to go back to Portal` is answered, so the output can be read. It asks once, after the last row, whether the commands succeeded or failed, but not after `Ctrl+C` stopped them. `Ctrl+C` at the question goes back too. Upgrading in `brew` and `npm-global` does this.
 - `"background"` — the TUI stays active; a failure is reported against its item, with what the command printed to stderr, in the status bar, with a hint for the errors log (`e`). Good for `git fetch`, `open .`.
-- `"handoff"` — portal writes a shell script with `ITEM` and `ITEM_NAME` variables plus your command, then quits. The shell wrapper `source`s the script, so the command can change your shell's directory.
+- `"handoff"` — Portal quits and your shell runs the command, so it can change
+  your shell's directory. Needs [shell integration](#shell-integration).
 
 ## Shell integration
 
-Add to `~/.zshrc`:
+The line in [Quick start](#quick-start) defines a `p()` wrapper function and
+sets up fuzzy tab completions for both `p` and `portal`. Completions run the
+starting view's list command (`portal --list`) and match the same
+`search_fields` as filtering, unless the [list command
+filters](#letting-the-list-command-filter), so `p po<TAB>` can complete to `p
+code/portal`. After `-v` they complete view names, or files once what you've
+typed looks like a path.
 
-```zsh
-eval "$(portal --init zsh)"
-```
-
-This defines a `p()` wrapper function and sets up fuzzy tab completions for
-both `p` and `portal`. Completions run the starting view's list command (`portal
---list`) and match the same `search_fields` as filtering, unless the
-[list command filters](#letting-the-list-command-filter), so `p po<TAB>` can
-complete to `p code/portal`. After `-v` they complete view names, or files once
-what you've typed looks like a path.
-
-Press `Enter` on a directory and portal writes the `open` command, with the path filled in, to the handoff file and quits. The wrapper `source`s it and you land there. Without the wrapper there is no handoff file, so Portal stays open and says in the [error log](#the-error-log) that the handoff needs shell integration. Arguments to `p` are forwarded to portal:
-
-```bash
-p proto    # launch portal pre-filtered to "proto"
-```
+A [`handoff`](#shell-modes) action, such as `Enter` on a directory, writes a
+shell script to the handoff file and quits: `ITEM` and `ITEM_NAME` assignments,
+then the command with its placeholders filled in. The wrapper `source`s it,
+which is how you land there. Without the wrapper there is no handoff file, so
+Portal stays open and says in the [error log](#the-error-log) that the handoff
+needs shell integration.
 
 ## Design
 
-- **Rust** + **Ratatui** TUI, with **tokio** running the view commands (each batch runs
-  up to 8 details at once, and one command of each background action unless its
-  `background_limit` says more)
+- **Rust** + **Ratatui** TUI, with **tokio** running the view commands (each
+  batch runs up to 8 details at once)
 - The core has no data sources of its own: listing, status, sorting scores, and
   actions are shell commands in [view files](#view-files), the built-in views'
   included
 - **TOML** config at `~/.config/portal/config.toml`
 - No daemon and no hidden state
 - `repos` leaves pushing and diffing changes to lazygit (`l` key)
-
-## Install
-
-```bash
-cargo install --path .
-```
-
-The `repos` view requires `git` and `jq` on PATH. Optionally `lazygit` for inline
-repo work, and `zoxide` for frecency sorting and jumping with `z`.

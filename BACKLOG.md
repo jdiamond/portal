@@ -285,28 +285,14 @@ List, details, and score commands have no terminal, so they can't prompt. If a
 view ever needs to, let its list command use the terminal before the interface
 opens, which is when a prompt can be answered.
 
-### readme-sync — Correct stale and duplicated README facts
-
-- `Design`: "No built-in data sources" is false; say the core has none and the
-  bundled views are ordinary view files embedded as defaults.
-- The `repos` key table omits `y` (Yazi).
-- Don't present lazygit, zoxide, yazi, jq, or npm as Portal requirements; state
-  each view's needs where the view is described.
-- Move shell integration into Quick start; keep the detail section below.
-- Replace "startup query" with "startup filter"; document `startup_action` and
-  the single-match rule, including what multiple matches show.
-- Deduplicate the keybinding list vs `config/defaults.toml`, shell modes vs
-  handoff, and Install vs Quick start.
-
 ### docs-split — Short README plus reference docs
 
-After `readme-sync`, split the README into a short front door: what it is,
-install, quick start with shell integration, one custom view, and links. Move
-the reference material into `docs/` files for the view schema, config, and
-shell integration; a cookbook can follow. Add the animated demo near the top of
-the new README, either an animated GIF/WebP committed to the repository (convert
-`demo/portal-demo.cast`, e.g. with `agg`) or the asciinema.org SVG preview linked
-to the cast.
+Split the README into a short front door: what it is, install, quick start with
+shell integration, one custom view, and links. Move the reference material into
+`docs/` files for the view schema, config, and shell integration; a cookbook can
+follow. Add the animated demo near the top of the new README, either an animated
+GIF/WebP committed to the repository (convert `demo/portal-demo.cast`, e.g. with
+`agg`) or the asciinema.org SVG preview linked to the cast.
 
 ### scoped-keybindings — Rebindable keys for popups and other modes
 
@@ -357,6 +343,10 @@ list and four popups.
 
 ## Done
 
+- `readme-sync` — the README's claims checked against the code: among them,
+  details commands get no `ITEM`, a handoff without the wrapper says so rather
+  than quitting, and `repos` has `y`. Quick start has both ways to install and
+  the shell setup, and the default keys are left to `config/defaults.toml`
 - `ssh-view` — the first of `view-cookbook`: a built-in `ssh` view of the hosts
   named in the SSH config, where `Enter` connects. `ssh -v -G` says which files
   are read, so `Include` isn't reimplemented, and `ssh -G` gives a
