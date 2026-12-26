@@ -6,6 +6,7 @@ use ratatui::layout::Rect;
 
 use crate::app::App;
 use crate::config::Border;
+use crate::keymap::{self, Action};
 use crate::ui::width::{cells, fitting, graphemes};
 
 /// What can be on a bar, declared from the highest priority to the lowest, which
@@ -326,31 +327,31 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
         Slot::Errors => errors(app)?,
         Slot::Filter if app.filtering() => Piece::prompt(slot, "Filter: "),
         Slot::Filter => {
-            let filter = Some(app.filter_text()).filter(|text| !text.is_empty())?;
+            let filter = Some(app.list.filter_text()).filter(|text| !text.is_empty())?;
             Piece::text(slot, USEFUL, vec![Form::cut("Filter: ", filter)])
         }
         Slot::Search => {
-            let label = format!("Search {}: ", app.search_direction.arrow());
+            let label = format!("Search {}: ", app.list.search_direction().arrow());
             if app.searching() {
                 Piece::prompt(slot, label)
             } else {
-                let query = Some(app.search_text()).filter(|text| !text.is_empty())?;
+                let query = Some(app.list.search_text()).filter(|text| !text.is_empty())?;
                 Piece::text(slot, USEFUL, vec![Form::cut(label, query)])
             }
         }
         Slot::Activity => all(vec![Form::message(app.activity()?)]),
         Slot::Sorting => all(vec![Form::message(app.sorting()?)]),
         Slot::Title => {
-            let forms = title(app, app.filtered_indices().len());
+            let forms = title(app, app.list.filtered_indices().len());
             // The last form is the counts alone, which are never cut to make room
             // for what is below.
             let counts = forms.last().map_or(0, |form| cells(&form.full()));
             Piece::text(slot, USEFUL.max(counts), forms)
         }
-        Slot::Sort => all(vec![Form::cut("sort: ", app.view.sort_label()?)]),
+        Slot::Sort => all(vec![Form::cut("sort: ", app.list.view().sort_label()?)]),
         Slot::Position => {
-            let row = app.current_row()? + 1;
-            let shown = app.filtered_indices().len();
+            let row = app.list.current_row()? + 1;
+            let shown = app.list.filtered_indices().len();
             let place = crate::ui::place(row, shown);
             all(vec![Form::whole(format!("{place}{}", more(app)))])
         }
@@ -359,8 +360,7 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
             if app.prompt().is_some() {
                 return None;
             }
-            let hints: Vec<String> = app
-                .hints()
+            let hints: Vec<String> = keymap::hints(app.list.keymap())
                 .iter()
                 .map(|(key, what)| format!("{key} {what}"))
                 .collect();
@@ -389,8 +389,7 @@ fn errors(app: &App) -> Option<Piece> {
     let line = Form::cut("", line.unwrap_or_default())
         .within(ERROR_MESSAGE)
         .unwrap_or_default();
-    let how = app
-        .show_errors_key()
+    let how = keymap::key_for(app.list.keymap(), &Action::ShowErrors)
         .map(|key| format!(" · {key} to show"))
         .unwrap_or_default();
     let said = |tail: String| Form {
@@ -420,30 +419,31 @@ fn errors(app: &App) -> Option<Piece> {
 
 /// `+` after a count of rows for as long as there may be more to come.
 fn more(app: &App) -> &'static str {
-    if app.view.whole { "" } else { "+" }
+    if app.list.view().whole { "" } else { "+" }
 }
 
 /// What the view is called, what it was opened with, and how many items it shows
 /// and has selected. What it was opened with gives way first, from its start,
 /// since the end of a path says the most, then the label, and the counts stay.
 fn title(app: &App, shown: usize) -> Vec<Form> {
-    let total = app.view.items.len();
+    let total = app.list.view().items.len();
     // Where the list command filters, there's nothing to count but what it
     // listed.
-    let filter_var = app.view.filter_var();
-    let mut count = if filter_var.is_some() || !app.filtering() && app.filter_text().is_empty() {
+    let filter_var = app.list.view().filter_var();
+    let mut count = if filter_var.is_some() || !app.filtering() && app.list.filter_text().is_empty()
+    {
         total.to_string()
     } else {
         format!("{shown} / {total}")
     };
     count.push_str(more(app));
-    if app.view.outdated() {
+    if app.list.view().outdated() {
         count.push_str(" outdated");
     }
-    let selected = app.view.marked.len();
+    let selected = app.list.view().marked.len();
     if selected > 0 {
         count.push_str(&format!(" · {selected} selected"));
-        let hidden = app.hidden_selected();
+        let hidden = app.list.hidden_selected();
         if hidden > 0 {
             count.push_str(&format!(", {hidden} hidden"));
         }
@@ -451,14 +451,15 @@ fn title(app: &App, shown: usize) -> Vec<Form> {
     // What it was opened with says which one this is. The filter is left out:
     // it shows along the bottom, and may have changed since.
     let args: Vec<&str> = app
-        .view
+        .list
+        .view()
         .args
         .iter()
         .filter(|(var, _)| Some(var.as_str()) != filter_var)
         .map(|(_, arg)| arg.as_str())
         .collect();
 
-    let label = app.view.config.display_label();
+    let label = app.list.view().config.display_label();
     let tail = format!(" · {count}");
     let named = Form {
         tail: tail.clone(),
@@ -864,7 +865,7 @@ mod tests {
         let status = hinted.theme().style("status").fg.unwrap();
         assert_eq!(colors(&hinted), vec![muted; 30]);
 
-        hinted.view.operations_done_at = Some(std::time::SystemTime::now());
+        hinted.list.view_mut().operations_done_at = Some(std::time::SystemTime::now());
         // `✓ Done │ q quit`
         let beside = colors(&hinted);
         assert_eq!(beside[..9], [status; 9]);

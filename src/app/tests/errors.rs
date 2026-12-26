@@ -74,9 +74,10 @@ fn c_clears_the_error_log_and_closes_the_popup() {
 #[tokio::test]
 async fn asking_for_an_empty_error_log_says_there_are_none() {
     let mut app = help_app().await;
-    app.keymap
+    app.list
+        .keymap_mut()
         .insert(keymap::parse_key("e").unwrap(), Action::ShowErrors);
-    let cursor = app.list_selected();
+    let cursor = app.list.list_selected();
     for from_help in [false, true] {
         for close in [KeyCode::Char('q'), KeyCode::Char('e'), KeyCode::Esc] {
             if from_help {
@@ -100,7 +101,7 @@ async fn asking_for_an_empty_error_log_says_there_are_none() {
             assert!(app.error_log().is_none());
             assert!(app.running);
             assert!(app.menu().is_none());
-            assert_eq!(app.list_selected(), cursor);
+            assert_eq!(app.list.list_selected(), cursor);
         }
     }
 }
@@ -125,7 +126,8 @@ fn c_outside_the_error_popup_keeps_its_binding_and_errors() {
 fn a_long_error_shows_its_first_line_and_keeps_the_hint() {
     let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
-    app.keymap
+    app.list
+        .keymap_mut()
         .insert(keymap::parse_key("e").unwrap(), Action::ShowErrors);
     app.push_error("v".into(), "\nfirst\nsecond\nthird".into());
 
@@ -140,8 +142,11 @@ fn the_error_hint_follows_the_key_for_the_log() {
     let mut app = App::new(config, None, None);
     app.push_error("v".into(), "broke".into());
 
-    app.keymap.retain(|_, action| *action != Action::ShowErrors);
-    app.keymap
+    app.list
+        .keymap_mut()
+        .retain(|_, action| *action != Action::ShowErrors);
+    app.list
+        .keymap_mut()
         .insert(keymap::parse_key("<C-e>").unwrap(), Action::ShowErrors);
     let footer = app.footer_text().unwrap();
     assert!(
@@ -149,7 +154,9 @@ fn the_error_hint_follows_the_key_for_the_log() {
         "got: {footer}"
     );
 
-    app.keymap.retain(|_, action| *action != Action::ShowErrors);
+    app.list
+        .keymap_mut()
+        .retain(|_, action| *action != Action::ShowErrors);
     let footer = app.footer_text().unwrap();
     assert!(footer.ends_with("(1 total)"), "got: {footer}");
 }
@@ -171,7 +178,11 @@ fn failed_and_reloading(reload: bool) -> StatusUpdate {
 fn unstartable(app: &App, name: &str) -> View {
     let view = "[vars]\nq = \"\"\n[list]\nfilter_var = \"q\"\ncommand = \"true\"\n";
     let config = Config::with_views("", &[(name, view)]).unwrap();
-    let mut view = View::opened(config.active_view(), app.view.wake.clone(), Vec::new());
+    let mut view = View::opened(
+        config.active_view(),
+        app.list.view().wake.clone(),
+        Vec::new(),
+    );
     view.set_filter("\0");
     view
 }
@@ -187,8 +198,12 @@ fn names(app: &App) -> Vec<(&str, &str)> {
 async fn a_reload_that_cant_start_is_told_after_the_action_that_asked_for_it() {
     let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
-    app.view = unstartable(&app, "v");
-    app.view.action_tx.send(failed_and_reloading(true)).unwrap();
+    *app.list.view_mut() = unstartable(&app, "v");
+    app.list
+        .view()
+        .action_tx
+        .send(failed_and_reloading(true))
+        .unwrap();
 
     // The second takes in what the reload it asked for had to say.
     app.drain_status();
@@ -206,15 +221,15 @@ async fn another_views_reload_waits_while_the_rest_of_what_it_says_is_told() {
     for (name, reload) in [("first", true), ("second", false)] {
         let view = unstartable(&app, name);
         view.action_tx.send(failed_and_reloading(reload)).unwrap();
-        app.other_views.push(view);
+        app.other_lists.push(list_of(view));
     }
 
     app.drain_status();
 
     // Its list command would fail to start, had it been tried.
     assert_eq!(names(&app), [("action", "no"), ("action", "no")]);
-    assert!(app.other_views[0].reload_on_return);
-    assert!(!app.other_views[1].reload_on_return);
+    assert!(app.other_lists[0].view().reload_on_return);
+    assert!(!app.other_lists[1].view().reload_on_return);
 }
 
 #[tokio::test]
@@ -222,9 +237,9 @@ async fn a_list_that_fails_off_screen_opens_the_log() {
     let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
     let mut other = unstartable(&app, "other");
-    let (tx, rx) = updates::channel(&app.view.wake);
+    let (tx, rx) = updates::channel(&app.list.view().wake);
     other.list_rx = Some(rx);
-    app.other_views.push(other);
+    app.other_lists.push(list_of(other));
     let error = Some("broke".into());
     tx.send(StatusUpdate::ListFinished { error }).unwrap();
 

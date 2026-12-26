@@ -48,10 +48,13 @@ async fn an_action_on_many_items_asks_once_with_how_many() {
     press(&mut app, KeyCode::Char('s'));
     assert_eq!(question(&app), Some("Sweep 3 items?"));
     press(&mut app, KeyCode::Char('n'));
-    assert!(app.view.actions_running.is_empty(), "nothing was started");
+    assert!(
+        app.list.view().actions_running.is_empty(),
+        "nothing was started"
+    );
 
     press_all(&mut app, &[KeyCode::Char('s'), KeyCode::Char('y')]);
-    assert_eq!(app.view.actions_running.len(), 3);
+    assert_eq!(app.list.view().actions_running.len(), 3);
 }
 
 #[test]
@@ -82,7 +85,7 @@ fn a_yes_runs_on_the_row_asked_about_wherever_the_cursor_went() {
     let mut app = asking_app(&["alpha", "beta"]);
     press(&mut app, KeyCode::Char('d'));
 
-    app.rows.put(1);
+    app.list.rows_mut().put(1);
     press(&mut app, KeyCode::Char('y'));
 
     let spawn = app.pending_spawn.as_ref().expect("it ran");

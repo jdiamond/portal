@@ -78,7 +78,7 @@ fn an_idle_app_has_nothing_to_wake_for() {
 #[test]
 fn a_spinner_wakes_the_app_for_its_next_step() {
     let mut app = themed_app();
-    app.view.listing = true;
+    app.list.view_mut().listing = true;
     let wait = app.next_wake().expect("the spinner turns");
     assert!(wait <= Duration::from_millis(SPINNER_STEP_MS), "{wait:?}");
 }
@@ -100,11 +100,11 @@ fn a_message_wakes_the_app_for_when_it_is_over() {
 #[test]
 fn done_wakes_the_app_for_when_it_goes() {
     let mut app = themed_app();
-    app.view.operations_done_at = Some(SystemTime::now());
+    app.list.view_mut().operations_done_at = Some(SystemTime::now());
     let wait = app.next_wake().unwrap();
     assert!(wait <= notice(), "{wait:?}");
 
-    app.view.operations_done_at = Some(SystemTime::now() - notice() * 2);
+    app.list.view_mut().operations_done_at = Some(SystemTime::now() - notice() * 2);
     assert_eq!(app.next_wake(), None);
 }
 
@@ -124,15 +124,15 @@ fn leaving_is_only_timed_while_actions_are_unfinished() {
 #[test]
 fn whatever_the_status_shows_that_ends_by_itself_wakes_the_app() {
     let states: [(&str, Step); 5] = [
-        ("loading", |app| app.view.listing = true),
+        ("loading", |app| app.list.view_mut().listing = true),
         ("busy", |app| {
-            app.view.details_running.insert("alpha".into());
+            app.list.view_mut().details_running.insert("alpha".into());
         }),
         ("a message", |app| {
             app.notice = Some(("hi".into(), Instant::now()));
         }),
         ("done", |app| {
-            app.view.operations_done_at = Some(SystemTime::now());
+            app.list.view_mut().operations_done_at = Some(SystemTime::now());
         }),
         ("leaving", |app| {
             run_actions(app, 1);
@@ -171,7 +171,7 @@ async fn an_idle_app_sleeps_instead_of_ticking() {
 #[tokio::test]
 async fn an_update_from_a_command_wakes_the_app_at_once() {
     let mut app = themed_app();
-    let (tx, _rx) = updates::channel(&app.view.wake);
+    let (tx, _rx) = updates::channel(&app.list.view().wake);
     tx.send(StatusUpdate::ListFinished { error: None }).unwrap();
 
     let woke = tokio::time::timeout(PROMPTLY, app.wait_for_something(&mut no_events())).await;
@@ -181,7 +181,7 @@ async fn an_update_from_a_command_wakes_the_app_at_once() {
 #[tokio::test]
 async fn a_spinner_wakes_the_app_for_each_step() {
     let mut app = themed_app();
-    app.view.listing = true;
+    app.list.view_mut().listing = true;
 
     let started = Instant::now();
     let woke = tokio::time::timeout(PROMPTLY, app.wait_for_something(&mut no_events())).await;

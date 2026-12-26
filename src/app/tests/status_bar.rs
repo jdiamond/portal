@@ -17,24 +17,28 @@ fn status_line_at(app: &mut App, width: u16) -> String {
 async fn the_position_follows_the_cursor_through_the_rows_shown() {
     let (mut app, temp) = file_app("bee\nant\ncat\n");
     let by_name = toml::from_str("field = \"name\"").unwrap();
-    app.view.config_mut().sorts.insert("name".into(), by_name);
+    app.list
+        .view_mut()
+        .config_mut()
+        .sorts
+        .insert("name".into(), by_name);
     finish_list(&mut app).await;
     assert!(status_line(&mut app).ends_with(" 1 of 3"));
-    app.rows.step(1);
+    app.list.step(1);
     assert!(status_line(&mut app).ends_with(" 2 of 3"));
     app.dispatch_action(Action::JumpBottom);
     assert!(status_line(&mut app).ends_with(" 3 of 3"));
 
     // It stays on its item as the rows are reordered and replaced.
     sort_by(&mut app, "name");
-    assert_eq!(app.current_item().unwrap().id, "cat");
+    assert_eq!(app.list.current_item().unwrap().id, "cat");
     assert!(status_line(&mut app).ends_with(" 3 of 3"));
     reload_with(&mut app, &temp, "cat\ndog\nemu\nfox\n").await;
     assert!(status_line(&mut app).ends_with(" 1 of 4"));
 
     filter_by(&mut app, "o");
     assert!(status_line(&mut app).ends_with(" 1 of 2"));
-    app.rows.step(1);
+    app.list.step(1);
     assert!(status_line(&mut app).ends_with(" 2 of 2"));
     filter_by(&mut app, "zzz");
     assert!(!status_line(&mut app).contains(" of "));
@@ -45,7 +49,7 @@ async fn the_position_has_the_titles_plus_as_rows_stream_in() {
     let (mut app, temp) = filtering_app("", "", None);
     flag(&temp, "partial");
     flag(&temp, "hold");
-    app.load_view();
+    app.list.load();
     assert!(!status_line(&mut app).contains(" of "), "no rows yet");
     loaded(&mut app, 1).await;
     assert!(status_line(&mut app).ends_with(" 1 of 1+"));
@@ -102,7 +106,7 @@ async fn a_reload_failing_at_the_search_prompt_leaves_the_typing_alone() {
     finish_list(&mut app).await;
     app.dispatch_action(Action::Search);
     std::fs::remove_file(temp.path().join("list")).unwrap();
-    app.load_view();
+    app.list.load();
     listed(&mut app).await;
 
     assert!(app.error_log().is_none());
@@ -110,11 +114,11 @@ async fn a_reload_failing_at_the_search_prompt_leaves_the_typing_alone() {
     type_keys(&mut app, "be");
     assert_eq!(app.typed(), Some("be"));
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.current_item().unwrap().id, "bee");
+    assert_eq!(app.list.current_item().unwrap().id, "bee");
     assert!(status_line(&mut app).contains('⚠'));
 
     // With no prompt open, the log opens as ever.
-    app.load_view();
+    app.list.load();
     listed(&mut app).await;
     assert!(app.error_log().is_some());
 }
@@ -125,13 +129,13 @@ async fn a_list_that_cant_start_leaves_a_prompt_alone_too() {
     open(&mut app).await;
     app.open_filter_prompt();
     // Nothing can be started with a NUL in its environment.
-    let rows = app.view.items.len();
+    let rows = app.list.view().items.len();
     filter_by(&mut app, "a\0");
     app.drain_status();
-    assert!(rows > 0 && app.view.items.len() == rows, "they stay");
+    assert!(rows > 0 && app.list.view().items.len() == rows, "they stay");
     assert_eq!(app.errors.len(), 1);
     assert!(app.error_log().is_none());
-    assert!(app.view.list_failed);
+    assert!(app.list.view().list_failed);
 
     app.prompt = None;
     filter_by(&mut app, "b\0");
@@ -157,7 +161,7 @@ async fn the_sign_of_an_error_is_never_cut_off() {
     );
 
     let key = Key::from(KeyEvent::from(KeyCode::Char('e')));
-    app.keymap.insert(key, Action::ShowErrors);
+    app.list.keymap_mut().insert(key, Action::ShowErrors);
     let line = status_line(&mut app);
     assert!(line.ends_with("…   ⚠ v · e to show"), "{line}");
 }
@@ -172,12 +176,12 @@ fn barred_app(settings: &str) -> App {
 #[test]
 fn the_warning_about_unfinished_actions_is_whole_at_40_columns() {
     let mut app = barred_app("");
-    app.set_applied_filter(&"a long filter ".repeat(9));
-    app.search_query = "something searched for".into();
+    app.apply_filter(&"a long filter ".repeat(9));
+    app.list.set_search_text("something searched for");
     app.push_error("v".into(), "broke".into());
     app.notice = Some(("Copied".into(), Instant::now()));
-    app.view.lost_selected = Some((2, None));
-    app.view.listing = true;
+    app.list.view_mut().lost_selected = Some((2, None));
+    app.list.view_mut().listing = true;
     for unfinished in [1, 12, 999] {
         run_actions(&mut app, unfinished);
         app.leave_warned = Some(Instant::now());
@@ -219,9 +223,9 @@ fn errors_stay_at_the_right_edge_as_other_things_come_and_go() {
     let error = "⚠ v: broke (1 total) · e to show";
     let changes: [fn(&mut App); 5] = [
         |_| {},
-        |app| app.view.operations_done_at = Some(SystemTime::now()),
+        |app| app.list.view_mut().operations_done_at = Some(SystemTime::now()),
         |app| app.notice = Some(("Copied".into(), Instant::now())),
-        |app| app.set_applied_filter("abc"),
+        |app| app.apply_filter("abc"),
         App::open_filter_prompt,
     ];
     for change in changes {
@@ -242,7 +246,7 @@ fn errors_stay_at_the_right_edge_as_other_things_come_and_go() {
 fn an_open_prompt_keeps_its_width_and_scrolls_as_it_is_typed_in() {
     let mut app = barred_app("");
     app.push_error("v".into(), "a rather long error message".into());
-    app.view.operations_done_at = Some(SystemTime::now());
+    app.list.view_mut().operations_done_at = Some(SystemTime::now());
     let draw = |app: &mut App| {
         let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -345,7 +349,7 @@ fn an_error_without_room_for_its_message_keeps_its_name() {
 #[test]
 fn hints_use_the_room_left_and_none_of_a_prompt() {
     let mut app = barred_app("");
-    app.view.operations_done_at = Some(SystemTime::now());
+    app.list.view_mut().operations_done_at = Some(SystemTime::now());
     let line = status_line_at(&mut app, 80);
     assert!(line.starts_with("✓ Done │ / search · = filter"), "{line}");
     assert_eq!(status_line_at(&mut app, 20).trim_end(), "✓ Done │ / search");
@@ -361,8 +365,8 @@ fn notice_duration_says_how_long_notices_and_done_show() {
         let mut app = barred_app(setting);
         for (ago, shown) in [(lasts - 50, true), (lasts + 50, false)] {
             app.notice = Some(("Copied".into(), Instant::now() - millis(ago)));
-            app.view.lost_selected = Some((1, Some(Instant::now() - millis(ago))));
-            app.view.operations_done_at = Some(SystemTime::now() - millis(ago));
+            app.list.view_mut().lost_selected = Some((1, Some(Instant::now() - millis(ago))));
+            app.list.view_mut().operations_done_at = Some(SystemTime::now() - millis(ago));
             assert_eq!(app.live_notice().is_some(), shown, "{setting}");
             assert_eq!(app.lost_selected().is_some(), shown, "{setting}");
             assert_eq!(app.activity().is_some(), shown, "{setting}");
@@ -378,8 +382,8 @@ fn a_notice_duration_of_zero_shows_none_and_wakes_for_none() {
     let mut app = barred_app("notice_duration = 0");
     app.take_redraw();
     app.notice = Some(("Copied".into(), Instant::now()));
-    app.view.lost_selected = Some((1, None));
-    app.view.operations_done_at = Some(SystemTime::now());
+    app.list.view_mut().lost_selected = Some((1, None));
+    app.list.view_mut().operations_done_at = Some(SystemTime::now());
     app.take_redraw();
     std::thread::sleep(Duration::from_millis(2));
     assert_eq!(app.footer_text(), None);
@@ -432,7 +436,7 @@ async fn a_new_list_says_how_many_selected_rows_it_dropped() {
     );
 
     // Losing none says nothing.
-    app.view.lost_selected = None;
+    app.list.view_mut().lost_selected = None;
     reload_with(&mut app, &temp, "elk\n").await;
     assert_eq!(app.footer_text(), None);
 }
@@ -450,21 +454,21 @@ async fn a_loss_at_a_prompt_or_in_another_view_is_told_when_it_can_be_seen() {
         "beside the prompt: {line}"
     );
     assert!(
-        matches!(app.view.lost_selected, Some((1, Some(_)))),
+        matches!(app.list.view().lost_selected, Some((1, Some(_)))),
         "it can be seen, so its time has started"
     );
     press(&mut app, KeyCode::Enter);
     let line = status_line(&mut app);
     assert!(line.contains("1 selected row no longer listed"), "{line}");
 
-    app.view.lost_selected = None;
+    app.list.view_mut().lost_selected = None;
     select(&mut app, &["ant"]);
     flag(&temp, "hold");
     filter_by(&mut app, "b");
     run_named(&mut app, "away");
     unflag(&temp, "hold");
     drain_until(&mut app, |app| {
-        app.other_views.iter().all(|view| !view.listing)
+        app.other_lists.iter().all(|list| !list.view().listing)
     })
     .await;
     assert!(!status_line(&mut app).contains("selected"), "another view");
@@ -508,11 +512,11 @@ refresh = "list"
         select(&mut app, &[id]);
         run_named(&mut app, "remove");
         drain_until(&mut app, |app| {
-            app.view.index_of(id).is_none() && !app.view.listing
+            app.list.view().index_of(id).is_none() && !app.list.view().listing
         })
         .await;
     }
-    assert!(app.view.lost_selected.is_none());
+    assert!(app.list.view().lost_selected.is_none());
 
     // A row that goes some other way still counts.
     select(&mut app, &["cat"]);
@@ -520,7 +524,7 @@ refresh = "list"
     assert_eq!(app.lost_selected(), Some(1));
 
     // Nor does one a foreground action removed.
-    app.view.lost_selected = None;
+    app.list.view_mut().lost_selected = None;
     select(&mut app, &["dog"]);
     std::fs::write(&list, "elk\n").unwrap();
     app.after_foreground(Ran {
@@ -532,8 +536,8 @@ refresh = "list"
         errors: Vec::new(),
     });
     listed(&mut app).await;
-    assert!(app.view.index_of("elk").is_some());
-    assert!(app.view.lost_selected.is_none());
+    assert!(app.list.view().index_of("elk").is_some());
+    assert!(app.list.view().lost_selected.is_none());
 }
 
 #[tokio::test]
@@ -559,14 +563,14 @@ async fn an_empty_view_whose_listing_failed_doesnt_say_it_found_nothing() {
     filter_by(&mut app, "");
     listed(&mut app).await;
     flag(&temp, "all");
-    app.view.items.clear();
-    app.recompute_cache();
+    app.list.view_mut().items.clear();
+    app.list.recompute_cache();
     let empty = screen(&mut app);
     assert!(empty.contains("No items found"), "{empty}");
 
     // A long name carries on to the next line.
-    app.view.config_mut().name = "a-view-with-quite-a-long-name".into();
-    app.view.list_failed = true;
+    app.list.view_mut().config_mut().name = "a-view-with-quite-a-long-name".into();
+    app.list.view_mut().list_failed = true;
     let wrapped = screen(&mut app);
     assert!(
         wrapped.contains("a-view-with-quite-a-long-name"),
@@ -581,10 +585,10 @@ async fn a_view_says_what_empty_means_only_of_a_whole_unfiltered_list() {
     let empty = format!("empty = \"{MEANS}\"");
     // The list command does the filtering here.
     let (mut app, temp) = filtering_app("filter_debounce = 0", "", None);
-    app.view.config_mut().empty = Some(MEANS.into());
+    app.list.view_mut().config_mut().empty = Some(MEANS.into());
     app.open_filter_prompt();
     flag(&temp, "hold");
-    app.load_view();
+    app.list.load();
     assert!(screen(&mut app).contains("Loading v..."));
     assert!(!screen(&mut app).contains(MEANS));
     unflag(&temp, "hold");
@@ -602,7 +606,7 @@ async fn a_view_says_what_empty_means_only_of_a_whole_unfiltered_list() {
     // Portal does the filtering here.
     let (mut app, temp) = list_app_with(HELD, &empty, "");
     flag(&temp, "hold");
-    app.load_view();
+    app.list.load();
     loaded(&mut app, 10).await;
     filter_by(&mut app, "zzz");
     assert!(!screen(&mut app).contains(MEANS));
@@ -613,21 +617,22 @@ async fn a_view_says_what_empty_means_only_of_a_whole_unfiltered_list() {
     unflag(&temp, "hold");
 
     let (mut app, _temp) = list_app_with("seq 5", &empty, "");
-    app.load_view();
+    app.list.load();
     listed(&mut app).await;
     filter_by(&mut app, "zzz");
     assert!(screen(&mut app).contains("Nothing matches \"zzz\""));
     assert!(!screen(&mut app).contains(MEANS));
 
     let (mut app, _temp) = list_app_with("true", &empty, "");
-    app.load_view();
+    app.list.load();
     listed(&mut app).await;
     let shown = screen(&mut app);
     assert!(shown.contains(MEANS), "{shown}");
     assert!(!shown.contains("No items found"), "{shown}");
 
     // A long one carries on to the next line.
-    app.view.config_mut().empty = Some("Everything here is up to date, so go outside".into());
+    app.list.view_mut().config_mut().empty =
+        Some("Everything here is up to date, so go outside".into());
     let shown = screen(&mut app);
     assert!(
         shown.contains("Everything here is up to date, so go"),
@@ -641,7 +646,7 @@ async fn a_list_that_is_only_part_isnt_said_to_have_no_match() {
     // Portal does the filtering here.
     let (mut app, temp) = list_app_with(HELD, "", "");
     flag(&temp, "hold");
-    app.load_view();
+    app.list.load();
     loaded(&mut app, 10).await;
     filter_by(&mut app, "zzz");
     let loading = screen(&mut app);
@@ -654,7 +659,7 @@ async fn a_list_that_is_only_part_isnt_said_to_have_no_match() {
     unflag(&temp, "hold");
 
     let (mut app, _temp) = list_app_with("seq 5; exit 1", "", "");
-    app.load_view();
+    app.list.load();
     listed(&mut app).await;
     app.dismiss_errors();
     filter_by(&mut app, "zzz");
@@ -668,7 +673,7 @@ async fn a_long_filter_gives_way_to_a_notice() {
     open(&mut app).await;
     flag(&temp, "hold");
     filter_by(&mut app, &"a".repeat(30));
-    app.view.lost_selected = Some((2, None));
+    app.list.view_mut().lost_selected = Some((2, None));
     run_named(&mut app, "each");
 
     let line = status_line(&mut app);
@@ -681,7 +686,7 @@ async fn a_long_filter_gives_way_to_a_notice() {
 
     // Any notice does.
     app.notice = Some(("Copied".into(), Instant::now()));
-    app.view.lost_selected = None;
+    app.list.view_mut().lost_selected = None;
     let line = status_line(&mut app);
     assert!(line.contains("… │ Copied"), "{line}");
     unflag(&temp, "hold");

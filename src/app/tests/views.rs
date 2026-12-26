@@ -29,20 +29,20 @@ async fn a_view_file_is_read_only_when_the_view_is_gone_to() {
     assert!(app.errors.is_empty(), "{:?}", app.errors);
 
     go_to(&mut app, "second", &[]);
-    assert_eq!(app.view.config.name, "first");
+    assert_eq!(app.list.view().config.name, "first");
     assert!(only_error(&app).contains("second.toml"), "{:?}", app.errors);
 
     // Nothing was kept from the failure, so the file as it is now is read.
     std::fs::write(temp.path().join("views/second.toml"), LIST).unwrap();
     go_to(&mut app, "second", &[]);
-    assert_eq!(app.view.config.name, "second");
+    assert_eq!(app.list.view().config.name, "second");
 
     // What has been read is kept for the run.
     app.go_back();
     std::fs::write(temp.path().join("views/second.toml"), "not toml [").unwrap();
     app.errors.clear();
     go_to(&mut app, "second", &[]);
-    assert_eq!(app.view.config.name, "second");
+    assert_eq!(app.list.view().config.name, "second");
     assert!(app.errors.is_empty(), "{:?}", app.errors);
 }
 
@@ -52,7 +52,7 @@ async fn going_to_a_view_that_does_not_exist_stays_put() {
 
     go_to(&mut app, "nowhere", &[]);
 
-    assert_eq!(app.view.config.name, "first");
+    assert_eq!(app.list.view().config.name, "first");
     assert!(app.back.is_empty());
     let error = only_error(&app);
     assert!(error.contains("there is no view `nowhere`"), "{error}");
@@ -73,7 +73,7 @@ async fn going_to_a_view_with_a_var_it_does_not_declare_stays_put() {
 
     go_to(&mut app, "second", &[("path", "x")]);
 
-    assert_eq!(app.view.config.name, "first");
+    assert_eq!(app.list.view().config.name, "first");
     assert!(app.back.is_empty());
     let error = only_error(&app);
     assert!(
@@ -106,7 +106,7 @@ async fn a_key_in_the_config_can_go_to_a_view() {
 
     press(&mut app, KeyCode::Char('g'));
 
-    assert_eq!(app.view.config.name, "second", "{:?}", app.errors);
+    assert_eq!(app.list.view().config.name, "second", "{:?}", app.errors);
 }
 
 #[tokio::test]
@@ -115,11 +115,16 @@ async fn your_view_replaces_the_built_in_one_of_its_name_where_another_goes_to_i
     let (_temp, mut app) = folder("default_view = \"git-repos\"\n", &[("git-branches", mine)]);
     let mut item = Item::new("a");
     item.set_value("path", serde_json::Value::String("/code/a".into()));
-    app.view.upsert_item(item);
-    app.recompute_cache();
+    app.list.view_mut().upsert_item(item);
+    app.list.recompute_cache();
 
     run_named(&mut app, "branches");
 
-    assert_eq!(app.view.config.name, "git-branches", "{:?}", app.errors);
-    assert_eq!(app.view.config.label.as_deref(), Some("Mine"));
+    assert_eq!(
+        app.list.view().config.name,
+        "git-branches",
+        "{:?}",
+        app.errors
+    );
+    assert_eq!(app.list.view().config.label.as_deref(), Some("Mine"));
 }

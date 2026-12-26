@@ -6,6 +6,7 @@ pub mod config;
 pub mod expr;
 pub mod item;
 pub mod keymap;
+mod list;
 pub mod menu;
 mod popups;
 pub mod process;

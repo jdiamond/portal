@@ -34,7 +34,7 @@ command = """echo {{{{id}}}} >> '{dir}/log'; echo '{{"seen":"yes"}}'"""
 /// List the view, show `rows` rows of it, and run whatever that asks for.
 async fn show(app: &mut App, rows: usize) {
     finish_list(app).await;
-    app.set_rows_on_screen(rows);
+    app.list.set_rows_on_screen(rows);
     finish_operations(app).await;
 }
 
@@ -50,7 +50,7 @@ async fn only_rows_on_screen_are_fetched_by_default() {
     assert_eq!(fetched(&temp), ["d", "e"]);
 
     // Already fetched, so going back runs nothing.
-    app.rows.go_to_top();
+    app.list.rows_mut().go_to_top();
     finish_operations(&mut app).await;
     assert!(fetched(&temp).is_empty());
 }
@@ -67,7 +67,7 @@ async fn loading_all_fetches_rows_that_are_not_shown() {
 /// Run the list command again, leaving the details it asks for unstarted.
 async fn reload(app: &mut App) {
     app.dispatch_action(Action::Reload);
-    while app.view.listing {
+    while app.list.view().listing {
         tokio::time::sleep(Duration::from_millis(5)).await;
         app.drain_status();
     }
@@ -75,7 +75,7 @@ async fn reload(app: &mut App) {
 
 /// Which rows, in order, have had their details.
 fn loaded(app: &App) -> Vec<&str> {
-    let items = app.view.items.iter();
+    let items = app.list.view().items.iter();
     items
         .filter(|item| item.text("seen").is_some())
         .map(|item| item.id.as_str())
@@ -98,10 +98,13 @@ async fn refreshing_the_current_row_of_a_manual_view_loads_its_details_at_once()
     let (mut app, temp) = logging_app("load = \"manual\"", "a\nb\n");
     show(&mut app, 10).await;
 
-    app.rows.step(1);
+    app.list.step(1);
     app.handle_key(KeyEvent::from(KeyCode::Char('r')));
     app.schedule_details();
-    assert!(app.view.details_running.contains("b"), "without waiting");
+    assert!(
+        app.list.view().details_running.contains("b"),
+        "without waiting"
+    );
     finish_operations(&mut app).await;
 
     assert_eq!(fetched(&temp), ["b"]);
@@ -138,7 +141,13 @@ async fn an_action_in_a_manual_view_loads_the_details_of_the_rows_it_ran_on() {
                 "[views.listed.keybindings]\n\"m\" = \"mark\"\n\n[views.listed.actions.mark]\nrun = 'true'\nmode = \"{mode}\"\nrefresh = \"details\""
             ),
         );
-        app.view.config_mut().details.as_mut().unwrap().load = DetailsLoad::Manual;
+        app.list
+            .view_mut()
+            .config_mut()
+            .details
+            .as_mut()
+            .unwrap()
+            .load = DetailsLoad::Manual;
         finish_list(&mut app).await;
         finish_operations(&mut app).await;
 
@@ -147,11 +156,11 @@ async fn an_action_in_a_manual_view_loads_the_details_of_the_rows_it_ran_on() {
             run_waiting(&mut app);
         }
         drain_until(&mut app, |app| {
-            app.view.items[0].field("branch").is_some() && !app.view.is_busy()
+            app.list.view().items[0].field("branch").is_some() && !app.list.view().is_busy()
         })
         .await;
 
-        assert_eq!(app.view.items[1].field("branch"), None, "{mode}");
+        assert_eq!(app.list.view().items[1].field("branch"), None, "{mode}");
     }
 }
 
@@ -159,7 +168,7 @@ async fn an_action_in_a_manual_view_loads_the_details_of_the_rows_it_ran_on() {
 async fn a_reload_of_a_manual_view_refreshes_only_rows_whose_details_were_loaded() {
     let (mut app, temp) = logging_app("load = \"manual\"", "a\nb\nc\n");
     show(&mut app, 10).await;
-    app.rows.step(1);
+    app.list.step(1);
     app.handle_key(KeyEvent::from(KeyCode::Char('r')));
     finish_operations(&mut app).await;
     assert_eq!(fetched(&temp), ["b"]);
@@ -170,7 +179,7 @@ async fn a_reload_of_a_manual_view_refreshes_only_rows_whose_details_were_loaded
 
     // A reload that is stopped keeps the rows, and refreshes the same ones.
     app.dispatch_action(Action::Reload);
-    app.view.stop_loading();
+    app.list.view_mut().stop_loading();
     finish_operations(&mut app).await;
     assert_eq!(fetched(&temp), ["b"]);
 }
@@ -183,7 +192,7 @@ async fn a_reload_keeps_asking_for_details_that_have_not_arrived() {
     app.handle_key(KeyEvent::from(KeyCode::Char('r')));
     // One command is running, and another row has yet to have one started.
     app.schedule_details();
-    assert!(app.view.details_running.contains("a"));
+    assert!(app.list.view().details_running.contains("a"));
     app.apply_filter("b");
     app.handle_key(KeyEvent::from(KeyCode::Char('r')));
     app.apply_filter("");
@@ -201,10 +210,10 @@ async fn another_view_refreshes_only_the_manual_rows_that_were_asked_for() {
     // One loaded, one running, one waiting, and one nobody asked for.
     app.handle_key(KeyEvent::from(KeyCode::Char('r')));
     finish_operations(&mut app).await;
-    app.rows.step(1);
+    app.list.step(1);
     app.handle_key(KeyEvent::from(KeyCode::Char('r')));
     app.schedule_details();
-    app.rows.step(1);
+    app.list.step(1);
     app.handle_key(KeyEvent::from(KeyCode::Char('r')));
     fetched(&temp);
 
@@ -213,7 +222,7 @@ async fn another_view_refreshes_only_the_manual_rows_that_were_asked_for() {
         view: "v".into(),
         items: Some(ids.to_vec()),
     });
-    let mut stale: Vec<_> = app.view.stale.iter().cloned().collect();
+    let mut stale: Vec<_> = app.list.view().stale.iter().cloned().collect();
     stale.sort();
 
     assert_eq!(stale, ["a", "b", "c"]);
@@ -231,9 +240,12 @@ async fn refresh_without_a_filter_refreshes_all_details_without_listing_again() 
     app.handle_key(KeyEvent::from(KeyCode::Char('R')));
     finish_operations(&mut app).await;
 
-    assert!(!app.view.listing, "the list command did not run again");
+    assert!(
+        !app.list.view().listing,
+        "the list command did not run again"
+    );
     assert_eq!(fetched(&temp), ["apple", "banana"]);
-    assert_eq!(app.view.items.len(), 2, "not listed again");
+    assert_eq!(app.list.view().items.len(), 2, "not listed again");
     assert!(app.notice.is_none(), "no reload notice");
     assert!(app.errors.is_empty());
 }
@@ -249,9 +261,12 @@ async fn refresh_with_a_filter_refreshes_only_matching_details_without_listing_a
     app.handle_key(KeyEvent::from(KeyCode::Char('R')));
     finish_operations(&mut app).await;
 
-    assert!(!app.view.listing, "the list command did not run again");
+    assert!(
+        !app.list.view().listing,
+        "the list command did not run again"
+    );
     assert_eq!(fetched(&temp), ["apple"]);
-    assert_eq!(app.view.items.len(), 2, "not listed again");
+    assert_eq!(app.list.view().items.len(), 2, "not listed again");
     assert_eq!(
         app.footer_text().unwrap().split(" │ ").next(),
         Some("Refreshing 1 matching, list not reloaded")
@@ -269,10 +284,10 @@ async fn refresh_without_a_filter_on_a_visible_view_fetches_only_on_screen_rows(
     finish_operations(&mut app).await;
 
     assert_eq!(fetched(&temp), ["a"], "only the on-screen row is fetched");
-    assert!(app.view.stale.contains("b"));
-    assert!(app.view.stale.contains("c"));
-    assert_eq!(app.view.items[1].field("seen"), None);
-    assert_eq!(app.view.items[2].field("seen"), None);
+    assert!(app.list.view().stale.contains("b"));
+    assert!(app.list.view().stale.contains("c"));
+    assert_eq!(app.list.view().items[1].field("seen"), None);
+    assert_eq!(app.list.view().items[2].field("seen"), None);
 }
 
 #[tokio::test]
@@ -282,7 +297,10 @@ async fn details_run_only_a_few_at_a_time() {
     finish_list(&mut app).await;
 
     app.schedule_details();
-    assert_eq!(app.view.details_running.len(), workers::DETAILS_CONCURRENCY);
+    assert_eq!(
+        app.list.view().details_running.len(),
+        workers::DETAILS_CONCURRENCY
+    );
 
     finish_operations(&mut app).await;
     assert_eq!(fetched(&temp).len(), 20);
@@ -310,14 +328,15 @@ command = "true"
     )
     .unwrap();
     let app = App::new(config, None, None);
-    let key = |c| app.keymap.get(&Key::from(KeyCode::Char(c)));
+    let key = |c| app.list.keymap().get(&Key::from(KeyCode::Char(c)));
 
     assert_eq!(key('r'), Some(&Action::RefreshCurrent));
     assert_eq!(key('R'), Some(&Action::Refresh));
     assert_eq!(key('x'), Some(&Action::RefreshCurrent));
     assert_eq!(key('y'), Some(&Action::Refresh));
     assert!(
-        !app.keymap
+        !app.list
+            .keymap()
             .values()
             .any(|action| matches!(action, Action::Reload)),
         "nothing was rewritten to Reload"
@@ -356,11 +375,11 @@ command = "cat '{}'"
     for key in ['r', 'R'] {
         app.handle_key(KeyEvent::from(KeyCode::Char(key)));
         assert!(
-            !app.view.listing,
+            !app.list.view().listing,
             "{key}: the list command did not run again"
         );
         assert_eq!(shown(&app), ["one"], "{key}");
-        assert!(app.view.stale.is_empty(), "{key}");
+        assert!(app.list.view().stale.is_empty(), "{key}");
         assert!(app.errors.is_empty(), "{key}");
     }
     app.drain_status();
@@ -377,10 +396,16 @@ async fn details_fill_in_each_listed_item() {
     finish_list(&mut app).await;
 
     app.schedule_details();
-    assert_eq!(app.view.items[0].field("branch"), None);
+    assert_eq!(app.list.view().items[0].field("branch"), None);
     finish_operations(&mut app).await;
 
-    let branches: Vec<_> = app.view.items.iter().map(|i| i.text("branch")).collect();
+    let branches: Vec<_> = app
+        .list
+        .view()
+        .items
+        .iter()
+        .map(|i| i.text("branch"))
+        .collect();
     assert_eq!(branches, [Some("on-alpha"), Some("on-beta")]);
 }
 
@@ -392,7 +417,7 @@ async fn failed_details_report_the_item_and_leave_its_fields_alone() {
     app.schedule_details();
     finish_operations(&mut app).await;
 
-    assert_eq!(app.view.items[0].field("branch"), None);
+    assert_eq!(app.list.view().items[0].field("branch"), None);
     let (name, message) = app.errors.back().unwrap();
     assert_eq!(name, "alpha");
     assert!(message.contains("broken"), "got: {message}");
@@ -407,7 +432,7 @@ async fn details_output_over_the_limit_is_reported_without_parsing() {
     app.schedule_details();
     finish_operations(&mut app).await;
 
-    assert_eq!(app.view.items[0].field("branch"), None);
+    assert_eq!(app.list.view().items[0].field("branch"), None);
     let (_, message) = app.errors.back().unwrap();
     assert!(message.contains("details output exceeds"), "got: {message}");
 }
@@ -458,7 +483,7 @@ async fn a_failed_details_command_leaves_done_unsaid() {
     for details in ["[ {{id}} != beta ] && echo '{}'", "echo {{branch}}"] {
         let (mut app, _temp) = details_app("printf 'alpha\\nbeta\\n'", details, None);
         finish_list(&mut app).await;
-        app.view.items[0].set_value("branch", "{}".into());
+        app.list.view_mut().items[0].set_value("branch", "{}".into());
         app.schedule_details();
         finish_operations(&mut app).await;
         app.schedule_details();
@@ -481,7 +506,7 @@ async fn a_failure_still_counts_once_its_action_has_reloaded_the_list() {
 
     app.handle_key(KeyEvent::from(KeyCode::Char('m')));
     drain_until(&mut app, |app| {
-        !app.errors.is_empty() && !app.view.listing && !app.view.is_busy()
+        !app.errors.is_empty() && !app.list.view().listing && !app.list.view().is_busy()
     })
     .await;
     app.schedule_details();
@@ -505,12 +530,13 @@ async fn background_action_on_all_items_refreshes_their_details() {
     finish_list(&mut app).await;
     app.schedule_details();
     finish_operations(&mut app).await;
-    assert_eq!(app.view.items[1].text("branch"), Some("new"));
+    assert_eq!(app.list.view().items[1].text("branch"), Some("new"));
 
     app.handle_key(KeyEvent::from(KeyCode::Char('m')));
 
     drain_until(&mut app, |app| {
-        app.view
+        app.list
+            .view()
             .items
             .iter()
             .all(|item| item.text("branch") == Some("marked"))

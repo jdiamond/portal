@@ -1,6 +1,10 @@
 use super::*;
+use crate::config::DetailsLoad;
+use crate::item::Item;
+use crate::keymap::Refresh;
 use crate::updates;
-use crate::view::StatusUpdate;
+use crate::view::{Sought, StatusUpdate};
+use crate::workers;
 use futures_util::stream;
 use ratatui::backend::TestBackend;
 
@@ -30,11 +34,16 @@ mod view_picker;
 mod views;
 mod waiting;
 
+/// A list on this view, with no keys.
+fn list_of(view: View) -> List {
+    List::new(view, HashMap::new())
+}
+
 impl App {
     /// Put a filter in effect without the prompt, leaving the rows for the
     /// caller to work out.
     pub(crate) fn set_filter(&mut self, text: &str) {
-        self.applied_filter = text.into();
+        self.list.set_filter_text(text);
     }
 
     /// What the open prompt holds, if one is open.
@@ -44,12 +53,12 @@ impl App {
 
     /// Whether the prompt holds a filter that isn't in effect.
     fn filter_unapplied(&self) -> bool {
-        self.filtering() && self.typed() != Some(self.filter_text())
+        self.filtering() && self.typed() != Some(self.list.filter_text())
     }
 
     /// Put the cursor on an item, for tests outside this module.
     pub(crate) fn put_cursor(&mut self, item: usize) {
-        self.rows.put(item);
+        self.list.rows_mut().put(item);
     }
 
     fn help(&self) -> Option<&Scroll> {
@@ -110,15 +119,15 @@ fn app_with_repos(names: &[(&str, &str)]) -> App {
         item.set_value("name", serde_json::Value::String((*name).into()));
         item.set_value("search_name", serde_json::Value::String((*name).into()));
         item.set_value("path", serde_json::Value::String((*path_str).into()));
-        app.view.items.push(item);
+        app.list.view_mut().items.push(item);
     }
-    app.recompute_cache();
+    app.list.recompute_cache();
     app
 }
 
 async fn wait_for_lists(app: &mut App) {
     tokio::time::timeout(Duration::from_secs(2), async {
-        while app.view.listing || app.other_views.iter().any(|view| view.listing) {
+        while app.list.view().listing || app.other_lists.iter().any(|list| list.view().listing) {
             app.drain_status();
             tokio::task::yield_now().await;
         }
@@ -163,9 +172,10 @@ order = "desc"
 }
 
 fn shown(app: &App) -> Vec<&str> {
-    app.filtered_indices()
+    app.list
+        .filtered_indices()
         .iter()
-        .map(|&index| app.view.items[index].id.as_str())
+        .map(|&index| app.list.view().items[index].id.as_str())
         .collect()
 }
 
@@ -206,7 +216,7 @@ async fn reload_with(app: &mut App, temp: &tempfile::TempDir, lines: &str) {
 }
 
 fn current(app: &App) -> &str {
-    &app.view.items[app.list_selected()].id
+    &app.list.view().items[app.list.list_selected()].id
 }
 
 /// The items fetched since the last call, in name order.
@@ -274,9 +284,9 @@ enter = {{ run = 'z "$ITEM"', mode = "handoff" }}
 
 async fn finish_list(app: &mut App) {
     // Tests don't draw, so say the screen is tall enough for every row.
-    app.set_rows_on_screen(100);
-    app.load_view();
-    while app.view.listing {
+    app.list.set_rows_on_screen(100);
+    app.list.load();
+    while app.list.view().listing {
         tokio::time::sleep(Duration::from_millis(5)).await;
         app.drain_status();
     }
@@ -286,7 +296,7 @@ async fn finish_operations(app: &mut App) {
     loop {
         app.drain_status();
         app.schedule_details();
-        if !app.view.is_busy() {
+        if !app.list.view().is_busy() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -353,7 +363,7 @@ type Step = fn(&mut App);
 
 /// Have the view on screen say this many actions are running.
 fn run_actions(app: &mut App, count: usize) {
-    app.view.actions_running = HashMap::from([("alpha".into(), count)]);
+    app.list.view_mut().actions_running = HashMap::from([("alpha".into(), count)]);
 }
 
 fn press(app: &mut App, code: KeyCode) {
@@ -492,9 +502,9 @@ fn searchable_app(names: &[&str]) -> App {
     for name in names {
         let mut item = Item::new(*name);
         item.set_value("name", serde_json::Value::String((*name).into()));
-        app.view.upsert_item(item);
+        app.list.view_mut().upsert_item(item);
     }
-    app.recompute_cache();
+    app.list.recompute_cache();
     app
 }
 
@@ -585,12 +595,12 @@ narrow = { view = "v", with = { q = "b" } }
 
 /// Wait for the list command to end, however it does.
 async fn listed(app: &mut App) {
-    drain_until(app, |app| !app.view.listing).await;
+    drain_until(app, |app| !app.list.view().listing).await;
 }
 
 async fn open(app: &mut App) {
-    app.set_rows_on_screen(100);
-    app.load_view();
+    app.list.set_rows_on_screen(100);
+    app.list.load();
     listed(app).await;
 }
 
@@ -629,7 +639,7 @@ fn go_to(app: &mut App, view: &str, with: &[(&str, &str)]) {
 }
 
 fn run_named(app: &mut App, name: &str) {
-    let action = app.view.config.actions[name].clone();
+    let action = app.list.view().config.actions[name].clone();
     app.run_action(&action);
 }
 
@@ -654,17 +664,23 @@ fn alive(process: i32) -> bool {
 }
 
 fn sort_name(app: &App) -> Option<&str> {
-    let (name, _) = app.view.config.sorts.get_index(app.view.active_sort?)?;
+    let (name, _) = app
+        .list
+        .view()
+        .config
+        .sorts
+        .get_index(app.list.view().active_sort?)?;
     Some(name)
 }
 
 fn sort_by(app: &mut App, name: &str) {
-    let sort = app.view.config.sorts.get_index_of(name);
-    app.apply_sort(Some(sort.expect("there is such a sort")));
+    let sort = app.list.view().config.sorts.get_index_of(name);
+    app.list
+        .apply_sort(Some(sort.expect("there is such a sort")));
 }
 
 fn title_of(app: &App) -> String {
-    ui::bar::view_title(app, app.filtered_indices().len())
+    ui::bar::view_title(app, app.list.filtered_indices().len())
 }
 
 /// Ten rows, then nothing until `hold` is gone, and then up to a thousand.
@@ -725,18 +741,18 @@ back = { view = "v", select = "300" }
         .unwrap();
     let app = App::new(config, None, None);
     // Ten rows fit, so a lazy view wants forty at first.
-    app.set_rows_on_screen(10);
+    app.list.set_rows_on_screen(10);
     (app, temp)
 }
 
 /// Wait until this many rows have come of the listing under way.
 async fn loaded(app: &mut App, rows: usize) {
-    drain_until(app, |app| app.view.loaded() == rows).await;
+    drain_until(app, |app| app.list.view().loaded() == rows).await;
 }
 
 /// Select these rows, which the view must list.
 fn select(app: &mut App, ids: &[&str]) {
-    app.view.marked = ids.iter().map(|id| id.to_string()).collect();
+    app.list.view_mut().marked = ids.iter().map(|id| id.to_string()).collect();
 }
 
 /// What a terminal 40 columns wide shows.
@@ -754,7 +770,7 @@ fn themed_app() -> App {
 }
 
 async fn finished(app: &mut App) {
-    drain_until(app, |app| app.view.actions_running.is_empty()).await;
+    drain_until(app, |app| app.list.view().actions_running.is_empty()).await;
 }
 
 const ASKING: (&str, &[(&str, &str)]) = (
@@ -783,9 +799,9 @@ fn asking_app(names: &[&str]) -> App {
     for name in names {
         let mut item = Item::new(*name);
         item.set_value("name", serde_json::Value::String((*name).into()));
-        app.view.upsert_item(item);
+        app.list.view_mut().upsert_item(item);
     }
-    app.recompute_cache();
+    app.list.recompute_cache();
     app
 }
 
@@ -795,15 +811,15 @@ fn question(app: &App) -> Option<&str> {
 
 /// What a reload that lists these does to the view's rows.
 fn list_again(app: &mut App, ids: &[&str]) {
-    app.view.begin_listing();
+    app.list.view_mut().begin_listing();
     for id in ids {
         let mut item = Item::new(*id);
         item.set_value("name", serde_json::Value::String((*id).into()));
-        app.view.list_item(item);
+        app.list.view_mut().list_item(item);
     }
-    app.view.finish_listing(true);
-    app.recompute_cache();
-    app.rows.keep_shown();
+    app.list.view_mut().finish_listing(true);
+    app.list.recompute_cache();
+    app.list.rows_mut().keep_shown();
 }
 
 impl App {
@@ -871,11 +887,11 @@ quits = {{ run = "[ {{{{name}}}} != bravo ] || kill -INT $$", run_on = "selected
     for name in names {
         let mut item = Item::new(*name);
         item.set_value("name", serde_json::Value::String((*name).into()));
-        app.view.upsert_item(item);
+        app.list.view_mut().upsert_item(item);
     }
 
-    app.recompute_cache();
-    app.rows.go_to_top();
+    app.list.recompute_cache();
+    app.list.rows_mut().go_to_top();
     (app, temp)
 }
 
@@ -883,14 +899,15 @@ const FOUR: [&str; 4] = ["alpha", "bravo", "charlie", "delta"];
 
 /// The selected rows, by name.
 fn marked(app: &App) -> Vec<String> {
-    let mut ids: Vec<String> = app.view.marked.iter().cloned().collect();
+    let mut ids: Vec<String> = app.list.view().marked.iter().cloned().collect();
     ids.sort();
     ids
 }
 
 /// Put the cursor on a row by its ID.
 fn cursor_on(app: &mut App, id: &str) {
-    app.rows.go_to(app.view.index_of(id).unwrap());
+    let index = app.list.view().index_of(id).unwrap();
+    app.list.rows_mut().go_to(index);
 }
 
 fn toggle(app: &mut App, ids: &[&str]) {

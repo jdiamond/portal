@@ -89,9 +89,9 @@ fn app_with(count: usize) -> App {
             item.set_value(flag, serde_json::json!(i % 7 == 0));
         }
         item.set_value("stash", serde_json::json!(1));
-        app.view.items.push(item);
+        app.list.view_mut().items.push(item);
     }
-    app.recompute_cache();
+    app.list.recompute_cache();
     app
 }
 
@@ -115,9 +115,12 @@ fn draw(app: &App, terminal: &mut Terminal<TestBackend>) -> Duration {
 }
 
 fn search(app: &mut App) -> Duration {
-    app.search_query = "zzz-no-match".into();
-    let from = app.list_selected();
-    let (elapsed, found) = time(|| app.find_search_match(from, true, SearchDirection::Forward));
+    app.list.set_search_text("zzz-no-match");
+    let from = app.list.list_selected();
+    let (elapsed, found) = time(|| {
+        app.list
+            .find_search_match(from, true, SearchDirection::Forward)
+    });
     assert!(found.is_none());
     elapsed
 }
@@ -160,25 +163,25 @@ fn rows() {
         results.push(median(
             (0..REPEATS).map(|_| draw(&app, &mut terminal)).collect(),
         ));
-        app.rows.put(count / 2);
+        app.list.rows_mut().put(count / 2);
         results.push(median(
             (0..REPEATS).map(|_| draw(&app, &mut terminal)).collect(),
         ));
-        app.rows.put(0);
+        app.list.rows_mut().put(0);
 
         // Work out every row's cells, whether or not drawing already has.
-        for item in &app.view.items {
-            app.view.cells(item, &app.reports);
+        for item in &app.list.view().items {
+            app.list.cells(item);
         }
         results.push(median((0..REPEATS).map(|_| search(&mut app)).collect()));
 
-        app.view.forget_cells();
+        app.list.view().forget_cells();
         results.push(search(&mut app));
 
-        app.view.forget_cells();
+        app.list.view().forget_cells();
         let (fill, _) = time(|| {
-            for item in &app.view.items {
-                app.view.cells(item, &app.reports);
+            for item in &app.list.view().items {
+                app.list.cells(item);
             }
         });
         results.push(fill);
@@ -201,6 +204,9 @@ fn rows() {
 /// - `total`: until the list has ended.
 /// - `longest pause`: the most a key would have had to wait. It is the longest
 ///   the event loop went without looking for one, which counts any sleep.
+///
+/// A list read while another view is on screen is then gone back to, and
+/// `back to it` is how long that takes, its rows placed and drawn.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "timing: run with `just perf`"]
 async fn reading() {
@@ -217,12 +223,16 @@ key_field = "id"
 field = "author"
 "#
     );
-    let asks: [(&str, Step); 4] = [
+    let asks: [(&str, Step); 5] = [
         ("as listed", |_| {}),
         ("filter", |app| {
             app.apply_filter("part9");
         }),
-        ("field sort", |app| app.apply_sort(Some(0))),
+        ("field sort", |app| app.list.apply_sort(Some(0))),
+        ("field sort, off screen", |app| {
+            app.list.apply_sort(Some(0));
+            app.open_view("other");
+        }),
         ("search", |app| {
             app.start_search(SearchDirection::Forward);
             app.update_search_preview("zzz-no-match".into());
@@ -237,12 +247,16 @@ field = "author"
     );
     for (name, ask) in asks {
         let mut app = App::new(
-            Config::with_views("", &[("perf", &config)]).unwrap(),
+            Config::with_views(
+                "",
+                &[("perf", &config), ("other", "[list]\ncommand = \"true\"\n")],
+            )
+            .unwrap(),
             None,
             None,
         );
         let mut terminal = Terminal::new(TestBackend::new(120, 50)).unwrap();
-        app.load_view();
+        app.list.load();
         let start = Instant::now();
         ask(&mut app);
         let (mut looked, mut longest) = (start, Duration::ZERO);
@@ -251,10 +265,17 @@ field = "author"
             looked = Instant::now();
             Poll::Pending
         });
-        while app.view.listing {
+        while app.lists().any(|list| list.view().listing) {
             app.turn(&mut terminal, &mut events).await.unwrap();
         }
-        assert_eq!(app.view.items.len(), ROWS, "{:?}", app.errors);
         println!("{name:<26}{} {:>15}", ms(start.elapsed()), ms(longest));
+        if app.list.view().config.name != "perf" {
+            let (back, ()) = time(|| {
+                app.go_back();
+                draw(&app, &mut terminal);
+            });
+            println!("{:<26}{}", "  back to it", ms(back));
+        }
+        assert_eq!(app.list.view().items.len(), ROWS, "{:?}", app.errors);
     }
 }

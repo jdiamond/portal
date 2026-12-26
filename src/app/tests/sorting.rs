@@ -5,11 +5,15 @@ use crate::commands::shell_quote;
 async fn sorts_cycle_between_a_field_and_command_scores() {
     let mut app = sorted_app(r#"default_sort = "used""#);
     finish_list(&mut app).await;
-    drain_until(&mut app, |app| !app.view.scores.is_empty()).await;
+    drain_until(&mut app, |app| !app.list.view().scores.is_empty()).await;
 
     assert_eq!(sort_name(&app), Some("used"));
     assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
-    assert_eq!(app.list_selected(), 2, "the cursor follows the top row");
+    assert_eq!(
+        app.list.list_selected(),
+        2,
+        "the cursor follows the top row"
+    );
 
     app.handle_key(KeyEvent::from(KeyCode::Char('s')));
     assert_eq!(sort_name(&app), Some("name"));
@@ -45,21 +49,25 @@ async fn s_from_unsorted_goes_to_the_first_sort_and_cycles() {
 async fn a_score_command_waits_until_its_sort_is_chosen() {
     let mut app = sorted_app("");
     finish_list(&mut app).await;
-    assert_eq!(app.view.scoring_name(), None);
-    assert!(app.view.scores.is_empty());
+    assert_eq!(app.list.view().scoring_name(), None);
+    assert!(app.list.view().scores.is_empty());
 
     press_s(&mut app);
     assert_eq!(sort_name(&app), Some("name"));
-    assert_eq!(app.view.scoring_name(), None);
+    assert_eq!(app.list.view().scoring_name(), None);
 
     press_s(&mut app);
-    assert_eq!(app.view.scoring_name(), Some("used"));
-    drain_until(&mut app, |app| app.view.scoring.is_none()).await;
+    assert_eq!(app.list.view().scoring_name(), Some("used"));
+    drain_until(&mut app, |app| app.list.view().scoring.is_none()).await;
     assert_eq!(shown(&app), ["alpha", "beta", "charlie"]);
 
     press_s(&mut app);
     press_s(&mut app);
-    assert_eq!(app.view.scoring_name(), None, "the scores are current");
+    assert_eq!(
+        app.list.view().scoring_name(),
+        None,
+        "the scores are current"
+    );
 }
 
 #[tokio::test]
@@ -69,33 +77,33 @@ async fn leaving_a_sort_cancels_its_command() {
 
     press_s(&mut app);
     assert_eq!(sort_name(&app), Some("name"));
-    assert_eq!(app.view.scoring_name(), None);
+    assert_eq!(app.list.view().scoring_name(), None);
     press_s(&mut app);
-    assert_eq!(app.view.scoring_name(), Some("used"));
+    assert_eq!(app.list.view().scoring_name(), Some("used"));
     press_s(&mut app);
 
     assert_eq!(sort_name(&app), Some("name"));
-    assert_eq!(app.view.scoring_name(), None);
+    assert_eq!(app.list.view().scoring_name(), None);
 }
 
 #[tokio::test]
 async fn a_reload_expires_scores_without_running_unused_commands() {
     let mut app = sorted_app(r#"default_sort = "used""#);
     finish_list(&mut app).await;
-    drain_until(&mut app, |app| app.view.scoring.is_none()).await;
+    drain_until(&mut app, |app| app.list.view().scoring.is_none()).await;
 
-    app.load_view();
-    assert_eq!(app.view.scoring_name(), Some("used"));
+    app.list.load();
+    assert_eq!(app.list.view().scoring_name(), Some("used"));
     finish_list(&mut app).await;
-    drain_until(&mut app, |app| app.view.scoring.is_none()).await;
+    drain_until(&mut app, |app| app.list.view().scoring.is_none()).await;
 
     press_s(&mut app);
-    app.load_view();
+    app.list.load();
     finish_list(&mut app).await;
-    assert_eq!(app.view.scoring_name(), None);
+    assert_eq!(app.list.view().scoring_name(), None);
 
     press_s(&mut app);
-    assert_eq!(app.view.scoring_name(), Some("used"));
+    assert_eq!(app.list.view().scoring_name(), Some("used"));
 }
 
 #[tokio::test]
@@ -106,8 +114,8 @@ async fn a_view_without_a_default_sort_starts_unsorted() {
     assert_eq!(sort_name(&app), None);
     assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
     assert_eq!(ui::bar::sort_title(&app), None);
-    assert_eq!(app.view.scoring_name(), None);
-    assert!(app.view.scores.is_empty());
+    assert_eq!(app.list.view().scoring_name(), None);
+    assert!(app.list.view().scores.is_empty());
 }
 
 #[tokio::test]
@@ -123,7 +131,7 @@ async fn a_view_with_a_default_sort_starts_on_it() {
 async fn the_sort_picker_lists_labels_marks_the_current_sort_and_filters_by_label_and_name() {
     let mut app = sorted_app(r#"default_sort = "used""#);
     finish_list(&mut app).await;
-    drain_until(&mut app, |app| app.view.scoring.is_none()).await;
+    drain_until(&mut app, |app| app.list.view().scoring.is_none()).await;
 
     press(&mut app, KeyCode::Char('S'));
     let menu = app.menu().expect("the sort picker opened");
@@ -222,7 +230,7 @@ order = "desc"
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;
     drain_until(&mut app, |app| {
-        app.view.scoring.is_none() && !app.view.scores.is_empty()
+        app.list.view().scoring.is_none() && !app.list.view().scores.is_empty()
     })
     .await;
     assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 1);
@@ -278,24 +286,32 @@ order = "desc"
     press(&mut app, KeyCode::Char('j'));
     press(&mut app, KeyCode::Char('j'));
     assert_eq!(current(&app), "charlie");
-    assert_eq!(app.list_selected(), 1, "the cursor is on a non-top row");
+    assert_eq!(
+        app.list.list_selected(),
+        1,
+        "the cursor is on a non-top row"
+    );
 
     press(&mut app, KeyCode::Char('u'));
     assert_eq!(sort_name(&app), None);
     assert_eq!(ui::bar::sort_title(&app), None);
     assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
     assert_eq!(current(&app), "charlie", "the current item stays current");
-    assert_eq!(app.list_selected(), 1);
-    assert_eq!(app.view.scoring_name(), None);
+    assert_eq!(app.list.list_selected(), 1);
+    assert_eq!(app.list.view().scoring_name(), None);
     assert!(!app.footer_text().unwrap_or_default().contains("Sorting"));
 
     press_s(&mut app);
     assert_eq!(sort_name(&app), Some("name"));
     press_s(&mut app);
-    assert_eq!(app.view.scoring_name(), Some("used"));
+    assert_eq!(app.list.view().scoring_name(), Some("used"));
     press(&mut app, KeyCode::Char('u'));
     assert_eq!(sort_name(&app), None);
-    assert_eq!(app.view.scoring_name(), None, "the score command stops");
+    assert_eq!(
+        app.list.view().scoring_name(),
+        None,
+        "the score command stops"
+    );
     assert_eq!(ui::bar::sort_title(&app), None);
     assert_eq!(shown(&app), ["beta", "charlie", "alpha"]);
     app.drain_status();
@@ -414,7 +430,7 @@ command = """printf 'beta\\ncharlie\\nalpha\\n'"""
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;
     let before: Vec<String> = shown(&app).into_iter().map(str::to_string).collect();
-    let selected = app.list_selected();
+    let selected = app.list.list_selected();
 
     for key in ['s', 'S'] {
         app.notice = None;
@@ -423,7 +439,7 @@ command = """printf 'beta\\ncharlie\\nalpha\\n'"""
         assert!(app.menu().is_none());
         let after: Vec<String> = shown(&app).into_iter().map(str::to_string).collect();
         assert_eq!(after, before);
-        assert_eq!(app.list_selected(), selected);
+        assert_eq!(app.list.list_selected(), selected);
         assert!(app.errors.is_empty(), "it's a notice, not an error");
         assert_eq!(app.footer_text().as_deref(), Some("This view has no sorts"));
     }
@@ -563,7 +579,7 @@ fn listings(temp: &tempfile::TempDir) -> Vec<String> {
 }
 
 fn var(app: &App, name: &str) -> String {
-    let env = app.view.env();
+    let env = app.list.view().env();
     let (_, value) = env.into_iter().find(|(var, _)| var == name).unwrap();
     value
 }
@@ -627,12 +643,12 @@ async fn only_a_change_of_values_lists_again() {
 
     for sort in ["name", "reversed", "name"] {
         sort_by(&mut app, sort);
-        assert!(!app.view.listing, "{sort}");
+        assert!(!app.list.view().listing, "{sort}");
     }
     sort_by(&mut app, "up");
     listed(&mut app).await;
     sort_by(&mut app, "up");
-    assert!(!app.view.listing, "the sort in effect already");
+    assert!(!app.list.view().listing, "the sort in effect already");
     sort_by(&mut app, "reversed");
     listed(&mut app).await;
     assert_eq!(listings(&temp), ["[]", "up[]", "[]"]);
@@ -642,9 +658,9 @@ async fn only_a_change_of_values_lists_again() {
     run_named(&mut app, "opened");
     listed(&mut app).await;
     sort_by(&mut app, "down");
-    assert!(!app.view.listing);
+    assert!(!app.list.view().listing);
     sort_by(&mut app, "also down");
-    assert!(!app.view.listing);
+    assert!(!app.list.view().listing);
     assert_eq!(listings(&temp).len(), 4);
 }
 
@@ -675,7 +691,7 @@ async fn expressions_read_what_the_sort_set_and_other_views_dont_get_it() {
     // A var of the same name isn't handed what the sort set,
     run_named(&mut app, "away");
     listed(&mut app).await;
-    assert!(app.view.args.is_empty());
+    assert!(app.list.view().args.is_empty());
     assert_eq!(shown(&app), ["w:"]);
 
     // though an expression can ask for it.
@@ -692,7 +708,7 @@ async fn expressions_read_what_the_sort_set_and_other_views_dont_get_it() {
         ("up".into(), "v · 3".into())
     );
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
-    assert!(!app.view.listing);
+    assert!(!app.list.view().listing);
     assert_eq!(listings(&temp), ["[]", "up[]"]);
 }
 
@@ -707,12 +723,15 @@ async fn what_a_view_was_opened_with_is_kept_whatever_the_sort_sets() {
     assert_eq!(title_of(&app), "v: down, given · 3");
 
     run_named(&mut app, "away");
-    assert!(app.view.args.is_empty(), "nothing carries over");
+    assert!(app.list.view().args.is_empty(), "nothing carries over");
     listed(&mut app).await;
 
     // The sort is no part of which view it is.
     app.go_back();
-    assert_eq!(app.view.args[0], ("order".to_string(), "down".to_string()));
+    assert_eq!(
+        app.list.view().args[0],
+        ("order".to_string(), "down".to_string())
+    );
     run_named(&mut app, "opened");
     assert_eq!(sort_name(&app), Some("up"));
     assert_eq!(app.back.len(), 1, "it went nowhere");
@@ -729,7 +748,7 @@ async fn rows_listed_for_other_vars_are_outdated_until_replaced() {
     assert_eq!(title_of(&app), "v · 3 outdated");
     run_named(&mut app, "each");
     assert_eq!(app.notice.as_ref().unwrap().0, ROWS_OUTDATED);
-    assert!(app.view.actions_running.is_empty());
+    assert!(app.list.view().actions_running.is_empty());
 
     // Back to the vars they were listed with, they're current again.
     sort_by(&mut app, "name");
@@ -765,11 +784,11 @@ async fn a_failed_listing_leaves_a_vars_sort_outdated() {
     assert_eq!(title_of(&app), "v · 3 outdated");
     assert!(app.errors[0].1.contains("broke"));
     run_named(&mut app, "each");
-    assert!(app.view.actions_running.is_empty());
+    assert!(app.list.view().actions_running.is_empty());
 
     // Choosing it again tries nothing, and leaving it lists again.
     sort_by(&mut app, "down");
-    assert!(!app.view.listing);
+    assert!(!app.list.view().listing);
     unflag(&temp, "fail");
     sort_by(&mut app, "name");
     assert_eq!(title_of(&app), "v · 3");
@@ -782,19 +801,19 @@ async fn part_of_a_list_a_sort_cut_off_isnt_current() {
     let (mut app, temp) = sorting_app("", "");
     flag(&temp, "partial");
     flag(&temp, "hold");
-    app.load_view();
-    drain_until(&mut app, |app| !app.view.items.is_empty()).await;
-    assert_eq!(app.rows_unsure(), Some(ROWS_PARTIAL));
+    app.list.load();
+    drain_until(&mut app, |app| !app.list.view().items.is_empty()).await;
+    assert_eq!(app.list.rows_unsure(), Some(ROWS_PARTIAL));
 
     sort_by(&mut app, "down");
-    assert_eq!(app.rows_unsure(), Some(ROWS_OUTDATED));
+    assert_eq!(app.list.rows_unsure(), Some(ROWS_OUTDATED));
     sort_by(&mut app, "name");
-    assert_eq!(app.rows_unsure(), Some(ROWS_PARTIAL), "only some rows");
+    assert_eq!(app.list.rows_unsure(), Some(ROWS_PARTIAL), "only some rows");
 
     unflag(&temp, "partial");
     unflag(&temp, "hold");
     listed(&mut app).await;
-    assert!(app.rows_unsure().is_none());
+    assert!(app.list.rows_unsure().is_none());
 }
 
 #[tokio::test]
@@ -805,7 +824,7 @@ async fn the_details_command_is_given_what_the_sort_set() {
     sort_by(&mut app, "up");
     drain_until(&mut app, |app| {
         let by = |item: &crate::item::Item| item.text("by") == Some("up");
-        !app.view.listing && app.view.items.iter().all(by)
+        !app.list.view().listing && app.list.view().items.iter().all(by)
     })
     .await;
 }
@@ -820,7 +839,10 @@ async fn going_to_the_same_view_with_what_the_sort_set_opens_another() {
     // What's on screen wasn't opened with it, whatever the sort set.
     run_named(&mut app, "there");
     assert_eq!(app.back.len(), 1);
-    assert_eq!(app.view.args, [("order".to_string(), "down".to_string())]);
+    assert_eq!(
+        app.list.view().args,
+        [("order".to_string(), "down".to_string())]
+    );
     assert_eq!(sort_name(&app), None);
 }
 
@@ -828,7 +850,7 @@ async fn going_to_the_same_view_with_what_the_sort_set_opens_another() {
 async fn switching_sorts_stops_the_listing_in_progress() {
     let (mut app, temp) = sorting_app("", "");
     flag(&temp, "spawn");
-    app.load_view();
+    app.list.load();
     let child = || std::fs::read_to_string(temp.path().join("child")).unwrap_or_default();
     drain_until(&mut app, |_| child().ends_with('\n')).await;
     let child: i32 = child().trim().parse().unwrap();
@@ -840,7 +862,7 @@ async fn switching_sorts_stops_the_listing_in_progress() {
     drain_until(&mut app, |_| !alive(child)).await;
     listed(&mut app).await;
     assert_eq!(shown(&app), ["cat", "bee", "ant"]);
-    assert!(app.rows_unsure().is_none());
+    assert!(app.list.rows_unsure().is_none());
     assert!(app.errors.is_empty());
 }
 
@@ -849,23 +871,27 @@ async fn the_cursor_and_selection_follow_a_vars_sort_as_they_do_a_reload() {
     let (mut app, temp) = sorting_app("", "");
     open(&mut app).await;
     sort_by(&mut app, "down");
-    assert_eq!(app.current_item().unwrap().id, "bee", "the old top row");
+    assert_eq!(
+        app.list.current_item().unwrap().id,
+        "bee",
+        "the old top row"
+    );
     listed(&mut app).await;
-    assert_eq!(app.current_item().unwrap().id, "cat", "the new one");
+    assert_eq!(app.list.current_item().unwrap().id, "cat", "the new one");
 
     // A cursor that was moved stays on its item,
-    app.rows.step(1);
-    app.toggle_select();
+    app.list.step(1);
+    app.list.toggle_select();
     sort_by(&mut app, "up");
     listed(&mut app).await;
-    assert_eq!(app.current_item().unwrap().id, "bee");
-    assert!(app.view.marked.contains("bee"));
+    assert_eq!(app.list.current_item().unwrap().id, "bee");
+    assert!(app.list.view().marked.contains("bee"));
 
     // and what isn't listed any more leaves the selection.
     flag(&temp, "short");
     sort_by(&mut app, "down");
     listed(&mut app).await;
-    assert!(app.view.marked.is_empty());
+    assert!(app.list.view().marked.is_empty());
     assert_eq!(app.lost_selected(), Some(1));
 }
 
@@ -883,7 +909,7 @@ async fn a_vars_sort_and_the_listed_filter_each_keep_the_other() {
     assert_eq!(shown(&app), ["ant", "cat"]);
     press(&mut app, KeyCode::Char('u'));
     listed(&mut app).await;
-    assert_eq!(app.filter_text(), "a");
+    assert_eq!(app.list.filter_text(), "a");
     assert_eq!(listings(&temp), ["[]", "down[]", "down[a]", "up[a]", "[a]"]);
 
     // Either one makes rows outdated, and both must be theirs again.
@@ -891,9 +917,9 @@ async fn a_vars_sort_and_the_listed_filter_each_keep_the_other() {
     sort_by(&mut app, "down");
     filter_by(&mut app, "");
     sort_by(&mut app, "name");
-    assert!(app.rows_unsure().is_some());
+    assert!(app.list.rows_unsure().is_some());
     filter_by(&mut app, "a");
-    assert!(app.rows_unsure().is_none());
+    assert!(app.list.rows_unsure().is_none());
     unflag(&temp, "hold");
     listed(&mut app).await;
 }
@@ -914,7 +940,7 @@ async fn a_score_command_runs_once_per_switch_with_the_vars_in_effect() {
     let (mut app, temp) = sorting_app("", "");
     open(&mut app).await;
     let scored = || std::fs::read_to_string(temp.path().join("scores")).unwrap_or_default();
-    let settled = |app: &App| !app.view.listing && app.view.scoring.is_none();
+    let settled = |app: &App| !app.list.view().listing && app.list.view().scoring.is_none();
 
     for expected in [
         // From a sort that changes no vars,

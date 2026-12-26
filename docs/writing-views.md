@@ -504,8 +504,8 @@ them freely. JSON whole numbers are ints. Portal adds two functions, since CEL h
 
 Expressions are checked when the view loads, and a mistake is reported with its
 place, such as `views.repos.table.columns[1].elements[0].format`. One that fails
-when a row is prepared shows `⚠` in the cell and is listed once in the errors
-(`e`), and the rest of the screen carries on.
+when a row is prepared shows `⚠` in the cell and is listed in the errors (`e`)
+once for each time a view is opened, and the rest of the screen carries on.
 
 A column is one element or `elements`, not both. `joiner` is for `elements`
 only.

@@ -331,7 +331,7 @@ open = { run = "true", help = "Open" }
     .unwrap();
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;
-    assert!(app.view.items.is_empty());
+    assert!(app.list.view().items.is_empty());
 
     press(&mut app, KeyCode::Char('a'));
     let menu = app.menu().expect("the action picker opened");
@@ -467,7 +467,8 @@ command = "true"
     )
     .unwrap();
     let mut app = App::new(config, None, None);
-    app.keymap
+    app.list
+        .keymap_mut()
         .insert(keymap::parse_key("<C-e>").unwrap(), Action::ShowErrors);
 
     press(&mut app, KeyCode::Char('a'));
@@ -767,7 +768,7 @@ command = "true"
 /// list.
 fn keys_not_in_picker(app: &mut App) -> std::collections::BTreeSet<String> {
     let mut missing: std::collections::BTreeSet<String> =
-        app.keymap.keys().map(keymap::key_display).collect();
+        app.list.keymap().keys().map(keymap::key_display).collect();
     app.open_action_menu();
     for (_, keys) in offered(app) {
         for key in keys.split(" / ") {
@@ -903,5 +904,5 @@ async fn an_empty_list_offers_and_runs_the_view_actions_that_need_no_item() {
     cycle_to_tab(&mut app, "Item");
     assert_eq!(offered(&app), [("Go up".into(), "h / <Enter>".into())]);
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.view.config.name, "w");
+    assert_eq!(app.list.view().config.name, "w");
 }

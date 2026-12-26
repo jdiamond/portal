@@ -19,7 +19,6 @@ use crate::config::{DetailsLoad, ListFormat, SortBy, ViewConfig, set_var};
 use crate::expr::{Element, Rendered, Reports, Row};
 use crate::item::Item;
 use crate::process::{self, Running};
-use crate::search::SearchDirection;
 use crate::sort::{self, SortKey};
 use crate::updates::{self, UpdateSender, Wake};
 
@@ -105,18 +104,6 @@ pub(crate) struct UpdateOutcome {
     pub invalidations: Vec<Invalidation>,
 }
 
-/// What to restore on returning to a view.
-#[derive(Debug, Default)]
-pub(crate) struct Place {
-    pub filter: String,
-    /// The active incremental search query, if any.
-    pub search: String,
-    /// Which way that search ran, for repeating it with `n`/`N`.
-    pub search_direction: SearchDirection,
-    /// The item the cursor was moved to, if it was.
-    pub cursor: Option<String>,
-}
-
 /// A row the cursor is to be put on.
 pub(crate) struct Sought {
     pub id: String,
@@ -143,11 +130,10 @@ pub struct View {
     /// The row to put the cursor on once the list has it. Dropped when the
     /// list has ended.
     pub(crate) sought: Option<Sought>,
-    /// An action changed what it lists while it was off screen, its own or
-    /// another view's, so the list command is to run again when it's next shown.
+    /// An action changed what it lists, its own or another view's, so the list
+    /// command is to run again once it's on screen, which is at once for the one
+    /// that is.
     pub(crate) reload_on_return: bool,
-    /// Where the user was when they last left.
-    pub(crate) place: Place,
     /// The IDs of the rows the user has selected. All of them are listed, but
     /// for any a new list hasn't come to yet.
     pub(crate) marked: HashSet<String>,
@@ -326,7 +312,6 @@ impl View {
             args,
             sought: None,
             reload_on_return: false,
-            place: Place::default(),
             marked: HashSet::new(),
             anchor: None,
             acted_on: HashSet::new(),

@@ -402,35 +402,24 @@ An `app(toml)` helper for the 63 places that end in
 
 ### decompose-app — Give what belongs to one open view a type of its own
 
-`App` has 33 fields and 137 methods, and any method can change any field. A map of
-which method touches which field shows why: `App` holds the rows, cursor, filter,
-search, and keys of the view on screen, and packs and unpacks them by hand
-whenever another is shown. Views off screen then follow rules of their own.
+`App` holds too much that any of its methods can change. What belongs to the view
+on screen or to one off it is `List`'s; what is left is how views are opened and
+listed to choose from, and what is shared between them.
 
 Spreading `impl App` over files would hide that, not fix it. A type earns its
 place by owning state and rules, and none is given `&mut App`. The aim is parts
 that can be read and reviewed alone; the total hardly shrinks. In order, each step
 its own change that leaves everything working:
 
-4. **`list.rs`**: `List` is one open view as the user sees it, with its `View`,
-   `Rows`, filter, search, keymap, and column widths. Showing another view swaps
-   one for another, and taking in updates is the same on and off screen. `Prompt`
-   loses where a search started. A list command that can't start says so with the
-   same update as one that failed. The local branch `list-prototype` has all of
-   this working, from before steps 1 to 3, with `app.rs` at 2,174 lines from 2,849.
-   There `App` still reaches into `List` a lot; hide more of it. Two things to
-   know: a view comes back exactly as it was left, and placing the rows of a long
-   sorted list as they arrive costs as much off screen as on (3.3 s for a million,
-   where it was 0.5 s), so look at placing them only when shown.
-5. **One filter**: the filter text is in `App` and also in the view's var where the
-   list command filters. Keep one. `cli.rs` builds the same matcher as the list
+5. **One filter**: the filter text is in `List` and also in the view's var where
+   the list command filters. Keep one. `cli.rs` builds the same matcher as the list
    does; share it.
 6. **`open_lists.rs`**: `OpenLists` owns the open views, the configs read, and `back`
    and `forward`, which are only right together.
 7. Optional: the theme in use and the one to go back to as a `ThemeChoice`, and
    pickers as functions that return an `ActionMenu`.
 
-`steady-rows` goes well right after step 4, as it would then all be in `List`.
+`steady-rows` would now be a change to `List`, and to how `Rows` places them.
 
 Looked at and left alone: `dispatch_action`, which reads as a table; `Popups`,
 `Prompt`, `ActionMenu`, `Rows`, and how `View` replaces a list; `config.rs` and
@@ -950,6 +939,12 @@ for each view that sends copies of its rows.
   `src/terminal.rs`. Neither sees `App`: errors come back in the result, and
   `App` reports them. What runs background actions stayed, as it mostly keeps
   the view's own count of them
+- `list-module` — a step of `decompose-app`: `List` in `src/list.rs` is one open
+  view as the user sees it, and showing another swaps one for another. It takes
+  in updates the same way on screen and off, and hands `App` only what matters
+  wherever it happened. A view come back to is exactly as it was left. Rows that
+  arrive off screen are placed when it's next shown: placing them as they come
+  made a million sorted rows take 3.3 s to read while away, in place of 0.5 s
 
 ## Rejected (don't re-litigate)
 

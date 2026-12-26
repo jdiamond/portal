@@ -79,7 +79,7 @@ const THREE: &str = "charlie\nalpha\nbravo\n";
 const FOUR_NOW: &str = "charlie\nalpha\nbravo\naardvark\n";
 
 fn under_cursor(app: &App) -> &str {
-    &app.current_item().expect("the cursor is on a row").id
+    &app.list.current_item().expect("the cursor is on a row").id
 }
 
 /// List again with a new top row, and say where that leaves the cursor.
@@ -190,7 +190,7 @@ async fn a_list_that_was_emptied_is_followed_from_the_top_again() {
     let (mut app, temp) = listed_names(THREE).await;
     press(&mut app, KeyCode::Char('j'));
     reload_with(&mut app, &temp, "").await;
-    assert!(app.view.items.is_empty());
+    assert!(app.list.view().items.is_empty());
     reload_with(&mut app, &temp, THREE).await;
     assert_eq!(under_cursor(&app), "alpha");
 }
@@ -236,13 +236,20 @@ async fn coming_back_to_a_row_the_filter_now_leaves_out_moves_to_the_top() {
     press(&mut app, KeyCode::Enter);
     type_keys(&mut app, "jl");
     wait_for_lists(&mut app).await;
-    // As details arriving while the view is away would.
-    let view = app
-        .other_views
-        .iter_mut()
-        .find(|view| view.config.name == "v");
-    let item = &mut view.unwrap().items[1];
-    item.set_value("name", serde_json::Value::String("bee".into()));
+    // Details arrive while the view is away.
+    let away = app.other_lists.iter().map(List::view);
+    let view = away
+        .into_iter()
+        .find(|view| view.config.name == "v")
+        .unwrap();
+    let mut patch = Item::new(view.items[1].id.clone());
+    patch.set_value("name", serde_json::Value::String("bee".into()));
+    let details = StatusUpdate::DetailsFinished {
+        id: patch.id.clone(),
+        result: Ok(Some(patch)),
+    };
+    view.action_tx.send(details).unwrap();
+    app.drain_status();
     type_keys(&mut app, "[");
     assert_eq!(under_cursor(&app), "1");
 }
@@ -256,7 +263,7 @@ async fn a_new_order_keeps_a_cursor_that_is_not_held_on_the_top_row() {
 }
 
 // A filter that hides every row hides the cursor's too, so clearing it shows
-// where the cursor was left: on the first item listed, if it was forgotten.
+// where the cursor was left.
 
 #[tokio::test]
 async fn a_view_come_back_to_has_no_cursor_from_the_one_left() {
@@ -267,7 +274,7 @@ async fn a_view_come_back_to_has_no_cursor_from_the_one_left() {
     wait_for_lists(&mut app).await;
     type_keys(&mut app, "jj[");
     press(&mut app, KeyCode::Esc);
-    assert_eq!(under_cursor(&app), "charlie");
+    assert_eq!(under_cursor(&app), "alpha", "where this view's was");
 }
 
 #[tokio::test]
@@ -287,7 +294,103 @@ async fn a_new_order_puts_a_cursor_left_on_a_hidden_row_back_on_one_that_shows()
     type_keys(&mut app, "=an");
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Char('j'));
-    app.rows.put(2);
+    app.list.rows_mut().put(2);
     press(&mut app, KeyCode::Char('s'));
     assert_eq!(under_cursor(&app), "1", "the top row");
+}
+
+#[tokio::test]
+async fn a_view_come_back_to_leaves_a_cursor_that_is_not_held_where_it_was() {
+    let (mut app, temp) = listed_names(THREE).await;
+    // A search cancelled after a row arrived above the one it started on
+    // leaves the cursor below the top, though nothing holds it there.
+    press(&mut app, KeyCode::Char('/'));
+    reload_with(&mut app, &temp, FOUR_NOW).await;
+    press(&mut app, KeyCode::Esc);
+
+    type_keys(&mut app, "l");
+    wait_for_lists(&mut app).await;
+    type_keys(&mut app, "[");
+
+    assert_eq!(under_cursor(&app), "alpha");
+    assert!(!app.list.rows().is_held());
+}
+
+#[tokio::test]
+async fn a_view_come_back_to_has_its_search_and_column_widths() {
+    let (mut app, _temp) = listed_names(THREE).await;
+    // No default key searches backward.
+    app.dispatch_action(Action::SearchBackward);
+    type_keys(&mut app, "br");
+    press(&mut app, KeyCode::Enter);
+    // As a row scrolled past would have left them.
+    app.list.widest_content(vec![30]);
+
+    type_keys(&mut app, "l");
+    wait_for_lists(&mut app).await;
+    assert_eq!(app.list.search_text(), "");
+    type_keys(&mut app, "[");
+
+    assert_eq!(app.list.search_text(), "br");
+    assert_eq!(app.list.search_direction(), SearchDirection::Backward);
+    assert_eq!(under_cursor(&app), "bravo");
+    assert_eq!(app.list.widest_content(vec![1]), [30]);
+}
+
+#[tokio::test]
+async fn a_search_still_being_typed_stays_as_far_as_it_got_when_the_view_changes() {
+    let (mut app, _temp) = listed_names(THREE).await;
+    type_keys(&mut app, "/br");
+
+    // No key leaves a view from a prompt.
+    run_named(&mut app, "away");
+    assert!(app.prompt().is_none());
+    wait_for_lists(&mut app).await;
+    type_keys(&mut app, "[");
+
+    assert!(app.prompt().is_none());
+    assert_eq!(app.list.search_text(), "br");
+    assert_eq!(under_cursor(&app), "bravo");
+    // The next search starts from here, and not from where that one did.
+    type_keys(&mut app, "/");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(under_cursor(&app), "bravo");
+    assert_eq!(app.list.search_text(), "br");
+}
+
+#[tokio::test]
+async fn a_reload_that_ends_while_away_and_drops_the_cursors_row_keeps_its_place() {
+    let (mut app, temp) = listed_names("charlie\nalpha\nbravo\ndelta\n").await;
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(under_cursor(&app), "bravo");
+    std::fs::write(temp.path().join("list"), "charlie\nalpha\ndelta\n").unwrap();
+    flag(&temp, "hold");
+    app.dispatch_action(Action::Reload);
+
+    type_keys(&mut app, "l");
+    unflag(&temp, "hold");
+    wait_for_lists(&mut app).await;
+    type_keys(&mut app, "[");
+
+    assert_eq!(under_cursor(&app), "charlie", "the second row still");
+    assert!(app.list.rows().is_held());
+}
+
+#[tokio::test]
+async fn rows_that_arrive_off_screen_are_placed_once_the_view_is_shown() {
+    let (mut app, temp) = names_app(THREE, "");
+    flag(&temp, "hold");
+    app.list.load();
+    type_keys(&mut app, "l");
+    unflag(&temp, "hold");
+    wait_for_lists(&mut app).await;
+
+    let left = &app.other_lists[0];
+    assert_eq!(left.view().items.len(), 3, "taken in all the same");
+    assert!(left.filtered_indices().is_empty(), "not sorted while away");
+
+    type_keys(&mut app, "[");
+    assert_eq!(shown(&app), ["alpha", "bravo", "charlie"]);
+    assert_eq!(under_cursor(&app), "alpha", "following the top row");
+    assert!(!app.list.rows().is_held());
 }

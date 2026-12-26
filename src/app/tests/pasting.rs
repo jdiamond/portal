@@ -23,15 +23,18 @@ fn the_list_follows_a_paste_as_it_does_typing() {
     press(&mut app, KeyCode::Char('='));
     app.take_redraw();
     paste(&mut app, "be\n");
-    assert_eq!((app.filter_text(), shown(&app)), ("be", vec!["bee"]));
+    assert_eq!((app.list.filter_text(), shown(&app)), ("be", vec!["bee"]));
     assert!(app.take_redraw());
     press(&mut app, KeyCode::Enter);
-    assert_eq!((app.filtering(), app.filter_text()), (false, "be"));
+    assert_eq!((app.filtering(), app.list.filter_text()), (false, "be"));
 
     let mut app = searchable_app(&["ant", "bee", "cat"]);
     press(&mut app, KeyCode::Char('/'));
     paste(&mut app, "cat\r");
-    assert_eq!((app.search_text(), app.list_selected()), ("cat", 2));
+    assert_eq!(
+        (app.list.search_text(), app.list.list_selected()),
+        ("cat", 2)
+    );
 }
 
 #[test]
@@ -41,7 +44,7 @@ fn a_paste_goes_in_at_the_text_cursor() {
     press(&mut app, KeyCode::Left);
     paste(&mut app, "bc");
     assert_eq!(app.typed(), Some("abcd"));
-    assert_eq!(app.filter_text(), "abcd");
+    assert_eq!(app.list.filter_text(), "abcd");
 }
 
 #[tokio::test(start_paused = true)]
@@ -74,8 +77,8 @@ fn a_paste_in_the_list_does_nothing() {
     paste(&mut app, "j =be\rq");
     assert!(app.running && !app.take_redraw());
     assert!(app.prompt().is_none() && app.menu().is_none());
-    assert_eq!((app.list_selected(), app.filter_text()), (0, ""));
-    assert!(app.view.marked.is_empty());
+    assert_eq!((app.list.list_selected(), app.list.filter_text()), (0, ""));
+    assert!(app.list.view().marked.is_empty());
 }
 
 #[test]
@@ -105,8 +108,8 @@ fn a_paste_is_added_to_a_pickers_query_and_runs_nothing() {
     let (mut app, _temp) = menu_app("");
     let mut item = Item::new("alpha");
     item.set_value("name", serde_json::Value::String("alpha".into()));
-    app.view.upsert_item(item);
-    app.recompute_cache();
+    app.list.view_mut().upsert_item(item);
+    app.list.recompute_cache();
     app.dispatch_action(Action::ActionMenu);
     press(&mut app, KeyCode::Down);
     paste(&mut app, "re\nmove\r\n");

@@ -144,6 +144,11 @@ impl Rows {
         self.rows_on_screen.set(rows);
     }
 
+    /// Take as many rows to fit as another's, which was on the same screen.
+    pub(crate) fn fit_as(&self, other: &Rows) {
+        self.rows_on_screen.set(other.rows_on_screen.get());
+    }
+
     /// How many rows make a screenful, which is one until it has been drawn.
     pub(crate) fn screenful(&self) -> usize {
         self.rows_on_screen.get().max(1)
