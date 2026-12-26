@@ -540,6 +540,21 @@ impl View {
         args
     }
 
+    /// What an expression sees in this view, where `args` are its
+    /// `current_args`.
+    pub(crate) fn scope<'a>(
+        &'a self,
+        item: Option<&'a Item>,
+        args: &'a [(String, String)],
+    ) -> Scope<'a> {
+        Scope {
+            item,
+            view: &self.config.name,
+            vars: &self.config.vars,
+            args,
+        }
+    }
+
     /// What the title bar calls the view: its `title` for the vars in effect,
     /// or its label where it has none, or where that fails, which is reported,
     /// or comes to nothing. It is asked for on every turn of the main loop, so
@@ -556,13 +571,7 @@ impl View {
         {
             return titled.text.clone();
         }
-        let scope = Scope {
-            item: None,
-            view: &self.config.name,
-            vars: &self.config.vars,
-            args: &args,
-        };
-        let text = match title.evaluate(&scope) {
+        let text = match title.evaluate(&self.scope(None, &args)) {
             // As in a cell, a tab would take no room and join what it parts.
             Ok(text) => Some(text.replace('\t', " ")).filter(|text| !text.trim().is_empty()),
             Err(message) => {

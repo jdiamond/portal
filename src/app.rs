@@ -23,7 +23,7 @@ use crate::config::{
     Config, DEFAULT_THEME, DefaultMode, FilterOn, ViewEntry, ViewOrigin, ViewStartupAction,
     check_set, declared_vars,
 };
-use crate::expr::{Argument, Scope, var_values};
+use crate::expr::{Argument, var_values};
 use crate::keymap::{
     self, Action, ActionConfig, ActionKind, CommandConfig, GotoConfig, RunOn, ShellMode,
 };
@@ -1010,12 +1010,7 @@ impl App {
         self.lists.shown_mut().hold();
         let name = item.display_name().to_string();
         let view = self.lists.shown().view();
-        let text = match value.evaluate(&Scope {
-            item: Some(&item),
-            view: &view.config.name,
-            vars: &view.config.vars,
-            args: &view.current_args(),
-        }) {
+        let text = match value.evaluate(&view.scope(Some(&item), &view.current_args())) {
             Ok(text) => text,
             Err(message) => {
                 return self.report(name, anyhow::anyhow!("copy: {message}"));
@@ -1040,12 +1035,8 @@ impl App {
             return;
         }
         let view = self.lists.shown().view();
-        let scope = Scope {
-            item,
-            view: &view.config.name,
-            vars: &view.config.vars,
-            args: &view.current_args(),
-        };
+        let args = view.current_args();
+        let scope = view.scope(item, &args);
         // One written in the global keys couldn't be checked against the view.
         let values =
             check_set(set, &view.config).and_then(|()| var_values(set, &view.config.vars, &scope));
@@ -1086,13 +1077,8 @@ impl App {
     fn ask(&mut self, question: &Argument, action: &CommandConfig, targets: Vec<usize>) {
         let item = self.lists.shown().item_asked_about(&targets).cloned();
         let view = self.lists.shown().view();
-        let scope = Scope {
-            item: item.as_ref(),
-            view: &view.config.name,
-            vars: &view.config.vars,
-            args: &view.current_args(),
-        };
-        match question.ask(&scope, targets.len()) {
+        let args = view.current_args();
+        match question.ask(&view.scope(item.as_ref(), &args), targets.len()) {
             Ok(question) => {
                 // What it runs on is decided now, whatever the answer takes.
                 self.popups.open(Popup::Confirm(Confirm {
@@ -1478,16 +1464,10 @@ impl App {
         if item.is_none() && goto.needs_item() {
             return;
         }
-        let here = self.lists.shown().view().config.clone();
-        let current = self.lists.shown().view().current_args();
-        let scope = Scope {
-            item: item.as_ref(),
-            view: &here.name,
-            vars: &here.vars,
-            args: &current,
-        };
+        let here = self.lists.shown().view();
+        let current = here.current_args();
         let name = view
-            .evaluate(&scope)
+            .evaluate(&here.scope(item.as_ref(), &current))
             .and_then(|name| match name.is_empty() {
                 true => Err("gave no name".to_string()),
                 false => Ok(name),
@@ -1495,7 +1475,7 @@ impl App {
         let name = match name {
             Ok(name) => name,
             Err(message) => {
-                return self.report(here.name.clone(), anyhow::anyhow!("view: {message}"));
+                return self.report(here.config.name.clone(), anyhow::anyhow!("view: {message}"));
             }
         };
         let target = match self.lists.view_config(&name, &self.config) {
@@ -1509,6 +1489,7 @@ impl App {
             );
             return self.report(name, error);
         }
+        let scope = self.lists.shown().view().scope(item.as_ref(), &current);
         let args = match var_values(with, &target.vars, &scope) {
             Ok(args) => args,
             Err(message) => {

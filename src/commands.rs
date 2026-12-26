@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::expr::Scope;
 use crate::item::{FieldValue, Item};
 use crate::keymap::{CommandConfig, Refresh};
 use crate::process::{self, Foreground};
@@ -103,12 +102,7 @@ fn invalidation(
     };
     let args = view.current_args();
     let ids = item_ids
-        .evaluate_ids(&Scope {
-            item: Some(item),
-            view: &view.config.name,
-            vars: &view.config.vars,
-            args: &args,
-        })
+        .evaluate_ids(&view.scope(Some(item), &args))
         .map_err(|message| format!("invalidates.item: {message}"))?;
     Ok(Some(Invalidation {
         view: invalidates.view.clone(),
