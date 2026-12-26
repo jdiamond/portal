@@ -65,6 +65,20 @@ view again, with `root` set by the [`view` action](actions.md#going-to-another-v
 The title bar shows the full path of the root, as `Directories: /home/ada/code`.
 `[` comes back, and `]` goes forward again.
 
+Hidden directories, those whose names start with a dot, are left out. `.` shows
+them and leaves them out again, and the title then ends with `(with hidden)`.
+That sets the `hidden` var, which `l` and `h` pass on. To start with them shown:
+
+```toml
+[views.dirs.vars]
+hidden = true
+```
+
+The `skip` var names other directories to leave out, with everything in them. It
+starts as `.git`, `node_modules`, `target`, and `~/Library`, and a list of your
+own replaces it, so keep `.git` in it to leave the inside of each repository's
+out while hidden directories are showing.
+
 ## `git-worktrees`
 
 `w` on a repository in `git-repos` goes here, to look over its worktrees and

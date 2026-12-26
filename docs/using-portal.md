@@ -161,7 +161,8 @@ so nothing reorders the rows later. With the list already ended, that is all
 `Esc` does.
 
 A stopped list stays stopped, however far you scroll, until you ask for more
-with `G`, a reload, or a new filter or `vars` sort. Its command isn't killed, so
+with `G`, a reload, or a new filter, `vars` sort, or [`set`
+action](actions.md#setting-the-views-vars). Its command isn't killed, so
 it may keep working until it next has something to print, and that row still
 turns up. After that it waits, as a lazy one does, once it has filled the pipe
 to Portal. A dropped list's command is killed, so where the rows are only part of

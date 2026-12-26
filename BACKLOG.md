@@ -170,45 +170,15 @@ that is its own item.
 Also decide then: what an expression sees when there is no current item (`item` is
 `null` now, and an expression that reads it isn't run).
 
-### set-action — An action that changes the view's vars
+### sort-setting — An action that sets the sort and the columns
 
-A fourth kind of action, `set`, beside `run`, `view`, and `copy`. It sets vars of
-the view on screen, each to text or an expression, as `with` does for another
-view. It only sets: that an action toggles is in its name and its expression.
-
-```toml
-[vars]
-hidden = false
-
-[actions]
-toggle_hidden = { set = { hidden = "{!vars.hidden}" }, help = "Show or hide hidden directories" }
-```
-
-The list command reads the var, so Portal knows nothing of what it means, and a
-changed one lists again. Rows listed for other vars are `outdated` already (see
-`list-sort` under Done). The first use is hidden directories in `dirs`.
-
-A view can say what is in effect with its `title` (see `title-format` under
-Done). A var keeps the type of its default (see `typed-vars`), so a toggle can
-use `!`.
-
-Decided:
-
-- A `set` for a var the view doesn't declare is an error at load, as is one for
-  its `filter_var`, or for a var that one of its sorts sets.
-- The values set are kept beside what the view was opened with, as the filter is,
-  so they are no step in the history. `back` and `forward` keep them, a view gone
-  to gets only what `with` passes, and an action that goes to the view you are in
-  puts back what it asks for.
-- To go through three values, write the expression, or an action for each. A list
-  of values to cycle through was turned down: it made `set` mean more than set.
-
-Later, if wanted: setting the sort, and the columns shown, which need names
-first. Hiding a column saves room, not work: the details command still runs whole.
+Later, if wanted: a `set` action (see `set-action` under Done) sets vars only.
+It could set the sort, and the columns shown, which need names first. Hiding a
+column saves room, not work: the details command still runs whole.
 
 ### presets — Name what an action sets
 
-After `set-action`, once a view repeats the same `set` or wants to cycle through a
+Once a view repeats the same `set` or wants to cycle through a
 few. A preset is what such an action sets, with a name:
 
 ```toml
@@ -249,7 +219,7 @@ header = "Stash"
 min_terminal_width = 100
 ```
 
-This is apart from `set-action` and `presets`: those choose the columns, and the
+This is apart from `sort-setting` and `presets`: those choose the columns, and the
 width decides which of them fit, so resizing never undoes a choice. A column
 shown only *below* some width would allow a shorter form of others; wait for a
 view that wants it.
@@ -925,6 +895,13 @@ for each view that sends copies of its rows.
   own that stay longer than the filter and the position, and `outdated` isn't
   dimmed, being a warning. Counts beside the filter, as `Filter: abc (12 of 32)`,
   were turned down: two pieces saying `x of y` would mean different things
+- `set-action` — a fourth kind of action, `set`, sets vars of the view on screen
+  to text or expressions, all of them or none, and lists again if any changed.
+  It only sets: that an action toggles is in its name and its expression. A list
+  of values to cycle through was turned down, since it made `set` mean more than
+  set: write the expression, or an action for each. What is set is kept beside
+  what the view was opened with, as the filter is, so it is no step in the
+  history. The first use is hidden directories in `dirs`
 - `title-format` — a view says its own `title`, literal text or an expression
   over its `vars`, and without one the title is its `label`. Portal no longer
   adds what the view was opened with, as it can't know which values matter or how

@@ -2,7 +2,7 @@
 
 What a view lets you do with its items, and what happens when you do.
 
-There are three kinds of action, by which of these keys it has. It has exactly
+There are four kinds of action, by which of these keys it has. It has exactly
 one:
 
 | Key | What the action does |
@@ -10,6 +10,7 @@ one:
 | `run` | Runs a shell command; see [running a command](#running-a-command) |
 | `view` | Goes to another view; see [going to another view](#going-to-another-view) |
 | `copy` | Copies text to the clipboard; see [copying a field](#copying-a-field) |
+| `set` | Sets vars of the view; see [setting the view's vars](#setting-the-views-vars) |
 
 Any of them can have `help`, its label in the action picker. The other options
 belong to one kind, and are an error on another.
@@ -31,8 +32,9 @@ previous one, wrapping around. Switching tabs keeps the typed query and resets
 the selection to the top match. Keys shown beside actions come from your keymap,
 and unbound actions such as `unsort` appear with no key hint. Choosing an action
 does what its key does. With no current item, such as in an empty list, the
-**Item** tab holds only the [`view` actions](#going-to-another-view) that read
-none, such as the one that goes up from a directory. The keys that open the
+**Item** tab holds only the [`view`](#going-to-another-view) and
+[`set`](#setting-the-views-vars) actions that read none, such as the one that
+goes up from a directory. The keys that open the
 picker aren't listed in it, and nor is `default_action`'s `Enter` in a view with
 no default, where it opens the picker too. `Shift+Enter` opens the same picker
 in terminals that can tell it apart from `Enter`, such as Ghostty, kitty, and
@@ -126,6 +128,50 @@ the error log. Bind it with a key like
 any view action, use it as `default_action`, or choose it from the action
 picker's **Item** tab. There is no default key.
 
+## Setting the view's vars
+
+An action with `set` gives [vars](writing-views.md#variables) of the view on
+screen new values, each of them literal text or one CEL expression in curlies,
+like a `with` value, seeing `item` and the view's `vars` as a `with` value does:
+
+```toml
+[vars]
+hidden = false
+
+[actions]
+toggle_hidden = { set = { hidden = "{!vars.hidden}" }, help = "Show or hide hidden directories" }
+
+[keybindings]
+"." = "toggle_hidden"
+```
+
+`set` only sets: a toggle is an expression that says the opposite of what the var
+holds. A var keeps the type of its default, so `!vars.hidden` works however
+often it was set. To go through three values, write the expression, or an action
+for each.
+
+All the values are worked out from the vars as they are, and then set together,
+so `{ a = "{vars.b}", b = "{vars.a}" }` swaps two. If any of them fails, such as
+one that comes to `null`, a list, or text that doesn't fit the var's type,
+nothing is set and the [error log](using-portal.md#the-error-log) says why. A
+value that changes a var [lists the view again](writing-views.md#refreshing), as
+a sort that sets vars does, and setting what is set already runs nothing.
+
+A `set` action needs a current item only if a value reads `item`, and never runs
+over several rows. Without `help`, the action picker describes one bound
+straight to a key by its vars, such as `Set hidden`. It can't set a var the
+view doesn't declare, its `filter_var`, or a var that one of its
+[sorts](writing-views.md#letting-the-list-command-sort) sets. That is checked
+when the view loads, except for an action in the global `[keybindings]`, which
+is checked when it's used.
+
+What is set stays with the view for as long as it is open, and is not a step in
+the history: `[` and `]` return to a view as you left it. A view you go to gets
+only what `with` passes, so to keep a setting, pass it on, as `with = { hidden =
+'{vars.hidden}' }` does. A view listed afresh has nothing set. An action that
+goes to the view you are in, opened with the same values, puts back the vars
+that its `with` names, and leaves the rest as set.
+
 ## Asking first
 
 An action with `confirm` puts a question over the list before it runs, and runs
@@ -182,8 +228,9 @@ Each name in `with` is a [var](writing-views.md#variables) of the view, and each
 to set it to, written like an [element's](writing-views.md#columns) fields: literal text, or one
 expression in curlies. Here `$repo` is the current item's `path`. An expression
 sees `item`, the current item's fields, and `vars`, the vars of the view you're
-leaving, as it was opened and with what its filter or
-[sort](writing-views.md#letting-the-list-command-sort) has set since. A `with` that reads `item`
+leaving, as it was opened and with what its filter,
+[sort](writing-views.md#letting-the-list-command-sort), or
+[`set` actions](#setting-the-views-vars) have set since. A `with` that reads `item`
 needs a current one, and that needs nothing else does not:
 
 ```toml

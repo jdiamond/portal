@@ -55,8 +55,8 @@ Portal never guesses where you meant to go: it jumps only when a single row
 matches, and with more than one, how often you go to each only orders the list.
 
 With no config, Portal shows the [`dirs`](config/views/dirs.toml) view: every
-directory below the one you're in, leaving out hidden ones, `node_modules`,
-`target`, and `~/Library`. `Enter` goes to the directory under the cursor, `s`
+directory below the one you're in, leaving out hidden ones (until `.` shows
+them), `node_modules`, `target`, and `~/Library`. `Enter` goes to the directory under the cursor, `s`
 sorts by frecency (with zoxide) or by name, `S` opens a picker of the sorts, and
 `v` opens another view.
 
@@ -64,7 +64,7 @@ To leave out other directories, set them in `~/.config/portal/config.toml`:
 
 ```toml
 [views.dirs.vars]
-skip = ["node_modules", "target", "~/Library", "vendor"]
+skip = [".git", "node_modules", "target", "~/Library", "vendor"]
 ```
 
 ## A view of your own
@@ -121,8 +121,8 @@ Read a view before you use it: it's a shell script with a few columns around it.
   rows, the bars, and shell integration.
 - [Writing views](docs/writing-views.md): view files, list commands, details,
   refreshing, sorting, and columns.
-- [Actions](docs/actions.md): running commands, copying values, and going to
-  other views.
+- [Actions](docs/actions.md): running commands, copying values, going to other
+  views, and setting a view's vars.
 - [Configuration](docs/config.md): tweaking views, keybindings, themes, and the
   frame.
 

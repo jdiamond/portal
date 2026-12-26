@@ -77,6 +77,16 @@ or a [sort](#letting-the-list-command-sort) sets it, a boolean must be set to `t
 or `false`, and a number to a number, and an expression sees it as one. A list is
 set to a list of one. Commands always get text.
 
+An action can also [set vars of the view on screen](actions.md#setting-the-views-vars),
+such as to toggle what the list command leaves out. A changed var lists the view
+again. The default is what a view starts with, and `config.toml` can give a
+built-in view another one:
+
+```toml
+[views.dirs.vars]
+hidden = true
+```
+
 ## The title
 
 A view's `title` is what the [title bar](using-portal.md#the-title-and-status-bars)
@@ -92,7 +102,8 @@ root = "."
 ```
 
 The expression sees `vars`: the view's vars as it was opened, and with what its
-filter and [sort](#letting-the-list-command-sort) have set since. It has no
+filter, [sort](#letting-the-list-command-sort), and
+[`set` actions](actions.md#setting-the-views-vars) have set since. It has no
 `item`. Without a `title`, or where it comes to blank text, the title bar shows
 the `label`. Lists and messages always use the label. Two views of the same file
 opened with different values therefore look alike in the title bar unless
@@ -275,7 +286,8 @@ reads no further to find it. As on a reload, rows no longer listed leave the
 selection, so a new filter can drop selected rows, and
 the status bar says how many. A
 [sort that sets vars](#letting-the-list-command-sort) lists again in the same
-way, and leaves rows outdated in the same way.
+way, and leaves rows outdated in the same way, as does a
+[`set` action](actions.md#setting-the-views-vars).
 
 A row listed again keeps what it had for any field the new list leaves out,
 which here may be from another filter. For a field that no longer applies,
