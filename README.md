@@ -52,7 +52,8 @@ skip = ["node_modules", "target", "~/Library", "vendor"]
 
 A view needs a command that lists things. Give it an action and you have
 something useful. Save this as `~/.config/portal/views/hosts.toml`, then run
-`portal -v hosts` to connect to the hosts in your SSH config:
+`p -v hosts` ([shell integration](#shell-integration)) to connect to the hosts
+in your SSH config:
 
 ```toml
 [views.hosts]
@@ -74,9 +75,7 @@ their own, all described below. For a fuller view of SSH hosts, see the built-in
 These views are built in, so `portal -v repos` works as it is. To change one,
 copy its file from [`config/views/`](config/views/) to
 `~/.config/portal/views/`, where your copy replaces the built-in one and doesn't
-change when Portal is updated. The same goes for the themes in
-[`config/themes/`](config/themes/), which belong in `~/.config/portal/themes/`.
-For example:
+change when Portal is updated. For example:
 
 ```sh
 mkdir -p ~/.config/portal/views
@@ -88,8 +87,8 @@ Read a view before you use it: it's a shell script with a few columns around it.
 
 | View | Lists | Needs |
 |---|---|---|
-| [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one | |
-| [`repos`](config/views/repos.toml) | Directories and their Git status, `w` goes to a repository's worktrees, `b` to its branches, and `c` to its commits | `git`, `jq` |
+| [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one | Optional: `zoxide`, without which there's no frecency order |
+| [`repos`](config/views/repos.toml) | Repositories and their Git status, `w` goes to a repository's worktrees, `b` to its branches, and `c` to its commits | `git`, `jq`. Optional: `zoxide` for frecency order, `lazygit` for `l`, `yazi` for `y` |
 | [`npm-global`](config/views/npm-global.toml) | Outdated global npm packages, upgraded with `u` | `npm`, `jq` |
 | [`brew`](config/views/brew.toml) | Outdated Homebrew formulae and casks: `u` upgrades the selected ones, `U` all, `o` opens release notes | `brew`, `jq` |
 | [`ssh`](config/views/ssh.toml) | Hosts named in your SSH config and the files it includes: `Enter` connects, `y` copies the name. No host is contacted before that | `ssh`, `jq` |
@@ -110,6 +109,7 @@ folders) for Git repositories. To start on it every time, set
 | `r` | Refresh the current repo's status |
 | `R` | Refresh the status of all repos, or only matching repos while filtering |
 | `l` | Open Lazygit |
+| `y` | Open Yazi |
 | `w` | Go to the repository's [worktrees](#worktrees) |
 | `b` | Go to the repository's [branches](#branches) |
 | `c` | Go to the repository's [commits](#commits) |
@@ -675,9 +675,10 @@ in each view's `[views.NAME.actions]`, or add it to each view through a
 
 `{{field}}` is replaced with the current item's field, here and in `details`.
 Values arrive already shell-quoted, so don't put quotes around a placeholder,
-and a literal `}}` elsewhere in the command is rejected. The variables `ITEM`
-(the `path` field, or else the item's ID) and `ITEM_NAME` are also set. Commands
-run in the `path` directory when an item has one.
+and a literal `}}` elsewhere in the command is rejected. Actions also get the
+variables `ITEM` (the `path` field, or else the item's ID) and `ITEM_NAME`.
+Details and actions run in the `path` directory when an item has one, except a
+handoff, which runs where your shell is.
 
 | Option | Meaning |
 |---|---|
@@ -715,9 +716,10 @@ order shown, or on the current row when none are selected:
 upgrade = { run = "brew upgrade {{name}}", run_on = "selected", refresh = "list" }
 ```
 
-Of the built-in views' actions, fetch and pull in `repos`, deleting in
-`branches`, and upgrading in `brew` and `npm-global` work this way. The rest,
-and `copy` and `view` actions, use the current row.
+Of the built-in views' actions, fetch and pull in `repos` (`f` and `p`),
+deleting in `branches`, and upgrading in `brew` and `npm-global` (`u`) work this
+way. `F` and `P` in `repos` are `"matching"` actions. The rest, and `copy` and
+`view` actions, use the current row.
 
 - The selection stays through sorting, filtering, reloading, and running an
   action. A row that is no longer listed is dropped from it, and the status bar
@@ -756,7 +758,7 @@ CEL expression in curlies, like a `with` value, seeing `item` and the view's
 ```toml
 [views.worktrees.actions]
 copy_branch = { copy = '{item.branch}', help = "Copy branch" }
-copy_sha = { copy = '{item.sha}' }
+copy_head = { copy = '{item.head}' }
 
 [views.worktrees.keybindings]
 "y" = "copy_branch"
@@ -834,11 +836,11 @@ needs a current one, and that needs nothing else does not:
 # Above the directory the view lists, even where it lists nothing.
 up = { view = "dirs", with = { root = '{vars.root + "/.."}' } }
 # The same text each time.
-log = { view = "commits", with = { branch = "main" } }
+log = { view = "commits", with = { rev = "main" } }
 ```
 
-The result must be text or a number: a `null`, such as `item.path` for an item
-without one, or a list, is an error, and you stay where you are.
+The result must be a single value: a `null`, such as `item.path` for an item
+without one, or a list or map, is an error, and you stay where you are.
 
 `select` puts the cursor on an item of the view you go to, once it's listed: the
 ID of the item, as text or an expression like a `with` value. Going up from a
@@ -921,13 +923,15 @@ startup_single_match_action = "open"   # optional; false disables
 ```
 
 The positional argument, such as `portal stickr`, is a startup filter: it
-always narrows the list, best fuzzy match first. When it leaves exactly one
-item, the list command finished without errors, and the effective startup action
-is a `handoff` action without `confirm`, Portal runs it straight away, without
-opening the list or running any details. Zero or several matches open the TUI
-with the filter applied, the cursor on the best match, and the prompt not in
-editing mode. The shortcut happens only at startup; filtering later never runs
-an action.
+narrows the list, best fuzzy match first, or is handed to a
+[list command that filters](#letting-the-list-command-filter). When it leaves
+exactly one item, the list command finished without errors, and the effective
+startup action is a `handoff` action without `confirm`, Portal runs it straight
+away, without opening the list or running any details. Like any handoff, that
+needs [shell integration](#shell-integration). Zero or several matches open the
+TUI with the filter applied and the cursor on the first match, and no filter
+prompt unless [`default_mode`](#searching-and-filtering) is `"filter"`. The
+shortcut happens only at startup; filtering later never runs an action.
 
 `startup_single_match_action` names an action of the view, and is validated
 like `default_action`. Unset falls back to `default_action`;
@@ -949,11 +953,10 @@ the same for one run while still applying the startup filter:
 portal --no-startup-actions stickr
 ```
 
-An action with `confirm` never runs from the startup shortcut, since there is no
-TUI to ask in: Portal opens the list with the filter applied and the single
-matching item as the current one instead. Precedence is CLI flag, global veto, per-view
-`startup_single_match_action` (view file then config overlay), global default,
-then `default_action`. Other action modes always show the list first.
+Where the startup action has `confirm` or another mode, Portal opens the list
+with the single match as the current item instead. Precedence is CLI flag,
+global veto, per-view `startup_single_match_action` (view file then config
+overlay), global default, then `default_action`.
 
 ## Sorting
 
@@ -1077,8 +1080,8 @@ inside the expression (`'{"↑" + string(value)}'`), not around it.
   shown as it is. Without one, the raw value is shown. `null` and `""` show
   nothing, and the element drops out of the row, but `0`, `false`, and empty
   lists show as themselves. A tab shows as a space; copying and commands still
-  get the tab. Booleans have no text of their own: map them with
-  a condition, such as `'{value == true ? "S" : ""}'`.
+  get the tab. A boolean shows as `true` or `false`; to show something else,
+  map it with a condition, such as `'{value == true ? "S" : ""}'`.
 - `class` is one of the [theme classes](#theme), or an expression that gives
   one, or `""` for none.
 
@@ -1121,9 +1124,11 @@ The `repos` view provides these fields:
 | `even` | Boolean: upstream exists and counts are 0/0 |
 | `staged` / `modified` / `untracked` / `conflict` | Booleans from `git status` |
 | `stash` | Stash count (empty if 0) |
+| `worktrees` | Worktrees besides the repository itself (empty if 0) |
 
-Column options: `header` (required when `show_header = true`), `joiner`
-(default `" "`), `width`, `align`. Widths: `"auto"` (as wide as the widest content shown so far, so it grows as you scroll to wider rows and doesn't shrink back until the rows change), `"fill"`
+Column options: `width` (required), `header` (required when `show_header` is
+on, as it is by default), `joiner` (default `" "`), and `align` (`"left"`, the
+default, `"center"`, or `"right"`). Widths: `"auto"` (as wide as the widest content shown so far, so it grows as you scroll to wider rows and doesn't shrink back until the rows change), `"fill"`
 (remaining space), `"pct:N"` with N up to 100, `"min:N"`, `"max:N"`, or an exact integer.
 
 Columns are two cells apart. A view changes that with `column_spacing`, which
@@ -1285,7 +1290,8 @@ A theme is a `[themes.NAME]` table with a `label` to show in the picker and a
 blank label counts as unset). A style
 is `"fg on bg modifiers"`: colors are names like `red` or `lightblue`, hex like
 `#ff0000`, or 256-color numbers, and the modifiers are `bold`, `dim`, `italic`,
-`underline`, `reversed`, and `crossed_out`. A class a theme leaves out is styled
+`underline`, `reversed`, `crossed_out`, `hidden`, `slow_blink`, and
+`rapid_blink`. A class a theme leaves out is styled
 the way the `default` theme styles it, and an empty style leaves a class
 unstyled. A style has at most one color of its own and one after `on`.
 
@@ -1364,8 +1370,9 @@ then `n` again. `n` looks below the cursor, so after `G` loads more rows, press
 
 Press `=` to filter the active view's search fields, and `Enter` to keep the
 filter; it runs nothing. While the prompt is open, `Up` and `Down` move through
-the list, as do `Ctrl+P` or `Ctrl+K` up and `Ctrl+N` or `Ctrl+J` down. `Esc` or
-`Ctrl+C` clears the filter and any active search, and with neither left, the
+the list, as do `Ctrl+P` or `Ctrl+K` up and `Ctrl+N` or `Ctrl+J` down. With no
+prompt open, `Esc` or `Ctrl+C` clears the filter and any active search, and with
+neither left, the
 [selection](#selecting-rows), but while a list is
 [loading](#stopping-a-list-thats-loading), it stops that instead. `clear_filter`
 and `clear_search` are also bindable if you want them cleared separately. `q`
@@ -1425,8 +1432,9 @@ There are two levels, with the same syntax. A view's `[views.NAME.keybindings]` 
 only while it is on screen and take precedence over the global `[keybindings]`,
 which belong in `config.toml`. A global key can name a built-in action such as
 `quit`, an inline shell command, or an action of the view on screen; a view key
-can name its view's actions or built-ins. `false` in place of either turns a key
-off: in a view, a global key too.
+can name its view's actions or built-ins, or hold an inline command too.
+`false` in place of any of these turns a key off: in a view, a global key
+too.
 
 Global keys:
 
@@ -1499,7 +1507,7 @@ both `p` and `portal`. Completions run the starting view's list command (`portal
 complete to `p code/portal`. After `-v` they complete view names, or files once
 what you've typed looks like a path.
 
-Press `Enter` on a directory and portal writes the `open` command, with the path filled in, to the handoff file and quits. The wrapper `source`s it and you land there. Without the wrapper there is no handoff file, so Portal just quits. Arguments to `p` are forwarded to portal:
+Press `Enter` on a directory and portal writes the `open` command, with the path filled in, to the handoff file and quits. The wrapper `source`s it and you land there. Without the wrapper there is no handoff file, so Portal stays open and says in the [error log](#the-error-log) that the handoff needs shell integration. Arguments to `p` are forwarded to portal:
 
 ```bash
 p proto    # launch portal pre-filtered to "proto"
@@ -1510,11 +1518,12 @@ p proto    # launch portal pre-filtered to "proto"
 - **Rust** + **Ratatui** TUI, with **tokio** running the view commands (each batch runs
   up to 8 details at once, and one command of each background action unless its
   `background_limit` says more)
-- No built-in data sources: listing, status, sorting scores, and actions are
-  shell commands
+- The core has no data sources of its own: listing, status, sorting scores, and
+  actions are shell commands in [view files](#view-files), the built-in views'
+  included
 - **TOML** config at `~/.config/portal/config.toml`
 - No daemon and no hidden state
-- Push and inline diffs deferred to lazygit (`l` key)
+- `repos` leaves pushing and diffing changes to lazygit (`l` key)
 
 ## Install
 
