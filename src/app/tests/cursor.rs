@@ -260,8 +260,6 @@ async fn a_new_order_puts_a_cursor_left_on_a_hidden_row_back_on_one_that_shows()
     type_keys(&mut app, "=an");
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Char('j'));
-    // As picking from the action picker does, if details that came while it was
-    // open have taken its row out of the filter.
     app.rows.put(2);
     press(&mut app, KeyCode::Char('s'));
     assert_eq!(under_cursor(&app), "1", "the top row");

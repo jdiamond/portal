@@ -1084,8 +1084,12 @@ impl App {
         }
     }
 
-    /// Drain all pending status updates without blocking.
+    /// Take in what commands have sent, without waiting. While something is
+    /// being chosen it waits, so the choice is about what's on screen.
     fn drain_status(&mut self) {
+        if self.popups.choosing() {
+            return;
+        }
         // Where the cursor is, in case a reload reorders or drops rows.
         let cursor_id = self
             .view
@@ -1896,15 +1900,11 @@ impl App {
                     confirm: None,
                     ..action.clone()
                 };
-                let targets = targets
-                    .iter()
-                    .filter_map(|&index| Some(self.view.items.get(index)?.id.clone()))
-                    .collect();
                 self.popups.open(Popup::Confirm(Confirm {
                     question,
                     scroll: Scroll::default(),
                     action,
-                    targets,
+                    targets: targets.to_vec(),
                 }));
             }
             Err(message) => {
@@ -1930,18 +1930,7 @@ impl App {
             confirm.scroll.go(movement);
             return true;
         }
-        // A reload may have dropped a row that was asked about.
-        let targets: Option<Vec<usize>> = confirm
-            .targets
-            .iter()
-            .map(|id| self.view.index_of(id))
-            .collect();
-        let Some(targets) = targets else {
-            let error = anyhow::anyhow!("the list changed while asking, so nothing ran");
-            self.report(self.view.name.clone(), error);
-            return false;
-        };
-        self.run_confirmed(&confirm.action, &targets);
+        self.run_confirmed(&confirm.action, &confirm.targets);
         false
     }
 
@@ -1977,7 +1966,10 @@ impl App {
     /// Offer everything there is to do, with its keys, in tabs: on the current
     /// item, for the view or session, and app-wide. All of them show first.
     fn open_action_menu(&mut self) {
-        let item = self.current_item().cloned();
+        let heading = self.current_item().map_or_else(
+            || self.view.label.clone(),
+            |item| item.display_name().to_string(),
+        );
         let mut entries = self.item_entries();
         let has_details = self.view.details.is_some();
         for (_, action, group) in keymap::BUILTINS {
@@ -1988,16 +1980,7 @@ impl App {
                 entries.push(self.builtin_entry(action.clone(), group));
             }
         }
-        let (item_id, heading) = match item {
-            Some(item) => {
-                let heading = item.display_name().to_string();
-                (Some(item.id), heading)
-            }
-            None => (None, self.view.label.clone()),
-        };
         let mut menu = ActionMenu::new(heading, entries);
-        menu.item = item_id;
-        menu.marked = self.view.marked.clone();
         menu.tabs = vec![
             MenuTab {
                 label: "Item",
@@ -2077,7 +2060,7 @@ impl App {
         MenuEntry {
             label: action.desc(),
             keys: keymap::keys_for(&self.keymap, |bound| *bound == action),
-            target: MenuTarget::Builtin(action),
+            target: MenuTarget::Action(action),
             group: Some(group),
             hidden: false,
         }
@@ -2104,39 +2087,9 @@ impl App {
                 }
             }
             MenuOutcome::Run(MenuTarget::View(name)) => self.open_view(&name),
-            MenuOutcome::Run(MenuTarget::Action(action)) => {
-                self.run_picked(action, menu.item.as_deref(), &menu.marked);
-            }
-            MenuOutcome::Run(MenuTarget::Builtin(action)) => self.dispatch_action(action),
+            MenuOutcome::Run(MenuTarget::Action(action)) => self.dispatch_action(action),
         }
         false
-    }
-
-    /// Run an action chosen from the picker on what it was opened for: a reload
-    /// since then may have dropped rows, and it must not move onto others.
-    fn run_picked(&mut self, action: Action, item: Option<&str>, marked: &HashSet<String>) {
-        let for_selection = !marked.is_empty()
-            && matches!(
-                action,
-                Action::Shell {
-                    run_on: RunOn::Selected,
-                    ..
-                }
-            );
-        if for_selection && !marked.is_subset(&self.view.marked) {
-            self.notice = Some(("The list changed, so nothing ran".into(), Instant::now()));
-            return;
-        }
-        // Opened with no item, what it listed reads none, whatever rows have
-        // come since.
-        if let Some(item) = item {
-            if let Some(index) = self.view.index_of(item) {
-                self.rows.put(index);
-            } else if !for_selection {
-                return;
-            }
-        }
-        self.dispatch_action(action);
     }
 
     /// Offer every view there is to open, by label, narrowed by typing. Tabs

@@ -90,20 +90,6 @@ fn a_yes_runs_on_the_row_asked_about_wherever_the_cursor_went() {
 }
 
 #[test]
-fn a_yes_after_the_row_asked_about_was_dropped_runs_nothing() {
-    let mut app = asking_app(&["alpha", "beta"]);
-    press(&mut app, KeyCode::Char('d'));
-
-    // A reload that no longer lists it, while the question was up.
-    list_again(&mut app, &["beta"]);
-    press(&mut app, KeyCode::Char('y'));
-
-    assert!(app.pending_spawn.is_none());
-    let (_, message) = app.errors.back().unwrap();
-    assert!(message.contains("the list changed"), "{message}");
-}
-
-#[test]
 fn the_question_is_drawn_over_the_list_with_how_to_answer() {
     use ratatui::Terminal;
 

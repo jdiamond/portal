@@ -1,19 +1,5 @@
 use super::*;
 
-#[tokio::test]
-async fn the_menu_does_nothing_if_its_item_is_gone() {
-    let (mut app, temp) = file_app("a\nb\n");
-    finish_list(&mut app).await;
-    app.rows.step(1);
-    app.open_action_menu();
-
-    reload_with(&mut app, &temp, "a\n").await;
-    app.handle_key(KeyEvent::from(KeyCode::Enter));
-
-    assert!(app.menu().is_none());
-    assert!(!app.view.is_busy(), "nothing ran against another item");
-}
-
 fn handed_off(temp: &tempfile::TempDir) -> String {
     std::fs::read_to_string(temp.path().join("handoff")).unwrap()
 }
@@ -130,7 +116,7 @@ command = "echo alpha"
         .into_iter()
         .find(|entry| entry.label == "Reload everything")
         .unwrap();
-    assert!(matches!(reload.target, MenuTarget::Builtin(Action::Reload)));
+    assert!(matches!(reload.target, MenuTarget::Action(Action::Reload)));
 }
 
 #[tokio::test]
@@ -424,7 +410,7 @@ field = "name"
     assert_eq!(entry("Choose sort").keys, "S");
     let unsort = entry("Clear the sort");
     assert_eq!(unsort.keys, "", "unbound actions have no key hint");
-    assert!(matches!(unsort.target, MenuTarget::Builtin(Action::Unsort)));
+    assert!(matches!(unsort.target, MenuTarget::Action(Action::Unsort)));
 
     type_keys(&mut app, "clear the sort");
     assert_eq!(offered(&app), [("Clear the sort".into(), String::new())]);
@@ -674,7 +660,7 @@ command = "true"
         let listed = menu
             .visible()
             .into_iter()
-            .filter(|entry| matches!(&entry.target, MenuTarget::Builtin(other) if other == action))
+            .filter(|entry| matches!(&entry.target, MenuTarget::Action(other) if other == action))
             .count();
         assert_eq!(listed, usize::from(group.is_some()), "{name}");
     }
@@ -777,34 +763,6 @@ async fn without_a_default_action_its_key_opens_the_picker_and_is_left_out() {
 }
 
 #[tokio::test]
-async fn a_bound_command_runs_on_the_item_the_picker_was_opened_for() {
-    let temp = tempfile::tempdir().unwrap();
-    let list = temp.path().join("list");
-    std::fs::write(&list, "one\n").unwrap();
-    let config = Config::from_str(&format!(
-        r#"
-[views.v.list]
-command = "cat '{}'"
-
-[keybindings]
-"h" = {{ shell = "echo {{{{id}}}}", mode = "handoff" }}
-"#,
-        list.display()
-    ))
-    .unwrap();
-    let mut app = App::new(config, Some(temp.path().join("handoff")), None);
-    finish_list(&mut app).await;
-    app.open_action_menu();
-
-    // The cursor was never moved, so it stays at the top, on another row.
-    reload_with(&mut app, &temp, "zero\none\n").await;
-    assert_eq!(current(&app), "zero");
-    press(&mut app, KeyCode::Enter);
-
-    assert!(handed_off(&temp).ends_with("echo 'one'\n"));
-}
-
-#[tokio::test]
 async fn moving_searching_and_filtering_run_from_the_picker() {
     let (mut app, _temp) = file_app("alpha\nbeta\ngamma\n");
     finish_list(&mut app).await;
@@ -876,7 +834,7 @@ command = "true"
 
 #[tokio::test]
 async fn an_empty_list_offers_and_runs_the_view_actions_that_need_no_item() {
-    let (mut app, temp) = going_app();
+    let (mut app, _temp) = going_app();
     finish_list(&mut app).await;
 
     app.open_action_menu();
@@ -884,27 +842,4 @@ async fn an_empty_list_offers_and_runs_the_view_actions_that_need_no_item() {
     assert_eq!(offered(&app), [("Go up".into(), "h / <Enter>".into())]);
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.view.name, "w");
-
-    // Rows that have arrived since make no difference to it.
-    app.go_back();
-    app.open_action_menu();
-    reload_with(&mut app, &temp, "a\n").await;
-    press(&mut app, KeyCode::Enter);
-    assert_eq!(app.view.name, "w");
-}
-
-#[tokio::test]
-async fn a_view_action_chosen_for_a_dropped_item_goes_nowhere() {
-    let (mut app, temp) = going_app();
-    std::fs::write(temp.path().join("list"), "a\nb\n").unwrap();
-    finish_list(&mut app).await;
-    app.rows.step(1);
-    app.open_action_menu();
-    assert_eq!(offered(&app)[0].0, "Go up");
-
-    reload_with(&mut app, &temp, "a\n").await;
-    press(&mut app, KeyCode::Enter);
-
-    assert!(app.menu().is_none());
-    assert_eq!(app.view.name, "v");
 }

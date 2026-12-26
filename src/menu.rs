@@ -1,7 +1,6 @@
 /// A list to choose from, narrowed by typing: the actions for the current item,
 /// the views to open, or the themes to use.
 use std::cell::Cell;
-use std::collections::HashSet;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::Matcher;
@@ -80,11 +79,9 @@ pub struct MenuTab {
 /// What an entry does.
 #[derive(Debug, Clone)]
 pub enum MenuTarget {
-    /// A view's action or a command bound to a key, to run on what the picker
-    /// was opened for.
+    /// A built-in action, a view's action, or a command bound to a key,
+    /// dispatched the same way as a keybinding.
     Action(Action),
-    /// A built-in action, dispatched the same way as its keybinding.
-    Builtin(Action),
     /// Open a view file.
     View(String),
     /// Use a theme.
@@ -104,12 +101,6 @@ pub enum MenuOutcome {
 pub struct ActionMenu {
     /// The item the actions apply to, or what the list is of.
     pub heading: String,
-    /// The ID of the item it was opened for, if any, so a reload can't move the
-    /// actions onto another one.
-    pub item: Option<String>,
-    /// The IDs of the rows selected when it opened, so nor can a reload change
-    /// which rows an action on the selection runs on.
-    pub marked: HashSet<String>,
     entries: Vec<MenuEntry>,
     /// Tabs splitting the entries by group; empty for a single-list menu.
     pub tabs: Vec<MenuTab>,
@@ -129,8 +120,6 @@ pub struct ActionMenu {
 impl ActionMenu {
     pub fn new(heading: String, entries: Vec<MenuEntry>) -> Self {
         Self {
-            item: None,
-            marked: HashSet::new(),
             heading,
             entries,
             tabs: Vec::new(),

@@ -10,9 +10,8 @@ pub(crate) struct Confirm {
     pub scroll: Scroll,
     /// What to run on a yes, with no question left to ask.
     pub action: CommandConfig,
-    /// The IDs of the rows it was asked about, in the order to run them,
-    /// which stand whatever the list does before the answer.
-    pub targets: Vec<String>,
+    /// The rows it was asked about, by index, in the order to run them.
+    pub targets: Vec<usize>,
 }
 
 pub(crate) enum Popup {
@@ -61,6 +60,12 @@ impl Popups {
     /// From the back to the front.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Popup> {
         self.0.iter()
+    }
+
+    /// Whether a picker or a question is open, to choose something from.
+    pub(crate) fn choosing(&self) -> bool {
+        let mut open = self.0.iter();
+        open.any(|popup| matches!(popup, Popup::Menu(_) | Popup::Confirm(_)))
     }
 
     /// Where the error log is read to, if it is open.

@@ -323,20 +323,6 @@ fn the_question_counts_the_rows_and_they_stand_until_answered() {
     assert_eq!(waiting(&app), ["charlie", "delta"]);
 }
 
-#[test]
-fn a_question_about_a_row_a_reload_dropped_runs_nothing() {
-    let (mut app, _temp) = selecting_app(&FOUR);
-    toggle(&mut app, &["charlie", "delta"]);
-    press(&mut app, KeyCode::Char('d'));
-
-    list_again(&mut app, &["alpha", "bravo", "charlie"]);
-    press(&mut app, KeyCode::Char('y'));
-
-    assert!(app.pending_spawn.is_none());
-    let (_, message) = app.errors.back().unwrap();
-    assert!(message.contains("the list changed"), "{message}");
-}
-
 #[tokio::test]
 async fn a_failure_is_reported_the_rest_still_run_and_it_refreshes_once() {
     let (mut app, temp) = selecting_app(&FOUR);
@@ -476,69 +462,6 @@ async fn a_background_action_runs_on_the_selected_rows_shown() {
     let mut ran = lines(&temp, "log");
     ran.sort();
     assert_eq!(ran, ["bravo", "delta"]);
-}
-
-/// Choose an action in the open picker, by its name.
-fn pick(app: &mut App, name: &str) {
-    type_keys(app, name);
-    press(app, KeyCode::Enter);
-    assert!(app.menu().is_none(), "{name} was chosen");
-}
-
-#[test]
-fn a_picker_runs_nothing_once_a_reload_drops_a_selected_row() {
-    // Some of them, all of them, and one that is listed again by then.
-    let reloads: [&[&[&str]]; 3] = [
-        &[&["bravo", "charlie", "delta"]],
-        &[&["charlie", "delta"]],
-        &[&["bravo", "charlie", "delta"], &FOUR],
-    ];
-    for reload in reloads {
-        let (mut app, _temp) = selecting_app(&FOUR);
-        toggle(&mut app, &["alpha", "bravo"]);
-        cursor_on(&mut app, "charlie");
-        press(&mut app, KeyCode::Char('a'));
-
-        for listed in reload {
-            list_again(&mut app, listed);
-        }
-        pick(&mut app, "up");
-
-        assert!(app.pending_spawn.is_none(), "{reload:?}");
-        assert_eq!(
-            app.notice.as_ref().unwrap().0,
-            "The list changed, so nothing ran"
-        );
-    }
-}
-
-#[test]
-fn a_picker_runs_on_the_selected_rows_when_only_its_row_is_dropped() {
-    let (mut app, _temp) = selecting_app(&FOUR);
-    toggle(&mut app, &["alpha", "bravo"]);
-    cursor_on(&mut app, "charlie");
-    press(&mut app, KeyCode::Char('a'));
-
-    list_again(&mut app, &["alpha", "bravo", "delta"]);
-    pick(&mut app, "up");
-
-    assert_eq!(waiting(&app), ["alpha", "bravo"]);
-}
-
-#[test]
-fn a_picker_opened_with_nothing_selected_runs_only_on_its_row() {
-    let (mut app, _temp) = selecting_app(&FOUR);
-    cursor_on(&mut app, "bravo");
-    press(&mut app, KeyCode::Char('a'));
-    list_again(&mut app, &["alpha", "bravo"]);
-    pick(&mut app, "up");
-    assert_eq!(waiting(&app), ["bravo"]);
-
-    app.pending_spawn = None;
-    press(&mut app, KeyCode::Char('a'));
-    list_again(&mut app, &["alpha"]);
-    pick(&mut app, "up");
-    assert!(app.pending_spawn.is_none());
 }
 
 #[tokio::test]

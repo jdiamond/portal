@@ -574,6 +574,11 @@ doesn't run. This is so while a view is first being listed or a new filter or
 sort is streaming in, after such a listing failed or a reload cut it short, and
 for a list you [stopped](#stopping-a-list-thats-loading).
 
+While a picker or a [question](#asking-first) is open, the list holds still:
+commands carry on, and what they send is taken in when it closes, so an action
+runs on what you were looking at. A long list still loading gets no more than
+a few thousand rows further.
+
 A failed list command opens the error log, except while you're typing a filter
 or search, where the popup would take your next key. The error is logged all the
 same, and the [status bar](#the-title-and-status-bars) counts it beside the
@@ -677,8 +682,6 @@ use the current row.
   [stopped](#stopping-a-list-thats-loading), or still loading list hasn't come to
   count as hidden too, until they turn up or the list ends without them. With all
   of them hidden, the action does nothing.
-- If a reload drops a selected row while the action picker is open, choosing an
-  action on the selection runs nothing and says the list changed.
 - `clear` (`Esc` or `Ctrl+C`) clears the selection once there is no filter or
   search left to clear, and nothing [loading](#stopping-a-list-thats-loading) to
   stop.
@@ -740,9 +743,9 @@ fields. It sees `item`, `vars` as a `with` value does, and `count`,
 how many rows the action will run on. It asks once, however many that is, so say
 what the action will do, such as `'{"Delete " + string(count) + " files?"}'`.
 `item` is the current item if the action will run on it, and otherwise the first
-row it will run on. Those rows are fixed when the question is asked; if a reload
-drops one before you answer, nothing runs. Nothing is asked when there is
-nothing to run on. A question that fails, such as one that comes to `null`, is
+row it will run on. Those rows are fixed when the question is asked: the list
+[holds still](#refreshing) until you answer. Nothing is asked when
+there is nothing to run on. A question that fails, such as one that comes to `null`, is
 reported and the action doesn't run.
 
 A tweak in `config.toml` turns a question off for an action that has one:

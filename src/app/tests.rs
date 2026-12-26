@@ -25,6 +25,7 @@ mod startup;
 mod status_bar;
 mod themes;
 mod view_picker;
+mod waiting;
 
 impl App {
     /// Type and apply a filter without the prompt, leaving the rows for
