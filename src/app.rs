@@ -67,9 +67,6 @@ const MAX_HISTORY: usize = 100;
 /// How long a warning about leaving waits to be confirmed.
 const LEAVE_CONFIRM: Duration = Duration::from_secs(5);
 
-/// How long the cursor rests on a row before a view that loads only the
-/// current item fetches it, so scrolling past starts nothing.
-const CURSOR_REST: Duration = Duration::from_millis(150);
 /// How long a notice or "Done" stays in the status bar, when no setting says.
 const NOTICE_DURATION_MS: u64 = 3000;
 /// How long each step of the spinner lasts.
@@ -153,11 +150,6 @@ pub struct App {
     auto_widths: RefCell<(String, Vec<usize>)>,
     /// Mistakes in element expressions, found while preparing rows.
     pub(crate) reports: crate::expr::Reports,
-    /// The item the cursor is on, if it's shown, and since when, which is what
-    /// `CURSOR_REST` is counted from.
-    resting_on: Option<(String, Instant)>,
-    /// An item whose refresh was asked for, so it needn't wait for the cursor.
-    requested: Option<String>,
     /// When leaving was last refused because of unfinished actions.
     leave_warned: Option<Instant>,
     /// Something to tell the user for a moment.
@@ -230,8 +222,6 @@ impl App {
             popups: Popups::default(),
             auto_widths: RefCell::default(),
             reports: crate::expr::Reports::default(),
-            resting_on: None,
-            requested: None,
             notice: None,
             redraw: true,
             drawn_bars: Vec::new(),
@@ -519,8 +509,7 @@ impl App {
 
     /// How long until something on screen changes with nothing to say so:
     /// a spinner's next step, or a message that has had its time, which the
-    /// bars show, and the moment the cursor has rested long enough for its
-    /// details to be fetched.
+    /// bars show.
     fn next_wake(&self) -> Option<Duration> {
         let mut soonest: Option<Duration> = None;
         let mut by = |wait: Duration| soonest = Some(soonest.map_or(wait, |s| s.min(wait)));
@@ -559,12 +548,6 @@ impl App {
         if self.unfinished_actions() > 0
             && let Some(at) = self.leave_warned
             && let Some(left) = LEAVE_CONFIRM.checked_sub(at.elapsed())
-        {
-            by(left);
-        }
-        if matches!(self.view.config.details_load(), DetailsLoad::Current)
-            && let Some((_, since)) = &self.resting_on
-            && let Some(left) = CURSOR_REST.checked_sub(since.elapsed())
         {
             by(left);
         }
@@ -623,10 +606,6 @@ impl App {
 
     /// Start the next details commands, returning whether there were any to.
     fn start_details(&mut self) -> bool {
-        let current = self.current_item().map(|item| item.id.clone());
-        if self.resting_on.as_ref().map(|(id, _)| id) != current.as_ref() {
-            self.resting_on = current.clone().map(|id| (id, Instant::now()));
-        }
         // While rows are being waited for, those on screen may yet change.
         if self.view.config.details.is_none() || self.view.stale.is_empty() || self.loading() {
             return false;
@@ -658,20 +637,12 @@ impl App {
     /// The items the view's load setting asks for, most urgent first.
     fn wanted_details(&self) -> Vec<usize> {
         match self.view.config.details_load() {
-            DetailsLoad::Visible => self.rows.on_screen().to_vec(),
+            // A manual view differs only in which rows are marked stale.
+            DetailsLoad::Visible | DetailsLoad::Manual => self.rows.on_screen().to_vec(),
             DetailsLoad::All => {
                 let mut indices = self.rows.on_screen().to_vec();
                 indices.extend(0..self.view.items.len());
                 indices
-            }
-            DetailsLoad::Current => {
-                let rested = self.resting_on.as_ref().is_some_and(|(id, since)| {
-                    since.elapsed() >= CURSOR_REST || self.requested.as_ref() == Some(id)
-                });
-                match self.current_item() {
-                    Some(_) if rested => vec![self.rows.cursor()],
-                    _ => Vec::new(),
-                }
             }
         }
     }
@@ -845,7 +816,7 @@ impl App {
                         .iter()
                         .filter_map(|id| self.view.index_of(id))
                         .collect();
-                    self.view.mark_stale(indices);
+                    self.view.ask_for_details(indices);
                 }
                 Refresh::None => {}
             }
@@ -1060,14 +1031,7 @@ impl App {
     /// Refresh the details of the item under the cursor. Without details there
     /// is nothing to refresh, so this does nothing.
     fn refresh_current(&mut self) {
-        if self.view.config.details.is_none() {
-            return;
-        }
-        let Some(id) = self.current_item().map(|item| item.id.clone()) else {
-            return;
-        };
-        self.view.mark_stale([self.rows.cursor()]);
-        self.requested = Some(id);
+        self.view.ask_for_details(self.rows.current());
     }
 
     /// Refresh details of the filtered items, or of all items when no filter is
@@ -1080,8 +1044,7 @@ impl App {
         let matching = self.rows.indices().to_vec();
         let filtered = !self.filter_text().is_empty();
         let count = matching.len();
-        self.view.mark_stale(matching);
-        self.requested = self.current_item().map(|item| item.id.clone());
+        self.view.ask_for_details(matching);
         if filtered {
             let matching = match self.rows_unsure() {
                 Some(_) => "",
@@ -1230,7 +1193,7 @@ impl App {
         let named = |view: &View| view.file == file && view.config.name == invalidation.view;
         let rows = |view: &mut View, ids: &[String]| {
             let indices: Vec<usize> = ids.iter().filter_map(|id| view.index_of(id)).collect();
-            view.mark_stale(indices);
+            view.mark_outdated(indices);
         };
         if named(&self.view) {
             match &invalidation.items {

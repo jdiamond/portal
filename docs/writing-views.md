@@ -275,14 +275,18 @@ says which items get them:
 
 ```toml
 [views.repos.details]
-load = "current"
+load = "manual"
 ```
 
 | `load` | Details run for |
 |---|---|
 | `"visible"` (default) | Rows on screen, with more as you scroll |
-| `"current"` | The row under the cursor, once it rests there |
+| `"manual"` | Only rows you ask for, as described under [Refreshing](#refreshing) |
 | `"all"` | Every row, those on screen first |
+
+`"manual"` is for details that are slow, limited, such as by an API's rate
+limit, or not usually needed. It works on a built-in view too: put the two lines
+above in `config.toml` to try it on `repos`.
 
 A field details haven't reported yet reads as `null`, so a row shows nothing
 for it until its details arrive, unless an expression says otherwise (see
@@ -304,8 +308,18 @@ Refresh updates details; reload runs the list command again.
 Where the [list command filters](#letting-the-list-command-filter), every listed
 row matches, so `R` is the same either way.
 
-Refreshing never fetches more than `load` would. In a `"current"` view, other
-rows keep their old values, dimmed, until the cursor reaches them.
+Refreshing fetches details as `load` says: in a `"visible"` view, those of rows
+off screen wait until you scroll to them.
+
+A `"manual"` view loads none when it lists its rows, so they are asked for:
+
+- `r` loads the current row's details.
+- `R` loads those of the matching rows: the ones on screen, then others as you
+  scroll to them.
+- An action with `refresh = "details"` loads those of the rows it ran on.
+
+After that, a reload, or an action that [invalidates](actions.md#invalidating-another-view)
+the row, refreshes them. Rows never asked for are left alone.
 
 Refresh never runs the list command again. A view without details has nothing to
 refresh, so `r` and `R` do nothing there. `Reload` is the explicit list

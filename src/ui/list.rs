@@ -75,16 +75,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     // Phase 4: build rows from pre-computed lines.
     let rows: Vec<Row> = cell_lines
         .into_iter()
-        .zip(window)
-        .map(|(cells, &index)| {
-            let row = Row::new(cells.into_iter().map(Cell::from));
-            match app.view.items.get(index) {
-                Some(item) if app.view.shows_old_details(&item.id) => {
-                    row.style(app.theme().style("stale"))
-                }
-                _ => row,
-            }
-        })
+        .map(|cells| Row::new(cells.into_iter().map(Cell::from)))
         .collect();
 
     let mut table_state = TableState::default();

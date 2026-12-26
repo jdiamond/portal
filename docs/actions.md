@@ -56,7 +56,7 @@ handoff, which runs where your shell is.
 | `background_limit` | How many of the action's commands run at once in the background (default `1`, as with `xargs`, which is safe whatever the command does; never `0`). The limit holds however many times the action is run, for as long as Portal runs. With `1`, one run's rows go in the order listed |
 | `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](using-portal.md#selecting-rows); or `"matching"`, every row the filter leaves, once [the whole list](writing-views.md#refreshing) is there. A handoff takes only `"current"` |
 | `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on |
-| `refresh = "details"` | Rerun details for the items it ran on |
+| `refresh = "details"` | Run details for the items it ran on |
 | `refresh = false` | Refresh nothing (default) |
 | `invalidates` | Make rows of another view stale; see [below](#invalidating-another-view) |
 | `confirm` | Ask first; see [below](#asking-first) |
@@ -228,8 +228,10 @@ remove = { run = 'git worktree remove {{path}}', mode = "background", refresh = 
 When it finishes, the rows of that view with those IDs have their details run
 again the next time they're on screen, in every instance of the view that is
 open, however it was reached. Here the `Trees` count of a repository is right
-when you go back after removing one of its worktrees. `view` is a view of the
-same file, checked when the config loads. `item` is literal text or an
+when you go back after removing one of its worktrees. In a view with
+[`load = "manual"`](writing-views.md#refreshing), only rows whose details were
+asked for before run again. `view` is a view of the same file, checked when the
+config loads. `item` is literal text or an
 expression like a `with` value, over `item`, the item the action ran on, and
 `vars`, the vars of the view it ran in, and gives one ID or a list of them. A
 background action on several items names the rows of all of them, and it

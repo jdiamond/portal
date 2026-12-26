@@ -177,8 +177,9 @@ pub struct View {
     pub(crate) scoring: Option<(usize, AbortHandle)>,
     /// Items whose details are out of date, or were never fetched.
     pub(crate) stale: HashSet<String>,
-    /// Items that have had details, so a stale one is showing old values.
-    fetched: HashSet<String>,
+    /// Items whose details were asked for in a manual view, which are the ones
+    /// it keeps up to date. Other views keep all of theirs, and record nothing.
+    asked: HashSet<String>,
     pub items: Vec<Item>,
     item_indices: HashMap<String, usize>,
     /// What each item's elements showed, by item ID, with the revision of the
@@ -336,7 +337,7 @@ impl View {
             lost_selected: None,
             config,
             stale: HashSet::new(),
-            fetched: HashSet::new(),
+            asked: HashSet::new(),
             items: Vec::new(),
             item_indices: HashMap::new(),
             cell_cache: RefCell::default(),
@@ -743,7 +744,7 @@ impl View {
         }
         let item = self.recall(item);
         let index = self.upsert_item(item);
-        self.mark_stale([index]);
+        self.mark_outdated([index]);
         Some(index)
     }
 
@@ -793,7 +794,7 @@ impl View {
         }
         // Not `clear`, which would hold on to the room for every row.
         self.replaced = HashMap::new();
-        self.fetched.retain(|id| self.item_indices.contains_key(id));
+        self.asked.retain(|id| self.item_indices.contains_key(id));
         relisted
     }
 
@@ -801,7 +802,7 @@ impl View {
     /// dropped when it started.
     fn keep_rows(&mut self) {
         self.incoming = None;
-        self.mark_stale(0..self.items.len());
+        self.mark_outdated(0..self.items.len());
     }
 
     /// Read no further until more is asked for. A new list that hasn't taken
@@ -840,9 +841,9 @@ impl View {
         self.cell_cache
             .get_mut()
             .retain(|id, _| listed.contains_key(id));
-        self.fetched
+        self.asked
             .retain(|id| listed.contains_key(id) || replaced.contains_key(id));
-        self.mark_stale(0..self.items.len());
+        self.mark_outdated(0..self.items.len());
         if whole || current {
             self.settle_marks();
         }
@@ -919,7 +920,6 @@ impl View {
                 }
                 StatusUpdate::DetailsFinished { id, result } => {
                     self.details_running.remove(&id);
-                    self.fetched.insert(id.clone());
                     let index = self.index_of(&id);
                     match result {
                         Ok(Some(patch)) => {
@@ -976,27 +976,39 @@ impl View {
         outcome.rows_replaced |= self.swap_if_ready();
         // Looked up only now, since a new list moves rows.
         let stale: Vec<usize> = stale.iter().filter_map(|id| self.index_of(id)).collect();
-        self.mark_stale(stale);
+        self.ask_for_details(stale);
         outcome
     }
 
-    /// Mark items' details out of date. Their old values stay until replaced.
-    pub(crate) fn mark_stale(&mut self, indices: impl IntoIterator<Item = usize>) {
+    /// Mark stale the details that were asked for, by a refresh or by an action
+    /// on the rows. Their old values stay until replaced.
+    pub(crate) fn ask_for_details(&mut self, indices: impl IntoIterator<Item = usize>) {
+        self.mark_stale(indices, true);
+    }
+
+    /// Mark stale what may have changed without anyone asking about it: rows
+    /// listed again, or named by an action. In a manual view that's only those
+    /// asked for before.
+    pub(crate) fn mark_outdated(&mut self, indices: impl IntoIterator<Item = usize>) {
+        self.mark_stale(indices, false);
+    }
+
+    fn mark_stale(&mut self, indices: impl IntoIterator<Item = usize>, asking: bool) {
         if self.config.details.is_none() {
             return;
         }
+        let manual = self.config.details_load() == DetailsLoad::Manual;
         for index in indices {
-            if let Some(item) = self.items.get(index) {
-                self.stale.insert(item.id.clone());
+            let Some(item) = self.items.get(index) else {
+                continue;
+            };
+            if manual && asking {
+                self.asked.insert(item.id.clone());
+            } else if manual && !self.asked.contains(&item.id) {
+                continue;
             }
+            self.stale.insert(item.id.clone());
         }
-    }
-
-    /// Whether a row shows values that won't be refreshed until asked for.
-    pub(crate) fn shows_old_details(&self, id: &str) -> bool {
-        self.config.details_load() == DetailsLoad::Current
-            && self.stale.contains(id)
-            && self.fetched.contains(id)
     }
 
     /// Whether any command is running for the view's items.
@@ -1420,9 +1432,9 @@ width = "fill"
     }
 
     #[test]
-    fn a_row_that_left_the_list_comes_back_without_details_to_call_old() {
+    fn a_row_that_left_a_manual_view_comes_back_unasked_for() {
         let config = Config::from_str(
-            "[views.v.list]\ncommand = \"true\"\n[views.v.details]\ncommand = \"true\"\nload = \"current\"\n",
+            "[views.v.list]\ncommand = \"true\"\n[views.v.details]\ncommand = \"true\"\nload = \"manual\"\n",
         )
         .unwrap();
         let mut view = View::from_config(config.active_view());
@@ -1434,11 +1446,27 @@ width = "fill"
             view.finish_listing(true);
         };
         list(&mut view, &["a", "b"]);
-        view.fetched.extend(["a".to_string(), "b".to_string()]);
+        view.asked.extend(["a".to_string(), "b".to_string()]);
         list(&mut view, &["a"]);
         list(&mut view, &["a", "b"]);
-        assert!(view.shows_old_details("a"));
-        assert!(!view.shows_old_details("b"));
+        assert_eq!(view.stale, HashSet::from(["a".to_string()]));
+    }
+
+    #[test]
+    fn a_visible_view_records_nothing_as_asked_for() {
+        let config = Config::from_str(
+            "[views.v.list]\ncommand = \"true\"\n[views.v.details]\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        let mut view = View::from_config(config.active_view());
+        view.list_item(named("a", "a"));
+        view.ask_for_details([0]);
+        view.begin_listing();
+        view.list_item(named("a", "a"));
+        view.finish_listing(true);
+
+        assert!(view.asked.is_empty());
+        assert!(view.stale.contains("a"));
     }
 
     #[test]
@@ -1596,7 +1624,6 @@ width = "fill"
         assert_eq!(outcome.errors, [error("beta", "no")]);
         assert_eq!(view.items[0].text("size"), Some("3"));
         assert!(view.details_running.is_empty());
-        assert_eq!(view.fetched.len(), 2);
         assert_eq!(view.run_failed, Some(true));
     }
 

@@ -58,51 +58,165 @@ async fn loading_all_fetches_rows_that_are_not_shown() {
     assert_eq!(fetched(&temp), ["a", "b", "c"]);
 }
 
+/// Run the list command again, leaving the details it asks for unstarted.
+async fn reload(app: &mut App) {
+    app.dispatch_action(Action::Reload);
+    while app.view.listing {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        app.drain_status();
+    }
+}
+
+/// Which rows, in order, have had their details.
+fn loaded(app: &App) -> Vec<&str> {
+    let items = app.view.items.iter();
+    items
+        .filter(|item| item.text("seen").is_some())
+        .map(|item| item.id.as_str())
+        .collect()
+}
+
 #[tokio::test]
-async fn loading_current_waits_for_the_cursor_to_rest() {
-    let (mut app, temp) = logging_app("load = \"current\"", "a\nb\n");
-    finish_list(&mut app).await;
+async fn listing_a_manual_view_runs_no_details_commands() {
+    let (mut app, temp) = logging_app("load = \"manual\"", "a\nb\n");
 
-    app.schedule_details();
-    assert!(!app.view.is_busy(), "the cursor has only just arrived");
-
-    tokio::time::sleep(CURSOR_REST).await;
+    show(&mut app, 10).await;
+    reload(&mut app).await;
     finish_operations(&mut app).await;
-    assert_eq!(fetched(&temp), ["a"]);
-    assert_eq!(app.view.items[1].field("seen"), None);
 
-    // Refreshing asks now, so it doesn't wait.
+    assert!(fetched(&temp).is_empty());
+}
+
+#[tokio::test]
+async fn refreshing_the_current_row_of_a_manual_view_loads_its_details_at_once() {
+    let (mut app, temp) = logging_app("load = \"manual\"", "a\nb\n");
+    show(&mut app, 10).await;
+
     app.rows.step(1);
-    app.schedule_details();
     app.handle_key(KeyEvent::from(KeyCode::Char('r')));
     app.schedule_details();
-    assert!(app.view.is_busy());
+    assert!(app.view.details_running.contains("b"), "without waiting");
+    finish_operations(&mut app).await;
+
+    assert_eq!(fetched(&temp), ["b"]);
+    assert_eq!(loaded(&app), ["b"]);
+}
+
+#[tokio::test]
+async fn refresh_in_a_manual_view_loads_the_matching_rows_as_they_are_shown() {
+    let (mut app, temp) = logging_app("load = \"manual\"", "a1\nb\na2\na3\n");
+    show(&mut app, 2).await;
+    app.apply_filter("a");
+
+    app.handle_key(KeyEvent::from(KeyCode::Char('R')));
+    finish_operations(&mut app).await;
+    assert_eq!(fetched(&temp), ["a1", "a2"], "those on screen");
+
+    app.handle_key(KeyEvent::from(KeyCode::Char('G')));
+    finish_operations(&mut app).await;
+    assert_eq!(fetched(&temp), ["a3"]);
+
+    app.apply_filter("");
+    finish_operations(&mut app).await;
+    assert!(fetched(&temp).is_empty(), "`b` didn't match");
+}
+
+#[tokio::test]
+async fn an_action_in_a_manual_view_loads_the_details_of_the_rows_it_ran_on() {
+    for mode in ["background", "foreground"] {
+        let (mut app, _temp) = details_app_with(
+            "printf 'alpha\\nbeta\\n'",
+            "echo '{\"branch\":\"main\"}'",
+            None,
+            &format!(
+                "[views.listed.keybindings]\n\"m\" = \"mark\"\n\n[views.listed.actions.mark]\nrun = 'true'\nmode = \"{mode}\"\nrefresh = \"details\""
+            ),
+        );
+        app.view.config_mut().details.as_mut().unwrap().load = DetailsLoad::Manual;
+        finish_list(&mut app).await;
+        finish_operations(&mut app).await;
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+        if app.pending_spawn.is_some() {
+            run_waiting(&mut app);
+        }
+        drain_until(&mut app, |app| {
+            app.view.items[0].field("branch").is_some() && !app.view.is_busy()
+        })
+        .await;
+
+        assert_eq!(app.view.items[1].field("branch"), None, "{mode}");
+    }
+}
+
+#[tokio::test]
+async fn a_reload_of_a_manual_view_refreshes_only_rows_whose_details_were_loaded() {
+    let (mut app, temp) = logging_app("load = \"manual\"", "a\nb\nc\n");
+    show(&mut app, 10).await;
+    app.rows.step(1);
+    app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+    finish_operations(&mut app).await;
+    assert_eq!(fetched(&temp), ["b"]);
+
+    reload(&mut app).await;
+    finish_operations(&mut app).await;
+    assert_eq!(fetched(&temp), ["b"]);
+
+    // A reload that is stopped keeps the rows, and refreshes the same ones.
+    app.dispatch_action(Action::Reload);
+    app.view.stop_loading();
     finish_operations(&mut app).await;
     assert_eq!(fetched(&temp), ["b"]);
 }
 
 #[tokio::test]
-async fn a_reload_in_a_current_view_leaves_other_rows_marked_old() {
-    let (mut app, temp) = logging_app("load = \"current\"", "a\nb\n");
-    finish_list(&mut app).await;
-    for _ in 0..2 {
-        tokio::time::sleep(CURSOR_REST).await;
-        app.schedule_details();
-        tokio::time::sleep(CURSOR_REST).await;
-        finish_operations(&mut app).await;
-        app.rows.step(1);
-    }
-    assert_eq!(fetched(&temp), ["a", "b"]);
+async fn a_reload_keeps_asking_for_details_that_have_not_arrived() {
+    let (mut app, _temp) = logging_app("load = \"manual\"", "a\nb\nc\n");
+    show(&mut app, 10).await;
+    app.apply_filter("a");
+    app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+    // One command is running, and another row has yet to have one started.
+    app.schedule_details();
+    assert!(app.view.details_running.contains("a"));
+    app.apply_filter("b");
+    app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+    app.apply_filter("");
 
-    app.dispatch_action(Action::Reload);
-    drain_until(&mut app, |app| !app.view.listing).await;
-    tokio::time::sleep(CURSOR_REST).await;
+    reload(&mut app).await;
     finish_operations(&mut app).await;
 
-    assert_eq!(fetched(&temp), ["b"], "only the row under the cursor");
-    assert!(app.view.shows_old_details("a"));
-    assert!(!app.view.shows_old_details("b"));
-    assert_eq!(app.view.items[0].text("seen"), Some("yes"));
+    assert_eq!(loaded(&app), ["a", "b"]);
+}
+
+#[tokio::test]
+async fn another_view_refreshes_only_the_manual_rows_that_were_asked_for() {
+    let (mut app, temp) = logging_app("load = \"manual\"", "a\nb\nc\nd\n");
+    show(&mut app, 10).await;
+    // One loaded, one running, one waiting, and one nobody asked for.
+    app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+    finish_operations(&mut app).await;
+    app.rows.step(1);
+    app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+    app.schedule_details();
+    app.rows.step(1);
+    app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+    fetched(&temp);
+
+    let ids = ["a", "b", "c", "d"].map(str::to_string);
+    let file = app.view.file.clone();
+    app.invalidate(
+        &file,
+        Invalidation {
+            view: "v".into(),
+            items: Some(ids.to_vec()),
+        },
+    );
+    let mut stale: Vec<_> = app.view.stale.iter().cloned().collect();
+    stale.sort();
+
+    assert_eq!(stale, ["a", "b", "c"]);
+    finish_operations(&mut app).await;
+    assert_eq!(loaded(&app), ["a", "b", "c"]);
 }
 
 #[tokio::test]
@@ -141,25 +255,6 @@ async fn refresh_with_a_filter_refreshes_only_matching_details_without_listing_a
         Some("Refreshing 1 matching, list not reloaded")
     );
     assert!(app.errors.is_empty());
-}
-
-#[tokio::test]
-async fn refresh_without_a_filter_still_follows_the_load_policy() {
-    let (mut app, temp) = logging_app("load = \"current\"", "a\nb\n");
-    finish_list(&mut app).await;
-    app.schedule_details();
-    tokio::time::sleep(CURSOR_REST).await;
-    finish_operations(&mut app).await;
-    assert_eq!(fetched(&temp), ["a"]);
-
-    app.handle_key(KeyEvent::from(KeyCode::Char('R')));
-    finish_operations(&mut app).await;
-
-    assert_eq!(fetched(&temp), ["a"], "only the current row loads");
-    assert!(
-        app.view.stale.contains("b"),
-        "the other row waits for the cursor"
-    );
 }
 
 #[tokio::test]
@@ -414,12 +509,11 @@ async fn background_action_on_all_items_refreshes_their_details() {
 
 #[tokio::test]
 async fn a_row_moved_to_at_the_filter_prompt_has_its_details_fetched() {
-    let (mut app, temp) = logging_app("load = \"current\"", "a\nb\n");
-    finish_list(&mut app).await;
+    let (mut app, temp) = logging_app("", "a\nb\n");
+    show(&mut app, 1).await;
+    fetched(&temp);
     app.dispatch_action(Action::Filter);
     press(&mut app, KeyCode::Down);
-    app.schedule_details();
-    tokio::time::sleep(CURSOR_REST).await;
     finish_operations(&mut app).await;
     assert_eq!(fetched(&temp), ["b"]);
 }

@@ -119,21 +119,6 @@ fn leaving_is_only_timed_while_actions_are_unfinished() {
     assert!(wait <= LEAVE_CONFIRM, "{wait:?}");
 }
 
-#[test]
-fn a_cursor_that_has_not_rested_wakes_the_app_when_it_has() {
-    let mut app = themed_app();
-    app.view.config_mut().details = Some(crate::config::ViewDetailsConfig {
-        command: "true".into(),
-        load: DetailsLoad::Current,
-    });
-    app.resting_on = Some(("alpha".into(), Instant::now()));
-    let wait = app.next_wake().unwrap();
-    assert!(wait <= CURSOR_REST, "{wait:?}");
-
-    app.resting_on = Some(("alpha".into(), Instant::now() - CURSOR_REST * 2));
-    assert_eq!(app.next_wake(), None);
-}
-
 /// The status bar is where time passing shows, so whenever it shows
 /// something that goes away by itself, the app must be waking for it.
 #[test]

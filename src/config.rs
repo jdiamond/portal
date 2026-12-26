@@ -614,8 +614,8 @@ pub enum DetailsLoad {
     /// Rows on screen.
     #[default]
     Visible,
-    /// The row under the cursor, once it rests there.
-    Current,
+    /// Rows on screen, of those whose details have been asked for.
+    Manual,
     /// Every row.
     All,
 }
@@ -2711,10 +2711,13 @@ drop = false
 
         assert_eq!(load("").unwrap(), DetailsLoad::Visible);
         assert_eq!(
-            load("[views.base.details]\nload = \"current\"\n").unwrap(),
-            DetailsLoad::Current
+            load("[views.base.details]\nload = \"manual\"\n").unwrap(),
+            DetailsLoad::Manual
         );
-        assert!(load("[views.base.details]\nload = \"some\"\n").is_err());
+        for unknown in ["current", "some"] {
+            let patch = format!("[views.base.details]\nload = \"{unknown}\"\n");
+            assert!(load(&patch).is_err(), "{unknown}");
+        }
     }
 
     /// A view file whose one view runs `command`.
@@ -4521,7 +4524,7 @@ command = "true"
                 "[themes.mine.classes]\neror = 'red'",
                 &[
                     "config.toml: themes.mine.classes.eror: there is no class `eror`",
-                    "the classes are accent, body, border, critical, current, error, header, info, muted, popup, search, stale, status, success, title, warning",
+                    "the classes are accent, body, border, critical, current, error, header, info, muted, popup, search, status, success, title, warning",
                 ],
             ),
             (

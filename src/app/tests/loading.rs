@@ -1300,7 +1300,7 @@ async fn details_are_fetched_for_the_rows_on_screen_while_a_list_waits() {
     // While rows are being waited for, those on screen may yet change.
     press(&mut app, KeyCode::Char('g'));
     app.dispatch_action(Action::Reload);
-    app.view.mark_stale([0]);
+    app.view.ask_for_details([0]);
     app.drain_status();
     app.schedule_details();
     assert!(app.view.stale.contains("1"));

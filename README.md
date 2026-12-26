@@ -11,8 +11,8 @@ to copy from.
 Portal tries to do no work you haven't asked for, on the network or on disk:
 
 - A view runs nothing until you first show it.
-- Details are fetched for the rows on screen. A view can fetch only the current
-  one instead, or all of them.
+- Details are fetched for the rows on screen. A view can fetch only the ones you
+  ask for instead, or all of them.
 - A sort's score command runs only while you're using that sort.
 - Cancelling a command also stops everything it started.
 - Actions run only when you invoke them.

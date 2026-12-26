@@ -108,7 +108,7 @@ all there are, and any other written in a theme or a view is an error:
 
 | Class | What it styles |
 |---|---|
-| `current`, `header`, `title`, `border`, `search`, `stale` | The row under the cursor (in the list and in pickers), the table header, the title, borders, search matches, and rows showing values from before a refresh |
+| `current`, `header`, `title`, `border`, `search` | The row under the cursor (in the list and in pickers), the table header, the title, borders, and search matches |
 | `popup`, `status` | The help popup's border, and the status bar and its prompts |
 | `body` | The whole screen. Unset, it is your terminal's own colors |
 | `muted`, `accent` | Quiet and standout text; `muted` also styles the key hints, and `accent` the mark beside a selected row |

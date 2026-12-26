@@ -222,28 +222,6 @@ Decided:
   word. File names could tell, but one config is shared between machines that
   don't have the same view files, and there it would complain at every start.
 
-### details-manual — Load details only when asked
-
-`load = "manual"` in `[views.X.details]`, in place of `"current"`, which no
-built-in view uses. It is for details that are slow, limited, or not usually
-needed:
-
-- Listing a view loads none.
-- `r` loads the current row's.
-- `R` loads those of the matching rows: the ones on screen, then others as they
-  are scrolled to, as `"visible"` does.
-- An action with `refresh = "details"` loads those of the rows it ran on.
-- A reload refreshes only rows whose details were loaded before.
-
-So it is `"visible"`, except that a listed row isn't marked stale until something
-asks. With `"current"` go the timer for a resting cursor (`CURSOR_REST`,
-`resting_on`), `requested`, and the dimming of old values (`shows_old_details`
-and the `stale` theme class). `fetched` stays, to say what a reload refreshes.
-
-`repos` stays `"visible"`; `load = "manual"` in the config is how to try it
-there. Its status columns are blank until asked for, which an expression could
-say better (see `glyphs`).
-
 ### switch-var — An action that changes one of the view's vars
 
 An action, so that it can have a key and is in the action picker, that moves a var
@@ -884,6 +862,13 @@ list and four popups.
   whatever it left running, and quitting leaves that alone. The output of list,
   details, and score commands is still read to its end, since a list cut short
   without a word is worse than one that waits
+- `details-manual` — `load = "manual"` loads details only for rows asked for,
+  by `r`, `R`, or an action with `refresh = "details"`, for details that are
+  slow, limited, or not usually needed. It is `"visible"` except that a listed
+  row isn't marked stale until something asks, so a reload or `invalidates`
+  refreshes only rows asked for before. It replaced `"current"`, which no
+  built-in view used, and took the resting-cursor timer and the `stale` theme
+  class with it. `repos` stays `"visible"`
 
 ## Rejected (don't re-litigate)
 

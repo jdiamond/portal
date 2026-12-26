@@ -29,8 +29,6 @@ border = "darkgray"
 popup = "yellow"
 status = "white"
 search = "black on yellow bold underline"
-# Rows showing values from before a refresh.
-stale = "dim"
 
 # What a view says about its values.
 muted = "darkgray"
