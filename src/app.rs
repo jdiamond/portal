@@ -420,13 +420,9 @@ impl App {
         if !self.lists.shown().loading()
             && !busy
             && let Some(done_at) = self.lists.shown().view().operations_done_at
+            && let Some(left) = self.notice_duration().checked_sub(done_at.elapsed())
         {
-            let elapsed = SystemTime::now()
-                .duration_since(done_at)
-                .unwrap_or_default();
-            if let Some(left) = self.notice_duration().checked_sub(elapsed) {
-                by(left);
-            }
+            by(left);
         }
         if let Some((_, since)) = &self.notice
             && let Some(left) = self.notice_duration().checked_sub(since.elapsed())
@@ -609,9 +605,7 @@ impl App {
                 self.lists.shown().view().busy_items()
             ))
         } else {
-            let elapsed = SystemTime::now()
-                .duration_since(self.lists.shown().view().operations_done_at?)
-                .unwrap_or_default();
+            let elapsed = self.lists.shown().view().operations_done_at?.elapsed();
             (elapsed < self.notice_duration()).then(|| "✓ Done".into())
         }
     }

@@ -100,11 +100,11 @@ fn a_message_wakes_the_app_for_when_it_is_over() {
 #[test]
 fn done_wakes_the_app_for_when_it_goes() {
     let mut app = themed_app();
-    app.lists.shown_mut().view_mut().operations_done_at = Some(SystemTime::now());
+    app.lists.shown_mut().view_mut().operations_done_at = Some(Instant::now());
     let wait = app.next_wake().unwrap();
     assert!(wait <= notice(), "{wait:?}");
 
-    app.lists.shown_mut().view_mut().operations_done_at = Some(SystemTime::now() - notice() * 2);
+    app.lists.shown_mut().view_mut().operations_done_at = Some(Instant::now() - notice() * 2);
     assert_eq!(app.next_wake(), None);
 }
 
@@ -138,7 +138,7 @@ fn whatever_the_status_shows_that_ends_by_itself_wakes_the_app() {
             app.notice = Some(("hi".into(), Instant::now()));
         }),
         ("done", |app| {
-            app.lists.shown_mut().view_mut().operations_done_at = Some(SystemTime::now());
+            app.lists.shown_mut().view_mut().operations_done_at = Some(Instant::now());
         }),
         ("leaving", |app| {
             run_actions(app, 1);

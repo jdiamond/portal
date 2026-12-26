@@ -232,7 +232,7 @@ fn errors_stay_at_the_right_edge_as_other_things_come_and_go() {
     let error = "⚠ v: broke (1 total) · e to show";
     let changes: [fn(&mut App); 5] = [
         |_| {},
-        |app| app.lists.shown_mut().view_mut().operations_done_at = Some(SystemTime::now()),
+        |app| app.lists.shown_mut().view_mut().operations_done_at = Some(Instant::now()),
         |app| app.notice = Some(("Copied".into(), Instant::now())),
         |app| app.apply_filter("abc"),
         App::open_filter_prompt,
@@ -255,7 +255,7 @@ fn errors_stay_at_the_right_edge_as_other_things_come_and_go() {
 fn an_open_prompt_keeps_its_width_and_scrolls_as_it_is_typed_in() {
     let mut app = barred_app("");
     app.push_error("v".into(), "a rather long error message".into());
-    app.lists.shown_mut().view_mut().operations_done_at = Some(SystemTime::now());
+    app.lists.shown_mut().view_mut().operations_done_at = Some(Instant::now());
     let draw = |app: &mut App| {
         let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -358,7 +358,7 @@ fn an_error_without_room_for_its_message_keeps_its_name() {
 #[test]
 fn hints_use_the_room_left_and_none_of_a_prompt() {
     let mut app = barred_app("");
-    app.lists.shown_mut().view_mut().operations_done_at = Some(SystemTime::now());
+    app.lists.shown_mut().view_mut().operations_done_at = Some(Instant::now());
     let line = status_line_at(&mut app, 80);
     assert!(line.starts_with("✓ Done │ / search · = filter"), "{line}");
     assert_eq!(status_line_at(&mut app, 20).trim_end(), "✓ Done │ / search");
@@ -377,7 +377,7 @@ fn notice_duration_says_how_long_notices_and_done_show() {
             app.lists.shown_mut().view_mut().lost_selected =
                 Some((1, Some(Instant::now() - millis(ago))));
             app.lists.shown_mut().view_mut().operations_done_at =
-                Some(SystemTime::now() - millis(ago));
+                Some(Instant::now() - millis(ago));
             assert_eq!(app.live_notice().is_some(), shown, "{setting}");
             assert_eq!(app.lost_selected().is_some(), shown, "{setting}");
             assert_eq!(app.activity().is_some(), shown, "{setting}");
@@ -394,7 +394,7 @@ fn a_notice_duration_of_zero_shows_none_and_wakes_for_none() {
     app.take_redraw();
     app.notice = Some(("Copied".into(), Instant::now()));
     app.lists.shown_mut().view_mut().lost_selected = Some((1, None));
-    app.lists.shown_mut().view_mut().operations_done_at = Some(SystemTime::now());
+    app.lists.shown_mut().view_mut().operations_done_at = Some(Instant::now());
     app.take_redraw();
     std::thread::sleep(Duration::from_millis(2));
     assert_eq!(app.footer_text(), None);

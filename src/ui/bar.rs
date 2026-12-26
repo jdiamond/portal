@@ -874,7 +874,7 @@ mod tests {
         let status = hinted.theme().style("status").fg.unwrap();
         assert_eq!(colors(&hinted), vec![muted; 30]);
 
-        hinted.lists.shown_mut().view_mut().operations_done_at = Some(std::time::SystemTime::now());
+        hinted.lists.shown_mut().view_mut().operations_done_at = Some(std::time::Instant::now());
         // `✓ Done │ q quit`
         let beside = colors(&hinted);
         assert_eq!(beside[..9], [status; 9]);

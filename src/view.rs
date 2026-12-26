@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
@@ -210,7 +210,7 @@ pub struct View {
     received: usize,
     allowed: watch::Sender<usize>,
     /// When the last run of commands finished, if all of it succeeded.
-    pub(crate) operations_done_at: Option<SystemTime>,
+    pub(crate) operations_done_at: Option<Instant>,
     /// The run going on, from a command starting, or failing to, until none
     /// is running: whether any of it has failed.
     run_failed: Option<bool>,
@@ -1107,7 +1107,7 @@ impl View {
         if !self.is_busy()
             && let Some(failed) = self.run_failed.take()
         {
-            self.operations_done_at = (!failed).then(SystemTime::now);
+            self.operations_done_at = (!failed).then(Instant::now);
         }
     }
 
