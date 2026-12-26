@@ -2,6 +2,7 @@
 # far as you scroll, so that it opens at once however long it is. Git does the
 # filtering and sorting.
 label = "Commits"
+title = '{"Commits: " + absolute(vars.repo) + (vars.rev == "HEAD" ? "" : ", " + vars.rev)}'
 hidden = true
 empty = "No commits yet"
 default_action = "show"

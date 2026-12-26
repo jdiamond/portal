@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use ratatui::layout::Constraint;
 
-use crate::expr::{Element, var_value};
+use crate::expr::{Argument, Element, var_value};
 use crate::keymap::{
     ActionConfig, ActionKind, KeyBindingConfig, Refresh, check_keys, parse_action, parse_key,
 };
@@ -435,10 +435,13 @@ impl<'de> Deserialize<'de> for ViewStartupAction {
 pub struct ViewConfig {
     /// The name of the view's file.
     pub name: String,
-    /// What a person sees the view called, in the title bar and in lists; its
-    /// name when unset.
+    /// What a person sees the view called, in lists and messages, and in the
+    /// title bar without a `title`; its name when unset.
     #[serde(default)]
     pub label: Option<String>,
+    /// What the title bar says, worked out from the vars in effect.
+    #[serde(default, deserialize_with = "title")]
+    pub title: Option<Argument>,
     /// What to say where the rows would be when there is nothing to list, in
     /// place of Portal's own words.
     #[serde(default)]
@@ -491,6 +494,14 @@ pub struct ViewConfig {
     /// Whether its file is yours or built in.
     #[serde(skip)]
     pub origin: ViewOrigin,
+}
+
+fn title<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Argument>, D::Error> {
+    let source = String::deserialize(deserializer)?;
+    let title = Argument::title(&source).map_err(serde::de::Error::custom)?;
+    Ok(Some(title))
 }
 
 /// One ordering of a view's items.
@@ -1284,6 +1295,13 @@ impl Config {
 /// Hard errors in a view: refuse it rather than render lies.
 fn check_view(view: &ViewConfig) -> Result<()> {
     view.env()?;
+    // All it reads is known, so what is wrong with it for the defaults is
+    // told now.
+    if let Some(title) = &view.title
+        && let Err(message) = title.evaluate(None, &view.vars, &[])
+    {
+        anyhow::bail!("views.{}.title: {message}", view.name);
+    }
     for (name, sort) in &view.sorts {
         validate_sort(sort, view, &format!("views.{}.sorts.{name}", view.name))?;
     }
@@ -3073,6 +3091,47 @@ drop = false
         let labels = labels(&config);
         assert_eq!(labels["empty"], "empty");
         assert_eq!(labels["spaces"], "spaces");
+    }
+
+    #[test]
+    fn a_title_that_is_wrong_for_the_defaults_is_refused_when_the_view_is_read() {
+        let load = |title: &str| {
+            let view = format!(
+                "title = '{title}'\n[vars]\nroot = \".\"\nskip = [\"a\"]\n[list]\ncommand = \"true\"\n"
+            );
+            Config::with_views("", &[("v", &view)])
+        };
+        for title in ["Text with {curlies} in it", "{vars.root}", "{null == null}"] {
+            assert!(load(title).is_ok(), "{title}");
+        }
+        for (title, what) in [
+            ("{item.name}", "there is no variable `item`; use `vars`"),
+            ("{vars.root +}", "Syntax error"),
+            ("{nope(vars.root)}", "there is no function `nope`"),
+            ("{vars.rot}", "No such key: rot"),
+            ("{null}", "gave no value (`null`)"),
+            ("{vars.skip}", "must give text or a number"),
+            ("{vars}", "must give text or a number"),
+        ] {
+            let error = format!("{:#}", load(title).unwrap_err());
+            assert!(error.contains("views.v.title: "), "{title}: {error}");
+            assert!(error.contains(what), "{title}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_config_overlay_title_is_the_views_title() {
+        let (_temp, path) = config_with(
+            "default_view = \"mine\"\n[views.mine]\ntitle = \"Overlaid\"\n",
+            &[(
+                "views/mine.toml",
+                "title = \"Its own\"\n".to_string() + &view_toml(),
+            )],
+        );
+        let config = Config::load(Some(path)).unwrap();
+
+        let title = config.active_view().title.clone().unwrap();
+        assert_eq!(title.source(), "Overlaid");
     }
 
     #[test]

@@ -86,6 +86,7 @@ bare = { view = "tags" }
         (
             "branches",
             r#"
+title = '{"branches: " + vars.repo}'
 [list]
 command = "true"
 [vars]
@@ -187,7 +188,7 @@ async fn going_to_a_view_hands_it_values_from_the_current_item() {
 }
 
 #[tokio::test]
-async fn the_title_bar_says_what_a_view_was_opened_with() {
+async fn a_title_says_what_a_view_was_opened_with() {
     let mut app = app_on_repos(&["/code/one"]);
     assert_eq!(ui::bar::view_title(&app), "repos");
 
@@ -197,7 +198,7 @@ async fn the_title_bar_says_what_a_view_was_opened_with() {
 }
 
 #[tokio::test]
-async fn a_long_title_gives_up_the_start_of_what_the_view_was_opened_with() {
+async fn a_long_title_is_cut_at_its_start() {
     let mut app = app_on_repos(&["/home/someone/code/portal/src/ui"]);
     press(&mut app, KeyCode::Char('b'));
     let width = |text: &str| ratatui::text::Line::from(text).width();
@@ -209,14 +210,17 @@ async fn a_long_title_gives_up_the_start_of_what_the_view_was_opened_with() {
         "when it fits it is whole"
     );
     let short = room(28);
-    assert_eq!(
-        short, "branches: …ode/portal/src/ui",
-        "cut to fit, whole cells"
-    );
+    assert_eq!(short, "…/someone/code/portal/src/ui", "cut to fit");
     assert!(width(&short) <= 28, "{short}");
-    // With no room to say anything of it, the label goes next.
-    assert_eq!(room(8), "branches");
-    assert_eq!(room(4), "bra…");
+    assert_eq!(room(4), "…/ui");
+}
+
+#[tokio::test]
+async fn a_long_label_is_cut_at_its_start_too() {
+    let config =
+        Config::with_views("", &[("repositories", "[list]\ncommand = \"true\"\n")]).unwrap();
+    let app = App::new(config, None, None);
+    assert_eq!(ui::bar::view_title_within(&app, 8), "…itories");
 }
 
 #[tokio::test]

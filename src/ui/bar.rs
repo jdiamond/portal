@@ -366,7 +366,7 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
             }
             all(vec![Form::whole("outdated")])
         }
-        Slot::Title => Piece::text(slot, USEFUL, title(app)),
+        Slot::Title => Piece::text(slot, USEFUL, vec![title(app)]),
         Slot::Sort => all(vec![Form::cut(
             "sort: ",
             app.lists.shown().view().sort_label()?,
@@ -476,31 +476,13 @@ fn position(app: &App) -> Option<Vec<Form>> {
     Some(forms)
 }
 
-/// What the view is called and what it was opened with, which gives way first,
-/// from its start, since the end of a path says the most, and then the label.
-fn title(app: &App) -> Vec<Form> {
-    let view = app.lists.shown().view();
-    // What it was opened with says which one this is. The filter is left out:
-    // it shows along the bottom, and may have changed since.
-    let filter_var = view.filter_var();
-    let args: Vec<&str> = view
-        .args
-        .iter()
-        .filter(|(var, _)| Some(var.as_str()) != filter_var)
-        .map(|(_, arg)| arg.as_str())
-        .collect();
-
-    let label = view.config.display_label();
-    let mut forms = Vec::new();
-    if !args.is_empty() {
-        forms.push(Form {
-            cut: Cut::Start,
-            keep: 0,
-            ..Form::cut(format!("{label}: "), args.join(", "))
-        });
+/// The view's title, which without room loses its start, since what a title
+/// ends with, such as a path, says the most.
+fn title(app: &App) -> Form {
+    Form {
+        cut: Cut::Start,
+        ..Form::cut("", app.lists.shown().title())
     }
-    forms.push(Form::cut("", label));
-    forms
 }
 
 /// The pieces of one side of a bar that have something to say.
@@ -641,13 +623,13 @@ pub(crate) fn messages(app: &App) -> Vec<String> {
 /// The title in full.
 #[cfg(test)]
 pub(crate) fn view_title(app: &App) -> String {
-    title(app)[0].full()
+    title(app).full()
 }
 
 /// The title within `width` cells.
 #[cfg(test)]
 pub(crate) fn view_title_within(app: &App, width: usize) -> String {
-    let piece = Piece::text(Slot::Title, usize::MAX, title(app));
+    let piece = Piece::text(Slot::Title, usize::MAX, vec![title(app)]);
     piece
         .within(width)
         .map(|(_, text)| text)

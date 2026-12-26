@@ -238,6 +238,50 @@ fn the_dirs_view_lists_everything_below_the_current_directory() {
     );
 }
 
+/// What a view's title says when it was opened with these values.
+fn title(view: &ViewConfig, args: &[(&str, &str)]) -> String {
+    let args: Vec<(String, String)> = args
+        .iter()
+        .map(|(var, value)| (var.to_string(), value.to_string()))
+        .collect();
+    let title = view.title.as_ref().expect("the view has a title");
+    title.evaluate(None, &view.vars, &args).unwrap()
+}
+
+#[test]
+fn the_built_in_views_that_are_handed_values_show_the_full_path_in_their_titles() {
+    let here = std::env::current_dir().unwrap();
+    let above = here.parent().unwrap().display().to_string();
+    let here = here.display().to_string();
+
+    let dirs = loaded("");
+    assert_eq!(title(&dirs, &[]), format!("Directories: {here}"));
+    assert_eq!(
+        title(&dirs, &[("root", "..")]),
+        format!("Directories: {above}")
+    );
+    for (view, label) in [
+        (worktrees_view(), "Worktrees"),
+        (branches_view(), "Branches"),
+        (commits_view(), "Commits"),
+    ] {
+        assert_eq!(title(&view, &[]), format!("{label}: {here}"));
+        assert_eq!(
+            title(&view, &[("repo", "/code/portal")]),
+            format!("{label}: /code/portal")
+        );
+    }
+    let commits = commits_view();
+    assert_eq!(
+        title(&commits, &[("repo", "/code"), ("rev", "refs/heads/x")]),
+        "Commits: /code, refs/heads/x"
+    );
+    assert_eq!(
+        title(&commits, &[("repo", "/code"), ("rev", "HEAD")]),
+        "Commits: /code"
+    );
+}
+
 #[test]
 fn the_dirs_view_goes_in_with_l_and_up_with_h() {
     let view = loaded("");

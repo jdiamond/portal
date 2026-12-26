@@ -1602,7 +1602,7 @@ impl App {
         }
     }
 
-    /// Move the mistakes found in element expressions to the error list.
+    /// Move the mistakes found in the view's expressions to the error list.
     pub(crate) fn collect_reports(&mut self) {
         for message in self.lists.shown().take_reports() {
             let name = self.lists.shown().view().config.name.clone();

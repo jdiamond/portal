@@ -321,6 +321,12 @@ impl Argument {
         Self::seeing(source, &["item", "vars", "count"])
     }
 
+    /// Compile a view's title, which is about the view and not an item, so it
+    /// sees only `vars`.
+    pub fn title(source: &str) -> Result<Self> {
+        Self::seeing(source, &["vars"])
+    }
+
     fn seeing(source: &str, variables: &[&str]) -> Result<Self> {
         Ok(Self {
             source: source.to_string(),
@@ -414,7 +420,9 @@ impl Argument {
     ) -> Result<Option<String>, String> {
         match self.value(item, vars, args, count)? {
             Cel::Null => Ok(None),
-            Cel::List(_) | Cel::Map(_) => Err("must give text or a number, not a list".into()),
+            Cel::List(_) | Cel::Map(_) => {
+                Err("must give text or a number, not a list or a map".into())
+            }
             other => Ok(Some(natural(&other))),
         }
     }

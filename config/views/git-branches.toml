@@ -2,6 +2,7 @@
 # tell whether each can go, and switching to one. Like `git-worktrees`, it lists
 # from local refs only, so run `fetch` first.
 label = "Branches"
+title = '{"Branches: " + absolute(vars.repo)}'
 hidden = true
 empty = "No branches"
 default_action = "switch"

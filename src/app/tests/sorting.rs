@@ -727,13 +727,20 @@ async fn expressions_read_what_the_sort_set_and_other_views_dont_get_it() {
 
 #[tokio::test]
 async fn what_a_view_was_opened_with_is_kept_whatever_the_sort_sets() {
-    let (mut app, _temp) = sorting_app("", "");
+    let (mut app, _temp) = sorting_app(r#"title = '{vars.order + ", " + vars.tag}'"#, "");
     open(&mut app).await;
     run_named(&mut app, "opened");
     listed(&mut app).await;
     sort_by(&mut app, "up");
     listed(&mut app).await;
-    assert_eq!(ui::bar::view_title(&app), "v: down, given");
+    assert_eq!(
+        ui::bar::view_title(&app),
+        "up, upward",
+        "the title says what is in effect"
+    );
+    let opened = [("order", "down"), ("tag", "given")];
+    let opened = opened.map(|(var, value)| (var.to_string(), value.to_string()));
+    assert_eq!(app.lists.shown().view().args, opened);
     assert_eq!(counts_of(&app), "3");
 
     run_named(&mut app, "away");

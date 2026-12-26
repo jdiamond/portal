@@ -1,6 +1,7 @@
 # The `dirs` view: every directory below the one you started Portal in. Hidden
 # directories are left out.
 label = "Directories"
+title = '{"Directories: " + absolute(vars.root)}'
 empty = "No directories to list here"
 default_action = "open"
 default_sort = "frecency"
@@ -62,7 +63,7 @@ open = { run = 'if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi
 into = { view = "dirs", with = { root = '{item.id}' }, help = "List the directories in it" }
 # The same view again, above the directory it lists, with the cursor on the one
 # you came from. It needs no current item, so it works in a directory with
-# nothing in it, and `absolute` works out `..` so that the title stays short.
+# nothing in it, and `absolute` works out `..` so that `root` stays a plain path.
 up = { view = "dirs", with = { root = '{absolute(vars.root + "/..")}' }, select = '{absolute(vars.root)}', help = "List the directories above" }
 
 [keybindings]

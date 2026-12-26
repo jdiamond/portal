@@ -33,6 +33,7 @@ mod sorting;
 mod startup;
 mod status_bar;
 mod themes;
+mod titles;
 mod view_picker;
 mod views;
 mod waiting;

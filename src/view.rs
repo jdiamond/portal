@@ -115,6 +115,14 @@ pub(crate) struct Sought {
 /// What an item's elements show: for each column, for each of its elements.
 pub(crate) type Cells = Arc<Vec<Vec<Rendered>>>;
 
+/// A title as worked out.
+struct Titled {
+    /// What stood in for the vars then, which is all it goes by, so it's out of
+    /// date once that differs.
+    args: Vec<(String, String)>,
+    text: String,
+}
+
 /// A view, and the values it was opened with for some of its vars:
 /// what history keeps, and what tells one instance of a view from another.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +179,8 @@ pub struct View {
     /// What each item's elements showed, by item ID, with the revision of the
     /// item it was worked out from. Out of date once the item has changed.
     cell_cache: RefCell<HashMap<String, (u64, Cells)>>,
+    /// The title last worked out, if any has been.
+    title_cache: RefCell<Option<Titled>>,
     /// What the current load's details and score commands report on. Replacing
     /// it cancels them.
     pub(crate) status_tx: Option<UpdateSender>,
@@ -385,6 +395,7 @@ impl View {
             items: Vec::new(),
             item_indices: HashMap::new(),
             cell_cache: RefCell::default(),
+            title_cache: RefCell::default(),
             status_tx: None,
             status_rx: None,
             list_rx: None,
@@ -503,6 +514,39 @@ impl View {
             set_var(&mut args, name, value);
         }
         args
+    }
+
+    /// What the title bar calls the view: its `title` for the vars in effect,
+    /// or its label where it has none, or where that fails, which is reported,
+    /// or comes to nothing. It is asked for on every turn of the main loop, so
+    /// it is only worked out again once the vars have changed.
+    pub(crate) fn title(&self, reports: &Reports) -> String {
+        let label = || self.config.display_label().to_string();
+        let Some(title) = &self.config.title else {
+            return label();
+        };
+        let args = self.current_args();
+        let mut cache = self.title_cache.borrow_mut();
+        if let Some(titled) = &*cache
+            && titled.args == args
+        {
+            return titled.text.clone();
+        }
+        let text = match title.evaluate(None, &self.config.vars, &args) {
+            // As in a cell, a tab would take no room and join what it parts.
+            Ok(text) => Some(text.replace('\t', " ")).filter(|text| !text.trim().is_empty()),
+            Err(message) => {
+                let path = format!("views.{}.title", self.config.name);
+                reports.report(&path, &message);
+                None
+            }
+        };
+        let text = text.unwrap_or_else(label);
+        *cache = Some(Titled {
+            args,
+            text: text.clone(),
+        });
+        text
     }
 
     /// Whether the rows were listed for other vars than those in effect.

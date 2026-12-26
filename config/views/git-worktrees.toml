@@ -2,6 +2,7 @@
 # whether each can go. It lists from local refs only, so run `fetch` first to
 # learn what has been deleted on the remote.
 label = "Worktrees"
+title = '{"Worktrees: " + absolute(vars.repo)}'
 hidden = true
 empty = "No worktrees"
 default_action = "open"

@@ -547,7 +547,7 @@ async fn a_view_opened_with_a_filter_follows_what_the_var_holds_now() {
     assert_eq!(
         ui::bar::view_title(&app),
         "v",
-        "the filter isn't named twice"
+        "without a `title`, nothing is added to the label"
     );
     assert_eq!(counts_of(&app), "1", "and there's no total to give");
 

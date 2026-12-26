@@ -46,7 +46,8 @@ pub(crate) struct List {
     /// How wide each column's content has been, at the widest, since the rows
     /// last changed.
     widths: RefCell<Vec<usize>>,
-    /// Mistakes in element expressions, found while preparing rows.
+    /// Mistakes in the view's expressions, found while preparing rows and the
+    /// title.
     reports: Reports,
     matcher: FilterMatcher,
 }
@@ -496,7 +497,12 @@ impl List {
         self.view.cells(item, &self.reports)
     }
 
-    /// The mistakes found in element expressions and not yet told.
+    /// What the title bar calls the view.
+    pub(crate) fn title(&self) -> String {
+        self.view.title(&self.reports)
+    }
+
+    /// The mistakes found in the view's expressions and not yet told.
     pub(crate) fn take_reports(&self) -> Vec<String> {
         self.reports.take()
     }
