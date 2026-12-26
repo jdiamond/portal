@@ -10,10 +10,8 @@ default_sort = "frecency"
 [vars]
 deep = true
 show = "directories"
-# Symlinks to directories are left out, and so are sizes and times, which
-# nothing here shows.
+# Leaves out symlinks to directories, whose own directory may be listed too.
 links = false
-stat = false
 
 # `s` cycles through `name` and `frecency`, which puts the directories you use
 # most first. Without zoxide nothing is scored, and the list keeps its order.

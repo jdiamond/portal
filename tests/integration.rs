@@ -450,10 +450,9 @@ fn the_dirs_view_is_the_file_system_view_listing_directories() {
     let shown = element.evaluate(&item, &mut |path, error| panic!("{path}: {error}"));
     assert_eq!((shown.text.as_str(), shown.class.as_str()), ("x", ""));
 
-    // No files, no links, and no sizes or times to wait for.
+    // No files and no links.
     let rows = rows(&home, &home.path("tree"), &view);
     assert_eq!(names_of(&rows), ["a", "a/b", "a/b/c"]);
-    assert!(rows.iter().all(|row| row.get("modified").is_none()));
 }
 
 /// The `file-system` view, with these lines in its vars.
@@ -632,15 +631,10 @@ fn the_file_system_view_shows_all_files_or_directories() {
         file_names(&home, "show = \"directories\""),
         ["a", "node_modules", "to-dir"]
     );
-    // Without sizes and times, it lists the same.
     assert_eq!(
-        file_names(&home, "show = \"directories\"\nstat = false"),
-        ["a", "node_modules", "to-dir"]
+        file_names(&home, "show = \"directories\"\nlinks = false"),
+        ["a", "node_modules"]
     );
-    for stat in [true, false] {
-        let vars = format!("show = \"directories\"\nlinks = false\nstat = {stat}");
-        assert_eq!(file_names(&home, &vars), ["a", "node_modules"], "{stat}");
-    }
     assert_eq!(
         file_names(&home, "links = false"),
         ["a", "node_modules", "b.txt", "to-file", "to-nothing"]

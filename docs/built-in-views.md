@@ -107,7 +107,6 @@ These vars can be set, and are what the keys change:
 | `show` | `all`, `files`, or `directories` |
 | `skip` | Directories a deep list leaves out, with everything in them: `.git`, `node_modules`, `target`, and `~/Library` unless you give your own. A name leaves out every directory called that; `~/name` only that one. One level lists them like anything else |
 | `links` | `false` leaves out symlinks to directories |
-| `stat` | `false` skips looking up sizes and times when `show` is `directories`, which is quicker |
 
 A view of your own can [extend](writing-views.md#basing-a-view-on-another) it, as
 `dirs` does. This one, saved as `~/.config/portal/views/recent.toml`, lists the
@@ -134,8 +133,7 @@ The view Portal starts on: [`file-system`](#file-system) with `deep = true` and
 
 - `Enter` goes to the directory, as `c` does.
 - Only names are shown, sorted by frecency (with zoxide) or by name.
-- Symlinks to directories are left out (`links = false`), and sizes and times
-  aren't looked up (`stat = false`).
+- Symlinks to directories are left out (`links = false`).
 
 `l` goes into the directory under the cursor, and `h` goes to the one above the
 current root, as in Yazi, with the cursor on the one you left. Each is the same

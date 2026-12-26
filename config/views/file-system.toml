@@ -15,9 +15,8 @@ search_fields = ["name"]
 # with everything in them. A name leaves out every one called that; `~/name`
 # leaves out only that one.
 #
-# The other two are for views that extend this one. `links` counts a symlink to
-# a directory as a directory, and leaves it out if false. `stat` looks up sizes
-# and times; a list of only directories is quicker without.
+# `links` counts a symlink to a directory as a directory, and leaves it out if
+# false, for a view that extends this one.
 [vars]
 root = "."
 skip = [".git", "node_modules", "target", "~/Library"]
@@ -25,7 +24,6 @@ hidden = false
 deep = false
 show = "all"
 links = true
-stat = true
 
 # One row per entry:
 #
@@ -85,56 +83,33 @@ esac
 # for many at once, so nothing here starts a process for each file.
 linked='mark=$1; shift; for path; do if [ -d "$path" ]; then printf "%s%s\n" "$mark" "$path"; fi; done'
 
-# The entries down to a depth of `$1`, leaving out what the rest of the
-# arguments match. `-H` goes into a `root` that is itself a symlink.
-if [ "$stat" = false ] && [ "$show" = directories ]; then
-  # Only the paths, which `find` can tell are directories by itself.
-  look() {
-    depth=$1
-    shift
-    if [ "$links" = true ]; then
-      find -H "$root" -mindepth 1 -maxdepth "$depth" \( "$@" \) -prune -o \
-        \( -type d -print \) -o \( -type l -exec sh -c "$linked" sh '' {} + \) |
-        LC_ALL=C sort
-    else
-      find -H "$root" -mindepth 1 -maxdepth "$depth" \( "$@" \) -prune -o -type d -print |
-        LC_ALL=C sort
-    fi
-  }
+# GNU `stat` and the BSD one that comes with macOS are told the same things
+# in different ways.
+if stat -c %s / >/dev/null 2>&1; then
+  how="-c$nl%F$s%s$s%Y$s%y$s%n"
 else
-  # GNU `stat` and the BSD one that comes with macOS are told the same things
-  # in different ways.
-  if stat -c %s / >/dev/null 2>&1; then
-    how="-c$nl%F$s%s$s%Y$s%y$s%n"
-  else
-    how="-f$nl%HT$s%z$s%m$s%Sm$s%N$nl-t$nl%Y-%m-%d %H:%M"
-  fi
-  look() {
-    depth=$1
-    shift
-    find -H "$root" -mindepth 1 -maxdepth "$depth" \( "$@" \) -prune -o $kinds \
-      \( ! -type l -o -exec sh -c "$linked" sh "L$s" {} + \) -exec stat $how {} + |
-      # Directories are marked to sort ahead of the rest.
-      LC_ALL=C awk -F "$s" -v OFS="$s" '
-        $1 == "L" { link[$2] = 1; next }
-        { n++; type[n] = tolower($1); size[n] = $2; mtime[n] = $3; date[n] = substr($4, 1, 16); path[n] = $5 }
-        END {
-          for (i = 1; i <= n; i++) {
-            directory = type[i] == "directory"
-            if (path[i] in link) {
-              if (ENVIRON["links"] != "true") continue
-              directory = 1
-            }
-            if (ENVIRON["show"] == (directory ? "files" : "directories")) continue
-            print (directory ? 0 : 1), path[i], (directory ? "" : size[i]), mtime[i], date[i]
-          }
-        }' |
-      LC_ALL=C sort
-  }
+  how="-f$nl%HT$s%z$s%m$s%Sm$s%N$nl-t$nl%Y-%m-%d %H:%M"
 fi
-
+# `-H` goes into a `root` that is itself a symlink.
 for depth in $depths; do
-  look "$depth" "$@"
+  find -H "$root" -mindepth 1 -maxdepth "$depth" \( "$@" \) -prune -o $kinds \
+    \( ! -type l -o -exec sh -c "$linked" sh "L$s" {} + \) -exec stat $how {} + |
+    # Directories are marked to sort ahead of the rest.
+    LC_ALL=C awk -F "$s" -v OFS="$s" '
+      $1 == "L" { link[$2] = 1; next }
+      { n++; type[n] = tolower($1); size[n] = $2; mtime[n] = $3; date[n] = substr($4, 1, 16); path[n] = $5 }
+      END {
+        for (i = 1; i <= n; i++) {
+          directory = type[i] == "directory"
+          if (path[i] in link) {
+            if (ENVIRON["links"] != "true") continue
+            directory = 1
+          }
+          if (ENVIRON["show"] == (directory ? "files" : "directories")) continue
+          print (directory ? 0 : 1), path[i], (directory ? "" : size[i]), mtime[i], date[i]
+        }
+      }' |
+    LC_ALL=C sort
 done | base="${root%/}/" LC_ALL=C awk -F "$s" '
   BEGIN {
     base = ENVIRON["base"]
@@ -152,14 +127,9 @@ done | base="${root%/}/" LC_ALL=C awk -F "$s" '
     return "\"" out "\""
   }
   {
-    # A line with only a path is a directory.
-    if (substr($0, 1, 1) == "/") { path = $0; kind = "directory"; more = "" }
-    else {
-      path = $2
-      kind = $1 == 0 ? "directory" : "file"
-      more = ",\"size\":" ($3 == "" ? "null" : $3) ",\"modified\":" $4 ",\"date\":\"" $5 "\""
-    }
-    print "{\"id\":" json(path) ",\"name\":" json(substr(path, length(base) + 1)) ",\"kind\":\"" kind "\"" more "}"
+    print "{\"id\":" json($2) ",\"name\":" json(substr($2, length(base) + 1)) \
+      ",\"kind\":\"" ($1 == 0 ? "directory" : "file") "\",\"size\":" ($3 == "" ? "null" : $3) \
+      ",\"modified\":" $4 ",\"date\":\"" $5 "\"}"
     fflush()
   }'
 '''
