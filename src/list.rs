@@ -389,6 +389,12 @@ impl List {
     /// Have the cursor go to this row, reading the list until it turns up.
     pub(crate) fn select(&mut self, id: String) {
         self.view.sought = Some(Sought { id, read: true });
+        self.apply_select();
+        // Only a move from now on gives up on a row still to come. One made
+        // before, in a view that was on screen already, doesn't.
+        if self.view.sought.is_some() && self.view.listing {
+            self.rows.go_to_top();
+        }
     }
 
     /// Put the cursor on the row it's to be put on, as soon as the list has it.

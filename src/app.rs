@@ -1491,8 +1491,8 @@ impl App {
         self.visit(target, true, select);
     }
 
-    /// Go to a view, with the cursor on the item `select` names if that takes
-    /// the screen.
+    /// Go to a view, with the cursor on the item `select` names, even if the
+    /// view is on screen already.
     fn visit(&mut self, target: Location, fresh: bool, select: Option<String>) {
         match self.lists.visit(target, fresh, &self.config) {
             Visit::Stayed => {}
@@ -1500,10 +1500,10 @@ impl App {
             Visit::Moved => {
                 self.drop_what_was_about_the_view_left();
                 self.prompt_for_opened_view();
-                if let Some(id) = select {
-                    self.lists.shown_mut().select(id);
-                }
             }
+        }
+        if let Some(id) = select {
+            self.lists.shown_mut().select(id);
         }
     }
 

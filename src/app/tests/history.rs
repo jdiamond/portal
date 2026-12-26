@@ -763,3 +763,73 @@ away = { view = "w" }
     finish_list(&mut app).await;
     assert_eq!(draw(&mut app), 2, "opened afresh");
 }
+
+#[tokio::test]
+async fn a_goto_to_the_view_on_screen_moves_the_cursor_without_listing_again() {
+    let (mut app, temp) = list_app_with("seq 5", "", "");
+    app.lists.shown_mut().load();
+    listed(&mut app).await;
+    press(&mut app, KeyCode::Char('j'));
+    let runs = filters(&temp).len();
+
+    select_here(&mut app, "4");
+    app.drain_status();
+    assert_eq!(selected_id(&app), Some("4"));
+    assert_eq!(app.lists.back().len(), 0, "it went nowhere");
+
+    select_here(&mut app, "zzz");
+    app.drain_status();
+    assert_eq!(selected_id(&app), Some("4"), "no such row");
+    assert!(app.lists.shown().view().sought.is_none());
+    assert!(!app.lists.shown().view().listing);
+    assert_eq!(filters(&temp).len(), runs);
+}
+
+#[tokio::test]
+async fn a_goto_to_the_view_on_screen_reads_on_for_a_row_still_to_come() {
+    let (mut app, _temp) = list_app_with("seq 1000", "", "lazy = true\nfilter_var = \"q\"");
+    app.lists.shown_mut().load();
+    drain_until(&mut app, |app| {
+        let view = app.lists.shown().view();
+        view.listing && view.loaded() > 0 && !view.is_reading()
+    })
+    .await;
+    // A cursor moved before it was asked for doesn't count against it.
+    press(&mut app, KeyCode::Char('j'));
+
+    select_here(&mut app, "500");
+    drain_until(&mut app, |app| app.lists.shown().view().sought.is_none()).await;
+    assert_eq!(selected_id(&app), Some("500"));
+}
+
+#[tokio::test]
+async fn a_goto_that_puts_a_filter_back_moves_the_cursor_too() {
+    let (mut app, _temp) = list_app_with("seq 5", "", "filter_var = \"q\"");
+    app.lists.shown_mut().load();
+    listed(&mut app).await;
+    let with_q =
+        |select: &str| goto_here(&format!("with = {{ q = \"a\" }}, select = \"{select}\""));
+    app.goto(&with_q("2"));
+    listed(&mut app).await;
+    app.apply_filter("b");
+    listed(&mut app).await;
+
+    app.goto(&with_q("4"));
+    listed(&mut app).await;
+    assert_eq!(app.lists.shown().view().filter(), "a");
+    assert_eq!(selected_id(&app), Some("4"));
+}
+
+/// A `goto` to view `v` with these other keys.
+fn goto_here(keys: &str) -> GotoConfig {
+    let view = format!("[list]\ncommand = \"true\"\n[actions]\ngo = {{ view = \"v\", {keys} }}\n");
+    let config = Config::with_views("", &[("v", &view)]).unwrap();
+    match &config.active_view().actions["go"].does {
+        Does::Goto(goto) => goto.clone(),
+        _ => panic!("it goes to a view"),
+    }
+}
+
+fn select_here(app: &mut App, id: &str) {
+    app.goto(&goto_here(&format!("select = \"{id}\"")));
+}

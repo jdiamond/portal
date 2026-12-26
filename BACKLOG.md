@@ -400,16 +400,6 @@ little. Turned down: messages with one update function, since the state would
 still be one struct; listing again on `back` in place of keeping views; and a task
 for each view that sends copies of its rows.
 
-### small-oddities — Found while studying `App`
-
-- "✓ Done" is timed with the system clock, so it stays if the clock is set back.
-  The other messages use `Instant`.
-- `select` does nothing when an action goes to the view it is in, opened with the
-  same values. Decide whether it should move the cursor, or say so in
-  `docs/actions.md`.
-- "✓ Done" can come late for a view off screen while the one on screen loads. Read
-  in the code, not reproduced.
-
 ## Done
 
 - `docs-split` — the README is a short front door, and the reference moved, not
@@ -927,6 +917,10 @@ for each view that sends copies of its rows.
   every view and `env()` puts it in the var. How a filter matches an item is one
   `FilterMatcher`, which the list and `--list` share, so shell completion can't
   come to match differently from the list
+- `small-oddities` — found while studying `App`: "✓ Done" is timed with a clock
+  that can't be set back; each open view says when it's done, not held up by the
+  one on screen loading; and an action's `select` moves the cursor even when it
+  goes to the view it is in
 - `open-lists` — a step of `decompose-app`: `OpenLists` in `src/open_lists.rs`
   owns the view on screen, the others, the view files read, and `back` and
   `forward`, so the rules of opening, returning to, and letting go of views are

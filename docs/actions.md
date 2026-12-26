@@ -197,10 +197,12 @@ up = { view = "dirs", with = { root = '{absolute(vars.root + "/..")}' }, select 
 
 An item the view doesn't list, or a `select` that comes to `null`, only leaves
 the cursor at the top. Moving the cursor before the item arrives keeps it where
-you put it. The view's own
-`vars` are its parameters, with defaults for when nothing is passed, and values
-come only from these, never from a prompt. Loading checks that the expressions
-compile. The view you name isn't read until you go to it, so that it exists, and
+you put it. If you are in that view already, opened with the same values, the
+cursor moves to the item without the view being listed again.
+
+The view's own `vars` are its parameters, with defaults for when nothing is
+passed, and values come only from these, never from a prompt. Loading checks
+that the expressions compile. The view you name isn't read until you go to it, so that it exists, and
 declares each var in `with`, is checked then. If not, the
 [error log](using-portal.md#the-error-log) says why, and you stay where you are.
 
