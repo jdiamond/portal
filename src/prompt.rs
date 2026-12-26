@@ -20,6 +20,8 @@ enum Kind {
     Filter {
         /// When the text last changed, while it waits out a debounce.
         typed_at: Option<Instant>,
+        /// Whether it opened with its view, not by a key.
+        unasked: bool,
     },
     Search(SearchStart),
 }
@@ -57,7 +59,10 @@ impl Prompt {
     pub(crate) fn filter(style: Style, text: String) -> Self {
         Self {
             input: input(style, text),
-            kind: Kind::Filter { typed_at: None },
+            kind: Kind::Filter {
+                typed_at: None,
+                unasked: false,
+            },
         }
     }
 
@@ -71,6 +76,17 @@ impl Prompt {
 
     pub(crate) fn is_filter(&self) -> bool {
         matches!(self.kind, Kind::Filter { .. })
+    }
+
+    /// Whether this is a filter prompt nobody asked for.
+    pub(crate) fn unasked(&self) -> bool {
+        matches!(self.kind, Kind::Filter { unasked: true, .. })
+    }
+
+    pub(crate) fn set_unasked(&mut self, to: bool) {
+        if let Kind::Filter { unasked, .. } = &mut self.kind {
+            *unasked = to;
+        }
     }
 
     pub(crate) fn text(&self) -> &str {
@@ -137,7 +153,7 @@ impl Prompt {
 
     /// Start a filter's debounce over, or drop it. A search has none.
     pub(crate) fn set_waiting(&mut self, waiting: bool) {
-        if let Kind::Filter { typed_at } = &mut self.kind {
+        if let Kind::Filter { typed_at, .. } = &mut self.kind {
             *typed_at = waiting.then(Instant::now);
         }
     }
@@ -145,7 +161,9 @@ impl Prompt {
     /// How much longer a filter waits out this debounce, if it is waiting.
     pub(crate) fn wait_left(&self, debounce: Duration) -> Option<Duration> {
         match self.kind {
-            Kind::Filter { typed_at } => typed_at.map(|at| debounce.saturating_sub(at.elapsed())),
+            Kind::Filter { typed_at, .. } => {
+                typed_at.map(|at| debounce.saturating_sub(at.elapsed()))
+            }
             Kind::Search(_) => None,
         }
     }

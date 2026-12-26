@@ -40,6 +40,8 @@ pub struct Config {
     path: Option<PathBuf>,
     /// How tables are framed, unless a view's table says otherwise.
     pub border: Border,
+    /// What opening a view leaves you doing.
+    pub default_mode: DefaultMode,
     /// When a typed filter applies, unless a view says otherwise.
     pub filter_on: Option<FilterOn>,
     /// The milliseconds typing pauses before a filter applies, unless a view
@@ -83,6 +85,17 @@ pub enum FilterOn {
     Change,
     /// On `Enter`.
     Enter,
+}
+
+/// What opening a view leaves you doing.
+#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultMode {
+    /// Keys act on the list.
+    #[default]
+    Normal,
+    /// Keys are typed at the filter prompt.
+    Filter,
 }
 
 /// What a theme without a name is called.
@@ -279,6 +292,9 @@ struct ConfigFile {
     /// How tables are framed.
     #[serde(default)]
     border: Option<Border>,
+    /// What opening a view leaves you doing.
+    #[serde(default)]
+    default_mode: Option<DefaultMode>,
     /// When a typed filter applies, for views that don't say.
     #[serde(default)]
     filter_on: Option<FilterOn>,
@@ -1075,6 +1091,9 @@ impl Config {
         }
         if let Some(border) = file.border {
             self.border = border;
+        }
+        if let Some(mode) = file.default_mode {
+            self.default_mode = mode;
         }
         if file.filter_on.is_some() {
             self.filter_on = file.filter_on;
@@ -4405,6 +4424,16 @@ command = "true"
         assert_eq!(goto.view, "viewer");
     }
 
+    #[test]
+    fn default_mode_is_normal_until_the_config_says_filter() {
+        let mode = |global: &str| {
+            let toml = format!("{global}\n[views.v.list]\ncommand = \"true\"");
+            Config::from_str(&toml).unwrap().default_mode
+        };
+        assert_eq!(mode(""), DefaultMode::Normal);
+        assert_eq!(mode("default_mode = \"filter\""), DefaultMode::Filter);
+    }
+
     /// Loading stops at each of these, and says where the mistake is.
     #[test]
     fn a_setting_portal_does_not_understand_stops_it_from_starting() {
@@ -4412,6 +4441,18 @@ command = "true"
         // More of `config.toml`, and what the error says.
         let in_config: &[(&str, &[&str])] = &[
             ("thmee = 'x'", &["thmee", "unknown field"]),
+            (
+                "default_mode = 'insert'",
+                &[
+                    "default_mode",
+                    "unknown variant `insert`",
+                    "`normal` or `filter`",
+                ],
+            ),
+            (
+                "[views.v]\ndefault_mode = 'filter'\n[views.v.list]\ncommand = 'true'",
+                &["views.v.default_mode", "unknown field `default_mode`"],
+            ),
             ("[commands.open]\nrun = 'x'", &["commands", "unknown field"]),
             ("[views]\nother = 1", &["`views.other` must be a table"]),
             (

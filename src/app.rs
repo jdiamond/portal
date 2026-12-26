@@ -25,7 +25,8 @@ use rustix::termios::{QueueSelector, tcflush};
 
 use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::config::{
-    Config, DEFAULT_THEME, DetailsLoad, FilterOn, ViewConfig, ViewOrigin, ViewStartupAction,
+    Config, DEFAULT_THEME, DefaultMode, DetailsLoad, FilterOn, ViewConfig, ViewOrigin,
+    ViewStartupAction,
 };
 use crate::expr::Argument;
 use crate::item::{FieldValue, Item};
@@ -208,7 +209,7 @@ impl App {
             .map(str::to_string)
             .or(initial_filter)
             .unwrap_or_default();
-        Self {
+        let mut app = Self {
             config,
             theme,
             theme_name,
@@ -245,7 +246,9 @@ impl App {
             rows: Rows::default(),
             search_query: String::new(),
             prompt: None,
-        }
+        };
+        app.prompt_for_opened_view();
+        app
     }
 
     /// Turn off running a startup single match's action for this run, as the
@@ -944,9 +947,10 @@ impl App {
 
     /// Open the error log for a list that failed, which can happen at any
     /// moment. At a prompt it would take the next key, so there the error only
-    /// waits in the log.
+    /// waits in the log. Not at one that came with the view, though, or a view
+    /// that failed to list would only look empty.
     fn show_list_failure(&mut self) {
-        if self.prompt.is_none() {
+        if self.prompt.as_ref().is_none_or(Prompt::unasked) {
             self.open_errors();
         }
     }
@@ -1281,6 +1285,10 @@ impl App {
         self.applied_filter = text.to_string();
         // Where the list command filters, a new filter is a new list.
         if self.view.filter_var().is_some() {
+            // This list is for what was typed, which may be only half of it.
+            if let Some(prompt) = &mut self.prompt {
+                prompt.set_unasked(false);
+            }
             let filter = self.applied_filter.clone();
             self.relist_with(|view| view.set_filter(&filter));
         } else {
@@ -1690,6 +1698,24 @@ impl App {
         true
     }
 
+    /// Open the filter prompt on the filter in effect.
+    pub(crate) fn open_filter_prompt(&mut self) {
+        self.withdraw_leave_warning();
+        let text = self.applied_filter.clone();
+        self.prompt = Some(Prompt::filter(self.theme.style("status"), text));
+    }
+
+    /// A view has just been opened, rather than gone back to.
+    fn prompt_for_opened_view(&mut self) {
+        if self.config.default_mode != DefaultMode::Filter {
+            return;
+        }
+        self.open_filter_prompt();
+        if let Some(prompt) = &mut self.prompt {
+            prompt.set_unasked(true);
+        }
+    }
+
     /// Do what a built-in or view action says. Keys and the action picker both
     /// go through here.
     fn dispatch_action(&mut self, action: Action) {
@@ -1730,11 +1756,7 @@ impl App {
 
             Action::Help => self.popups.open(Popup::Help(Scroll::default())),
             Action::ShowErrors => self.open_errors(),
-            Action::Filter => {
-                self.withdraw_leave_warning();
-                let text = self.applied_filter.clone();
-                self.prompt = Some(Prompt::filter(self.theme.style("status"), text));
-            }
+            Action::Filter => self.open_filter_prompt(),
             Action::ToggleFilterOn => self.toggle_filter_on(),
             Action::Search => self.start_search(SearchDirection::Forward),
             Action::SearchBackward => self.start_search(SearchDirection::Backward),
@@ -2419,6 +2441,7 @@ impl App {
         }
         self.forward.clear();
         self.show_location(&target);
+        self.prompt_for_opened_view();
         if let Some(id) = select {
             self.view.sought = Some(Sought { id, read: true });
         }

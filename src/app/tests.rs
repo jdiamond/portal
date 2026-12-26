@@ -9,6 +9,7 @@ mod actions;
 mod confirming;
 mod copying;
 mod cursor;
+mod default_mode;
 mod details;
 mod errors;
 mod event_loop;
@@ -33,11 +34,6 @@ impl App {
     /// caller to work out.
     pub(crate) fn set_filter(&mut self, text: &str) {
         self.applied_filter = text.into();
-    }
-
-    /// Open the filter prompt, for tests outside this module.
-    pub(crate) fn open_filter_prompt(&mut self) {
-        self.dispatch_action(Action::Filter);
     }
 
     /// What the open prompt holds, if one is open.

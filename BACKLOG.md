@@ -62,26 +62,14 @@ match in memory.
 - Maybe later: `values = ["open", "closed"]` on a filter, and a picker that
   offers them and types `state:open` into the prompt.
 
-### type-to-filter — Start with the filter prompt open
+### enter-runs — `Enter` at the filter prompt runs the default action
 
-`default_mode = "filter"` at the top of `config.toml`, for those who'd rather type
-first, as in fzf; `"normal"` is the default. It is a name rather than a switch so
-that there can be others. It only opens the prompt when a view does: `Enter`
-keeps the filter and gives the action keys back, and `Esc` clears it.
-
-It is the user's taste, so it is global and holds for every view opened. Going back
-to a view doesn't open the prompt, since that returns to how the view was left.
-
-Pickers stay as they are, always typing. They are short lists opened to choose one
-thing, `Ctrl+J` and `Ctrl+K` move already, and a normal mode would need its own
-ways to start typing and to close, for little gain.
-
-Later, and only if `Enter` twice (once for the filter, once for the default
-action) turns out to bother: a setting for `Enter` at the prompt to run the
-default action on the current row, however many rows are left. Not only when one
-is left: that is one key doing two things, by a count that changes while rows are
-still coming. Typing would then have to move the cursor to the best match, as fzf
-does; now it stays on its row while that matches.
+Low priority, and only if `Enter` twice (once for the filter, once for the
+default action) turns out to bother: a setting for `Enter` at the prompt to run
+the default action on the current row, however many rows are left. Not only when
+one is left: that is one key doing two things, by a count that changes while rows
+are still coming. Typing would then have to move the cursor to the best match, as
+fzf does; now it stays on its row while that matches.
 
 ### simpler-selection — Keep only what a reload still shows
 
@@ -369,6 +357,11 @@ list and four popups.
 
 ## Done
 
+- `type-to-filter` — `default_mode = "filter"` in `config.toml` opens the filter
+  prompt whenever a view is opened, but not on going back to one; `normal` is the
+  default. A list that fails to load still opens the error log over such a
+  prompt. Pickers are unchanged: a normal mode in them would need its own ways to
+  start typing and to close, for little gain.
 - `paste` — Portal asks for bracketed paste, so pasted text is no longer keys: a
   pasted line break closed the filter prompt and ran the rest as list keys. It
   goes into the prompt or a picker's query as one line, and elsewhere is dropped.

@@ -1373,6 +1373,19 @@ Pasted text goes into the filter or search prompt, or a picker's query, as one
 line, and never acts as keys, so press `Enter` yourself. Anywhere else a paste
 does nothing. This needs a terminal with bracketed paste.
 
+To type first, as in fzf, set this at the top of `config.toml`:
+
+```toml
+default_mode = "filter"   # "normal" (the default) leaves the keys on the list
+```
+
+The filter prompt then opens whenever a view is opened, at startup included,
+holding the filter the view was opened with. It works as it does after `=`:
+`Enter` keeps the filter and gives the action keys back, and `Esc` clears it.
+Going [back or forward](#switching-views) returns to a view as you left it, so it
+opens no prompt there. Where a view fails to list, the error log still opens in
+front of the prompt. It is one setting for every view.
+
 ### When the filter applies
 
 The filter applies as you type. Two settings change that, at the top of

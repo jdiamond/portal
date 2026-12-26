@@ -6,6 +6,10 @@
 # on it) or "none". A view's [table] can set its own `border`.
 border = "top"
 
+# "filter" opens the filter prompt whenever a view is opened, to type first as
+# in fzf; "normal" leaves the keys on the list.
+default_mode = "normal"
+
 # When what you type at the filter prompt applies: "change" (as you type) or
 # "enter". With "change", `filter_debounce = 250` waits for typing to pause that
 # many milliseconds; unset, it doesn't wait. A view can set both too.
