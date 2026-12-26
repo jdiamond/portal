@@ -71,9 +71,17 @@ go. `Enter` still leaves the prompt and keeps the filter; it doesn't run anythin
 
 ### type-to-filter — Start with the filter prompt open
 
-A setting for all of Portal, for those who'd rather type first, as in fzf. It
-only opens the prompt when a view does: `Enter` keeps the filter and gives the
-action keys back, and `Esc` clears it.
+`default_mode = "filter"` at the top of `config.toml`, for those who'd rather type
+first, as in fzf; `"normal"` is the default. It is a name rather than a switch so
+that there can be others. It only opens the prompt when a view does: `Enter`
+keeps the filter and gives the action keys back, and `Esc` clears it.
+
+It is the user's taste, so it is global and holds for every view opened. Going back
+to a view doesn't open the prompt, since that returns to how the view was left.
+
+Pickers stay as they are, always typing. They are short lists opened to choose one
+thing, `Ctrl+J` and `Ctrl+K` move already, and a normal mode would need its own
+ways to start typing and to close, for little gain.
 
 Later, and only if `Enter` twice (once for the filter, once for the default
 action) turns out to bother: a setting for `Enter` at the prompt to run the
