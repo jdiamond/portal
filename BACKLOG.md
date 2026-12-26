@@ -178,8 +178,8 @@ column saves room, not work: the details command still runs whole.
 
 ### presets — Name what an action sets
 
-Once a view repeats the same `set` or wants to cycle through a
-few. A preset is what such an action sets, with a name:
+Once a view repeats the same `set` or wants to cycle through a few. A preset is
+what such an action sets, with a name:
 
 ```toml
 [presets.attention]

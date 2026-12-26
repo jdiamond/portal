@@ -1038,15 +1038,13 @@ impl App {
         let view = self.lists.shown().view();
         let own = &view.config.vars;
         // One written in the global keys couldn't be checked against the view.
-        let values = check_set(set, &view.config).and_then(|()| {
-            var_values(set, own, item, own, &view.current_args())
-                .map_err(|message| format!("set.{message}"))
-        });
+        let values = check_set(set, &view.config)
+            .and_then(|()| var_values(set, own, item, own, &view.current_args()));
         match values {
             Ok(values) => self.lists.shown_mut().set_vars(values),
             Err(message) => {
                 let name = view.config.name.clone();
-                self.report(name, anyhow::anyhow!(message));
+                self.report(name, anyhow::anyhow!("set.{message}"));
             }
         }
     }

@@ -3,7 +3,8 @@
 //! here. What that means for the rest of the screen is `App`'s to do.
 //!
 //! An open view is known by its `Location`, which is its name and what it was
-//! opened with, whatever its filter and vars have become. There is at most one for each.
+//! opened with, whatever its filter and vars have become. There is at most one
+//! for each.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -114,16 +115,12 @@ impl OpenLists {
     /// been read.
     pub(crate) fn visit(&mut self, target: Location, fresh: bool, config: &Config) -> Visit {
         let here = self.shown.view().location();
-        // What's on screen: the view as opened, but with the filter it has now.
+        // What's on screen: the view as opened, but with what's been set since.
         let current = Location {
             args: self.shown.view().args_now(),
             ..here.clone()
         };
-        if target == current {
-            return Visit::Stayed(Vec::new());
-        }
-        if target == here {
-            // Something has been set since the view was opened.
+        if target == current || target == here {
             return Visit::Stayed(target.args);
         }
         if fresh {

@@ -1788,13 +1788,13 @@ fn check_action(action: &ActionConfig, view: &ViewConfig, path: &str) -> Result<
     if let ActionKind::Set(set) = &action.kind
         && let Err(message) = check_set(set, view)
     {
-        anyhow::bail!("{path}.{message}");
+        anyhow::bail!("{path}.set.{message}");
     }
     Ok(())
 }
 
 /// The vars an action sets must be the view's to set, and none that one of its
-/// sorts sets, which would cover what was set. An error starts with `set.VAR`.
+/// sorts sets, which would cover what was set. An error starts with the var.
 pub(crate) fn check_set(set: &BTreeMap<String, Argument>, view: &ViewConfig) -> Result<(), String> {
     for var in set.keys() {
         let sorted_by = view.sorts.iter().find(
@@ -1804,7 +1804,7 @@ pub(crate) fn check_set(set: &BTreeMap<String, Argument>, view: &ViewConfig) -> 
             Some((sort, _)) => Err(format!("`{var}` is set by the sort `{sort}`")),
             None => Ok(()),
         });
-        checked.map_err(|message| format!("set.{var}: {message}"))?;
+        checked.map_err(|message| format!("{var}: {message}"))?;
     }
     Ok(())
 }

@@ -56,9 +56,9 @@ matches, and with more than one, how often you go to each only orders the list.
 
 With no config, Portal shows the [`dirs`](config/views/dirs.toml) view: every
 directory below the one you're in, leaving out hidden ones (until `.` shows
-them), `node_modules`, `target`, and `~/Library`. `Enter` goes to the directory under the cursor, `s`
-sorts by frecency (with zoxide) or by name, `S` opens a picker of the sorts, and
-`v` opens another view.
+them), `node_modules`, `target`, and `~/Library`. `Enter` goes to the directory
+under the cursor, `s` sorts by frecency (with zoxide) or by name, `S` opens a
+picker of the sorts, and `v` opens another view.
 
 To leave out other directories, set them in `~/.config/portal/config.toml`:
 

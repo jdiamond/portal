@@ -59,6 +59,7 @@ toggle = {{ set = {{ hidden = "{{!vars.hidden}}" }} }}
 on = {{ set = {{ hidden = "true" }} }}
 more = {{ set = {{ count = "{{vars.count + 1}}" }} }}
 swap = {{ set = {{ a = "{{vars.b}}", b = "{{vars.a}}" }} }}
+follow = {{ set = {{ a = "{{vars.order}}" }} }}
 pick = {{ set = {{ name = "{{item.id}}" }}, help = "Pick it" }}
 null = {{ set = {{ hidden = "true", name = "{{item.missing}}" }} }}
 listed = {{ set = {{ hidden = "true", name = "{{[1]}}" }} }}
@@ -416,4 +417,37 @@ async fn a_set_lists_with_the_filter_var_and_the_vars_sort_in_effect() {
         ["false 1 [down]", "false 1 [xdown]", "true 1 [xdown]"]
     );
     assert_eq!(app.lists.shown().view().active_sort, Some(1));
+}
+
+#[tokio::test]
+async fn going_to_just_what_is_on_screen_stays_whatever_order_it_was_set_in() {
+    let (mut app, temp) = listed_app("", "").await;
+    go_to(&mut app, "v", &[("hidden", "true")]);
+    listed(&mut app).await;
+    run(&mut app, "more").await;
+    let (back, ran) = (app.lists.back().len(), runs(&temp).len());
+
+    go_to(&mut app, "v", &[("count", "2"), ("hidden", "true")]);
+
+    assert_eq!(app.lists.back().len(), back);
+    listed(&mut app).await;
+    assert_eq!(runs(&temp).len(), ran);
+}
+
+#[tokio::test]
+async fn a_set_sees_what_the_sort_sets_and_never_covers_it() {
+    let (mut app, _temp) = listed_app("", "").await;
+    go_to(&mut app, "v", &[("order", "up")]);
+    listed(&mut app).await;
+    sort_by(&mut app, "down");
+    listed(&mut app).await;
+
+    run(&mut app, "follow").await;
+    assert_eq!(var(&app, "a"), "down");
+
+    // It asks for the order the view was opened with, which waits for the sort
+    // to be left.
+    go_to(&mut app, "v", &[("order", "up")]);
+    listed(&mut app).await;
+    assert_eq!(var(&app, "order"), "down");
 }

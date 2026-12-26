@@ -34,11 +34,11 @@ and unbound actions such as `unsort` appear with no key hint. Choosing an action
 does what its key does. With no current item, such as in an empty list, the
 **Item** tab holds only the [`view`](#going-to-another-view) and
 [`set`](#setting-the-views-vars) actions that read none, such as the one that
-goes up from a directory. The keys that open the
-picker aren't listed in it, and nor is `default_action`'s `Enter` in a view with
-no default, where it opens the picker too. `Shift+Enter` opens the same picker
-in terminals that can tell it apart from `Enter`, such as Ghostty, kitty, and
-WezTerm; tmux needs `extended-keys` set up for it.
+goes up from a directory. The keys that open the picker aren't listed in it, and
+nor is `default_action`'s `Enter` in a view with no default, where it opens the
+picker too. `Shift+Enter` opens the same picker in terminals that can tell it
+apart from `Enter`, such as Ghostty, kitty, and WezTerm; tmux needs
+`extended-keys` set up for it.
 
 Actions belong to their view. If several views need the same command, define it
 in each view's `[actions]`, or add it to each view through a `[views.NAME]`
@@ -131,8 +131,8 @@ picker's **Item** tab. There is no default key.
 ## Setting the view's vars
 
 An action with `set` gives [vars](writing-views.md#variables) of the view on
-screen new values, each of them literal text or one CEL expression in curlies,
-like a `with` value, seeing `item` and the view's `vars` as a `with` value does:
+screen new values, each written like a `with` value, and seeing the same `item`
+and `vars`:
 
 ```toml
 [vars]
@@ -167,10 +167,11 @@ is checked when it's used.
 
 What is set stays with the view for as long as it is open, and is not a step in
 the history: `[` and `]` return to a view as you left it. A view you go to gets
-only what `with` passes, so to keep a setting, pass it on, as `with = { hidden =
-'{vars.hidden}' }` does. A view listed afresh has nothing set. An action that
-goes to the view you are in, opened with the same values, puts back the vars
-that its `with` names, and leaves the rest as set.
+only what `with` passes, so to keep a setting, pass it on, as
+`with = { hidden = '{vars.hidden}' }` does. A view that an action opens again,
+rather than one you return to, starts with nothing set, while a reload keeps
+what was set. An action that goes to the view you are in, opened with the same
+values, puts back the vars that its `with` names, and leaves the rest as set.
 
 ## Asking first
 
