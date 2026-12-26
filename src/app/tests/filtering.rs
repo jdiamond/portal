@@ -1032,21 +1032,47 @@ fn a_row_moved_to_is_kept_while_it_matches_and_when_the_filter_is_cleared() {
 }
 
 #[test]
-fn moving_with_no_rows_shown_goes_to_the_first_item_as_it_does_in_the_list() {
-    for moved in [false, true] {
+fn moving_with_no_rows_shown_keeps_the_cursors_item() {
+    // At the prompt, and in the list once `Enter` has left it.
+    for at_prompt in [true, false] {
         let mut app = searchable_app(&["ant", "bee"]);
         press(&mut app, KeyCode::Char('j'));
         type_keys(&mut app, "=zz");
-        if moved {
+        if at_prompt {
             press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Up);
+        } else {
+            press(&mut app, KeyCode::Enter);
+            type_keys(&mut app, "jk=");
         }
-        assert_eq!(
-            (app.typed(), app.current_item().is_none()),
-            (Some("zz"), true)
-        );
+        assert!(app.current_item().is_none());
         press(&mut app, KeyCode::Backspace);
         press(&mut app, KeyCode::Backspace);
-        assert_eq!(current(&app), if moved { "ant" } else { "bee" });
+        assert_eq!(current(&app), "bee", "at the prompt: {at_prompt}");
+    }
+}
+
+#[tokio::test]
+async fn moving_before_any_row_has_come_leaves_the_cursor_following_the_top() {
+    for at_prompt in [true, false] {
+        let list = r#"
+            while [ ! -e "$dir/first" ]; do sleep 0.01; done; echo xab
+            while [ ! -e "$dir/second" ]; do sleep 0.01; done; echo ab"#;
+        let (mut app, temp) = list_app_with(list, "", "");
+        app.load_view();
+        type_keys(&mut app, "=ab");
+        if at_prompt {
+            press(&mut app, KeyCode::Down);
+        } else {
+            press(&mut app, KeyCode::Enter);
+            press(&mut app, KeyCode::Char('j'));
+        }
+        flag(&temp, "first");
+        loaded(&mut app, 1).await;
+        assert_eq!(current(&app), "xab");
+        flag(&temp, "second");
+        listed(&mut app).await;
+        assert_eq!(current(&app), "ab", "at the prompt: {at_prompt}");
     }
 }
 

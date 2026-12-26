@@ -1363,9 +1363,10 @@ then `n` again. `n` looks below the cursor, so after `G` loads more rows, press
 Press `=` to filter the active view's search fields, and `Enter` to keep the
 filter; it runs nothing. While the prompt is open, `Up` and `Down` move through
 the list, as do `Ctrl+P` or `Ctrl+K` up and `Ctrl+N` or `Ctrl+J` down. `Esc` or
-`Ctrl+C` clears the filter and any active search, and with neither left, the [selection](#selecting-rows), but while a list is
-[loading](#stopping-a-list-thats-loading), it stops that instead. `clear_filter` and
-`clear_search` are also bindable if you want them cleared separately. `q`
+`Ctrl+C` clears the filter and any active search, and with neither left, the
+[selection](#selecting-rows), but while a list is
+[loading](#stopping-a-list-thats-loading), it stops that instead. `clear_filter`
+and `clear_search` are also bindable if you want them cleared separately. `q`
 quits.
 
 ### When the filter applies

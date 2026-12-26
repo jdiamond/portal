@@ -82,8 +82,12 @@ impl Rows {
         self.held = true;
     }
 
-    /// The user moved up or down, as far as there are rows.
+    /// The user moved up or down, as far as there are rows. With none shown
+    /// there is nowhere to go, so the cursor keeps its item, held or not.
     pub(crate) fn step(&mut self, delta: isize) {
+        if self.order.is_empty() {
+            return;
+        }
         let row = self.cursor_row();
         self.put_on_row(row.map_or(0, |row| row.saturating_add_signed(delta)));
         self.held = true;
@@ -359,6 +363,18 @@ mod tests {
         rows.put(2);
         rows.step(1);
         assert_eq!(cursor(&rows), (3, Some(0), true));
+    }
+
+    #[test]
+    fn stepping_with_no_rows_shown_changes_nothing() {
+        for held in [false, true] {
+            let mut rows = four();
+            rows.restore(1, held);
+            rows.clear();
+            rows.step(1);
+            rows.step(-1);
+            assert_eq!(cursor(&rows), (1, None, held));
+        }
     }
 
     #[test]
