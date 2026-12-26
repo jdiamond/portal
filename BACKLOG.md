@@ -285,14 +285,13 @@ List, details, and score commands have no terminal, so they can't prompt. If a
 view ever needs to, let its list command use the terminal before the interface
 opens, which is when a prompt can be answered.
 
-### docs-split — Short README plus reference docs
+### demo — An animated demo in the README
 
-Split the README into a short front door: what it is, install, quick start with
-shell integration, one custom view, and links. Move the reference material into
-`docs/` files for the view schema, config, and shell integration; a cookbook can
-follow. Add the animated demo near the top of the new README, either an animated
+Low priority. Add an animated demo near the top of the README, either an animated
 GIF/WebP committed to the repository (convert `demo/portal-demo.cast`, e.g. with
-`agg`) or the asciinema.org SVG preview linked to the cast.
+`agg`) or the asciinema.org SVG preview linked to the cast. That cast may be out
+of date and need recording again, which `demo/record.sh` does; `*.cast` files
+are ignored by Git.
 
 ### scoped-keybindings — Rebindable keys for popups and other modes
 
@@ -343,6 +342,9 @@ list and four popups.
 
 ## Done
 
+- `docs-split` — the README is a short front door, and the reference moved, not
+  rewritten, to `docs/`: built-in views, using Portal, writing views, actions,
+  and configuration. The animated demo is now `demo`
 - `readme-sync` — the README's claims checked against the code: among them,
   details commands get no `ITEM`, a handoff without the wrapper says so rather
   than quitting, and `repos` has `y`. Quick start has both ways to install and

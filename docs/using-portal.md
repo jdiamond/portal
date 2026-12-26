@@ -1,0 +1,244 @@
+# Using Portal
+
+What you do in Portal, whichever view is on screen, and how it works with your
+shell.
+
+## Switching views
+
+Press `v` to open another view: type to narrow the list by label or file name,
+move with the arrow keys, and press `Enter`. It lists every view file found and
+the built-in ones by label, and opens the file by its name. The picker's tabs
+split them into **Yours**, **Built-in**, and **All** (the default). `Tab` goes
+to the next tab and `Shift+Tab` to the previous one, wrapping around. Switching
+tabs keeps the typed query, narrows the new tab's entries by it, and resets the
+selection to the top match. Each entry says whether it is yours or built in,
+and shows the file name when that differs from the label. A file of yours with
+a built-in's name replaces the built-in: it appears under **Yours** and
+**All**, and the built-in no longer appears under **Built-in**. Hidden files
+stay out of all three tabs until you press `Ctrl+H` to show hidden; with it on,
+they appear in the tabs that apply to them with a `hidden` note beside the
+label. The toggle starts off each time the picker opens and keeps its state
+while you switch tabs. Another view of the file you're in is reached by an
+action that [goes to it](actions.md#going-to-another-view).
+
+A view runs its commands the first time you show it, and keeps its results while
+you're elsewhere.
+
+`[` goes back to the view you came from, and `]` forward again, counting each
+way of getting somewhere: `v`, or an action that goes to a view. Each view keeps
+your filter, search, and cursor until you return to it. A view that was opened
+with values is let go once going somewhere else drops it from `]`, and Portal
+remembers the last hundred places.
+
+## Searching and filtering
+
+Press `/` to search forward incrementally. Backward search is the `search_backward`
+action, with no key until you bind one, such as `"?" = "search_backward"`. Search
+matches substrings with smart case (case-insensitive unless the query contains
+an uppercase letter), keeps the whole list, moves the cursor to the first match
+as you type, and highlights matched characters. `n` repeats the search in the
+direction it ran (up after a backward search), and `N` reverses it. `Enter` keeps the search;
+`Enter` on an empty prompt clears the search and its highlights, and `Esc`
+cancels the prompt without changing the active search. The status bar shows the
+active search with `↓` for forward or `↑` for backward.
+
+A search looks through the rows there are, and never waits for more. While the
+title has a `+`, as with a [lazy list](writing-views.md#reading-a-long-list-as-you-scroll) or
+one still loading, a search doesn't wrap around: with no match in its direction
+the cursor stays, and after `Enter`, `n`, or `N` the status bar says where it
+looked, as `No match below in 200 loaded rows`. So to look further, press `G`,
+then `n` again. `n` looks below the cursor, so after `G` loads more rows, press
+`n` before pressing `G` again, or use `N` for the rows passed over. Without a
+`+`, a search wraps around.
+
+Press `=` to filter the active view's search fields, and `Enter` to keep the
+filter; it runs nothing. While the prompt is open, `Up` and `Down` move through
+the list, as do `Ctrl+P` or `Ctrl+K` up and `Ctrl+N` or `Ctrl+J` down. With no
+prompt open, `Esc` or `Ctrl+C` clears the filter and any active search, and with
+neither left, the
+[selection](#selecting-rows), but while a list is
+[loading](#stopping-a-list-thats-loading), it stops that instead. `clear_filter`
+and `clear_search` are also bindable if you want them cleared separately. `q`
+quits.
+
+Pasted text goes into the filter or search prompt, or a picker's query, as one
+line, and never acts as keys, so press `Enter` yourself. Anywhere else a paste
+does nothing. This needs a terminal with bracketed paste.
+
+To type first, as in fzf, set this at the top of `config.toml`:
+
+```toml
+default_mode = "filter"   # "normal" (the default) leaves the keys on the list
+```
+
+The filter prompt then opens whenever a view is opened, at startup included,
+holding the filter the view was opened with. It works as it does after `=`:
+`Enter` keeps the filter and gives the action keys back, and `Esc` clears it.
+Going [back or forward](#switching-views) returns to a view as you left it, so it
+opens no prompt there. It is one setting for every view.
+
+### When the filter applies
+
+The filter applies as you type. Two settings change that, at the top of
+`config.toml` for every view, or in a `[views.NAME]` table for one:
+
+```toml
+filter_on = "enter"      # "change" (the default) applies it as you type
+filter_debounce = 250    # with "change": milliseconds typing must pause
+```
+
+`Enter` always applies the filter at once, and unset, `filter_debounce` is 0, or
+250 where the [list command filters](writing-views.md#letting-the-list-command-filter), so that
+it doesn't run for every key. A 0 that is set is followed there too.
+Until typed text is applied, the rows, counts, and actions, including
+`run_on = "matching"`, follow the filter already in effect. `Esc` clears at once
+either way, and a [startup filter](actions.md#default-action) applies from the start.
+
+Each setting comes from the strongest of these that has it: the global setting,
+the view file, the view's table in `config.toml`. The `toggle_filter_on` action
+switches `filter_on` for every view until Portal exits. It has no default key;
+bind one, such as `"F" = "toggle_filter_on"`, or choose **Toggle filtering on
+Enter** from the `a` picker's **Global** tab.
+
+## Selecting rows
+
+`Space` selects the current row, or unselects it, without moving. `X` selects
+everything from the row you last toggled to the cursor, in the order on screen;
+`Shift+Space` does the same in terminals that can tell it apart from `Space`,
+which many can't. A selected row has a `✓` beside it, and the title bar counts
+them.
+
+An action with `run_on = "selected"` runs once for each selected row, in the
+order shown, or on the current row when none are selected:
+
+```toml
+[views.brew.actions]
+upgrade = { run = "brew upgrade {{name}}", run_on = "selected", refresh = "list" }
+```
+
+Of the built-in views' actions, fetch and pull in `repos` (`f` and `p`),
+deleting in `branches`, and upgrading in `brew` and `npm-global` (`u`) work this
+way. `F` and `P` in `repos` are `"matching"` actions. The rest, and `copy` and
+`view` actions, use the current row.
+
+- The selection stays through sorting, filtering, reloading, and running an
+  action. A row that is no longer listed is dropped from it, and the status bar
+  says so, as `3 selected rows no longer listed`, since with none left a
+  `"selected"` action runs on the current row. Rows that an action with
+  `refresh = "list"` ran on aren't counted: removing them may be what it's for.
+- An action runs only on the selected rows the filter shows. The title counts
+  the others, as `5 selected, 2 hidden`, and clearing the filter brings them
+  back. Selected rows that a [lazy](writing-views.md#reading-a-long-list-as-you-scroll),
+  [stopped](#stopping-a-list-thats-loading), or still loading list hasn't come to
+  count as hidden too, until they turn up or the list ends without them. With all
+  of them hidden, the action does nothing.
+- `clear` (`Esc` or `Ctrl+C`) clears the selection once there is no filter or
+  search left to clear, and nothing [loading](#stopping-a-list-thats-loading) to
+  stop.
+- Each view has its own selection, which `[` and `]` bring back with it.
+
+## Stopping a list that's loading
+
+While the status bar says Portal is loading, `Esc` (`clear`) stops it, and does
+nothing else. This is so in any view, lazy or not: think of a `git log --grep`
+that has found three matches and keeps looking. What happens to the rows depends
+on whether the new ones have taken their place yet:
+
+- If the old rows are still on screen, the new list is dropped, its command and
+  all, and they stay as they were, `outdated` if they were.
+- Otherwise the rows read stay, and the title keeps its `+`.
+
+A stopped list stays stopped, however far you scroll, until you ask for more
+with `G`, a reload, or a new filter or `vars` sort. Its command isn't killed, so
+it may keep working until it next has something to print, and that row still
+turns up. After that it waits, as a lazy one does, once it has filled the pipe
+to Portal. A dropped list's command is killed, so where the rows are only part of
+a list, or `outdated`, `G` runs the list command again.
+
+## The title and status bars
+
+The title bar has the title on the left and the sort on the right. The title
+counts the rows, or those the filter leaves, as `12 / 5000`, with a `+` for as
+long as there may be [more of the list](writing-views.md#refreshing) to come. The status
+bar, the bottom line, has on its left the filter, the search, messages, and what
+Portal is doing, and on its right the last error, as
+`⚠ portal: exited with 1 (2 total) · e to show`, where it stays. At the right
+end is where you are in the list, as `168 of 257`: the current row's place among
+the rows shown, which with a filter are those it leaves, and how many those are.
+It has the title's `+` for as long as that has one, and there's none without
+rows.
+
+A dim line of hints shows what you can press, in whatever room the status bar
+has left. It reads your keys, so a rebound key shows as rebound. Hints that don't
+fit are left out, from the end, so the one for help, which leads to the rest,
+comes first. There are none while you're typing.
+
+When not everything fits, what matters least gives way first, shortening with
+`…` where it can. From what matters most:
+
+1. The filter or search being typed, which keeps at least 22 columns and takes
+   what the rest leave.
+2. Warnings and messages. Quitting with actions still queued drops them, so the
+   first press only says so, and the second, within five seconds, quits. Opening
+   a prompt takes the warning back.
+3. The error. Its message shortens and then goes, leaving the item's name,
+   which shortens too; then `⚠ 2 · e to show`, then `⚠ 2`. While you're typing a
+   filter or search it is only `⚠ 2`, since `e` is text there.
+4. The filter and search in effect. A long one keeps 20 columns before what is
+   below takes any.
+5. Loading, operations in progress, `✓ Done`, and sorting.
+6. The title and the sort. The title loses the start of what the view was opened
+   with, then the end of its label, and keeps its counts, for which the sort
+   shortens or goes.
+7. The position, which is never cut: it shows whole or not at all.
+8. Hints.
+
+`✓ Done` follows the background actions and details commands that ran together,
+from when the view had none running until it has none again, and only if all of
+them succeeded. After a failure, only the error shows.
+
+A message, such as `Copied`, and `✓ Done` show for three seconds.
+`notice_duration` in `config.toml` sets that in milliseconds, and 0 shows none
+of them:
+
+```toml
+notice_duration = 5000
+```
+
+## The error log
+
+`e` opens the errors, newest first, as far back as the last 100. It
+[scrolls](#popups-that-scroll), and opens at the top, to which a new error
+brings it back. `c` clears it and closes it. `Esc`, `Ctrl+C`, `e`, and `q` close
+it and keep the errors. Other keys do nothing.
+
+## Popups that scroll
+
+The error log, a [question](actions.md#asking-first), and the `?` help scroll when they
+don't fit: with the keys that move through the list (`j`, `k`, `g`, and `G` as
+shipped), and always with `Up`, `Down`, `PageUp`, `PageDown`, `Home`, and `End`.
+The wheel works too in terminals that send it as arrow keys. The bottom border
+then says at its right end how far you've read, as `30 of 80`: the last line
+showing, of all of them.
+
+A picker with more entries than fit says there where the highlighted one is, as
+`12 of 100`, among those the typed text leaves. Letters are text in a picker, so
+it moves with `Up`, `Down`, `PageUp`, `PageDown`, `Home`, and `End` (and
+`Ctrl+P` or `Ctrl+K` up, `Ctrl+N` or `Ctrl+J` down).
+
+## Shell integration
+
+The line in [Quick start](../README.md#quick-start) defines a `p()` wrapper function and
+sets up fuzzy tab completions for both `p` and `portal`. Completions run the
+starting view's list command (`portal --list`) and match the same
+`search_fields` as filtering, unless the [list command
+filters](writing-views.md#letting-the-list-command-filter), so `p po<TAB>` can complete to `p
+code/portal`. After `-v` they complete view names, or files once what you've
+typed looks like a path.
+
+A [`handoff`](actions.md#shell-modes) action, such as `Enter` on a directory, writes a
+shell script to the handoff file and quits: `ITEM` and `ITEM_NAME` assignments,
+then the command with its placeholders filled in. The wrapper `source`s it,
+which is how you land there. Without the wrapper there is no handoff file, so
+Portal stays open and says in the [error log](#the-error-log) that the handoff
+needs shell integration.

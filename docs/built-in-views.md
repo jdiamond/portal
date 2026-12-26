@@ -1,0 +1,159 @@
+# Built-in views
+
+The keys and columns of `repos`, `dirs`, and the views reached from `repos`.
+The [README](../README.md#built-in-views) lists every built-in view and says how to change
+one.
+
+## `repos`
+
+It searches `~` (up to `max_depth = 4`, skipping common non-repo and macOS user
+folders) for Git repositories. To start on it every time, set
+`default_view = "repos"` in `~/.config/portal/config.toml`.
+
+| Key | Action in `repos` |
+|---|---|
+| `Enter` | Go to the directory (with zoxide's `z` if your shell has it) |
+| `a` | Choose an action from the picker |
+| `Space` / `X` | [Select](using-portal.md#selecting-rows) a repo / a range of repos |
+| `f` / `F` | Fetch the selected repos / all visible repos |
+| `p` / `P` | Pull (fast-forward only) the selected repos / all visible repos |
+| `r` | Refresh the current repo's status |
+| `R` | Refresh the status of all repos, or only matching repos while filtering |
+| `l` | Open Lazygit |
+| `y` | Open Yazi |
+| `w` | Go to the repository's [worktrees](#worktrees) |
+| `b` | Go to the repository's [branches](#branches) |
+| `c` | Go to the repository's [commits](#commits) |
+| `s` / `S` | Sort by frecency or by name / choose a sort |
+
+The `Trees` column counts a repository's worktrees besides the repository
+itself, and is blank when it has none.
+
+The `repos` view provides these fields:
+
+| Field | Value |
+|---|---|
+| `name` | Short display name |
+| `search_name` | Path relative to home |
+| `path` | Full path |
+| `branch` | Current branch or detached HEAD hash |
+| `upstream` | Upstream ref (e.g. `origin/main`) |
+| `ahead` / `behind` | Commit count vs upstream (empty when 0 or no upstream) |
+| `even` | Boolean: upstream exists and counts are 0/0 |
+| `staged` / `modified` / `untracked` / `conflict` | Booleans from `git status` |
+| `stash` | Stash count (empty if 0) |
+| `worktrees` | Worktrees besides the repository itself (empty if 0) |
+
+To narrow where it searches (and shorten row names to paths relative to those
+roots), configure `roots`, `max_depth`, or `skip` in
+`~/.config/portal/config.toml`:
+
+```toml
+[views.repos.vars]
+roots = ["~/code", "~/work", "~/dotfiles"]
+```
+
+`~` is expanded, and a row's name is its path relative to the root it was found
+under.
+
+## `dirs`
+
+`l` goes into the directory under the cursor, and `h` goes to the one above the
+current root, as in Yazi, with the cursor on the one you left. Each is the same
+view again, with `root` set by the [`view` action](actions.md#going-to-another-view), and
+the title bar says where you are.
+`[` comes back, and `]` goes forward again.
+
+## `worktrees`
+
+`w` on a repository in `repos` goes here, to look over its worktrees and remove
+the ones left behind. The same file holds `repos`, `worktrees`,
+[`branches`](#branches), and [`commits`](#commits). Nothing is fetched, so press `f` first to learn which
+branches were deleted on the remote.
+
+| Column | Says |
+|---|---|
+| Remote | `gone`: it tracked a remote branch that has since been deleted, as after a merged pull request. `local`: it exists on no remote, so it was never pushed. `pushed`: a branch of that name is on a remote, but isn't tracked. `tracking`: it tracks one that is still there. Tracking another local branch doesn't count |
+| Unpushed | Commits on no remote branch at all. After a squash merge these still count, so `gone` is the surer sign |
+| Merged | Its commit is already part of the default branch |
+| Last commit | How long ago the tip commit was made; `s` sorts oldest first or by name |
+| Dirty | `S`taged, `M`odified, and `U`ntracked changes, filled in for the rows on screen |
+| Note | `main` is the repository itself, `locked` and `missing` are what Git says |
+
+| Key | Action in `worktrees` |
+|---|---|
+| `Enter` | Go to the worktree's directory |
+| `h` | Go up to the list of repositories, listed afresh, with the cursor on this one |
+| `d` | Remove the worktree, after asking. Git refuses one with changes in it, and the branch stays |
+| `D` | Remove the worktree and delete its branch, after asking. A branch whose remote is `gone` is deleted with `-D`, since a squash merge never looks merged to `-d`; any other with `-d`, which refuses an unmerged one |
+| `f` | Fetch, dropping the branches that were deleted on the remote |
+| `b` | Go to the [branches](#branches), as seen from this worktree |
+| `c` | Go to the worktree's [commits](#commits), from its own `HEAD` |
+
+The repository is the `repo` var, which `.` makes the one Portal started in.
+
+## `branches`
+
+`b` on a repository in `repos`, or on a worktree in `worktrees`, goes here: its
+local branches, newest first, to see which can go and to switch to one. A `*`
+marks the one checked out where you came from. As in `worktrees`, nothing is
+fetched, so press `f` first to learn which branches were deleted on the remote.
+
+| Column | Says |
+|---|---|
+| Remote | `gone`, `local`, `pushed`, or `tracking`, as in [`worktrees`](#worktrees) |
+| Ahead/Behind | Commits ahead of and behind its upstream, or `—` when even with it; blank without one |
+| Merged | Its commit is already part of the default branch |
+| Last commit | How long ago the tip commit was made; `s` sorts newest first, by name, or oldest first |
+| Worktree | The directory of another worktree that has it checked out |
+
+A narrow terminal leaves out the columns on the right.
+
+| Key | Action in `branches` |
+|---|---|
+| `Enter` | Switch to the branch. Git refuses if changes would be lost or another worktree has it; `e` shows what it said |
+| `d` | Delete the [selected branches](using-portal.md#selecting-rows), or this one, after asking, one at a time. One that Git refuses doesn't stop the others. A branch whose remote is `gone` is deleted with `-D`; any other with `-d`, which refuses one that isn't merged into its upstream, or into `HEAD` if it has none, whatever the Merged column says |
+| `f` | Fetch, dropping the branches that were deleted on the remote |
+| `c` | Go to the branch's [commits](#commits) |
+| `w` | Go to the [worktrees](#worktrees) |
+| `y` | Copy the branch's name |
+| `h` | Go up to the list of repositories, listed afresh, with the cursor on this one |
+
+The repository is the `repo` var, which `.` makes the one Portal started in.
+
+## `commits`
+
+`c` on a repository in `repos`, or on a worktree in `worktrees`, goes here: the
+history of its `HEAD`, newest first. From [`branches`](#branches) it is the
+history of that branch; the `rev` var says what to list, `HEAD` unless set. It is a
+[lazy list](writing-views.md#reading-a-long-list-as-you-scroll), so it opens at once however
+long the history is. Branch and tag names come before the subject. A narrow
+terminal leaves out the author and age.
+
+| Key | Action in `commits` |
+|---|---|
+| `Enter` | Show the commit (`git show`) in your pager |
+| `y` | Copy the commit's full hash |
+| `h` | Go up to the list of repositories, with the cursor on this one. `[` goes back to where you came from |
+| `=` | Filter by commit message |
+| `s` / `S` | Sort newest or oldest first / choose a sort |
+
+The filter is matched by Git against the whole commit message, ignoring case,
+as plain text and not as a pattern, so `[` or `(` is just a character. It
+doesn't look at authors, hashes, or branch names. `/` searches what's on the
+rows read so far.
+
+Oldest first makes Git read the whole history before it prints anything, and
+hold on to it for as long as the view is open or in the history behind `[` and
+`]`. In a very large repository that is seconds, and over a gigabyte. The old
+rows stay meanwhile, marked `outdated`, and `Esc` gives up and keeps them.
+
+A filter that matches few commits makes Git search the whole history, but each
+match shows as soon as Git finds it. After `Enter` keeps the filter, `Esc` gives
+up: before the first match it keeps the old rows, and after it, what has been
+found. Once a screenful is in, the status bar no longer says it is loading, and
+`Esc` clears the filter.
+
+`Enter` tells `less` not to quit when a commit fits on one screen. A pager
+command of your own that passes `less` that option, such as `less -F`, still
+does.

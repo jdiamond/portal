@@ -1,0 +1,300 @@
+# Actions
+
+What a view lets you do with its items, and what happens when you do.
+
+Actions are a view's own commands, or values to copy to the clipboard:
+
+```toml
+[views.packages.actions]
+upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", foreground_pause = true, refresh = "list" }
+fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", run_on = "matching", background_limit = 4, refresh = "details" }
+
+[views.packages.keybindings]
+"u" = "upgrade"
+"F" = "fetch_all"
+```
+
+A key binding is optional. Press `a` to open the action picker, which holds
+everything you can do here, with the keys for each: type to narrow the list, and
+press `Enter` to run one. The picker has tabs by scope:
+
+| Tab | Shows |
+|---|---|
+| **Item** | The view's actions for the current item, with the view's default action first, then the commands [bound straight to a key](config.md#keybindings) |
+| **View** | Actions for the current view or session: reload, refresh details, refresh the current item's details, next sort, choose sort, clear the sort, toggle the current row's selection, and select a range; then searching, filtering, clearing, and moving. Refresh entries are hidden when the view has no details |
+| **Global** | App-wide actions: choose view, back, forward, choose theme, toggle filtering on Enter, toggle help, show error log, and quit |
+| **All** | Item, then View, then Global |
+
+The picker always opens on **All**, so with a `default_action`, `a` then `Enter`
+runs it on the current item. `Tab` goes to the next tab and `Shift+Tab` to the
+previous one, wrapping around. Switching tabs keeps the typed query and resets
+the selection to the top match. Keys shown beside actions come from your keymap,
+and unbound actions such as `unsort` appear with no key hint. Choosing an action
+does what its key does. With no current item, such as in an empty list, the
+**Item** tab holds only the [`view` actions](#going-to-another-view) that read
+none, such as the one that goes up from a directory. The keys that open the
+picker aren't listed in it, and nor is `default_action`'s `Enter` in a view with
+no default, where it opens the picker too. `Shift+Enter` opens the same picker
+in terminals that can tell it apart from `Enter`, such as Ghostty, kitty, and
+WezTerm; tmux needs `extended-keys` set up for it.
+
+Actions belong to their view. If several views need the same command, define it
+in each view's `[views.NAME.actions]`, or add it to each view through a
+`[views.NAME]` overlay in `config.toml`.
+
+`{{field}}` is replaced with the current item's field, here and in `details`.
+Values arrive already shell-quoted, so don't put quotes around a placeholder,
+and a literal `}}` elsewhere in the command is rejected. Actions also get the
+variables `ITEM` (the `path` field, or else the item's ID) and `ITEM_NAME`.
+Details and actions run in the `path` directory when an item has one, except a
+handoff, which runs where your shell is.
+
+| Option | Meaning |
+|---|---|
+| `mode` | See [shell modes](#shell-modes) |
+| `foreground_pause = true` | Wait for `Enter` before returning from a [foreground](#shell-modes) command (default `false`) |
+| `background_limit` | How many of the action's commands run at once in the background (default `1`, as with `xargs`, which is safe whatever the command does; never `0`). The limit holds however many times the action is run, for as long as Portal runs. With `1`, one run's rows go in the order listed |
+| `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](using-portal.md#selecting-rows); or `"matching"`, every row the filter leaves, once [the whole list](writing-views.md#refreshing) is there. A handoff takes only `"current"` |
+| `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on |
+| `refresh = "details"` | Rerun details for the items it ran on |
+| `refresh = false` | Refresh nothing (default) |
+| `invalidates` | Make rows of another view stale; see [below](#invalidating-another-view) |
+| `confirm` | Ask first; see [below](#asking-first) |
+| `view`, `with`, `select` | Go to another view instead of running a command; see [below](#going-to-another-view) |
+| `copy` | Copy a literal or expression to the clipboard instead of running a command; see [below](#copying-a-field) |
+| `help` | Label in the action picker |
+
+A setting for one mode is named after it, and has no effect in the others, so a
+tweak can change an action's `mode` alone.
+
+See [`config/views/npm-global.toml`](../config/views/npm-global.toml) for a complete view.
+
+## Shell modes
+
+- `"foreground"` — suspend the TUI, run the command (for [each selected row](using-portal.md#selecting-rows), if it says to), then return. `Ctrl+C` stops the command without quitting Portal. Good for `lazygit`, `nvim`, `git log`.
+
+  With `foreground_pause = true`, on an action or an inline keybinding, Portal returns only after `Press Enter to go back to Portal` is answered, so the output can be read. It asks once, after the last row, whether the commands succeeded or failed, but not after `Ctrl+C` stopped them. `Ctrl+C` at the question goes back too. Upgrading in `brew` and `npm-global` does this.
+- `"background"` — the TUI stays active; a failure is reported against its item, with what the command printed to stderr, in the status bar, with a hint for the errors log (`e`). Good for `git fetch`, `open .`.
+- `"handoff"` — Portal quits and your shell runs the command, so it can change
+  your shell's directory. Needs [shell integration](using-portal.md#shell-integration).
+
+In the foreground, Portal leaves the screen once, runs the command for one row
+after another, and returns after the last, refreshing once. A failure is
+reported in the status bar and `e`, and the rest still run. `Ctrl+C` stops the
+command running and the rows after it; Portal stays open. This is so for any
+foreground action, on one row or many. A command that ends with status 130, as
+programs that read `Ctrl+C` themselves do, stops the rest too.
+
+A command ended by `SIGPIPE`, or with status 141, hasn't failed: what was reading
+its output quit first, as a pager does when you leave it before the end. Nothing
+is reported, the rest still run, and what the action refreshes is refreshed.
+
+## Copying a field
+
+An action with `copy` copies a value for the current item to the system
+clipboard instead of running a shell command. The value is literal text or one
+CEL expression in curlies, like a `with` value, seeing `item` and the view's
+`vars` as a `with` value does:
+
+```toml
+[views.worktrees.actions]
+copy_branch = { copy = '{item.branch}', help = "Copy branch" }
+copy_head = { copy = '{item.head}' }
+
+[views.worktrees.keybindings]
+"y" = "copy_branch"
+```
+
+`copy` is exclusive with `run` and `view`, and doesn't take their options
+(`mode`, `refresh`, `run_on`, `confirm`, `invalidates`, `with`, or `select`). A
+`copy` expression is compiled when the config loads, with mistakes reported at
+the action's path. Copying applies only to the current item: it does nothing
+when there is none, never runs for every item, and doesn't ask for
+confirmation. On success a short `Copied` notice appears in the status bar; a
+value that fails to evaluate, such as one that comes to `null` or a list, or a
+clipboard that can't be opened (for example without a display) is reported in
+the error log. `help` is its label in the action picker; bind it with a key like
+any view action, use it as `default_action`, or choose it from the action
+picker's **Item** tab. There is no default key.
+
+## Asking first
+
+An action with `confirm` puts a question over the list before it runs, and runs
+only if you press `Enter` or `y`. Any other key, `Esc` included, declines, so
+the question is the last thing between a keystroke and something you can't
+undo. The exception is the keys that [scroll](using-portal.md#popups-that-scroll): they never
+answer, and do nothing where the whole question fits.
+
+```toml
+remove = { run = 'git worktree remove {{path}}', confirm = '{"Remove worktree " + item.name + "?"}' }
+```
+
+The question is literal text or one expression in curlies, like an element's
+fields. It sees `item`, `vars` as a `with` value does, and `count`,
+how many rows the action will run on. It asks once, however many that is, so say
+what the action will do, such as `'{"Delete " + string(count) + " files?"}'`.
+`item` is the current item if the action will run on it, and otherwise the first
+row it will run on. Those rows are fixed when the question is asked: the list
+[holds still](writing-views.md#refreshing) until you answer. Nothing is asked when
+there is nothing to run on. A question that fails, such as one that comes to `null`, is
+reported and the action doesn't run.
+
+A tweak in `config.toml` turns a question off for an action that has one:
+
+```toml
+[views.worktrees.actions.remove]
+confirm = false
+```
+
+## Going to another view
+
+An action with a `view` and no `run` opens another view of the same file, and
+`with` hands it values from the current item:
+
+```toml
+[views.repos.actions]
+branches = { view = "branches", with = { repo = '{item.path}' }, help = "List its branches" }
+
+[views.repos.keybindings]
+"b" = "branches"
+
+[views.branches.vars]
+repo = "."      # what it lists when opened on its own
+
+[views.branches.list]
+command = 'git -C "$repo" branch --format "%(refname:short)"'
+```
+
+Each name in `with` is a [var](writing-views.md#variables) of the view, and each value is what
+to set it to, written like an [element's](writing-views.md#columns) fields: literal text, or one
+expression in curlies. Here `$repo` is the current item's `path`. An expression
+sees `item`, the current item's fields, and `vars`, the vars of the view you're
+leaving, as it was opened and with what its filter or
+[sort](writing-views.md#letting-the-list-command-sort) has set since. A `with` that reads `item`
+needs a current one, and that needs nothing else does not:
+
+```toml
+# Above the directory the view lists, even where it lists nothing.
+up = { view = "dirs", with = { root = '{vars.root + "/.."}' } }
+# The same text each time.
+log = { view = "commits", with = { rev = "main" } }
+```
+
+The result must be a single value: a `null`, such as `item.path` for an item
+without one, or a list or map, is an error, and you stay where you are.
+
+`select` puts the cursor on an item of the view you go to, once it's listed: the
+ID of the item, as text or an expression like a `with` value. Going up from a
+directory lands on the directory you left:
+
+```toml
+up = { view = "dirs", with = { root = '{absolute(vars.root + "/..")}' }, select = '{absolute(vars.root)}' }
+```
+
+An item the view doesn't list, or a `select` that comes to `null`, only leaves
+the cursor at the top. Moving the cursor before the item arrives keeps it where
+you put it. The view's own
+`vars` are its parameters, with defaults for when nothing is passed. Loading
+checks that `view` is in the same file, that `with` sets only vars it declares,
+and that the expressions compile. Values come only from these, never from a
+prompt.
+
+- The view is listed afresh each time. `[` goes back to where you were, with
+  your filter, search, and cursor, and `]` forward again, and neither runs
+  anything.
+- The title bar says what the view was opened with, as `Branches: ~/code/portal`,
+  shortening the start of it when there isn't room.
+- A view opened this way passes the values it has on to the views it goes to
+  that declare the same vars, so a `commits` view reached from `branches` is
+  still about the same repository. `with` replaces any of them.
+- An action without `with` needs no current item, so it can go to a view that
+  isn't about one.
+
+Nothing comes back from the view you go to. Put the verb there: a view of a
+package's versions gets the package as a var, and its action installs the one
+chosen. The view you left isn't refreshed when you return, unless the action that
+changed something says what it changed with `invalidates`; see below.
+
+## Invalidating another view
+
+An action that changes something shown in another view of the file says which
+rows with `invalidates`:
+
+```toml
+remove = { run = 'git worktree remove {{path}}', mode = "background", refresh = "list",
+           invalidates = { view = "repos", item = '{absolute(vars.repo)}' } }
+```
+
+When it finishes, the rows of that view with those IDs have their details run
+again the next time they're on screen, in every instance of the view that is
+open, however it was reached. Here the `Trees` count of a repository is right
+when you go back after removing one of its worktrees. `view` is a view of the
+same file, checked when the config loads. `item` is literal text or an
+expression like a `with` value, over `item`, the item the action ran on, and
+`vars`, the vars of the view it ran in, and gives one ID or a list of them. A
+background action on several items names the rows of all of them, and it
+invalidates once, after the last. Without `item`, the whole view is listed again
+the next time it's shown. A handoff can't use it.
+
+`refresh` says what an action changes in its own view; `invalidates` says what it
+changes in another.
+
+## Default action
+
+A view can set `default_action`, the semantic default that the built-in
+`default_action` key binding runs (`<Enter>` by default):
+
+```toml
+[views.repos]
+default_action = "open"
+
+[views.repos.actions.open]
+run = "cd -- {{path}}"      # always cd, even if zoxide is installed
+mode = "handoff"
+```
+
+In a view with actions but no `default_action`, `Enter` opens the action picker;
+a view with no actions does nothing.
+
+A view can also name the action a single startup filter match runs:
+
+```toml
+[views.repos]
+startup_single_match_action = "open"   # optional; false disables
+```
+
+The positional argument, such as `portal stickr`, is a startup filter: it
+narrows the list, best fuzzy match first, or is handed to a
+[list command that filters](writing-views.md#letting-the-list-command-filter). When it leaves
+exactly one item, the list command finished without errors, and the effective
+startup action is a `handoff` action without `confirm`, Portal runs it straight
+away, without opening the list or running any details. Like any handoff, that
+needs [shell integration](using-portal.md#shell-integration). Zero or several matches open the
+TUI with the filter applied and the cursor on the first match, and no filter
+prompt unless [`default_mode`](using-portal.md#searching-and-filtering) is `"filter"`. The
+shortcut happens only at startup; filtering later never runs an action.
+
+`startup_single_match_action` names an action of the view, and is validated
+like `default_action`. Unset falls back to `default_action`;
+`false` turns the shortcut off for that view. Top-level
+`startup_single_match_action` is a boolean default for views whose own key is
+unset after all overlays: absent or `true` runs `default_action`, and `false`
+turns it off by default, with views opting in by naming an action:
+
+```toml
+# ~/.config/portal/config.toml
+startup_single_match_action = false
+```
+
+To ignore every view's `startup_single_match_action` at once, set the global
+veto `disable_startup_single_match_action = true`. `--no-startup-actions` does
+the same for one run while still applying the startup filter:
+
+```bash
+portal --no-startup-actions stickr
+```
+
+Where the startup action has `confirm` or another mode, Portal opens the list
+with the single match as the current item instead. Precedence is CLI flag,
+global veto, per-view `startup_single_match_action` (view file then config
+overlay), global default, then `default_action`.

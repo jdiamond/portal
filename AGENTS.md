@@ -9,6 +9,7 @@ just one of them.
   refresh.
 - Opinions go in the default config, where they can be overridden. Nothing in
   `src/` should know about Git, repositories, or any other view's subject.
+- Documentation is `README.md` and the reference pages in `docs/`.
 - Backwards compatibility isn't a concern yet.
 - Portal has no `unsafe` code, and `Cargo.toml` forbids it. If something seems to
   need it, stop and tell the owner what and why, with the safe crate that could
