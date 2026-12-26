@@ -14,9 +14,10 @@ use ratatui::layout::Constraint;
 
 use crate::expr::{Argument, Element};
 use crate::keymap::{
-    ActionConfig, BackgroundLimit, CommandConfig, CopyConfig, GotoConfig, KeyBindingConfig,
-    Refresh, RunOn, ShellMode, parse_action, parse_key,
+    ActionConfig, BackgroundLimit, CommandConfig, CopyConfig, GlobalBinding, GotoConfig,
+    InlineShell, KeyBindingConfig, Refresh, RunOn, ShellMode, check_keys, parse_action, parse_key,
 };
+use crate::ui::theme::{parse_color, parse_style};
 
 #[derive(Debug, Default)]
 pub struct Config {
@@ -159,10 +160,49 @@ const BUILTIN_THEME_FILES: [&str; 2] = [
 const THEME_FILES: &str = "themes/*.toml";
 
 fn parse_theme_file(contents: &str, origin: &str) -> Result<HashMap<String, ThemeDef>> {
-    let file: ThemeFile = toml::from_str(contents).with_context(|| {
+    let file: ThemeFile = parse_toml(contents).with_context(|| {
         format!("parsing theme file {origin}: define themes as `[themes.NAME]` tables")
     })?;
     Ok(file.themes)
+}
+
+/// Read a TOML file as a type, saying which setting a mistake is in.
+fn parse_toml<T: serde::de::DeserializeOwned>(contents: &str) -> Result<T> {
+    let deserializer = toml::de::Deserializer::parse(contents)?;
+    serde_path_to_error::deserialize(deserializer).map_err(|error| {
+        let path = error.path().to_string();
+        let mut error = error.into_inner();
+        error.set_input(Some(contents));
+        match path.as_str() {
+            "." => error.into(),
+            _ => anyhow::Error::new(error).context(path),
+        }
+    })
+}
+
+/// Every color and style written in `themes`, which `origin` holds, must mean
+/// something. A style may use the palette of the theme as `merged` from every
+/// place that defines it.
+fn check_styles(
+    origin: &str,
+    themes: &HashMap<String, ThemeDef>,
+    merged: &BTreeMap<String, ThemeDef>,
+) -> Result<()> {
+    for (name, theme) in themes {
+        for (entry, color) in &theme.palette {
+            if parse_color(color, true).is_none() {
+                anyhow::bail!(
+                    "{origin}: themes.{name}.palette.{entry}: `{color}` is not a color; write a name such as `red`, `#rrggbb`, or 0 to 255"
+                );
+            }
+        }
+        for (class, style) in &theme.classes {
+            parse_style(style, &merged[name].palette, true).map_err(|error| {
+                anyhow::anyhow!("{origin}: themes.{name}.classes.{class}: {error}")
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// The themes that ship with Portal.
@@ -199,6 +239,7 @@ struct Library {
 
 /// `config.toml` as written.
 #[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct ConfigFile {
     /// Where to find view files: paths or globs, relative to the config file.
     /// `None` means [`DEFAULT_VIEW_FILES`].
@@ -211,7 +252,7 @@ struct ConfigFile {
     #[serde(default)]
     views: Option<toml::Value>,
     #[serde(default)]
-    keybindings: HashMap<String, BindingOrUnbound>,
+    keybindings: IndexMap<String, GlobalBinding>,
     /// The theme to use, by name.
     #[serde(default)]
     theme: Option<String>,
@@ -237,14 +278,6 @@ struct ConfigFile {
     /// Themes, and changes to the ones that ship with Portal.
     #[serde(default)]
     themes: HashMap<String, ThemeDef>,
-}
-
-/// A global key can be bound, or unbound with `false`.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum BindingOrUnbound {
-    Unbound(bool),
-    Binding(KeyBindingConfig),
 }
 
 /// What loads when the config doesn't list `view_files`.
@@ -491,8 +524,9 @@ pub struct ViewListConfig {
     /// rest to be read.
     #[serde(default)]
     pub lazy: bool,
-    #[serde(default = "default_delimiter")]
-    pub delimiter: String,
+    /// What separates the fields of a TSV list; a tab when unset.
+    #[serde(default)]
+    pub delimiter: Option<String>,
 }
 
 impl Default for ViewListConfig {
@@ -504,7 +538,7 @@ impl Default for ViewListConfig {
             key_field: None,
             filter_var: None,
             lazy: false,
-            delimiter: default_delimiter(),
+            delimiter: None,
         }
     }
 }
@@ -516,10 +550,6 @@ pub enum ListFormat {
     Lines,
     Tsv,
     Jsonl,
-}
-
-fn default_delimiter() -> String {
-    "\t".into()
 }
 
 // ── Table / column config ────────────────────────────────────────────
@@ -567,7 +597,7 @@ fn default_table() -> TableConfig {
             element_tables: None,
             elements: Vec::new(),
             header: None,
-            width: WidthDef::Dynamic("fill".into()),
+            width: Width::Fill,
             align: ColumnAlign::Left,
             joiner: None,
         }],
@@ -609,7 +639,7 @@ pub struct ColumnDef {
     /// Column header text. Required when `table.show_header` is true.
     pub header: Option<String>,
     /// Column width specifier.
-    pub width: WidthDef,
+    pub width: Width,
     /// Text alignment within the column.
     #[serde(default)]
     pub align: ColumnAlign,
@@ -674,46 +704,71 @@ impl ColumnDef {
     }
 }
 
-/// Column width definition, parsed from TOML string or integer.
-#[derive(Debug, Deserialize, Clone)]
-#[serde(untagged)]
-pub enum WidthDef {
-    /// Parsed from a string like "fill", "min:25", "max:30", "pct:52"
-    Dynamic(String),
-    /// Exact character width
+/// A column's width, written as a number of characters or as a string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Width {
+    /// `"fill"`: a share of what is left over.
+    Fill,
+    /// `"auto"`: as wide as the content.
+    Auto,
+    /// `"min:N"`
+    Min(u16),
+    /// `"max:N"`
+    Max(u16),
+    /// `"pct:N"`, of the table's width.
+    Percent(u16),
+    /// A number.
     Exact(u16),
 }
 
-impl WidthDef {
-    /// Whether this is an auto-sizing column (content-measured at render time).
-    pub fn is_auto(&self) -> bool {
-        matches!(self, WidthDef::Dynamic(s) if s == "auto")
+impl Width {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "fill" => return Some(Width::Fill),
+            "auto" => return Some(Width::Auto),
+            _ => {}
+        }
+        let (kind, number) = text.split_once(':')?;
+        let number = number.parse().ok()?;
+        match kind {
+            "min" => Some(Width::Min(number)),
+            "max" => Some(Width::Max(number)),
+            "pct" if number <= 100 => Some(Width::Percent(number)),
+            _ => None,
+        }
     }
 
     /// Convert to a ratatui layout [`Constraint`].
     /// For `"auto"` columns this returns a zero-length placeholder —
     /// real widths are resolved by [`crate::ui::resolve_widths`].
-    pub fn to_constraint(&self) -> Constraint {
+    pub fn to_constraint(self) -> Constraint {
         match self {
-            WidthDef::Dynamic(s) => match s.as_str() {
-                "fill" => Constraint::Fill(1),
-                "auto" => Constraint::Length(0),
-                s if s.starts_with("min:") => {
-                    let n: u16 = s[4..].parse().unwrap_or(10);
-                    Constraint::Min(n)
-                }
-                s if s.starts_with("max:") => {
-                    let n: u16 = s[4..].parse().unwrap_or(20);
-                    Constraint::Max(n)
-                }
-                s if s.starts_with("pct:") => {
-                    let n: u16 = s[4..].parse().unwrap_or(10);
-                    Constraint::Percentage(n)
-                }
-                _ => Constraint::Min(10),
-            },
-            WidthDef::Exact(n) => Constraint::Length(*n),
+            Width::Fill => Constraint::Fill(1),
+            Width::Auto => Constraint::Length(0),
+            Width::Min(n) => Constraint::Min(n),
+            Width::Max(n) => Constraint::Max(n),
+            Width::Percent(n) => Constraint::Percentage(n),
+            Width::Exact(n) => Constraint::Length(n),
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for Width {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let written = toml::Value::deserialize(deserializer)?;
+        let width = match &written {
+            toml::Value::Integer(n) => u16::try_from(*n).ok().map(Width::Exact),
+            toml::Value::String(text) => Width::parse(text),
+            _ => None,
+        };
+        width.ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "{written} is not a width; write a number of columns, \"fill\", \"auto\", \"min:N\", \"max:N\", or \"pct:N\" with N up to 100"
+            ))
+        })
     }
 }
 
@@ -769,8 +824,7 @@ impl Config {
         let mut user: ConfigFile = if path.exists() {
             let contents = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading config {}", path.display()))?;
-            toml::from_str(&contents)
-                .with_context(|| format!("parsing config {}", path.display()))?
+            parse_toml(&contents).with_context(|| format!("parsing config {}", path.display()))?
         } else if explicit {
             anyhow::bail!("config {} does not exist", path.display());
         } else {
@@ -781,17 +835,31 @@ impl Config {
             Some(_) => anyhow::bail!("{}: define views as `[views.NAME]` tables", path.display()),
             None => toml::Table::new(),
         };
+        // Tweaks are read only with a file that has their view, but one that
+        // isn't a table can't be a view's in any file.
+        if let Some((name, _)) = tweaks.iter().find(|(_, view)| !view.is_table()) {
+            anyhow::bail!("{}: `views.{name}` must be a table", path.display());
+        }
         let entries = user.view_files.take();
         let default_view = user.default_view.take();
         let directory = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        let mut written = Vec::new();
         for file in expand_glob(&directory.join(THEME_FILES))? {
             let contents = std::fs::read_to_string(&file)
                 .with_context(|| format!("reading theme file {}", file.display()))?;
-            let themes = parse_theme_file(&contents, &file.display().to_string())?;
-            merge_themes(&mut config.themes, themes);
+            let origin = file.display().to_string();
+            let themes = parse_theme_file(&contents, &origin)?;
+            merge_themes(&mut config.themes, themes.clone());
+            written.push((origin, themes));
         }
+        written.push((path.display().to_string(), user.themes.clone()));
         config.path = Some(path.clone());
-        config.apply(user);
+        config
+            .apply(user)
+            .with_context(|| format!("config {}", path.display()))?;
+        for (origin, themes) in &written {
+            check_styles(origin, themes, &config.themes)?;
+        }
 
         // A path in the config is relative to it, wherever Portal is run from.
         let default_view = default_view.map(|name| {
@@ -974,16 +1042,14 @@ impl Config {
     }
 
     /// Lay the config file's global settings over these.
-    fn apply(&mut self, file: ConfigFile) {
-        for (key, binding) in file.keybindings {
-            match binding {
-                BindingOrUnbound::Binding(binding) => {
-                    self.keybindings.insert(key, binding);
-                }
-                BindingOrUnbound::Unbound(false) => {
-                    self.keybindings.remove(&key);
-                }
-                BindingOrUnbound::Unbound(true) => {}
+    fn apply(&mut self, file: ConfigFile) -> Result<()> {
+        check_keys(file.keybindings.keys(), "keybindings")?;
+        for (key, GlobalBinding(binding)) in file.keybindings {
+            // The same key may have been written another way before.
+            self.keybindings
+                .retain(|other, _| parse_key(other) != parse_key(&key));
+            if let Some(binding) = binding {
+                self.keybindings.insert(key, binding);
             }
         }
         if file.theme.is_some() {
@@ -1008,6 +1074,7 @@ impl Config {
             self.disable_startup_single_match_action = disabled;
         }
         merge_themes(&mut self.themes, file.themes);
+        Ok(())
     }
 
     /// The name of the theme in use.
@@ -1051,13 +1118,15 @@ impl Config {
     /// A config on its own, with the built-in themes, but without the embedded
     /// defaults or view files.
     pub(crate) fn from_str(s: &str) -> Result<Self> {
-        let mut file: ConfigFile = toml::from_str(s)?;
+        let mut file: ConfigFile = parse_toml(s)?;
         let inline = file.views.take();
+        let themes = file.themes.clone();
         let mut config = Config {
             themes: builtin_themes(),
             ..Config::default()
         };
-        config.apply(file);
+        config.apply(file)?;
+        check_styles("config", &themes, &config.themes)?;
         if let Some(views) = inline {
             config.views = build_views(vec![Layer::new(views, "config".into())?])?;
         }
@@ -1093,21 +1162,23 @@ impl Config {
             }
             for (key, binding) in &view.keybindings {
                 let path = format!("views.{}.keybindings.{key}", view.name);
-                if parse_key(key).is_none() {
-                    anyhow::bail!("{path}: `{key}` is not a key");
-                }
-                if parse_action(binding, &view.actions).is_none() {
-                    anyhow::bail!("{path}: there is no action with that name");
-                }
-                if let KeyBindingConfig::Shell {
-                    mode,
-                    refresh,
-                    run_on,
-                    background_limit,
-                    ..
-                } = binding
+                if let KeyBindingConfig::Action(name) = binding
+                    && parse_action(binding, &view.actions).is_none()
                 {
-                    validate_action(mode, *refresh, *run_on, background_limit, &path)?;
+                    let actions: Vec<&str> = view.actions.keys().map(String::as_str).collect();
+                    let actions = match actions.is_empty() {
+                        true => "none".to_string(),
+                        false => actions.join(", "),
+                    };
+                    anyhow::bail!(
+                        "{path}: there is no action named `{name}`; name a built-in action or one of the view's, which are {actions}"
+                    );
+                }
+                if let KeyBindingConfig::Shell(command) = binding {
+                    validate_inline(command, &path)?;
+                    if command.refresh == Refresh::Details && view.details.is_none() {
+                        anyhow::bail!("{path}: `refresh = \"details\"` requires `details`");
+                    }
                 }
             }
         }
@@ -1185,16 +1256,8 @@ impl Config {
     /// Hard config errors: fail at startup rather than render lies.
     fn check_globals(&self) -> Result<()> {
         for (key, binding) in &self.keybindings {
-            if let KeyBindingConfig::Shell {
-                mode,
-                refresh,
-                run_on,
-                background_limit,
-                ..
-            } = binding
-            {
-                let path = format!("keybindings.{key}");
-                validate_action(mode, *refresh, *run_on, background_limit, &path)?;
+            if let KeyBindingConfig::Shell(command) = binding {
+                validate_inline(command, &format!("keybindings.{key}"))?;
             }
         }
         Ok(())
@@ -1321,6 +1384,17 @@ fn build_views(layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
                     layer.origin
                 );
             }
+            if let Some(toml::Value::Table(keys)) = view.get("keybindings") {
+                check_keys(keys.keys(), &format!("views.{name}.keybindings"))
+                    .with_context(|| layer.origin.clone())?;
+                // The same key may have been written another way before.
+                if let Some(toml::Value::Table(existing)) = merged.get_mut(&name)
+                    && let Some(toml::Value::Table(bound)) = existing.get_mut("keybindings")
+                {
+                    let new: Vec<_> = keys.keys().map(|key| parse_key(key)).collect();
+                    bound.retain(|key, _| !new.contains(&parse_key(key)));
+                }
+            }
             origins
                 .entry(name.clone())
                 .or_default()
@@ -1347,8 +1421,11 @@ fn build_views(layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
                 anyhow::bail!("view `{name}` (from {from}) needs a `list.command`");
             }
             view.insert("name".into(), toml::Value::String(name.clone()));
-            let mut view: ViewConfig = toml::Value::Table(view)
-                .try_into()
+            let mut view: ViewConfig = serde_path_to_error::deserialize(toml::Value::Table(view))
+                .map_err(|error| {
+                    let path = error.path();
+                    anyhow::anyhow!("views.{name}.{path}: {}", error.inner().message())
+                })
                 .with_context(|| format!("view `{name}` (from {from})"))?;
             view.table
                 .compile(&format!("views.{name}.table"))
@@ -1656,9 +1733,25 @@ fn validate_action(
     Ok(())
 }
 
+fn validate_inline(command: &InlineShell, path: &str) -> Result<()> {
+    if command.shell.trim().is_empty() {
+        anyhow::bail!("{path}: `shell` cannot be empty");
+    }
+    validate_action(
+        &command.mode,
+        command.refresh,
+        command.run_on,
+        &command.background_limit,
+        path,
+    )
+}
+
 fn validate_list(list: &ViewListConfig, view_name: &str) -> Result<()> {
     if list.command.trim().is_empty() {
         anyhow::bail!("view `{view_name}` needs a non-empty `list.command`");
+    }
+    if list.delimiter.is_some() && list.format != ListFormat::Tsv {
+        anyhow::bail!("views.{view_name}.list.delimiter: only used by TSV lists");
     }
     match list.format {
         ListFormat::Lines => {
@@ -1669,7 +1762,7 @@ fn validate_list(list: &ViewListConfig, view_name: &str) -> Result<()> {
             }
         }
         ListFormat::Tsv => {
-            if list.delimiter.is_empty() {
+            if list.delimiter.as_deref() == Some("") {
                 anyhow::bail!("view `{view_name}`: TSV delimiter cannot be empty");
             }
             validate_fields(&list.fields, view_name)?;
@@ -1750,6 +1843,10 @@ fn validate_sort(sort: &SortConfig, view: &ViewConfig, path: &str) -> Result<()>
             false => set.join(" and "),
         };
         anyhow::bail!("{path}: needs exactly one of `field`, `score`, or `vars`, and has {has}");
+    }
+    let field = sort.field.as_deref();
+    if field.is_some_and(|field| field.trim().is_empty()) {
+        anyhow::bail!("{path}.field: cannot be empty");
     }
     let score = sort.score.as_deref();
     if score.is_some_and(|score| score.trim().is_empty()) {
@@ -1896,7 +1993,7 @@ mode = "background"
 "#;
         let cfg = Config::from_str(toml).unwrap();
         match &cfg.keybindings["l"] {
-            KeyBindingConfig::Shell { shell, mode, .. } => {
+            KeyBindingConfig::Shell(InlineShell { shell, mode, .. }) => {
                 assert_eq!(shell, "lazygit");
                 assert_eq!(*mode, crate::keymap::ShellMode::Background);
             }
@@ -3952,33 +4049,6 @@ open = {{ run = "true", mode = "handoff" }}
     }
 
     #[test]
-    fn the_removed_commands_table_is_ignored_and_supplies_no_actions() {
-        let base = r#"
-[views.v.list]
-command = "true"
-
-[commands.open]
-run = "true"
-mode = "handoff"
-"#;
-        let config = Config::from_str(base).unwrap();
-        assert!(config.views[0].actions.is_empty());
-
-        let error = |extra: &str| {
-            format!(
-                "{:#}",
-                Config::from_str(&format!("{base}{extra}")).unwrap_err()
-            )
-        };
-        let default = error("[views.v]\ndefault_action = \"open\"\n");
-        assert!(default.contains("no action named `open`"), "{default}");
-        let startup = error("[views.v]\nstartup_single_match_action = \"open\"\n");
-        assert!(startup.contains("no action named `open`"), "{startup}");
-        let key = error("[views.v.keybindings]\n\"x\" = \"open\"\n");
-        assert!(key.contains("no action"), "{key}");
-    }
-
-    #[test]
     fn default_and_startup_actions_must_name_view_actions_not_built_ins() {
         let config = |setting: &str| {
             Config::from_str(&format!(
@@ -4022,13 +4092,15 @@ mode = "handoff"
                 .unwrap()
                 .disable_startup_single_match_action
         );
-        let error = Config::from_str("startup_single_match_action = \"open\"\n")
-            .unwrap_err()
-            .to_string();
+        let error = format!(
+            "{:#}",
+            Config::from_str("startup_single_match_action = \"open\"\n").unwrap_err()
+        );
         assert!(error.contains("boolean"), "{error}");
-        let error = Config::from_str("disable_startup_single_match_action = \"yes\"\n")
-            .unwrap_err()
-            .to_string();
+        let error = format!(
+            "{:#}",
+            Config::from_str("disable_startup_single_match_action = \"yes\"\n").unwrap_err()
+        );
         assert!(error.contains("boolean"), "{error}");
     }
 
@@ -4266,5 +4338,207 @@ command = "true"
             panic!("`open` goes to a view");
         };
         assert_eq!(goto.view, "viewer");
+    }
+
+    /// Loading stops at each of these, and says where the mistake is.
+    #[test]
+    fn a_setting_portal_does_not_understand_stops_it_from_starting() {
+        let view = |more: &str| format!("[views.v.list]\ncommand = \"true\"\n{more}");
+        // More of `config.toml`, and what the error says.
+        let in_config: &[(&str, &[&str])] = &[
+            ("thmee = 'x'", &["thmee", "unknown field"]),
+            ("[commands.open]\nrun = 'x'", &["commands", "unknown field"]),
+            ("[views]\nother = 1", &["`views.other` must be a table"]),
+            (
+                "[keybindings]\nx = { shell = 'a', confirm = '?' }",
+                &["keybindings.x", "unknown field `confirm`"],
+            ),
+            (
+                "[keybindings]\nx = { run = 'a' }",
+                &["keybindings.x", "unknown field `run`"],
+            ),
+            (
+                "[keybindings]\nx = { shell = 'a', mode = 'back' }",
+                &["keybindings.x.mode", "background"],
+            ),
+            (
+                "[keybindings]\nx = 5",
+                &["keybindings.x", "an action name, or a table with `shell`"],
+            ),
+            ("[keybindings]\nx = true", &["keybindings.x", "`false`"]),
+            (
+                "[keybindings]\nx = { shell = ' ' }",
+                &["keybindings.x: `shell` cannot be empty"],
+            ),
+            (
+                "[keybindings]\n'<Entr>' = 'quit'",
+                &["keybindings.<Entr>", "is not a key"],
+            ),
+            (
+                "[keybindings]\n'<Entr>' = false",
+                &["keybindings.<Entr>", "is not a key"],
+            ),
+            (
+                "[keybindings]\n'<C-c>' = 'quit'\n'<C-C>' = 'help'",
+                &["keybindings.<C-C>: the same key as `<C-c>`"],
+            ),
+            (
+                "[themes.mine.classes]\nerror = 'redd'",
+                &["config.toml: themes.mine.classes.error: `redd`"],
+            ),
+            (
+                "[themes.mine.classes]\nerror = 'red on'",
+                &["themes.mine.classes.error", "`on` needs a color"],
+            ),
+            (
+                "[themes.mine.classes]\nerror = 'red blue'",
+                &["themes.mine.classes.error", "more than one foreground"],
+            ),
+            (
+                "[themes.mine.classes]\nerror = 'on red on blue'",
+                &["themes.mine.classes.error", "more than one background"],
+            ),
+            (
+                "[themes.mine.palette]\nbase = '#zz'",
+                &["themes.mine.palette.base: `#zz` is not a color"],
+            ),
+        ];
+        // More of the view file, and what the error says.
+        let column = |more: &str| {
+            format!(
+                "[views.v.table]\nshow_header = false\n[[views.v.table.columns]]\nselector = 'name'\nwidth = 'fill'\n[[views.v.table.columns]]\n{more}"
+            )
+        };
+        let mut in_view: Vec<(String, &[&str])> = vec![
+            (
+                column("selector = 'name'\nwidth = 1\nwidht = 2"),
+                &["views.v.table.columns[1].widht", "unknown field"],
+            ),
+            (
+                column("width = 1\nelements = [{ selector = 'name', clas = 'x' }]"),
+                &["views.v.table.columns[1].elements[0].clas", "unknown field"],
+            ),
+            (
+                "[views.v.sorts]\ns = { field = '' }".into(),
+                &["views.v.sorts.s.field: cannot be empty"],
+            ),
+            (
+                "delimiter = ','".into(),
+                &["views.v.list.delimiter: only used by TSV lists"],
+            ),
+            (
+                "[views.v.actions]\na = { run = 'x', refresh = 5 }".into(),
+                &["views.v.actions.a.refresh", "\"details\", not 5"],
+            ),
+            (
+                "[views.v.actions]\na = { run = 'x', confirm = 5 }".into(),
+                &["views.v.actions.a: `confirm`", "not 5"],
+            ),
+            (
+                "[views.v.keybindings]\nx = { shell = 'a', helpp = '?' }".into(),
+                &["views.v.keybindings.x", "unknown field `helpp`"],
+            ),
+            (
+                "[views.v.keybindings]\nx = { shell = '' }".into(),
+                &["views.v.keybindings.x: `shell` cannot be empty"],
+            ),
+            (
+                "[views.v.keybindings]\nx = { shell = 'a', refresh = 'details' }".into(),
+                &["views.v.keybindings.x", "requires `details`"],
+            ),
+            (
+                "[views.v.keybindings]\nx = 'quti'".into(),
+                &["views.v.keybindings.x", "no action named `quti`"],
+            ),
+            (
+                "[views.v.keybindings]\n'<Entr>' = false".into(),
+                &["views.v.keybindings.<Entr>", "is not a key"],
+            ),
+            (
+                "[views.v.keybindings]\n'<A-C-x>' = 'quit'\n'<C-A-x>' = 'help'".into(),
+                &["views.v.keybindings.<C-A-x>: the same key as `<A-C-x>`"],
+            ),
+        ];
+        for width in [
+            "'minn:5'",
+            "'min:abc'",
+            "'fill:2'",
+            "'12'",
+            "'pct:101'",
+            "-1",
+            "70000",
+            "true",
+        ] {
+            in_view.push((
+                column(&format!("selector = 'name'\nwidth = {width}")),
+                &[
+                    "views.v.table.columns[1].width",
+                    "is not a width",
+                    "\"max:N\"",
+                ],
+            ));
+        }
+
+        let cases = in_config
+            .iter()
+            .map(|(config, expected)| (config.to_string(), String::new(), *expected))
+            .chain(
+                in_view
+                    .into_iter()
+                    .map(|(more, expected)| (String::new(), more, expected)),
+            );
+        for (config, more, expected) in cases {
+            let (_temp, path) = config_with(&config, &[("views/v.toml", view(&more))]);
+            let error = match Config::load_view(Some(path), Some("v")) {
+                Ok(_) => panic!("loaded with:\n{config}{more}"),
+                Err(error) => format!("{error:#}"),
+            };
+            for part in expected {
+                assert!(error.contains(part), "no {part:?} in: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_mistake_in_a_theme_file_names_the_file() {
+        let theme = "[themes.mine.classes]\nerror = 'redd'\n".to_string();
+        let (_temp, path) = config_with("", &[("themes/mine.toml", theme)]);
+        let error = format!("{:#}", Config::load(Some(path)).unwrap_err());
+        assert!(
+            error.contains("mine.toml: themes.mine.classes.error"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_mistake_in_another_view_file_is_told_when_it_is_opened() {
+        let files = [
+            ("views/v.toml", view_toml("v")),
+            ("views/w.toml", view_toml("w") + "delimiter = ','\n"),
+        ];
+        let (_temp, path) = config_with("", &files);
+        let config = Config::load_view(Some(path), Some("v")).unwrap();
+        let error = format!("{:#}", config.open("w").unwrap_err());
+        assert!(error.contains("views.w.list.delimiter"), "{error}");
+    }
+
+    #[test]
+    fn a_key_written_another_way_still_replaces_the_binding() {
+        let view = view_toml("v") + "[views.v.keybindings]\n'<C-A-x>' = 'help'\n";
+        let (_temp, path) = config_with(
+            "[keybindings]\n'<C-C>' = 'quit'\n[views.v.keybindings]\n'<A-C-x>' = false\n",
+            &[("views/v.toml", view)],
+        );
+        let config = Config::load_view(Some(path), Some("v")).unwrap();
+        assert!(config.keybindings.contains_key("<C-C>"));
+        assert!(!config.keybindings.contains_key("<C-c>"));
+        assert!(config.views[0].keybindings.is_empty());
+    }
+
+    #[test]
+    fn every_shipped_theme_is_understood() {
+        let themes = builtin_themes();
+        let written = themes.clone().into_iter().collect();
+        check_styles("built-in", &written, &themes).unwrap();
     }
 }

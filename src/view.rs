@@ -1175,7 +1175,9 @@ fn parse_tsv(output: &str, list: &ViewListConfig) -> Result<Vec<Item>> {
         if line.is_empty() {
             continue;
         }
-        let columns: Vec<&str> = line.split(list.delimiter.as_str()).collect();
+        let columns: Vec<&str> = line
+            .split(list.delimiter.as_deref().unwrap_or("\t"))
+            .collect();
         if columns.len() > list.fields.len() {
             bail!(
                 "TSV list line {} has {} values but only {} fields are declared",

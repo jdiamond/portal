@@ -272,6 +272,10 @@ alias deploys='portal -v "$HOME/.config/portal/adhoc/deploys.toml"'
 the built-in [themes](#theme) are embedded in the binary, so editing them in
 this repository takes effect after `just install`.
 
+Portal doesn't start with a setting it doesn't understand: it says which one and
+where. A view file opened later is checked then, and its mistakes go to the
+[error log](#the-error-log).
+
 ## Customizing views
 
 To change a view without editing its file, say only what differs. In
@@ -292,8 +296,9 @@ help = "Fast-forward"       # change one setting of an action
 "P" = false                 # remove one
 ```
 
-These apply when the file you open has a view of that name, and are ignored
-otherwise, so check the spelling if a change seems to do nothing.
+These apply when the file you open has a view of that name. Otherwise they are
+neither used nor checked, since the view may be in another file, so check the
+spelling if a change seems to do nothing.
 
 - Tables merge key by key. Other values, including lists (such as
   `table.columns`) and scripts, are replaced whole.
@@ -1111,7 +1116,7 @@ The `repos` view provides these fields:
 
 Column options: `header` (required when `show_header = true`), `joiner`
 (default `" "`), `width`, `align`. Widths: `"auto"` (as wide as the widest content shown so far, so it grows as you scroll to wider rows and doesn't shrink back until the rows change), `"fill"`
-(remaining space), `"pct:N"`, `"min:N"`, `"max:N"`, or an exact integer.
+(remaining space), `"pct:N"` with N up to 100, `"min:N"`, `"max:N"`, or an exact integer.
 
 Columns are two cells apart. A view changes that with `column_spacing`, which
 needs no copy of its columns:
@@ -1273,7 +1278,7 @@ is `"fg on bg modifiers"`: colors are names like `red` or `lightblue`, hex like
 `#ff0000`, or 256-color numbers, and the modifiers are `bold`, `dim`, `italic`,
 `underline`, `reversed`, and `crossed_out`. A class a theme leaves out is styled
 the way the `default` theme styles it, and an empty style leaves a class
-unstyled.
+unstyled. A style has at most one color of its own and one after `on`.
 
 A theme can also have a `palette` of its own color names, which its styles use:
 

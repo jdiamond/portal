@@ -1305,7 +1305,9 @@ fn commit_rows(command: &mut Command) -> Vec<std::collections::HashMap<String, S
         .unwrap()
         .lines()
         .map(|line| {
-            let values: Vec<&str> = line.split(&list.delimiter).collect();
+            let values: Vec<&str> = line
+                .split(list.delimiter.as_deref().unwrap_or("\t"))
+                .collect();
             assert_eq!(values.len(), list.fields.len(), "{line:?}");
             let values = values.into_iter().map(str::to_string);
             list.fields.iter().cloned().zip(values).collect()

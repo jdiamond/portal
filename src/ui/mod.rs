@@ -13,7 +13,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
-use crate::config::ColumnDef;
+use crate::config::{ColumnDef, Width};
 use crate::expr::Rendered;
 use crate::search;
 use crate::ui::theme::Theme;
@@ -81,7 +81,7 @@ pub(crate) fn resolve_widths(columns: &[ColumnDef], widest: &[usize]) -> Vec<Con
         .iter()
         .enumerate()
         .map(|(ci, col)| {
-            if col.width.is_auto() {
+            if col.width == Width::Auto {
                 Constraint::Length((widest.get(ci).copied().unwrap_or(0) as u16).max(3))
             } else {
                 col.width.to_constraint()

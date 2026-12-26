@@ -33,10 +33,9 @@ impl Theme {
         for layer in [DEFAULT_THEME, name] {
             if let Some(theme) = themes.get(layer) {
                 for (class, style) in &theme.classes {
-                    styles.insert(
-                        class.clone(),
-                        parse_style(style, &theme.palette, true_color),
-                    );
+                    let style = parse_style(style, &theme.palette, true_color)
+                        .expect("themes are checked when they're loaded");
+                    styles.insert(class.clone(), style);
                 }
             }
         }
@@ -106,71 +105,53 @@ fn nearest_indexed(r: u8, g: u8, b: u8) -> u8 {
 
 // ── Style parser ─────────────────────────────────────────────────────
 
+const MODIFIERS: [(&str, Modifier); 9] = [
+    ("bold", Modifier::BOLD),
+    ("dim", Modifier::DIM),
+    ("italic", Modifier::ITALIC),
+    ("underline", Modifier::UNDERLINED),
+    ("slow_blink", Modifier::SLOW_BLINK),
+    ("rapid_blink", Modifier::RAPID_BLINK),
+    ("reversed", Modifier::REVERSED),
+    ("hidden", Modifier::HIDDEN),
+    ("crossed_out", Modifier::CROSSED_OUT),
+];
+
 /// Parse a style string like `"black on cyan bold"` or `"red bold"`.
 /// Colors and modifiers are whitespace-separated; background is prefixed
 /// with `on`. A color is a name from the theme's palette, or else one of
 /// ratatui's: named, hex, or indexed.
-fn parse_style(s: &str, palette: &HashMap<String, String>, true_color: bool) -> Style {
-    let color =
-        |name: &str| parse_color(palette.get(name).map_or(name, String::as_str), true_color);
+pub(crate) fn parse_style(
+    s: &str,
+    palette: &HashMap<String, String>,
+    true_color: bool,
+) -> Result<Style, String> {
     let mut fg = None;
     let mut bg = None;
     let mut modifiers = Modifier::empty();
 
-    let parts: Vec<&str> = s.split_whitespace().collect();
-    let mut i = 0;
-    while i < parts.len() {
-        match parts[i] {
-            "on" if i + 1 < parts.len() => {
-                if let Some(color) = color(parts[i + 1]) {
-                    bg = Some(color);
-                }
-                i += 2;
-            }
-            "bold" => {
-                modifiers |= Modifier::BOLD;
-                i += 1;
-            }
-            "dim" => {
-                modifiers |= Modifier::DIM;
-                i += 1;
-            }
-            "italic" => {
-                modifiers |= Modifier::ITALIC;
-                i += 1;
-            }
-            "underline" => {
-                modifiers |= Modifier::UNDERLINED;
-                i += 1;
-            }
-            "slow_blink" => {
-                modifiers |= Modifier::SLOW_BLINK;
-                i += 1;
-            }
-            "rapid_blink" => {
-                modifiers |= Modifier::RAPID_BLINK;
-                i += 1;
-            }
-            "reversed" => {
-                modifiers |= Modifier::REVERSED;
-                i += 1;
-            }
-            "hidden" => {
-                modifiers |= Modifier::HIDDEN;
-                i += 1;
-            }
-            "crossed_out" => {
-                modifiers |= Modifier::CROSSED_OUT;
-                i += 1;
-            }
-            other => {
-                if fg.is_none()
-                    && let Some(color) = color(other)
-                {
-                    fg = Some(color);
-                }
-                i += 1;
-            }
+    let mut parts = s.split_whitespace();
+    while let Some(part) = parts.next() {
+        if let Some((_, modifier)) = MODIFIERS.iter().find(|(name, _)| *name == part) {
+            modifiers |= *modifier;
+            continue;
+        }
+        let (slot, name, which) = if part == "on" {
+            let name = parts.next().ok_or("`on` needs a color after it")?;
+            (&mut bg, name, "background")
+        } else {
+            (&mut fg, part, "foreground")
+        };
+        let color = parse_color(palette.get(name).map_or(name, String::as_str), true_color)
+            .ok_or_else(|| {
+                let modifiers: Vec<&str> = MODIFIERS.iter().map(|(name, _)| *name).collect();
+                format!(
+                    "`{name}` is not a color or a modifier; a color is a palette name, a name such as `red`, `#rrggbb`, or 0 to 255, and the modifiers are {}",
+                    modifiers.join(", ")
+                )
+            })?;
+        if slot.replace(color).is_some() {
+            return Err(format!("`{s}` has more than one {which} color"));
         }
     }
 
@@ -181,12 +162,12 @@ fn parse_style(s: &str, palette: &HashMap<String, String>, true_color: bool) -> 
     if let Some(c) = bg {
         style = style.bg(c);
     }
-    style.add_modifier(modifiers)
+    Ok(style.add_modifier(modifiers))
 }
 
 /// Parse a color token. Hex colors become indexed colors when the terminal
 /// doesn't support 24-bit color; named and indexed colors are left alone.
-fn parse_color(text: &str, true_color: bool) -> Option<Color> {
+pub(crate) fn parse_color(text: &str, true_color: bool) -> Option<Color> {
     let color = Color::from_str(text).ok()?;
     Some(match color {
         Color::Rgb(r, g, b) if !true_color => Color::Indexed(nearest_indexed(r, g, b)),
@@ -200,7 +181,7 @@ mod tests {
 
     #[test]
     fn parse_fg_only() {
-        let style = parse_style("red", &HashMap::new(), true);
+        let style = parse_style("red", &HashMap::new(), true).unwrap();
         assert_eq!(style.fg, Some(Color::Red));
         assert!(style.bg.is_none());
         assert!(style.add_modifier.is_empty());
@@ -208,21 +189,21 @@ mod tests {
 
     #[test]
     fn parse_fg_bold() {
-        let style = parse_style("red bold", &HashMap::new(), true);
+        let style = parse_style("red bold", &HashMap::new(), true).unwrap();
         assert_eq!(style.fg, Some(Color::Red));
         assert!(style.add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]
     fn parse_fg_on_bg() {
-        let style = parse_style("black on cyan", &HashMap::new(), true);
+        let style = parse_style("black on cyan", &HashMap::new(), true).unwrap();
         assert_eq!(style.fg, Some(Color::Black));
         assert_eq!(style.bg, Some(Color::Cyan));
     }
 
     #[test]
     fn parse_fg_on_bg_bold() {
-        let style = parse_style("black on cyan bold", &HashMap::new(), true);
+        let style = parse_style("black on cyan bold", &HashMap::new(), true).unwrap();
         assert_eq!(style.fg, Some(Color::Black));
         assert_eq!(style.bg, Some(Color::Cyan));
         assert!(style.add_modifier.contains(Modifier::BOLD));
@@ -230,26 +211,26 @@ mod tests {
 
     #[test]
     fn parse_dim() {
-        let style = parse_style("darkgray dim", &HashMap::new(), true);
+        let style = parse_style("darkgray dim", &HashMap::new(), true).unwrap();
         assert_eq!(style.fg, Some(Color::DarkGray));
         assert!(style.add_modifier.contains(Modifier::DIM));
     }
 
     #[test]
     fn parse_italic() {
-        let style = parse_style("white italic", &HashMap::new(), true);
+        let style = parse_style("white italic", &HashMap::new(), true).unwrap();
         assert!(style.add_modifier.contains(Modifier::ITALIC));
     }
 
     #[test]
     fn parse_hex_color() {
-        let style = parse_style("#ff0000", &HashMap::new(), true);
+        let style = parse_style("#ff0000", &HashMap::new(), true).unwrap();
         assert_eq!(style.fg, Some(Color::Rgb(255, 0, 0)));
     }
 
     #[test]
     fn parse_indexed_color() {
-        let style = parse_style("42", &HashMap::new(), true);
+        let style = parse_style("42", &HashMap::new(), true).unwrap();
         assert_eq!(style.fg, Some(Color::Indexed(42)));
     }
 
@@ -284,18 +265,18 @@ mod tests {
         let mut palette = HashMap::new();
         palette.insert("base".to_string(), "#1e1e2e".to_string());
         palette.insert("mauve".to_string(), "#cba6f7".to_string());
-        let style = parse_style("base on mauve bold", &palette, false);
+        let style = parse_style("base on mauve bold", &palette, false).unwrap();
         assert_eq!(style.fg, Some(Color::Indexed(235)));
         assert_eq!(style.bg, Some(Color::Indexed(183)));
         assert!(style.add_modifier.contains(Modifier::BOLD));
 
         // Named and indexed colors are unaffected.
-        let style = parse_style("red on 42", &HashMap::new(), false);
+        let style = parse_style("red on 42", &HashMap::new(), false).unwrap();
         assert_eq!(style.fg, Some(Color::Red));
         assert_eq!(style.bg, Some(Color::Indexed(42)));
 
         // A hex color written directly in a style, outside a palette.
-        let style = parse_style("on #ff0000", &HashMap::new(), false);
+        let style = parse_style("on #ff0000", &HashMap::new(), false).unwrap();
         assert_eq!(style.bg, Some(Color::Indexed(196)));
     }
 

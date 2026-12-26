@@ -36,3 +36,4 @@ ratatui-textarea = "0.9.2"
 process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-session"] }
 cel = { version = "0.16.1", default-features = false, features = ["json", "regex"] }
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+serde_path_to_error = "0.1.20"

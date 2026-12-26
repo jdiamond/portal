@@ -324,27 +324,6 @@ keybindings for modes or popups (for example errors, help, and pickers),
 keeping in mind that pickers type-to-filter from an insert-mode-like state while
 normal mode does not. Low priority: hardcoded local keys are practical for now.
 
-### config-warnings — Warn about soft config mistakes without refusing to start
-
-Keep hard errors for mistakes that could change what runs or make the config
-meaningless: TOML syntax and types, missing `list.command`, bad references,
-invalid action `mode`/`refresh`/`run_on` combinations, and malformed view files.
-Those are refused at startup.
-
-Other mistakes that are currently ignored or given a safe fallback should
-become warnings: unknown keys in `config.toml`, element tables, and shell
-keybinding tables; malformed width strings; unknown theme color tokens; empty
-sort `field`s; and perhaps `[views.NAME]` tweaks that don't match the opened
-file (discovered when that view is opened; don't eagerly read every view file
-to lint it).
-
-Warnings never block startup or auto-open a popup. Show a persistent status
-hint such as `2 config warnings · e to show` (sharing the indicator from
-`error-hint`), and let `e` list them with severity, file and config path
-(such as `views.repos.table.columns[1].elements[0].empty_vale`), and the
-fallback in effect. Keep them across view switches by carrying them on
-`Config` and per-view load results.
-
 ### flaky-ctrl-c-test — A Ctrl+C test that fails on a busy machine
 
 `ctrl_c_stops_the_rest_even_when_the_command_carries_on` fails now and then when
@@ -379,6 +358,12 @@ list and four popups.
 
 ## Done
 
+- `strict-config` — Portal doesn't start with a setting it doesn't understand:
+  an unknown setting, a column width, color, or key that isn't one, two
+  spellings of one key, an empty sort `field` or inline `shell`. A view file
+  opened later is checked then. A tweak for a view the open file doesn't have is
+  still left alone, as it may be for another file. Chosen instead of warnings,
+  and may be relaxed
 - `action-parallel` — `parallel` on a background action or inline keybinding
   says how many of its commands run at once. Unset is 1, as with `xargs`: one at
   a time is safe whatever the command does, and running several is for the
@@ -590,7 +575,7 @@ list and four popups.
   keys bind built-in actions, inline shell commands, or the active view's
   actions; view keys bind that view's actions or built-ins. `default_action`
   and `startup_single_match_action` name view actions, and an old `[commands]`
-  table is ignored like any other unknown top-level key.
+  table was ignored like any other unknown top-level key.
 - `sort-picker` — `s` (`next_sort`) cycles and `S` (`select_sort`) opens a
   **Sorts** picker listing the view's sorts by label, with the active one marked
   `(current)`, filtering by label or stable sort name, and applying the choice
@@ -766,8 +751,7 @@ list and four popups.
 - `error-hint` — the status bar says how to see the error log when there are
   errors: `⚠ alpha: nope (1 total) · e to show`, with the key read from the
   live keymap and left off when `show_errors` has none. A background action's
-  failure still doesn't open the log, so it can't steal a keystroke. The hint
-  can carry config warnings later (see `config-warnings`)
+  failure still doesn't open the log, so it can't steal a keystroke.
 - `startup-action` — a view's `startup_single_match_action` names the action a
   single startup filter match runs without opening the TUI: only a `handoff`
   action without `confirm` runs, while unset falls back to `default_action` and

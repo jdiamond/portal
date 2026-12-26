@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Error, MapAccess, Unexpected, Visitor};
+use serde::{Deserialize, Deserializer};
 use tokio::sync::Semaphore;
 
 use crate::menu::MenuGroup;
@@ -54,26 +56,20 @@ pub enum RunOn {
 /// What `refresh` is written as: the name of what to refresh, or `false` to
 /// refresh nothing, which is how a tweak in `config.toml` turns it off.
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum RefreshConfig {
-    Flag(bool),
-    Name(String),
-}
+#[serde(transparent)]
+struct RefreshConfig(toml::Value);
 
 impl TryFrom<RefreshConfig> for Refresh {
     type Error = String;
 
-    fn try_from(config: RefreshConfig) -> Result<Self, Self::Error> {
-        match config {
-            RefreshConfig::Flag(false) => Ok(Refresh::None),
-            RefreshConfig::Name(name) if name == "list" => Ok(Refresh::List),
-            RefreshConfig::Name(name) if name == "details" => Ok(Refresh::Details),
-            RefreshConfig::Name(name) => Err(format!(
-                "`refresh` must be false, \"list\", or \"details\", not \"{name}\""
+    fn try_from(RefreshConfig(value): RefreshConfig) -> Result<Self, Self::Error> {
+        match (value.as_bool(), value.as_str()) {
+            (Some(false), _) => Ok(Refresh::None),
+            (_, Some("list")) => Ok(Refresh::List),
+            (_, Some("details")) => Ok(Refresh::Details),
+            _ => Err(format!(
+                "`refresh` must be false, \"list\", or \"details\", not {value}"
             )),
-            RefreshConfig::Flag(true) => {
-                Err("`refresh` must be false, \"list\", or \"details\", not true".into())
-            }
         }
     }
 }
@@ -325,23 +321,23 @@ impl ActionConfig {
 /// What `confirm` is written as: the question, or `false` to ask none, which is
 /// how a tweak in `config.toml` turns a built-in view's question off.
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum Question {
-    Text(String),
-    Switch(bool),
-}
+#[serde(transparent)]
+struct Question(toml::Value);
 
 impl Question {
     fn text(self) -> Result<Option<String>, String> {
-        match self {
-            Question::Text(text) if text.trim().is_empty() => {
+        match self.0 {
+            toml::Value::String(text) if text.trim().is_empty() => {
                 Err("`confirm` can't be empty; write the question, or `false` for none".into())
             }
-            Question::Text(text) => Ok(Some(text)),
-            Question::Switch(false) => Ok(None),
-            Question::Switch(true) => {
+            toml::Value::String(text) => Ok(Some(text)),
+            toml::Value::Boolean(false) => Ok(None),
+            toml::Value::Boolean(true) => {
                 Err("`confirm = true` doesn't say what to ask; write the question".into())
             }
+            other => Err(format!(
+                "`confirm` must be the question, or `false` for none, not {other}"
+            )),
         }
     }
 }
@@ -487,24 +483,101 @@ impl From<&ActionConfig> for Action {
     }
 }
 
-/// Raw deserialized value from `[keybindings]`: either a string or a shell table.
-#[derive(Debug, Deserialize, Clone)]
-#[serde(untagged)]
+/// What a key is bound to: an action's name, or a shell command of its own.
+#[derive(Debug, Clone)]
 pub enum KeyBindingConfig {
     Action(String),
-    Shell {
-        shell: String,
-        #[serde(default)]
-        mode: ShellMode,
-        #[serde(default)]
-        refresh: Refresh,
-        #[serde(default)]
-        run_on: RunOn,
-        #[serde(default)]
-        foreground_pause: bool,
-        #[serde(default)]
-        background_limit: BackgroundLimit,
-    },
+    Shell(InlineShell),
+}
+
+/// A command written where its key is bound.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InlineShell {
+    pub shell: String,
+    #[serde(default)]
+    pub mode: ShellMode,
+    #[serde(default)]
+    pub refresh: Refresh,
+    #[serde(default)]
+    pub run_on: RunOn,
+    #[serde(default)]
+    pub foreground_pause: bool,
+    #[serde(default)]
+    pub background_limit: BackgroundLimit,
+}
+
+/// Reads a binding by what it is written as, so that a mistake in a table is
+/// told as one. `false`, which unbinds a key, is `None`.
+struct BindingVisitor {
+    may_unbind: bool,
+}
+
+impl<'de> Visitor<'de> for BindingVisitor {
+    type Value = Option<KeyBindingConfig>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("an action name, or a table with `shell`")?;
+        if self.may_unbind {
+            formatter.write_str(", or `false` to unbind the key")?;
+        }
+        Ok(())
+    }
+
+    fn visit_bool<E: Error>(self, value: bool) -> Result<Self::Value, E> {
+        if self.may_unbind && !value {
+            return Ok(None);
+        }
+        Err(E::invalid_value(Unexpected::Bool(value), &self))
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(Some(KeyBindingConfig::Action(value.to_string())))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        let shell = InlineShell::deserialize(MapAccessDeserializer::new(map))?;
+        Ok(Some(KeyBindingConfig::Shell(shell)))
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyBindingConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let binding = deserializer.deserialize_any(BindingVisitor { may_unbind: false })?;
+        Ok(binding.expect("only unbinding gives no binding"))
+    }
+}
+
+/// A global key can be bound, or unbound with `false`.
+#[derive(Debug)]
+pub struct GlobalBinding(pub Option<KeyBindingConfig>);
+
+impl<'de> Deserialize<'de> for GlobalBinding {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(BindingVisitor { may_unbind: true })
+            .map(GlobalBinding)
+    }
+}
+
+/// Every key of a keybindings table must be one, and only once. `path` says
+/// where the table is.
+pub fn check_keys<'a>(
+    keys: impl IntoIterator<Item = &'a String>,
+    path: &str,
+) -> anyhow::Result<()> {
+    let mut seen = HashMap::new();
+    for written in keys {
+        let Some(key) = parse_key(written) else {
+            anyhow::bail!(
+                "{path}.{written}: `{written}` is not a key; write a character, or a name such as `<Enter>`, `<C-c>`, or `<S-Tab>`"
+            );
+        };
+        if let Some(other) = seen.insert(key, written) {
+            anyhow::bail!("{path}.{written}: the same key as `{other}`");
+        }
+    }
+    Ok(())
 }
 
 /// A key as bound in the config. Shift is tracked only for Space and for keys
@@ -673,14 +746,14 @@ pub fn parse_action(
                 .map(|(_, action, _)| action.clone())
                 .or_else(|| actions.get(name).map(Action::from))
         }
-        KeyBindingConfig::Shell {
+        KeyBindingConfig::Shell(InlineShell {
             shell,
             mode,
             refresh,
             run_on,
             foreground_pause,
             background_limit,
-        } => Some(Action::Shell {
+        }) => Some(Action::Shell {
             command: shell.clone(),
             mode: *mode,
             refresh: *refresh,
@@ -1024,14 +1097,14 @@ mod tests {
 
     #[test]
     fn parse_shell_foreground() {
-        let cfg = KeyBindingConfig::Shell {
+        let cfg = KeyBindingConfig::Shell(InlineShell {
             shell: "lazygit".into(),
             mode: ShellMode::Foreground,
             refresh: Refresh::None,
             run_on: RunOn::Current,
             foreground_pause: false,
             background_limit: BackgroundLimit::default(),
-        };
+        });
         assert_eq!(
             parse_action(&cfg, &no_actions()),
             Some(Action::Shell {
@@ -1050,14 +1123,14 @@ mod tests {
 
     #[test]
     fn parse_shell_background() {
-        let cfg = KeyBindingConfig::Shell {
+        let cfg = KeyBindingConfig::Shell(InlineShell {
             shell: "code .".into(),
             mode: ShellMode::Background,
             refresh: Refresh::None,
             run_on: RunOn::Current,
             foreground_pause: false,
             background_limit: BackgroundLimit::default(),
-        };
+        });
         assert_eq!(
             parse_action(&cfg, &no_actions()),
             Some(Action::Shell {
@@ -1076,14 +1149,14 @@ mod tests {
 
     #[test]
     fn parse_shell_handoff() {
-        let cfg = KeyBindingConfig::Shell {
+        let cfg = KeyBindingConfig::Shell(InlineShell {
             shell: "cd \"$ITEM\"".into(),
             mode: ShellMode::Handoff,
             refresh: Refresh::None,
             run_on: RunOn::Current,
             foreground_pause: false,
             background_limit: BackgroundLimit::default(),
-        };
+        });
         assert_eq!(
             parse_action(&cfg, &no_actions()),
             Some(Action::Shell {
