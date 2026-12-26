@@ -61,18 +61,19 @@ fn invalidating_app() -> App {
         None,
     );
     for id in ["one", "two", "three"] {
-        app.list.view_mut().upsert_item(Item::new(id));
+        app.lists.shown_mut().view_mut().upsert_item(Item::new(id));
     }
-    app.list.view_mut().status_tx = Some(updates::channel(&app.list.view().wake).0);
-    app.list.recompute_cache();
+    app.lists.shown_mut().view_mut().status_tx =
+        Some(updates::channel(&app.lists.shown().view().wake).0);
+    app.lists.shown_mut().recompute_cache();
     press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('g')]);
-    assert_eq!(app.list.view().config.name, "tags");
+    assert_eq!(app.lists.shown().view().config.name, "tags");
     for id in ["x", "y"] {
-        app.list.view_mut().upsert_item(Item::new(id));
+        app.lists.shown_mut().view_mut().upsert_item(Item::new(id));
     }
     // Stands in for a listing that has ended.
-    app.list.view_mut().whole = true;
-    app.list.recompute_cache();
+    app.lists.shown_mut().view_mut().whole = true;
+    app.lists.shown_mut().recompute_cache();
     app
 }
 
@@ -104,7 +105,7 @@ async fn it_does_not_matter_how_the_view_was_reached() {
     // another view of the same file that happens to be open.
     let mut app = invalidating_app();
     app.back.clear();
-    app.list.view_mut().args = vec![("repo".into(), "one".into())];
+    app.lists.shown_mut().view_mut().args = vec![("repo".into(), "one".into())];
 
     press(&mut app, KeyCode::Char('r'));
     finished(&mut app).await;
@@ -160,21 +161,24 @@ async fn without_rows_the_whole_view_runs_again_when_it_is_next_shown() {
 
     press(&mut app, KeyCode::Char('['));
 
-    assert_eq!(app.list.view().config.name, "repos");
-    assert!(app.list.view().listing, "its list command runs again");
-    assert!(!app.list.view().reload_on_return, "once");
+    assert_eq!(app.lists.shown().view().config.name, "repos");
+    assert!(
+        app.lists.shown().view().listing,
+        "its list command runs again"
+    );
+    assert!(!app.lists.shown().view().reload_on_return, "once");
 }
 
 #[tokio::test]
 async fn the_view_on_screen_runs_again_at_once() {
     let mut app = invalidating_app();
     press_all(&mut app, &[KeyCode::Char('z'), KeyCode::Char('[')]);
-    assert_eq!(app.list.view().config.name, "repos");
-    assert!(!app.list.view().listing);
+    assert_eq!(app.lists.shown().view().config.name, "repos");
+    assert!(!app.lists.shown().view().listing);
 
-    drain_until(&mut app, |app| app.list.view().listing).await;
+    drain_until(&mut app, |app| app.lists.shown().view().listing).await;
 
-    assert_eq!(app.list.view().config.name, "repos");
+    assert_eq!(app.lists.shown().view().config.name, "repos");
 }
 
 #[tokio::test]
@@ -248,14 +252,14 @@ async fn a_background_action_that_refreshes_lists_the_view_again_once_all_are_do
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("files").display().to_string();
     let mut app = files_app(&temp, &format!("rm '{dir}/{{{{id}}}}'"));
-    app.list.load();
+    app.lists.shown_mut().load();
     wait_for_lists(&mut app).await;
-    assert_eq!(app.list.view().items.len(), 3);
+    assert_eq!(app.lists.shown().view().items.len(), 3);
     assert_eq!(runs(&temp), 1);
 
     press(&mut app, KeyCode::Char('x'));
     drain_until(&mut app, |app| {
-        app.list.view().items.is_empty() && !app.list.view().listing
+        app.lists.shown().view().items.is_empty() && !app.lists.shown().view().listing
     })
     .await;
 
@@ -267,13 +271,17 @@ async fn a_background_action_that_refreshes_lists_the_view_again_once_all_are_do
 async fn a_failed_action_still_lists_again_and_says_what_went_wrong() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = files_app(&temp, "echo no >&2; exit 1");
-    app.list.load();
+    app.lists.shown_mut().load();
     wait_for_lists(&mut app).await;
 
     press(&mut app, KeyCode::Char('x'));
     drain_until(&mut app, |app| runs(&temp) == 2 && app.errors.len() == 3).await;
 
-    assert_eq!(app.list.view().items.len(), 3, "nothing was removed");
+    assert_eq!(
+        app.lists.shown().view().items.len(),
+        3,
+        "nothing was removed"
+    );
     assert!(app.errors.iter().all(|(_, message)| message == "no"));
 }
 
@@ -320,9 +328,9 @@ away = {{ view = "other" }}
     assert_eq!(runs(&temp), 1);
 
     press(&mut app, KeyCode::Char('['));
-    assert!(app.list.view().listing);
+    assert!(app.lists.shown().view().listing);
     assert_eq!(
-        app.list.view().items.len(),
+        app.lists.shown().view().items.len(),
         1,
         "the old rows show meanwhile"
     );
@@ -338,8 +346,12 @@ async fn rows_made_stale_stay_so_when_the_same_news_lists_the_view_again() {
         None,
         None,
     );
-    app.list.view_mut().upsert_item(Item::new("one"));
-    app.list
+    app.lists
+        .shown_mut()
+        .view_mut()
+        .upsert_item(Item::new("one"));
+    app.lists
+        .shown()
         .view()
         .action_tx
         .send(StatusUpdate::ActionFinished {
@@ -357,7 +369,7 @@ async fn rows_made_stale_stay_so_when_the_same_news_lists_the_view_again() {
 
     app.drain_status();
 
-    assert!(app.list.view().listing);
+    assert!(app.lists.shown().view().listing);
     // Listing again forgets what was stale, so this came after it.
-    assert!(app.list.view().stale.contains("one"));
+    assert!(app.lists.shown().view().stale.contains("one"));
 }

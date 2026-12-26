@@ -8,6 +8,7 @@ pub mod item;
 pub mod keymap;
 mod list;
 pub mod menu;
+mod open_lists;
 mod popups;
 pub mod process;
 mod prompt;

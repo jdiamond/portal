@@ -28,11 +28,11 @@ async fn removing_several_selected_rows_says_nothing_of_them() {
     select(&mut app, &["ant", "bee", "cat"]);
     run_named(&mut app, "remove");
     drain_until(&mut app, |app| {
-        app.list.view().items.len() == 1 && !app.list.view().listing
+        app.lists.shown().view().items.len() == 1 && !app.lists.shown().view().listing
     })
     .await;
-    assert!(app.list.view().lost_selected.is_none());
-    assert!(app.list.view().acted_on.is_empty());
+    assert!(app.lists.shown().view().lost_selected.is_none());
+    assert!(app.lists.shown().view().acted_on.is_empty());
 }
 
 #[tokio::test]
@@ -40,18 +40,19 @@ async fn a_row_an_action_left_alone_is_missed_once_it_does_go() {
     let (mut app, temp) = removing_app();
     finish_list(&mut app).await;
     flag(&temp, "hold");
-    let index = app.list.view().index_of("bee").unwrap();
-    app.list.rows_mut().put(index);
+    let index = app.lists.shown().view().index_of("bee").unwrap();
+    app.lists.shown_mut().rows_mut().put(index);
     run_named(&mut app, "wait");
-    let index = app.list.view().index_of("ant").unwrap();
-    app.list.rows_mut().put(index);
+    let index = app.lists.shown().view().index_of("ant").unwrap();
+    app.lists.shown_mut().rows_mut().put(index);
     run_named(&mut app, "touch");
     // It lists again when it ends, with the other action still running.
     drain_until(&mut app, |app| {
-        !app.list.view().actions_running.contains_key("ant") && !app.list.view().listing
+        !app.lists.shown().view().actions_running.contains_key("ant")
+            && !app.lists.shown().view().listing
     })
     .await;
-    assert!(app.list.view().actions_running.contains_key("bee"));
+    assert!(app.lists.shown().view().actions_running.contains_key("bee"));
 
     select(&mut app, &["ant"]);
     std::fs::write(temp.path().join("gone"), "ant\n").unwrap();
@@ -198,13 +199,13 @@ fn hidden_selected_rows_are_left_out_and_counted() {
     let (mut app, _temp) = selecting_app(&FOUR);
     toggle(&mut app, &["alpha", "bravo"]);
     assert_eq!(
-        ui::bar::view_title(&app, app.list.filtered_indices().len()),
+        ui::bar::view_title(&app, app.lists.shown().filtered_indices().len()),
         "v · 4 · 2 selected"
     );
 
     app.apply_filter("alpha");
     assert_eq!(
-        ui::bar::view_title(&app, app.list.filtered_indices().len()),
+        ui::bar::view_title(&app, app.lists.shown().filtered_indices().len()),
         "v · 1 / 4 · 2 selected, 1 hidden"
     );
     press(&mut app, KeyCode::Char('u'));
@@ -218,7 +219,7 @@ fn hidden_selected_rows_are_left_out_and_counted() {
         press(&mut app, KeyCode::Char(key));
         assert!(app.pending_spawn.is_none(), "{key}");
         assert!(app.confirming().is_none(), "{key}");
-        assert!(app.list.view().actions_running.is_empty(), "{key}");
+        assert!(app.lists.shown().view().actions_running.is_empty(), "{key}");
         assert_eq!(app.notice.as_ref().unwrap().0, "Selected rows are hidden");
     }
 
@@ -234,20 +235,20 @@ fn clear_drops_the_selection_only_once_there_is_no_filter_or_search() {
     let (mut app, _temp) = selecting_app(&FOUR);
     toggle(&mut app, &["alpha"]);
     app.apply_filter("a");
-    app.list.set_search_text("br");
+    app.lists.shown_mut().set_search_text("br");
 
     press(&mut app, KeyCode::Esc);
-    assert_eq!(app.list.filter_text(), "");
-    assert_eq!(app.list.search_text(), "");
+    assert_eq!(app.lists.shown().filter_text(), "");
+    assert_eq!(app.lists.shown().search_text(), "");
     assert_eq!(marked(&app), ["alpha"]);
 
-    app.list.set_search_text("br");
+    app.lists.shown_mut().set_search_text("br");
     press(&mut app, KeyCode::Esc);
     assert_eq!(marked(&app), ["alpha"], "the search went first");
 
     press(&mut app, KeyCode::Esc);
     assert!(marked(&app).is_empty());
-    assert_eq!(app.list.view().anchor, None);
+    assert_eq!(app.lists.shown().view().anchor, None);
 }
 
 #[test]
@@ -258,10 +259,10 @@ fn a_reload_keeps_the_selection_of_the_rows_still_listed() {
     list_again(&mut app, &["delta", "charlie", "bravo"]);
 
     assert_eq!(marked(&app), ["charlie", "delta"]);
-    assert_eq!(app.list.view().anchor.as_deref(), Some("delta"));
+    assert_eq!(app.lists.shown().view().anchor.as_deref(), Some("delta"));
 
     list_again(&mut app, &["charlie"]);
-    assert_eq!(app.list.view().anchor, None);
+    assert_eq!(app.lists.shown().view().anchor, None);
     // Listed again, it is not selected again.
     list_again(&mut app, &["charlie", "delta"]);
     assert_eq!(marked(&app), ["charlie"]);
@@ -298,17 +299,17 @@ command = "printf 'a\\nb\\n'"
     )
     .unwrap();
     let mut app = App::new(config, None, None);
-    app.list.load();
+    app.lists.shown_mut().load();
     wait_for_lists(&mut app).await;
     press(&mut app, KeyCode::Char(' '));
 
     press(&mut app, KeyCode::Char('l'));
     wait_for_lists(&mut app).await;
-    assert_eq!(app.list.view().config.name, "two");
+    assert_eq!(app.lists.shown().view().config.name, "two");
     assert!(marked(&app).is_empty());
 
     press(&mut app, KeyCode::Char('['));
-    assert_eq!(app.list.view().config.name, "one");
+    assert_eq!(app.lists.shown().view().config.name, "one");
     assert_eq!(marked(&app), ["a"]);
 }
 
@@ -323,7 +324,7 @@ fn the_question_counts_the_rows_and_they_stand_until_answered() {
     assert_eq!(question(&app), Some("Do 2 from charlie?"));
 
     // Neither the selection, the filter, nor the order changes the rows.
-    app.list.view_mut().marked.clear();
+    app.lists.shown_mut().view_mut().marked.clear();
     app.apply_filter("alpha");
     press(&mut app, KeyCode::Char('y'));
     assert_eq!(waiting(&app), ["charlie", "delta"]);
@@ -403,15 +404,15 @@ up = { run = "[ {{name}} != b ] || kill -INT $$", run_on = "selected", refresh =
     for id in ["a", "b", "c"] {
         let mut item = Item::new(id);
         item.set_value("name", serde_json::Value::String(id.into()));
-        app.list.view_mut().upsert_item(item);
+        app.lists.shown_mut().view_mut().upsert_item(item);
     }
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
     toggle(&mut app, &["a", "b", "c"]);
 
     press(&mut app, KeyCode::Char('u'));
     run_waiting(&mut app);
 
-    let mut stale: Vec<&String> = app.list.view().stale.iter().collect();
+    let mut stale: Vec<&String> = app.lists.shown().view().stale.iter().collect();
     stale.sort();
     assert_eq!(stale, ["a", "b"]);
 }
@@ -438,9 +439,9 @@ mark = {{ run = "kill -PIPE $$", invalidates = {{ view = "v", item = '{{item.nam
     for id in ["a", "b", "c", "d"] {
         let mut item = Item::new(id);
         item.set_value("name", serde_json::Value::String(id.into()));
-        app.list.view_mut().upsert_item(item);
+        app.lists.shown_mut().view_mut().upsert_item(item);
     }
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
     toggle(&mut app, &["a", "b", "c", "d"]);
 
     press(&mut app, KeyCode::Char('u'));
@@ -450,13 +451,16 @@ mark = {{ run = "kill -PIPE $$", invalidates = {{ view = "v", item = '{{item.nam
     let failed: Vec<&String> = app.errors.iter().map(|(name, _)| name).collect();
     assert_eq!(failed, ["c"], "any other failure is still one");
     assert_eq!(app.notice, None);
-    assert_eq!(app.list.view().stale.len(), 4);
+    assert_eq!(app.lists.shown().view().stale.len(), 4);
 
-    app.list.view_mut().stale.clear();
+    app.lists.shown_mut().view_mut().stale.clear();
     cursor_on(&mut app, "b");
     press(&mut app, KeyCode::Char('m'));
     run_waiting(&mut app);
-    assert_eq!(app.list.view().stale.iter().collect::<Vec<_>>(), ["b"]);
+    assert_eq!(
+        app.lists.shown().view().stale.iter().collect::<Vec<_>>(),
+        ["b"]
+    );
     assert_eq!(app.errors.len(), 1);
 }
 

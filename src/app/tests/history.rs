@@ -4,13 +4,17 @@ use super::*;
 async fn back_and_forward_restore_each_view_as_it_was_left() {
     let (_temp, mut app) = app_with(BOUND, &["branches", "other"]);
     for id in ["one", "two", "three"] {
-        app.list.view_mut().upsert_item(Item::new(id));
+        app.lists.shown_mut().view_mut().upsert_item(Item::new(id));
     }
     // Stands in for a load, so that returning doesn't start one.
-    app.list.view_mut().status_tx = Some(updates::channel(&app.list.view().wake).0);
-    app.list.recompute_cache();
+    app.lists.shown_mut().view_mut().status_tx =
+        Some(updates::channel(&app.lists.shown().view().wake).0);
+    app.lists.shown_mut().recompute_cache();
     press(&mut app, KeyCode::Char('j'));
-    assert_eq!(app.list.view().items[app.list.list_selected()].id, "two");
+    assert_eq!(
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
+        "two"
+    );
     press_all(
         &mut app,
         &[
@@ -20,28 +24,40 @@ async fn back_and_forward_restore_each_view_as_it_was_left() {
             KeyCode::Char('j'),
         ],
     );
-    assert_eq!(app.list.view().items[app.list.list_selected()].id, "three");
+    assert_eq!(
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
+        "three"
+    );
 
     press_all(&mut app, &[KeyCode::Char('['), KeyCode::Char(']')]);
     assert_eq!(
-        app.list.view().config.name,
+        app.lists.shown().view().config.name,
         "branches",
         "there is nowhere to go yet"
     );
     app.open_view("other");
     assert_eq!(
-        (app.list.view().config.name.as_str(), app.list.filter_text()),
+        (
+            app.lists.shown().view().config.name.as_str(),
+            app.lists.shown().filter_text()
+        ),
         ("other", "")
     );
 
     press(&mut app, KeyCode::Char('['));
     assert_eq!(
-        (app.list.view().config.name.as_str(), app.list.filter_text()),
+        (
+            app.lists.shown().view().config.name.as_str(),
+            app.lists.shown().filter_text()
+        ),
         ("branches", "t")
     );
-    assert_eq!(app.list.view().items[app.list.list_selected()].id, "three");
+    assert_eq!(
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
+        "three"
+    );
     press(&mut app, KeyCode::Char(']'));
-    assert_eq!(app.list.view().config.name, "other");
+    assert_eq!(app.lists.shown().view().config.name, "other");
 }
 
 /// A file whose first view lists repositories and can go to views about one.
@@ -119,14 +135,15 @@ fn app_on_repos(paths: &[&str]) -> App {
     for path in paths {
         let mut item = Item::new(*path);
         item.set_value("path", serde_json::Value::String((*path).into()));
-        app.list.view_mut().upsert_item(item);
+        app.lists.shown_mut().view_mut().upsert_item(item);
     }
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
     app
 }
 
 fn args(app: &App) -> Vec<(&str, &str)> {
-    app.list
+    app.lists
+        .shown()
         .view()
         .args
         .iter()
@@ -139,10 +156,11 @@ async fn going_to_a_view_hands_it_values_from_the_current_item() {
     let mut app = app_on_repos(&["/code/one", "/code/two"]);
     press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('b')]);
 
-    assert_eq!(app.list.view().config.name, "branches");
+    assert_eq!(app.lists.shown().view().config.name, "branches");
     assert_eq!(args(&app), [("repo", "/code/two")]);
     let env = |name: &str| {
-        app.list
+        app.lists
+            .shown()
             .view()
             .env()
             .into_iter()
@@ -161,7 +179,8 @@ async fn going_to_a_view_hands_it_values_from_the_current_item() {
         "the rest keep theirs"
     );
     assert!(
-        app.list
+        app.lists
+            .shown()
             .keymap()
             .contains_key(&Key::from(KeyCode::Char('c')))
     );
@@ -181,7 +200,7 @@ async fn the_title_bar_says_what_a_view_was_opened_with() {
 async fn a_long_title_gives_up_the_start_of_what_the_view_was_opened_with() {
     let mut app = app_on_repos(&["/home/someone/code/portal/src/ui"]);
     press(&mut app, KeyCode::Char('b'));
-    app.list.view_mut().whole = true;
+    app.lists.shown_mut().view_mut().whole = true;
     let width = |text: &str| ratatui::text::Line::from(text).width();
 
     let room = |cells| ui::bar::view_title_within(&app, 7, cells);
@@ -208,8 +227,8 @@ async fn a_goto_with_nothing_to_hand_over_needs_no_item() {
     let mut app = app_on_repos(&[]);
     press(&mut app, KeyCode::Char('t'));
 
-    assert_eq!(app.list.view().config.name, "tags");
-    assert!(app.list.view().args.is_empty());
+    assert_eq!(app.lists.shown().view().config.name, "tags");
+    assert!(app.lists.shown().view().args.is_empty());
 }
 
 #[tokio::test]
@@ -217,12 +236,12 @@ async fn a_goto_without_the_field_it_names_stays_put_and_says_so() {
     let mut app = app_on_repos(&[]);
     let mut item = Item::new("no path");
     item.set_value("name", serde_json::Value::String("no path".into()));
-    app.list.view_mut().upsert_item(item);
-    app.list.recompute_cache();
+    app.lists.shown_mut().view_mut().upsert_item(item);
+    app.lists.shown_mut().recompute_cache();
 
     press(&mut app, KeyCode::Char('b'));
 
-    assert_eq!(app.list.view().config.name, "repos");
+    assert_eq!(app.lists.shown().view().config.name, "repos");
     assert!(app.error_log().is_some());
     let (name, message) = app.errors.back().unwrap();
     assert_eq!(name, "branches");
@@ -235,7 +254,7 @@ async fn a_goto_that_reads_the_item_needs_one() {
 
     press(&mut app, KeyCode::Char('b'));
 
-    assert_eq!(app.list.view().config.name, "repos");
+    assert_eq!(app.lists.shown().view().config.name, "repos");
     assert!(
         app.errors.is_empty(),
         "there is no current item, so nothing is said"
@@ -249,7 +268,7 @@ async fn a_goto_can_work_out_a_value_from_the_vars_of_the_view_it_leaves() {
     // Going up needs no item: it reads what `branches` was opened with.
     press(&mut app, KeyCode::Char('b'));
     press(&mut app, KeyCode::Char('u'));
-    assert_eq!(app.list.view().config.name, "branches");
+    assert_eq!(app.lists.shown().view().config.name, "branches");
     assert_eq!(args(&app), [("repo", "/code/one/..")]);
 
     // Each time it reads what it was opened with, not the default.
@@ -262,7 +281,7 @@ async fn a_goto_can_hand_over_text_as_it_is() {
     let mut app = app_on_repos(&["/code/one"]);
     press_all(&mut app, &[KeyCode::Char('b'), KeyCode::Char('p')]);
 
-    assert_eq!(app.list.view().config.name, "commits");
+    assert_eq!(app.lists.shown().view().config.name, "commits");
     assert_eq!(args(&app), [("repo", "/pinned")]);
 }
 
@@ -271,9 +290,9 @@ async fn nothing_carries_to_another_view_but_what_the_goto_passes() {
     let mut app = app_on_repos(&["/code/one"]);
     press_all(&mut app, &[KeyCode::Char('b'), KeyCode::Char('c')]);
 
-    assert_eq!(app.list.view().config.name, "commits");
+    assert_eq!(app.lists.shown().view().config.name, "commits");
     assert!(
-        app.list.view().args.is_empty(),
+        app.lists.shown().view().args.is_empty(),
         "it has a `repo`, at its default"
     );
 }
@@ -283,21 +302,24 @@ async fn back_and_forward_return_to_a_view_with_what_it_was_opened_with() {
     let mut app = app_on_repos(&["/code/one"]);
     press(&mut app, KeyCode::Char('b'));
     // Stands in for what the view listed.
-    app.list.view_mut().upsert_item(Item::new("a branch"));
+    app.lists
+        .shown_mut()
+        .view_mut()
+        .upsert_item(Item::new("a branch"));
 
     press(&mut app, KeyCode::Char('['));
     assert_eq!(
         (
-            app.list.view().config.name.as_str(),
-            app.list.view().args.len()
+            app.lists.shown().view().config.name.as_str(),
+            app.lists.shown().view().args.len()
         ),
         ("repos", 0)
     );
     press(&mut app, KeyCode::Char(']'));
-    assert_eq!(app.list.view().config.name, "branches");
+    assert_eq!(app.lists.shown().view().config.name, "branches");
     assert_eq!(args(&app), [("repo", "/code/one")]);
     assert_eq!(
-        app.list.view().items.len(),
+        app.lists.shown().view().items.len(),
         1,
         "as it was left, not listed again"
     );
@@ -307,13 +329,19 @@ async fn back_and_forward_return_to_a_view_with_what_it_was_opened_with() {
 async fn going_to_a_view_lists_it_afresh() {
     let mut app = app_on_repos(&["/code/one"]);
     press(&mut app, KeyCode::Char('b'));
-    app.list.view_mut().upsert_item(Item::new("a branch"));
+    app.lists
+        .shown_mut()
+        .view_mut()
+        .upsert_item(Item::new("a branch"));
     press(&mut app, KeyCode::Char('['));
 
     press(&mut app, KeyCode::Char('b'));
 
-    assert_eq!(app.list.view().config.name, "branches");
-    assert!(app.list.view().items.is_empty(), "the old one was let go");
+    assert_eq!(app.lists.shown().view().config.name, "branches");
+    assert!(
+        app.lists.shown().view().items.is_empty(),
+        "the old one was let go"
+    );
     let places = |app: &App, view: &str| {
         app.other_lists
             .iter()
@@ -376,7 +404,7 @@ drop = {{ run = "{held}", mode = "background", refresh = "list" }}
     press(&mut app, KeyCode::Char('g'));
     finish_list(&mut app).await;
     press_all(&mut app, &[KeyCode::Char(key), KeyCode::Char('[')]);
-    assert_eq!(app.list.view().config.name, "first");
+    assert_eq!(app.lists.shown().view().config.name, "first");
     (app, temp)
 }
 
@@ -385,7 +413,7 @@ drop = {{ run = "{held}", mode = "background", refresh = "list" }}
 async fn let_it_end(app: &mut App, temp: &tempfile::TempDir) {
     std::fs::write(temp.path().join("go"), "").unwrap();
     drain_until(app, |app| {
-        app.unfinished_actions() == 0 && !app.list.view().listing
+        app.unfinished_actions() == 0 && !app.lists.shown().view().listing
     })
     .await;
 }
@@ -436,9 +464,9 @@ async fn details_asked_for_before_a_view_gone_to_again_is_listed_are_still_run()
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     press(&mut app, KeyCode::Char('g'));
-    assert!(app.list.view().items.is_empty());
+    assert!(app.lists.shown().view().items.is_empty());
     drain_until(&mut app, |app| {
-        app.unfinished_actions() == 0 && !app.list.view().listing
+        app.unfinished_actions() == 0 && !app.lists.shown().view().listing
     })
     .await;
     finish_operations(&mut app).await;
@@ -481,7 +509,7 @@ async fn views_opened_with_values_are_let_go_once_history_forgets_them() {
     );
     assert!(app.forward.is_empty());
     press(&mut app, KeyCode::Char('['));
-    assert_eq!(app.list.view().config.name, "repos");
+    assert_eq!(app.lists.shown().view().config.name, "repos");
     assert_eq!(kept(&app), 1, "the one just left is still a way forward");
 }
 
@@ -529,13 +557,16 @@ fn app_on_letters() -> App {
     );
     let mut item = Item::new("/code/one");
     item.set_value("path", serde_json::Value::String("d".into()));
-    app.list.view_mut().upsert_item(item);
-    app.list.recompute_cache();
+    app.lists.shown_mut().view_mut().upsert_item(item);
+    app.lists.shown_mut().recompute_cache();
     app
 }
 
 fn selected_id(app: &App) -> Option<&str> {
-    app.list.current_item().map(|item| item.id.as_str())
+    app.lists
+        .shown()
+        .current_item()
+        .map(|item| item.id.as_str())
 }
 
 #[tokio::test]
@@ -543,13 +574,19 @@ async fn a_goto_puts_the_cursor_on_the_item_it_selects_once_the_list_has_it() {
     let mut app = app_on_letters();
 
     press(&mut app, KeyCode::Char('c'));
-    assert_eq!(app.list.view().config.name, "letters");
-    assert!(app.list.view().items.is_empty(), "nothing is listed yet");
+    assert_eq!(app.lists.shown().view().config.name, "letters");
+    assert!(
+        app.lists.shown().view().items.is_empty(),
+        "nothing is listed yet"
+    );
     wait_for_lists(&mut app).await;
 
     assert_eq!(selected_id(&app), Some("c"));
-    assert!(app.list.rows().is_held());
-    assert!(app.list.view().sought.is_none(), "it was asked for once");
+    assert!(app.lists.shown().rows().is_held());
+    assert!(
+        app.lists.shown().view().sought.is_none(),
+        "it was asked for once"
+    );
 }
 
 #[tokio::test]
@@ -575,13 +612,16 @@ async fn a_selection_nothing_matches_leaves_the_cursor_at_the_top() {
         wait_for_lists(&mut app).await;
 
         assert_eq!(
-            app.list.view().config.name,
+            app.lists.shown().view().config.name,
             "letters",
             "{key}: it still went there"
         );
         assert_eq!(selected_id(&app), Some("a"), "{key}");
-        assert!(!app.list.rows().is_held(), "{key}");
-        assert!(app.list.view().sought.is_none(), "{key}: and let it go");
+        assert!(!app.lists.shown().rows().is_held(), "{key}");
+        assert!(
+            app.lists.shown().view().sought.is_none(),
+            "{key}: and let it go"
+        );
         assert!(app.errors.is_empty(), "{key}: nothing was wrong");
     }
 }
@@ -590,14 +630,14 @@ async fn a_selection_nothing_matches_leaves_the_cursor_at_the_top() {
 async fn a_cursor_the_user_moved_is_left_where_it_is() {
     let mut app = app_on_letters();
     press(&mut app, KeyCode::Char('c'));
-    app.list.rows_mut().go_to(0);
-    app.list.view_mut().upsert_item(Item::new("a"));
+    app.lists.shown_mut().rows_mut().go_to(0);
+    app.lists.shown_mut().view_mut().upsert_item(Item::new("a"));
 
-    app.list.read_on();
-    app.list.catch_up();
+    app.lists.shown_mut().read_on();
+    app.lists.shown_mut().catch_up();
 
-    assert_eq!(app.list.list_selected(), 0);
-    assert!(app.list.view().sought.is_none());
+    assert_eq!(app.lists.shown().list_selected(), 0);
+    assert!(app.lists.shown().view().sought.is_none());
 }
 
 #[tokio::test]
@@ -615,7 +655,7 @@ async fn going_to_the_view_already_on_screen_does_nothing() {
 async fn history_keeps_only_the_most_recent_places() {
     let mut app = app_on_repos(&["/code/one"]);
     for _ in 0..MAX_HISTORY + 10 {
-        let view = if app.list.view().config.name == "tags" {
+        let view = if app.lists.shown().view().config.name == "tags" {
             "repos"
         } else {
             "tags"
@@ -643,7 +683,7 @@ async fn the_action_menu_lists_a_goto_with_its_help_and_key() {
         &mut app,
         &[KeyCode::Char('I'), KeyCode::Char('t'), KeyCode::Enter],
     );
-    assert_eq!(app.list.view().config.name, "branches");
+    assert_eq!(app.lists.shown().view().config.name, "branches");
 }
 
 #[tokio::test]
@@ -658,7 +698,7 @@ async fn going_to_what_is_already_on_screen_goes_nowhere() {
 
     go_to(&mut app, "v", &[("q", "c")]);
     assert_eq!(app.back.len(), history);
-    assert!(!app.list.view().listing, "not listed again");
+    assert!(!app.lists.shown().view().listing, "not listed again");
     assert_eq!(filters(&temp), ["[]", "[b]", "[c]"]);
 }
 

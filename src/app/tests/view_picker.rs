@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn the_picker_opens_another_view() {
     let (_temp, mut app) = app_with("default_view = \"branches\"\n", &["branches", "other"]);
-    assert_eq!(app.list.view().config.name, "branches");
+    assert_eq!(app.lists.shown().view().config.name, "branches");
 
     press_all(&mut app, &[KeyCode::Char('v')]);
     let menu = app.menu().unwrap();
@@ -13,7 +13,7 @@ async fn the_picker_opens_another_view() {
         &[KeyCode::Char('o'), KeyCode::Char('t'), KeyCode::Enter],
     );
     assert!(app.menu().is_none());
-    assert_eq!(app.list.view().config.name, "other");
+    assert_eq!(app.lists.shown().view().config.name, "other");
 
     press_all(&mut app, &[KeyCode::Char('v')]);
     press_all(
@@ -26,10 +26,14 @@ async fn the_picker_opens_another_view() {
             KeyCode::Enter,
         ],
     );
-    assert_eq!(app.list.view().config.name, "branches");
+    assert_eq!(app.lists.shown().view().config.name, "branches");
 
     press_all(&mut app, &[KeyCode::Char('v'), KeyCode::Down, KeyCode::Esc]);
-    assert_eq!(app.list.view().config.name, "branches", "Esc cancels");
+    assert_eq!(
+        app.lists.shown().view().config.name,
+        "branches",
+        "Esc cancels"
+    );
 }
 
 #[tokio::test]
@@ -86,7 +90,7 @@ async fn the_view_picker_shows_labels_and_opens_by_name() {
     assert_eq!(menu.visible()[0].label, "Beta View");
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.list.view().config.name, "beta");
+    assert_eq!(app.lists.shown().view().config.name, "beta");
 
     // A broken file's view falls back to its name in the picker.
     press(&mut app, KeyCode::Char('v'));
@@ -422,7 +426,7 @@ async fn the_view_picker_opens_by_stable_name_from_a_tab() {
 
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
-    assert_eq!(app.list.view().config.name, "git");
+    assert_eq!(app.lists.shown().view().config.name, "git");
 }
 
 #[tokio::test]
@@ -460,7 +464,7 @@ async fn a_view_that_cannot_open_is_reported() {
     );
     press_all(&mut app, &[KeyCode::Char('o'), KeyCode::Enter]);
 
-    assert_eq!(app.list.view().config.name, "branches");
+    assert_eq!(app.lists.shown().view().config.name, "branches");
     assert!(app.error_log().is_some());
     assert_eq!(app.errors.len(), 1);
 }
@@ -481,12 +485,12 @@ async fn going_to_a_view_reaches_a_hidden_one() {
     );
 
     press(&mut app, KeyCode::Char('p'));
-    assert_eq!(app.list.view().config.name, "secret");
+    assert_eq!(app.lists.shown().view().config.name, "secret");
 
     press(&mut app, KeyCode::Char('['));
-    assert_eq!(app.list.view().config.name, "shown");
+    assert_eq!(app.lists.shown().view().config.name, "shown");
     app.open_view("secret");
-    assert_eq!(app.list.view().config.name, "secret");
+    assert_eq!(app.lists.shown().view().config.name, "secret");
     assert!(app.errors.is_empty(), "{:?}", app.errors);
 }
 
@@ -643,7 +647,7 @@ async fn the_view_picker_toggles_hidden_views_with_ctrl_h_across_tabs() {
     press(&mut app, KeyCode::Enter);
     assert!(app.menu().is_none());
     assert_eq!(
-        app.list.view().config.name,
+        app.lists.shown().view().config.name,
         "secret",
         "a hidden view still opens"
     );

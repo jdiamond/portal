@@ -17,7 +17,7 @@ const MARK: &str = "✓";
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let border = app.border();
-    let selecting = !app.list.view().marked.is_empty();
+    let selecting = !app.lists.shown().view().marked.is_empty();
     let padding = padding(border, selecting);
     let block = frame_block(border)
         .border_style(theme.style("border"))
@@ -27,32 +27,33 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     // The frame, and the header if there is one, take from the rows that fit.
     let inner = block.inner(area);
-    let header = u16::from(app.list.view().config.table.show_header);
-    app.list
+    let header = u16::from(app.lists.shown().view().config.table.show_header);
+    app.lists
+        .shown()
         .set_rows_on_screen(usize::from(inner.height.saturating_sub(header)));
 
-    let indices = app.list.filtered_indices();
-    let columns = &app.list.view().config.table.columns;
+    let indices = app.lists.shown().filtered_indices();
+    let columns = &app.lists.shown().view().config.table.columns;
 
     // Only the rows that show are prepared. Ratatui, given no offset, scrolls
     // as far as it takes to show the current row at the bottom, so do the same
     // here and hand it just the window.
-    let window = app.list.window();
+    let window = app.lists.shown().window();
     let current = window
         .iter()
-        .position(|&index| index == app.list.list_selected());
+        .position(|&index| index == app.lists.shown().list_selected());
 
     // Phase 1: pre-compute cell lines for the rows in the window, highlighting
     // search matches in each cell.
-    let search = app.list.search_text();
+    let search = app.lists.shown().search_text();
     let highlight = app.theme().style("search");
     let cell_lines: Vec<Vec<ratatui::text::Line>> = window
         .iter()
-        .filter_map(|&i| app.list.view().items.get(i))
+        .filter_map(|&i| app.lists.shown().view().items.get(i))
         .map(|item| {
             columns
                 .iter()
-                .zip(app.list.cells(item).iter())
+                .zip(app.lists.shown().cells(item).iter())
                 .map(|(col, cells)| {
                     let line = ui::render_column(col, cells, app.theme());
                     ui::highlight_line(line, search, highlight)
@@ -70,7 +71,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     // while you do, which would shift every column with each step.
     let widths = ui::resolve_widths(
         columns,
-        &app.list
+        &app.lists
+            .shown()
             .widest_content(ui::content_widths(&header_lines, &cell_lines)),
     );
 
@@ -84,11 +86,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     table_state.select(current);
 
     let mut table = Table::new(rows, widths)
-        .column_spacing(app.list.view().config.table.column_spacing)
+        .column_spacing(app.lists.shown().view().config.table.column_spacing)
         .block(block)
         .row_highlight_style(theme.style("current"));
 
-    if app.list.view().config.table.show_header {
+    if app.lists.shown().view().config.table.show_header {
         table = table.header(
             Row::new(header_lines.into_iter().map(Cell::from).collect::<Vec<_>>())
                 .style(theme.style("header")),
@@ -114,15 +116,18 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let buffer = frame.buffer_mut();
     for (y, &index) in (inner.y + header..inner.bottom()).zip(window) {
         // Without a frame at the side, the cursor's row runs to the edge.
-        if index == app.list.list_selected() && matches!(border, Border::Top | Border::None) {
+        if index == app.lists.shown().list_selected()
+            && matches!(border, Border::Top | Border::None)
+        {
             buffer.set_style(Rect::new(left, y, padding.left, 1), theme.style("current"));
         }
         let marked = app
-            .list
+            .lists
+            .shown()
             .view()
             .items
             .get(index)
-            .is_some_and(|item| app.list.view().marked.contains(&item.id));
+            .is_some_and(|item| app.lists.shown().view().marked.contains(&item.id));
         if marked && let Some(cell) = buffer.cell_mut((left, y)) {
             cell.set_symbol(MARK)
                 .set_style(theme.style("accent").add_modifier(Modifier::BOLD));
@@ -225,8 +230,12 @@ width = "auto"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        app.list.view_mut().items.push(crate::item::Item::new("x"));
-        app.list.recompute_cache();
+        app.lists
+            .shown_mut()
+            .view_mut()
+            .items
+            .push(crate::item::Item::new("x"));
+        app.lists.shown_mut().recompute_cache();
         let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
         terminal
             .draw(|frame| draw(frame, frame.area(), &app))
@@ -263,8 +272,12 @@ width = "fill"
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        app.list.view_mut().items.push(crate::item::Item::new("x"));
-        app.list.recompute_cache();
+        app.lists
+            .shown_mut()
+            .view_mut()
+            .items
+            .push(crate::item::Item::new("x"));
+        app.lists.shown_mut().recompute_cache();
         let mut terminal = Terminal::new(TestBackend::new(40, 4)).unwrap();
         for _ in 0..3 {
             terminal
@@ -315,9 +328,9 @@ width = "auto"
         for name in names {
             let mut item = crate::item::Item::new(name);
             item.set_value("name", serde_json::Value::String(name.clone()));
-            app.list.view_mut().items.push(item);
+            app.lists.shown_mut().view_mut().items.push(item);
         }
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         app
     }
 
@@ -347,7 +360,7 @@ width = "auto"
 
         app = named_app(&numbered(3));
         app.set_filter("zzz");
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         let screen = lines(&app, 5);
         assert_eq!(screen[0].trim_end(), "v · 0 / 3");
         assert_eq!(screen[1].trim_end(), "One  Two");
@@ -355,7 +368,7 @@ width = "auto"
 
         // A long one is cut to fit.
         app.set_filter(&"z".repeat(80));
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         let screen = lines_of(&app, 40, 5);
         assert_eq!(
             screen[3],
@@ -374,14 +387,14 @@ width = "auto"
         let screen = lines(&app, 6);
         assert!(screen[2].starts_with("item-00"), "got: {screen:?}");
         assert!(screen[5].starts_with("item-03"), "got: {screen:?}");
-        assert_eq!(app.list.view().cells_ready(), 4);
+        assert_eq!(app.lists.shown().view().cells_ready(), 4);
 
         // A cursor past the bottom scrolls just far enough to show it there.
         app.put_cursor(20);
         let screen = lines(&app, 6);
         assert!(screen[2].starts_with("item-17"), "got: {screen:?}");
         assert!(screen[5].starts_with("item-20"), "got: {screen:?}");
-        assert_eq!(app.list.view().cells_ready(), 8);
+        assert_eq!(app.lists.shown().view().cells_ready(), 8);
 
         // Moving up inside the window doesn't scroll it.
         app.put_cursor(18);
@@ -409,7 +422,7 @@ width = "auto"
         assert_eq!(back.find("Two"), Some(20), "got: {back}");
 
         // Until the rows change, which measures them again.
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         let measured = lines(&app, 6)[1].clone();
         assert_eq!(measured.find("Two"), Some(9), "got: {measured}");
     }
@@ -431,9 +444,9 @@ width = "auto"
         for name in ["a", "b", "c", "d", "e", "f"] {
             let mut item = crate::item::Item::new(name);
             item.set_value("name", serde_json::Value::String(name.into()));
-            app.list.view_mut().items.push(item);
+            app.lists.shown_mut().view_mut().items.push(item);
         }
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         let mut terminal = Terminal::new(TestBackend::new(30, height)).unwrap();
         terminal
             .draw(|frame| draw(frame, frame.area(), &app))
@@ -442,7 +455,7 @@ width = "auto"
         let lines = (0..height)
             .map(|y| (0..30).map(|x| buffer[(x, y)].symbol()).collect())
             .collect();
-        (lines, app.list.window().len())
+        (lines, app.lists.shown().window().len())
     }
 
     #[test]
@@ -476,8 +489,8 @@ width = "auto"
         let mut app = App::new(config, None, None);
         let mut item = crate::item::Item::new("a");
         item.set_value("name", serde_json::Value::String("a".into()));
-        app.list.view_mut().items.push(item);
-        app.list.recompute_cache();
+        app.lists.shown_mut().view_mut().items.push(item);
+        app.lists.shown_mut().recompute_cache();
         let mut terminal = Terminal::new(TestBackend::new(14, 4)).unwrap();
         terminal
             .draw(|frame| draw(frame, frame.area(), &app))
@@ -521,12 +534,12 @@ width = "auto"
         .unwrap();
         let mut app = App::new(config, None, None);
         assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: name"));
-        app.list.view_mut().active_sort = Some(1);
+        app.lists.shown_mut().view_mut().active_sort = Some(1);
         assert_eq!(
             ui::bar::sort_title(&app).as_deref(),
             Some("sort: most used")
         );
-        app.list.view_mut().active_sort = None;
+        app.lists.shown_mut().view_mut().active_sort = None;
         assert_eq!(
             ui::bar::sort_title(&app),
             None,
@@ -540,7 +553,7 @@ width = "auto"
         .unwrap();
         let mut app = App::new(config, None, None);
         assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: empty"));
-        app.list.view_mut().active_sort = Some(1);
+        app.lists.shown_mut().view_mut().active_sort = Some(1);
         assert_eq!(ui::bar::sort_title(&app).as_deref(), Some("sort: spaces"));
     }
 
@@ -552,8 +565,8 @@ width = "auto"
         assert_eq!(ui::bar::sort_title(&app), None);
         let mut item = crate::item::Item::new("a");
         item.set_value("name", serde_json::Value::String("a".into()));
-        app.list.view_mut().items.push(item);
-        app.list.recompute_cache();
+        app.lists.shown_mut().view_mut().items.push(item);
+        app.lists.shown_mut().recompute_cache();
         let mut terminal = Terminal::new(TestBackend::new(30, 4)).unwrap();
         terminal
             .draw(|frame| draw(frame, frame.area(), &app))
@@ -566,7 +579,8 @@ width = "auto"
 
     /// Select these rows of an app's view.
     fn mark(app: &mut App, ids: &[&str]) {
-        app.list
+        app.lists
+            .shown_mut()
             .view_mut()
             .marked
             .extend(ids.iter().map(|id| id.to_string()));
@@ -610,9 +624,9 @@ width = "auto"
         for id in ["a", "b"] {
             let mut item = crate::item::Item::new(id);
             item.set_value("name", serde_json::Value::String(id.into()));
-            app.list.view_mut().items.push(item);
+            app.lists.shown_mut().view_mut().items.push(item);
         }
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         let before = lines(&app, 5);
         mark(&mut app, &["a"]);
         let after = lines(&app, 5);
@@ -630,12 +644,12 @@ width = "auto"
         for i in 0..23456 {
             let mut item = crate::item::Item::new(i.to_string());
             item.set_value("name", serde_json::Value::String(i.to_string()));
-            app.list.view_mut().upsert_item(item);
+            app.lists.shown_mut().view_mut().upsert_item(item);
         }
         // These rows were listed without the sort, so they're outdated.
-        app.list.view_mut().active_sort = Some(0);
+        app.lists.shown_mut().view_mut().active_sort = Some(0);
         app.set_filter("2");
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         let title = |app: &App| {
             let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
             terminal
@@ -653,10 +667,10 @@ width = "auto"
         );
 
         // Nor does a selection take the sort's place.
-        app.list.view_mut().items.truncate(3);
-        app.list.view_mut().config_mut().sorts[0].label = Some("up".into());
+        app.lists.shown_mut().view_mut().items.truncate(3);
+        app.lists.shown_mut().view_mut().config_mut().sorts[0].label = Some("up".into());
         app.set_filter("");
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         mark(&mut app, &["0", "1"]);
         assert_eq!(title(&app), "╭ 3 outdated · 2 selected ─── sort: up ╮");
     }
@@ -670,9 +684,9 @@ width = "auto"
             let id = format!("item-{i:02}");
             let mut item = crate::item::Item::new(&id);
             item.set_value("name", serde_json::Value::String(id.clone()));
-            app.list.view_mut().items.push(item);
+            app.lists.shown_mut().view_mut().items.push(item);
         }
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         let title = |app: &App| {
             let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
             terminal
@@ -687,12 +701,12 @@ width = "auto"
             &["item-00", "item-01", "item-02", "item-03", "item-04"],
         );
         app.set_filter("item");
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         let filtered = title(&app);
         assert!(filtered.contains("12 / 12 · 5 selected"), "{filtered}");
 
         app.set_filter("11");
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         let hidden = title(&app);
         assert!(
             hidden.contains("· 1 / 12 · 5 selected, 5 hidden"),
@@ -703,20 +717,22 @@ width = "auto"
         // Counts too long to share the line with the label stand alone, and
         // say so when even they are cut short.
         for i in 12..1200 {
-            app.list
+            app.lists
+                .shown_mut()
                 .view_mut()
                 .items
                 .push(crate::item::Item::new(format!("item-{i:04}")));
         }
-        app.list.view_mut().marked = app
-            .list
+        app.lists.shown_mut().view_mut().marked = app
+            .lists
+            .shown()
             .view()
             .items
             .iter()
             .map(|item| item.id.clone())
             .collect();
         app.set_filter("item-01");
-        app.list.recompute_cache();
+        app.lists.shown_mut().recompute_cache();
         let long = title(&app);
         assert!(long.contains(" / 1200 · 1200 selected, "), "{long}");
         assert!(long.contains('…'), "{long}");
@@ -726,12 +742,16 @@ width = "auto"
         );
 
         // With room for both, the sort stays beside it.
-        app.list.view_mut().items.truncate(12);
-        app.list.view_mut().config_mut().label = Some("Brew".into());
-        app.list.view_mut().marked.retain(|id| id == "item-00");
+        app.lists.shown_mut().view_mut().items.truncate(12);
+        app.lists.shown_mut().view_mut().config_mut().label = Some("Brew".into());
+        app.lists
+            .shown_mut()
+            .view_mut()
+            .marked
+            .retain(|id| id == "item-00");
         app.set_filter("");
-        app.list.recompute_cache();
-        app.list.view_mut().marked.clear();
+        app.lists.shown_mut().recompute_cache();
+        app.lists.shown_mut().view_mut().marked.clear();
         assert!(title(&app).contains("sort: most used"));
     }
 }

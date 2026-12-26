@@ -51,7 +51,7 @@ async fn single_match_query_without_handoff_opens_the_tui_with_a_warning() {
     assert!(!app.jump_to_only_match());
     assert!(app.running);
     assert!(app.error_log().is_some());
-    assert_eq!(app.list.filter_text(), "beta");
+    assert_eq!(app.lists.shown().filter_text(), "beta");
     let (_, message) = app.errors.back().unwrap();
     assert!(
         message.contains(r#"eval "$(portal --init zsh)""#),
@@ -69,7 +69,7 @@ async fn single_match_query_with_unwritable_handoff_opens_the_tui_with_a_warning
     assert!(!app.jump_to_only_match());
     assert!(app.running);
     assert!(app.error_log().is_some());
-    assert_eq!(app.list.filter_text(), "beta");
+    assert_eq!(app.lists.shown().filter_text(), "beta");
     let (_, message) = app.errors.back().unwrap();
     assert!(
         message.contains(&handoff_file.display().to_string()),
@@ -80,12 +80,12 @@ async fn single_match_query_with_unwritable_handoff_opens_the_tui_with_a_warning
 #[tokio::test]
 async fn second_match_stops_waiting_for_the_list() {
     let (mut app, _temp) = details_app("printf 'aa\\nab\\n'; sleep 2", "true", Some("a"));
-    app.list.load();
+    app.lists.shown_mut().load();
 
     app.await_direct_jump().await;
 
-    assert!(app.list.view().listing);
-    assert_eq!(app.list.filtered_indices().len(), 2);
+    assert!(app.lists.shown().view().listing);
+    assert_eq!(app.lists.shown().filtered_indices().len(), 2);
 }
 
 /// A one-view app whose actions are handoff `enter`, handoff `other`,
@@ -175,13 +175,13 @@ async fn a_confirmed_disabled_or_non_handoff_action_does_not_hold_the_startup_fi
         "default_action = \"enter\"\nstartup_single_match_action = \"stay\"",
     ] {
         let (mut app, _temp) = startup_app("printf 'alpha\\n'; sleep 2", Some("alpha"), "", view);
-        app.list.load();
+        app.lists.shown_mut().load();
 
         tokio::time::timeout(Duration::from_secs(1), app.await_direct_jump())
             .await
             .expect("await_direct_jump should not wait for the list command");
 
-        assert!(app.list.view().listing);
+        assert!(app.lists.shown().view().listing);
     }
 }
 
@@ -217,11 +217,11 @@ async fn a_view_can_disable_the_startup_shortcut_even_when_the_default_is_on() {
         assert!(!app.jump_to_only_match());
         assert!(app.running);
         assert!(!temp.path().join("handoff").exists());
-        assert_eq!(app.list.filter_text(), "beta");
+        assert_eq!(app.lists.shown().filter_text(), "beta");
         assert!(!app.filtering());
         assert_eq!(
-            app.list.list_selected(),
-            app.list.view().index_of("beta").unwrap()
+            app.lists.shown().list_selected(),
+            app.lists.shown().view().index_of("beta").unwrap()
         );
     }
 }
@@ -238,7 +238,7 @@ async fn the_global_default_is_off_for_unset_views_unless_one_opts_in() {
     assert!(!app.jump_to_only_match());
     assert!(app.running);
     assert!(!temp.path().join("handoff").exists());
-    assert_eq!(app.list.filter_text(), "beta");
+    assert_eq!(app.lists.shown().filter_text(), "beta");
 
     let (mut app, temp) = startup_app(
         "printf 'alpha\\nbeta\\n'",
@@ -282,11 +282,11 @@ async fn the_global_veto_ignores_every_views_startup_action() {
         assert!(!app.jump_to_only_match());
         assert!(app.running);
         assert!(!temp.path().join("handoff").exists());
-        assert_eq!(app.list.filter_text(), "beta");
+        assert_eq!(app.lists.shown().filter_text(), "beta");
         assert!(!app.filtering());
         assert_eq!(
-            app.list.list_selected(),
-            app.list.view().index_of("beta").unwrap()
+            app.lists.shown().list_selected(),
+            app.lists.shown().view().index_of("beta").unwrap()
         );
     }
 }
@@ -305,11 +305,11 @@ async fn the_cli_flag_disables_startup_actions_but_keeps_the_filter() {
     assert!(!app.jump_to_only_match());
     assert!(app.running);
     assert!(!temp.path().join("handoff").exists());
-    assert_eq!(app.list.filter_text(), "beta");
+    assert_eq!(app.lists.shown().filter_text(), "beta");
     assert!(!app.filtering());
     assert_eq!(
-        app.list.list_selected(),
-        app.list.view().index_of("beta").unwrap()
+        app.lists.shown().list_selected(),
+        app.lists.shown().view().index_of("beta").unwrap()
     );
 }
 
@@ -326,11 +326,11 @@ async fn a_confirmed_startup_action_does_not_run_or_open_the_question() {
         assert!(app.running);
         assert!(app.confirming().is_none());
         assert!(!temp.path().join("handoff").exists());
-        assert_eq!(app.list.filter_text(), "beta");
+        assert_eq!(app.lists.shown().filter_text(), "beta");
         assert!(!app.filtering());
         assert_eq!(
-            app.list.list_selected(),
-            app.list.view().index_of("beta").unwrap()
+            app.lists.shown().list_selected(),
+            app.lists.shown().view().index_of("beta").unwrap()
         );
     }
 }
@@ -349,11 +349,11 @@ async fn a_non_handoff_startup_action_opens_the_tui() {
     assert!(app.running);
     assert!(app.pending_spawn.is_none());
     assert!(!temp.path().join("handoff").exists());
-    assert_eq!(app.list.filter_text(), "beta");
+    assert_eq!(app.lists.shown().filter_text(), "beta");
     assert!(!app.filtering());
     assert_eq!(
-        app.list.list_selected(),
-        app.list.view().index_of("beta").unwrap()
+        app.lists.shown().list_selected(),
+        app.lists.shown().view().index_of("beta").unwrap()
     );
 }
 
@@ -371,10 +371,10 @@ async fn a_failing_list_command_does_not_run_the_startup_action() {
     assert!(!app.jump_to_only_match());
     assert!(app.running);
     assert!(!temp.path().join("handoff").exists());
-    assert_eq!(app.list.filter_text(), "beta");
+    assert_eq!(app.lists.shown().filter_text(), "beta");
     assert_eq!(
-        app.list.list_selected(),
-        app.list.view().index_of("beta").unwrap()
+        app.lists.shown().list_selected(),
+        app.lists.shown().view().index_of("beta").unwrap()
     );
 }
 
@@ -390,11 +390,14 @@ async fn zero_or_several_startup_matches_open_the_tui_with_the_filter_applied() 
 
     assert!(!app.jump_to_only_match());
     assert!(app.running);
-    assert_eq!(app.list.filtered_indices().len(), 2);
-    assert_eq!(app.list.filter_text(), "a");
+    assert_eq!(app.lists.shown().filtered_indices().len(), 2);
+    assert_eq!(app.lists.shown().filter_text(), "a");
     assert!(!app.filtering());
     assert!(!app.searching());
-    assert_eq!(app.list.list_selected(), app.list.filtered_indices()[0]);
+    assert_eq!(
+        app.lists.shown().list_selected(),
+        app.lists.shown().filtered_indices()[0]
+    );
     assert!(!temp.path().join("handoff").exists());
 
     let (mut app, temp) = startup_app(
@@ -407,8 +410,8 @@ async fn zero_or_several_startup_matches_open_the_tui_with_the_filter_applied() 
 
     assert!(!app.jump_to_only_match());
     assert!(app.running);
-    assert!(app.list.filtered_indices().is_empty());
-    assert_eq!(app.list.filter_text(), "zzz");
+    assert!(app.lists.shown().filtered_indices().is_empty());
+    assert_eq!(app.lists.shown().filter_text(), "zzz");
     assert!(!app.filtering());
     assert!(!app.searching());
     assert!(!temp.path().join("handoff").exists());
@@ -429,8 +432,8 @@ async fn filtering_later_never_runs_an_action() {
     for c in "beta".chars() {
         app.handle_key(KeyEvent::from(KeyCode::Char(c)));
     }
-    assert_eq!(app.list.filter_text(), "beta");
-    assert_eq!(app.list.filtered_indices().len(), 1);
+    assert_eq!(app.lists.shown().filter_text(), "beta");
+    assert_eq!(app.lists.shown().filtered_indices().len(), 1);
     assert!(app.running);
     assert!(!temp.path().join("handoff").exists());
 
@@ -448,7 +451,7 @@ async fn a_startup_filter_acts_on_a_lazy_list_with_one_match() {
         .unwrap();
         let handoff = Some(temp.path().join("handoff"));
         let mut app = App::new(config, handoff, Some("500".into()));
-        app.list.load();
+        app.lists.shown_mut().load();
         app.await_direct_jump().await;
         assert_eq!(app.jump_to_only_match(), jumps, "{list}");
     }
@@ -462,7 +465,7 @@ sorts.used = { score = "sleep 5" }"#;
 #[tokio::test]
 async fn a_single_startup_match_is_jumped_to_without_waiting_for_scores() {
     let (mut app, temp) = startup_app("printf 'alpha\\nbeta\\n'", Some("beta"), "", SLOW_SCORES);
-    app.list.load();
+    app.lists.shown_mut().load();
     app.await_direct_jump().await;
 
     assert!(app.jump_to_only_match());
@@ -473,11 +476,11 @@ async fn a_single_startup_match_is_jumped_to_without_waiting_for_scores() {
 #[tokio::test]
 async fn several_startup_matches_of_a_sorted_view_are_still_waited_for() {
     let (mut app, _temp) = startup_app("printf 'alpha\\nalps\\n'", Some("al"), "", SLOW_SCORES);
-    app.list.load();
+    app.lists.shown_mut().load();
     app.await_direct_jump().await;
     assert!(!app.jump_to_only_match());
-    app.list.hold_back();
+    app.lists.shown_mut().hold_back();
 
     assert!(shown(&app).is_empty());
-    assert!(app.list.loading());
+    assert!(app.lists.shown().loading());
 }

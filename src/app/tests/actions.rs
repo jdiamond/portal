@@ -48,7 +48,10 @@ async fn leaving_would_stop_an_action_running_in_a_view_left_behind() {
     press(&mut app, KeyCode::Char('2'));
     drain_until(&mut app, |_| logged(&temp, "two").len() == 2).await;
     press(&mut app, KeyCode::Char('g'));
-    assert!(!app.list.view().is_busy(), "it runs in the other view");
+    assert!(
+        !app.lists.shown().view().is_busy(),
+        "it runs in the other view"
+    );
 
     assert!(!app.may_leave());
     assert_eq!(app.leave_warning(), Some(3), "two running and one queued");
@@ -63,13 +66,13 @@ async fn leaving_would_stop_an_action_running_in_a_view_left_behind() {
 async fn a_running_action_reports_after_a_reload() {
     let (mut app, temp) = file_app("a\nb\n");
     finish_list(&mut app).await;
-    app.list.step(1);
+    app.lists.shown_mut().step(1);
     app.handle_key(KeyEvent::from(KeyCode::Char('x')));
 
     reload_with(&mut app, &temp, "a\n").await;
-    assert!(app.list.view().is_busy(), "the action carries on");
+    assert!(app.lists.shown().view().is_busy(), "the action carries on");
 
-    drain_until(&mut app, |app| !app.list.view().is_busy()).await;
+    drain_until(&mut app, |app| !app.lists.shown().view().is_busy()).await;
     assert_eq!(app.errors[0], ("b".to_string(), "broke".to_string()));
 }
 
@@ -85,7 +88,7 @@ async fn background_action_ignores_large_stdout() {
 
     app.handle_key(KeyEvent::from(KeyCode::Char('m')));
 
-    drain_until(&mut app, |app| !app.list.view().is_busy()).await;
+    drain_until(&mut app, |app| !app.lists.shown().view().is_busy()).await;
     assert!(app.errors.is_empty(), "got: {:?}", app.errors);
 }
 
@@ -163,8 +166,8 @@ install = { run = "npm install {{name}}@{{latest}}", mode = "foreground", refres
     let mut item = Item::new("my-package");
     item.set_value("name", serde_json::Value::String("my-package".into()));
     item.set_value("latest", serde_json::Value::String("1.2.3".into()));
-    app.list.view_mut().items.push(item);
-    app.list.recompute_cache();
+    app.lists.shown_mut().view_mut().items.push(item);
+    app.lists.shown_mut().recompute_cache();
 
     app.handle_key(KeyEvent::new(
         KeyCode::Char('i'),
@@ -214,12 +217,15 @@ command = "true"
     .unwrap();
     let mut app = App::new(config, None, None);
     let q = Key::from(KeyCode::Char('q'));
-    assert!(matches!(app.list.keymap().get(&q), Some(Action::Custom(_))));
+    assert!(matches!(
+        app.lists.shown().keymap().get(&q),
+        Some(Action::Custom(_))
+    ));
 
     app.handle_key(KeyEvent::from(KeyCode::Char('b')));
-    assert_eq!(app.list.view().config.name, "beta");
+    assert_eq!(app.lists.shown().view().config.name, "beta");
 
-    assert_eq!(app.list.keymap().get(&q), Some(&Action::Quit));
+    assert_eq!(app.lists.shown().keymap().get(&q), Some(&Action::Quit));
 }
 
 #[test]
@@ -245,15 +251,21 @@ act = { run = "x" }
     .unwrap();
     let app = App::new(config, None, None);
     assert!(matches!(
-        app.list.keymap().get(&Key::from(KeyCode::Char('g'))),
+        app.lists.shown().keymap().get(&Key::from(KeyCode::Char('g'))),
         Some(Action::Custom(action)) if action.desc() == "x"
     ));
     assert_eq!(
-        app.list.keymap().get(&Key::from(KeyCode::Char('h'))),
+        app.lists
+            .shown()
+            .keymap()
+            .get(&Key::from(KeyCode::Char('h'))),
         Some(&Action::Help)
     );
     assert!(matches!(
-        app.list.keymap().get(&Key::from(KeyCode::Char('x'))),
+        app.lists
+            .shown()
+            .keymap()
+            .get(&Key::from(KeyCode::Char('x'))),
         Some(Action::Custom(_))
     ));
 }
@@ -275,7 +287,7 @@ command = "true"
     )
     .unwrap();
     let app = App::new(config, None, None);
-    let (global, own) = keymaps_for_view(&app.config, app.list.view());
+    let (global, own) = keymaps_for_view(&app.config, app.lists.shown().view());
     assert!(matches!(
         global.get(&Key::from(KeyCode::Char('s'))),
         Some(Action::Custom(action)) if action.desc() == "echo hi (bg)"
@@ -317,8 +329,8 @@ enter = { run = 'z "$ITEM"', mode = "handoff" }
     let mut app = App::new(config, Some(handoff_file.clone()), None);
     let mut item = Item::new("/tmp/repo's directory");
     item.set_value("name", serde_json::Value::String("repo's directory".into()));
-    app.list.view_mut().items.push(item);
-    app.list.recompute_cache();
+    app.lists.shown_mut().view_mut().items.push(item);
+    app.lists.shown_mut().recompute_cache();
 
     app.handle_key(KeyEvent::new(
         KeyCode::Enter,
@@ -461,7 +473,7 @@ async fn an_actions_limit_holds_across_listing_again_and_other_views() {
         // The same view with other vars is a view of its own.
         press(&mut app, KeyCode::Char('g'));
         finish_list(&mut app).await;
-        assert!(!app.list.view().is_busy());
+        assert!(!app.lists.shown().view().is_busy());
         press(&mut app, KeyCode::Char(key));
 
         assert_eq!(waiting_once_started(&mut app, &temp, name, 1).await, 5);
@@ -511,7 +523,7 @@ delete = {{ run = "echo {{{{id}}}} >> {}; [ {{{{id}}}} != c ] || {{ echo refused
     press(&mut app, KeyCode::Char('d'));
     press(&mut app, KeyCode::Char('y'));
 
-    drain_until(&mut app, |app| !app.list.view().is_busy()).await;
+    drain_until(&mut app, |app| !app.lists.shown().view().is_busy()).await;
     assert_eq!(logged(&temp, "log"), ["c", "a", "b"]);
     assert_eq!(app.errors, [("c".to_string(), "refused".to_string())]);
 }
@@ -546,12 +558,12 @@ command = "true"
     .unwrap();
     let mut app = App::new(config, None, None);
     for name in ["one", "two"] {
-        app.list.view_mut().items.push(Item::new(name));
+        app.lists.shown_mut().view_mut().items.push(Item::new(name));
     }
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
 
     press(&mut app, KeyCode::Char('j'));
-    assert_eq!(app.list.list_selected(), 0);
+    assert_eq!(app.lists.shown().list_selected(), 0);
     press(&mut app, KeyCode::Char('q'));
     assert!(app.running);
     // Nor does a shifted key that's off act as the unshifted one.
@@ -560,7 +572,7 @@ command = "true"
 
     // No list of keys shows one.
     assert_eq!(
-        keymap::hints(app.list.keymap()),
+        keymap::hints(app.lists.shown().keymap()),
         [("a".to_string(), "actions")]
     );
     press(&mut app, KeyCode::Char('a'));
@@ -592,7 +604,10 @@ fn a_key_of_a_removed_action_is_left_to_the_global_binding() {
     .unwrap();
     let app = App::new(Config::load(Some(path)).unwrap(), None, None);
     assert_eq!(
-        app.list.keymap().get(&Key::from(KeyCode::Char('l'))),
+        app.lists
+            .shown()
+            .keymap()
+            .get(&Key::from(KeyCode::Char('l'))),
         Some(&Action::Help)
     );
 }

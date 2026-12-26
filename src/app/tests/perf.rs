@@ -89,9 +89,9 @@ fn app_with(count: usize) -> App {
             item.set_value(flag, serde_json::json!(i % 7 == 0));
         }
         item.set_value("stash", serde_json::json!(1));
-        app.list.view_mut().items.push(item);
+        app.lists.shown_mut().view_mut().items.push(item);
     }
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
     app
 }
 
@@ -115,10 +115,11 @@ fn draw(app: &App, terminal: &mut Terminal<TestBackend>) -> Duration {
 }
 
 fn search(app: &mut App) -> Duration {
-    app.list.set_search_text("zzz-no-match");
-    let from = app.list.list_selected();
+    app.lists.shown_mut().set_search_text("zzz-no-match");
+    let from = app.lists.shown().list_selected();
     let (elapsed, found) = time(|| {
-        app.list
+        app.lists
+            .shown()
             .find_search_match(from, true, SearchDirection::Forward)
     });
     assert!(found.is_none());
@@ -163,25 +164,25 @@ fn rows() {
         results.push(median(
             (0..REPEATS).map(|_| draw(&app, &mut terminal)).collect(),
         ));
-        app.list.rows_mut().put(count / 2);
+        app.lists.shown_mut().rows_mut().put(count / 2);
         results.push(median(
             (0..REPEATS).map(|_| draw(&app, &mut terminal)).collect(),
         ));
-        app.list.rows_mut().put(0);
+        app.lists.shown_mut().rows_mut().put(0);
 
         // Work out every row's cells, whether or not drawing already has.
-        for item in &app.list.view().items {
-            app.list.cells(item);
+        for item in &app.lists.shown().view().items {
+            app.lists.shown().cells(item);
         }
         results.push(median((0..REPEATS).map(|_| search(&mut app)).collect()));
 
-        app.list.view().forget_cells();
+        app.lists.shown().view().forget_cells();
         results.push(search(&mut app));
 
-        app.list.view().forget_cells();
+        app.lists.shown().view().forget_cells();
         let (fill, _) = time(|| {
-            for item in &app.list.view().items {
-                app.list.cells(item);
+            for item in &app.lists.shown().view().items {
+                app.lists.shown().cells(item);
             }
         });
         results.push(fill);
@@ -228,9 +229,11 @@ field = "author"
         ("filter", |app| {
             app.apply_filter("part9");
         }),
-        ("field sort", |app| app.list.apply_sort(Some(0))),
+        ("field sort", |app| {
+            app.lists.shown_mut().apply_sort(Some(0))
+        }),
         ("field sort, off screen", |app| {
-            app.list.apply_sort(Some(0));
+            app.lists.shown_mut().apply_sort(Some(0));
             app.open_view("other");
         }),
         ("search", |app| {
@@ -256,7 +259,7 @@ field = "author"
             None,
         );
         let mut terminal = Terminal::new(TestBackend::new(120, 50)).unwrap();
-        app.list.load();
+        app.lists.shown_mut().load();
         let start = Instant::now();
         ask(&mut app);
         let (mut looked, mut longest) = (start, Duration::ZERO);
@@ -269,13 +272,18 @@ field = "author"
             app.turn(&mut terminal, &mut events).await.unwrap();
         }
         println!("{name:<26}{} {:>15}", ms(start.elapsed()), ms(longest));
-        if app.list.view().config.name != "perf" {
+        if app.lists.shown().view().config.name != "perf" {
             let (back, ()) = time(|| {
                 app.go_back();
                 draw(&app, &mut terminal);
             });
             println!("{:<26}{}", "  back to it", ms(back));
         }
-        assert_eq!(app.list.view().items.len(), ROWS, "{:?}", app.errors);
+        assert_eq!(
+            app.lists.shown().view().items.len(),
+            ROWS,
+            "{:?}",
+            app.errors
+        );
     }
 }

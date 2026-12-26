@@ -103,19 +103,19 @@ fn line_width(line: &Line) -> usize {
 
 /// Say why there are no rows, where they would be.
 pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) {
-    let name = &app.list.view().config.name;
-    let filter = app.list.filter_text();
-    let message = if app.list.loading() {
+    let name = &app.lists.shown().view().config.name;
+    let filter = app.lists.shown().filter_text();
+    let message = if app.lists.shown().loading() {
         format!("Loading {name}...")
-    } else if app.list.view().list_failed {
+    } else if app.lists.shown().view().list_failed {
         // Not the same as a list with nothing in it.
         format!("Listing '{name}' failed")
-    } else if app.list.rows_unsure().is_some() {
+    } else if app.lists.shown().rows_unsure().is_some() {
         // Nor is one that wasn't read to where it might have had something.
         format!("Stopped loading {name}")
     } else if !filter.is_empty() {
         bar::nothing_matches(filter, area.width.into())
-    } else if let Some(empty) = &app.list.view().config.empty {
+    } else if let Some(empty) = &app.lists.shown().view().config.empty {
         empty.clone()
     } else {
         format!("No items found for view '{name}'.")

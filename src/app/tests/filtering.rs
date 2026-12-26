@@ -6,13 +6,20 @@ async fn the_filter_is_cleared_by_its_binding_and_quit_only_quits() {
     let keys = [KeyCode::Char('='), KeyCode::Char('q'), KeyCode::Char('x')];
 
     press_all(&mut app, &keys);
-    assert_eq!(app.list.filter_text(), "qx", "typed characters are text");
+    assert_eq!(
+        app.lists.shown().filter_text(),
+        "qx",
+        "typed characters are text"
+    );
     ctrl(&mut app, 'c');
-    assert_eq!((app.list.filter_text(), app.filtering()), ("", false));
+    assert_eq!(
+        (app.lists.shown().filter_text(), app.filtering()),
+        ("", false)
+    );
 
     press_all(&mut app, &keys);
     press_all(&mut app, &[KeyCode::Enter, KeyCode::Esc]);
-    assert_eq!(app.list.filter_text(), "");
+    assert_eq!(app.lists.shown().filter_text(), "");
 
     press_all(&mut app, &keys);
     press_all(&mut app, &[KeyCode::Enter, KeyCode::Char('q')]);
@@ -26,7 +33,7 @@ fn filter_empty_returns_all() {
         ("beta", "/home/user/code/beta"),
         ("gamma", "/home/user/code/gamma"),
     ]);
-    assert_eq!(app.list.filtered_indices(), [0usize, 1, 2]);
+    assert_eq!(app.lists.shown().filtered_indices(), [0usize, 1, 2]);
 }
 
 #[test]
@@ -36,8 +43,8 @@ fn filter_exact_display_name() {
         ("beta", "/home/user/code/beta"),
     ]);
     app.set_filter("beta");
-    app.list.recompute_cache();
-    assert_eq!(app.list.filtered_indices(), [1usize]);
+    app.lists.shown_mut().recompute_cache();
+    assert_eq!(app.lists.shown().filtered_indices(), [1usize]);
 }
 
 #[test]
@@ -47,8 +54,8 @@ fn filter_single_character() {
         ("beta", "/home/user/code/beta"),
     ]);
     app.set_filter("b");
-    app.list.recompute_cache();
-    assert_eq!(app.list.filtered_indices(), [1usize]);
+    app.lists.shown_mut().recompute_cache();
+    assert_eq!(app.lists.shown().filtered_indices(), [1usize]);
 }
 
 #[test]
@@ -59,9 +66,9 @@ fn filter_two_characters() {
         ("bash", "/home/user/code/bash"),
     ]);
     app.set_filter("be");
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
     // "beta" matches b-e, "bash" does not (no 'e' after 'b')
-    assert_eq!(app.list.filtered_indices(), [1usize]);
+    assert_eq!(app.lists.shown().filtered_indices(), [1usize]);
 }
 
 #[test]
@@ -71,8 +78,8 @@ fn filter_case_insensitive_display_name() {
         ("BETA", "/home/user/code/beta"),
     ]);
     app.set_filter("beta");
-    app.list.recompute_cache();
-    assert_eq!(app.list.filtered_indices(), [1usize]);
+    app.lists.shown_mut().recompute_cache();
+    assert_eq!(app.lists.shown().filtered_indices(), [1usize]);
 }
 
 #[test]
@@ -83,9 +90,9 @@ fn filter_substring_display_name() {
         ("other-thing", "/home/user/code/other-thing"),
     ]);
     app.set_filter("portal");
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
     // Fuzzy matching: both "portal" and "portal-api" match.
-    assert_eq!(app.list.filtered_indices(), [0usize, 1]);
+    assert_eq!(app.lists.shown().filtered_indices(), [0usize, 1]);
 }
 
 #[test]
@@ -96,8 +103,8 @@ fn filter_ignores_path() {
     ]);
     // "personal" is in the path but not the display name.
     app.set_filter("personal");
-    app.list.recompute_cache();
-    assert!(app.list.filtered_indices().is_empty());
+    app.lists.shown_mut().recompute_cache();
+    assert!(app.lists.shown().filtered_indices().is_empty());
 }
 
 #[test]
@@ -118,12 +125,12 @@ command = "printf package"
     let mut item = Item::new("pkg-1");
     item.set_value("name", serde_json::Value::String("widget".into()));
     item.set_value("publisher", serde_json::Value::String("Acme Labs".into()));
-    app.list.view_mut().items.push(item);
+    app.lists.shown_mut().view_mut().items.push(item);
     app.set_filter("acme");
 
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
 
-    assert_eq!(app.list.filtered_indices(), [0usize]);
+    assert_eq!(app.lists.shown().filtered_indices(), [0usize]);
 }
 
 #[test]
@@ -133,32 +140,32 @@ fn filter_no_matches() {
         ("beta", "/home/user/code/beta"),
     ]);
     app.set_filter("zzz");
-    app.list.recompute_cache();
-    assert!(app.list.filtered_indices().is_empty());
+    app.lists.shown_mut().recompute_cache();
+    assert!(app.lists.shown().filtered_indices().is_empty());
 }
 
 #[test]
 fn fuzzy_characters_in_order() {
     let mut app = app_with_repos(&[("portal", "/code/portal"), ("other", "/code/other")]);
     app.set_filter("prtl");
-    app.list.recompute_cache();
-    assert_eq!(app.list.filtered_indices(), [0usize]);
+    app.lists.shown_mut().recompute_cache();
+    assert_eq!(app.lists.shown().filtered_indices(), [0usize]);
 }
 
 #[test]
 fn fuzzy_characters_out_of_order_no_match() {
     let mut app = app_with_repos(&[("portal", "/code/portal"), ("other", "/code/other")]);
     app.set_filter("latrop");
-    app.list.recompute_cache();
-    assert!(app.list.filtered_indices().is_empty());
+    app.lists.shown_mut().recompute_cache();
+    assert!(app.lists.shown().filtered_indices().is_empty());
 }
 
 #[test]
 fn fuzzy_case_insensitive() {
     let mut app = app_with_repos(&[("Portal", "/code/Portal"), ("other", "/code/other")]);
     app.set_filter("prtl");
-    app.list.recompute_cache();
-    assert_eq!(app.list.filtered_indices(), [0usize]);
+    app.lists.shown_mut().recompute_cache();
+    assert_eq!(app.lists.shown().filtered_indices(), [0usize]);
 }
 
 #[test]
@@ -168,9 +175,9 @@ fn fuzzy_scores_higher_for_better_match() {
         ("p_o_r_t_a_l", "/code/p_o_r_t_a_l"),
     ]);
     app.set_filter("portal");
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
     // Consecutive match "portal" scores higher than gapped "p_o_r_t_a_l".
-    assert_eq!(app.list.filtered_indices(), [0usize, 1]);
+    assert_eq!(app.lists.shown().filtered_indices(), [0usize, 1]);
 }
 
 #[test]
@@ -182,9 +189,9 @@ fn fuzzy_only_matches_display_name() {
     ]);
     // 'e' is in "Users" (path) but not in "portal" (display).
     app.set_filter("e");
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
     // Only "beatgen" has 'e' in its display name.
-    assert_eq!(app.list.filtered_indices(), [1usize]);
+    assert_eq!(app.lists.shown().filtered_indices(), [1usize]);
 }
 
 #[test]
@@ -196,24 +203,24 @@ fn fuzzy_excalidraw() {
     ]);
     // 'e' matches excalidraw and beatgen, but not portal.
     app.set_filter("e");
-    app.list.recompute_cache();
-    assert_eq!(app.list.filtered_indices(), [0usize, 2]);
+    app.lists.shown_mut().recompute_cache();
+    assert_eq!(app.lists.shown().filtered_indices(), [0usize, 2]);
 
     // 'ed' only matches excalidraw (e then d in order).
     app.set_filter("ed");
-    app.list.recompute_cache();
-    assert_eq!(app.list.filtered_indices(), [0usize]);
+    app.lists.shown_mut().recompute_cache();
+    assert_eq!(app.lists.shown().filtered_indices(), [0usize]);
 
     // 'eds' still matches excalidraw.
     app.set_filter("eds");
-    app.list.recompute_cache();
-    assert_eq!(app.list.filtered_indices(), [0usize]);
+    app.lists.shown_mut().recompute_cache();
+    assert_eq!(app.lists.shown().filtered_indices(), [0usize]);
 }
 
 /// Wait for the listing to send this many updates, without reading them.
 async fn queued(app: &App, count: usize) {
     for _ in 0..600 {
-        if app.list.view().list_rx.as_ref().unwrap().len() >= count {
+        if app.lists.shown().view().list_rx.as_ref().unwrap().len() >= count {
             return;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -247,7 +254,7 @@ async fn every_row_a_filtering_list_command_lists_matches() {
 
     assert_eq!(filters(&temp), ["[]", "[zzz]"]);
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
-    assert_eq!(app.list.targets(RunOn::Matching).len(), 3);
+    assert_eq!(app.lists.shown().targets(RunOn::Matching).len(), 3);
     assert_eq!(ui::bar::view_title(&app, 3), "v · 3");
     run_named(&mut app, "each");
     assert_eq!(ran(&mut app, &temp).await, ["ant", "bee", "cat"]);
@@ -256,7 +263,7 @@ async fn every_row_a_filtering_list_command_lists_matches() {
     press(&mut app, KeyCode::Char('/'));
     type_keys(&mut app, "be");
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.list.current_item().unwrap().id, "bee");
+    assert_eq!(app.lists.shown().current_item().unwrap().id, "bee");
 }
 
 #[tokio::test]
@@ -268,7 +275,7 @@ async fn the_var_is_the_filter_and_a_startup_filter_wins() {
         ("", None, "", vec!["ant", "bee", "cat"]),
     ] {
         let (mut app, temp) = filtering_app("", default, initial);
-        assert_eq!(app.list.filter_text(), filter);
+        assert_eq!(app.lists.shown().filter_text(), filter);
         open(&mut app).await;
         press(&mut app, KeyCode::Char('='));
         assert_eq!(app.typed(), Some(filter));
@@ -279,7 +286,7 @@ async fn the_var_is_the_filter_and_a_startup_filter_wins() {
         // `Esc` empties the var, whatever it started as.
         press(&mut app, KeyCode::Esc);
         listed(&mut app).await;
-        assert_eq!(app.list.filter_text(), "");
+        assert_eq!(app.lists.shown().filter_text(), "");
         assert_eq!(shown(&app), ["ant", "bee", "cat"]);
         assert_eq!(filters(&temp).len(), if filter.is_empty() { 1 } else { 2 });
     }
@@ -288,7 +295,7 @@ async fn the_var_is_the_filter_and_a_startup_filter_wins() {
 #[tokio::test]
 async fn only_a_startup_filter_runs_a_single_matchs_action() {
     let (mut app, temp) = filtering_app("", "", Some("be"));
-    app.list.load();
+    app.lists.shown_mut().load();
     app.await_direct_jump().await;
     assert!(app.jump_to_only_match());
     assert_eq!(filters(&temp), ["[be]"]);
@@ -310,7 +317,7 @@ async fn the_same_text_lists_nothing_again_but_a_reload_does() {
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Backspace);
     press(&mut app, KeyCode::Enter);
-    assert!(!app.list.view().listing, "nothing was started");
+    assert!(!app.lists.shown().view().listing, "nothing was started");
 
     // A reload uses the applied text, not what's being typed.
     press(&mut app, KeyCode::Char('='));
@@ -318,14 +325,17 @@ async fn the_same_text_lists_nothing_again_but_a_reload_does() {
     app.dispatch_action(Action::Reload);
     listed(&mut app).await;
     assert_eq!(filters(&temp), ["[a]", "[a]"]);
-    assert_eq!((app.typed(), app.list.filter_text()), (Some("ax"), "a"));
+    assert_eq!(
+        (app.typed(), app.lists.shown().filter_text()),
+        (Some("ax"), "a")
+    );
 
     press(&mut app, KeyCode::Esc);
     listed(&mut app).await;
     press(&mut app, KeyCode::Char('='));
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Esc);
-    assert!(!app.list.view().listing);
+    assert!(!app.lists.shown().view().listing);
     assert_eq!(filters(&temp), ["[a]", "[a]", "[]"]);
 }
 
@@ -335,19 +345,19 @@ async fn a_filtering_list_command_waits_250_ms_unless_something_says_otherwise()
     type_keys(&mut app, "=b");
     assert_eq!(app.next_wake(), Some(Duration::from_millis(250)));
     pass(&mut app, 249).await;
-    assert_eq!(app.list.filter_text(), "");
+    assert_eq!(app.lists.shown().filter_text(), "");
     pass(&mut app, 1).await;
-    assert_eq!(app.list.filter_text(), "b");
-    assert!(app.list.view().listing);
+    assert_eq!(app.lists.shown().filter_text(), "b");
+    assert!(app.lists.shown().view().listing);
 
     let (mut app, _temp) = filtering_app("filter_debounce = 0", "", None);
     type_keys(&mut app, "=b");
-    assert_eq!(app.list.filter_text(), "b", "at once");
+    assert_eq!(app.lists.shown().filter_text(), "b", "at once");
 
     let (mut app, _temp) = filtering_app("filter_debounce = 40", "", None);
     assert_eq!(app.filter_debounce(), Duration::from_millis(40));
     go_to(&mut app, "w", &[]);
-    assert_eq!(app.list.view().config.name, "w");
+    assert_eq!(app.lists.shown().view().config.name, "w");
     app.config.filter_debounce = None;
     assert_eq!(app.filter_debounce(), Duration::ZERO, "a local filter");
 }
@@ -360,7 +370,7 @@ async fn what_a_cancelled_listing_had_sent_never_reaches_the_view() {
             flag(&temp, "partial");
             flag(&temp, "fail");
         }
-        app.list.load();
+        app.lists.shown_mut().load();
         // Its rows and its end are all waiting to be read.
         queued(&app, if failing { 2 } else { 4 }).await;
         if failing {
@@ -371,8 +381,11 @@ async fn what_a_cancelled_listing_had_sent_never_reaches_the_view() {
 
         filter_by(&mut app, "b");
         app.drain_status();
-        assert!(app.list.view().items.is_empty());
-        assert!(app.list.view().listing, "the old end isn't the new one's");
+        assert!(app.lists.shown().view().items.is_empty());
+        assert!(
+            app.lists.shown().view().listing,
+            "the old end isn't the new one's"
+        );
         assert!(app.errors.is_empty() && app.error_log().is_none());
 
         unflag(&temp, "hold");
@@ -386,7 +399,7 @@ async fn what_a_cancelled_listing_had_sent_never_reaches_the_view() {
 async fn a_new_filter_kills_the_listing_and_what_it_started() {
     let (mut app, temp) = filtering_app("", "", None);
     flag(&temp, "spawn");
-    app.list.load();
+    app.lists.shown_mut().load();
     let child = || std::fs::read_to_string(temp.path().join("child")).unwrap_or_default();
     drain_until(&mut app, |_| child().ends_with('\n')).await;
     let child: i32 = child().trim().parse().unwrap();
@@ -403,8 +416,8 @@ async fn a_new_filter_kills_the_listing_and_what_it_started() {
 async fn an_action_on_matching_rows_waits_for_the_filters_own() {
     let (mut app, temp) = filtering_app("", "", None);
     open(&mut app).await;
-    app.list.step(1);
-    app.list.toggle_select();
+    app.lists.shown_mut().step(1);
+    app.lists.shown_mut().toggle_select();
     flag(&temp, "hold");
     filter_by(&mut app, "a");
 
@@ -413,7 +426,7 @@ async fn an_action_on_matching_rows_waits_for_the_filters_own() {
     assert_eq!(ui::bar::view_title(&app, 3), "v · 3 outdated · 1 selected");
     run_named(&mut app, "each");
     assert_eq!(app.notice.as_ref().unwrap().0, ROWS_OUTDATED);
-    assert!(app.list.view().actions_running.is_empty());
+    assert!(app.lists.shown().view().actions_running.is_empty());
     run_named(&mut app, "one");
     assert_eq!(ran(&mut app, &temp).await, ["bee"]);
     run_named(&mut app, "marked");
@@ -440,17 +453,17 @@ async fn a_failed_listing_doesnt_make_old_rows_match() {
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
     assert!(app.error_log().is_some());
     assert!(app.errors[0].1.contains("broke"));
-    assert!(app.list.rows_unsure().is_some());
+    assert!(app.lists.shown().rows_unsure().is_some());
     run_named(&mut app, "each");
-    assert!(app.list.view().actions_running.is_empty());
+    assert!(app.lists.shown().view().actions_running.is_empty());
     // The same text isn't tried again by itself.
     filter_by(&mut app, "a");
-    assert!(!app.list.view().listing);
+    assert!(!app.lists.shown().view().listing);
 
     // The old rows are the empty filter's, even before it has listed again.
     flag(&temp, "hold");
     filter_by(&mut app, "");
-    assert!(app.list.rows_unsure().is_none());
+    assert!(app.lists.shown().rows_unsure().is_none());
     unflag(&temp, "hold");
     listed(&mut app).await;
 }
@@ -460,19 +473,23 @@ async fn part_of_a_cut_off_list_isnt_every_match() {
     let (mut app, temp) = filtering_app("", "", None);
     flag(&temp, "partial");
     flag(&temp, "hold");
-    app.list.load();
-    drain_until(&mut app, |app| !app.list.view().items.is_empty()).await;
-    assert_eq!(app.list.rows_unsure(), Some(ROWS_PARTIAL));
+    app.lists.shown_mut().load();
+    drain_until(&mut app, |app| !app.lists.shown().view().items.is_empty()).await;
+    assert_eq!(app.lists.shown().rows_unsure(), Some(ROWS_PARTIAL));
 
     filter_by(&mut app, "b");
-    assert_eq!(app.list.rows_unsure(), Some(ROWS_OUTDATED));
+    assert_eq!(app.lists.shown().rows_unsure(), Some(ROWS_OUTDATED));
     filter_by(&mut app, "");
-    assert_eq!(app.list.rows_unsure(), Some(ROWS_PARTIAL), "only some rows");
+    assert_eq!(
+        app.lists.shown().rows_unsure(),
+        Some(ROWS_PARTIAL),
+        "only some rows"
+    );
 
     unflag(&temp, "partial");
     unflag(&temp, "hold");
     listed(&mut app).await;
-    assert!(app.list.rows_unsure().is_none());
+    assert!(app.lists.shown().rows_unsure().is_none());
 }
 
 #[tokio::test]
@@ -483,18 +500,21 @@ async fn going_back_restores_the_filter_its_var_and_its_rows() {
     listed(&mut app).await;
     run_named(&mut app, "away");
     assert_eq!(
-        (app.list.view().config.name.as_str(), app.list.filter_text()),
+        (
+            app.lists.shown().view().config.name.as_str(),
+            app.lists.shown().filter_text()
+        ),
         ("w", "")
     );
 
     app.go_back();
-    assert_eq!(app.list.filter_text(), "a");
+    assert_eq!(app.lists.shown().filter_text(), "a");
     press(&mut app, KeyCode::Char('='));
     assert_eq!(app.typed(), Some("a"));
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.list.filter_text(), "a");
+    assert_eq!(app.lists.shown().filter_text(), "a");
     assert_eq!(shown(&app), ["ant", "cat"]);
-    assert!(!app.list.view().listing && app.list.rows_unsure().is_none());
+    assert!(!app.lists.shown().view().listing && app.lists.shown().rows_unsure().is_none());
     assert_eq!(filters(&temp), ["[]", "[a]"]);
 
     // A listing left running finishes while away.
@@ -507,8 +527,11 @@ async fn going_back_restores_the_filter_its_var_and_its_rows() {
     })
     .await;
     app.go_back();
-    assert_eq!((app.list.filter_text(), shown(&app)), ("b", vec!["bee"]));
-    assert!(app.list.rows_unsure().is_none());
+    assert_eq!(
+        (app.lists.shown().filter_text(), shown(&app)),
+        ("b", vec!["bee"])
+    );
+    assert!(app.lists.shown().rows_unsure().is_none());
 }
 
 #[tokio::test]
@@ -517,7 +540,10 @@ async fn a_view_opened_with_a_filter_follows_what_the_var_holds_now() {
     open(&mut app).await;
     run_named(&mut app, "narrow");
     listed(&mut app).await;
-    assert_eq!((app.list.filter_text(), shown(&app)), ("b", vec!["bee"]));
+    assert_eq!(
+        (app.lists.shown().filter_text(), shown(&app)),
+        ("b", vec!["bee"])
+    );
     assert_eq!(
         ui::bar::view_title(&app, 1),
         "v · 1",
@@ -532,15 +558,18 @@ async fn a_view_opened_with_a_filter_follows_what_the_var_holds_now() {
     // Asking for the same again brings its filter back.
     run_named(&mut app, "narrow");
     listed(&mut app).await;
-    assert_eq!((app.list.filter_text(), shown(&app)), ("b", vec!["bee"]));
+    assert_eq!(
+        (app.lists.shown().filter_text(), shown(&app)),
+        ("b", vec!["bee"])
+    );
     assert_eq!(filters(&temp), ["[]", "[b]", "[c]", "[b]"]);
 
     // Back returns with the filter as it is now, and none of it goes along.
     filter_by(&mut app, "c");
     run_named(&mut app, "away");
-    assert!(app.list.view().args.is_empty());
+    assert!(app.lists.shown().view().args.is_empty());
     app.go_back();
-    assert_eq!(app.list.filter_text(), "c");
+    assert_eq!(app.lists.shown().filter_text(), "c");
 }
 
 /// An app on a view of `ant`, `bee`, and `cat`, with these lines of
@@ -558,9 +587,9 @@ pub(super) fn timed_app(global: &str, view: &str) -> App {
     for name in ["ant", "bee", "cat"] {
         let mut item = Item::new(name);
         item.set_value("name", serde_json::Value::String(name.into()));
-        app.list.view_mut().upsert_item(item);
+        app.lists.shown_mut().view_mut().upsert_item(item);
     }
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
     app
 }
 
@@ -593,20 +622,23 @@ fn on_enter_nothing_follows_the_typed_text_until_enter() {
     press(&mut app, KeyCode::Char(' '));
     type_keys(&mut app, "=be");
     assert!(app.filter_unapplied());
-    assert_eq!(app.list.filter_text(), "");
+    assert_eq!(app.lists.shown().filter_text(), "");
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
-    assert_eq!(app.list.targets(RunOn::Matching).len(), 3);
-    assert_eq!(app.list.hidden_selected(), 0);
+    assert_eq!(app.lists.shown().targets(RunOn::Matching).len(), 3);
+    assert_eq!(app.lists.shown().hidden_selected(), 0);
     assert_eq!(app.next_wake(), None);
     // Nothing is due, however long it's left.
     app.apply_due_filter();
-    assert_eq!(app.list.filter_text(), "");
+    assert_eq!(app.lists.shown().filter_text(), "");
 
     press(&mut app, KeyCode::Enter);
-    assert_eq!((app.filtering(), app.list.filter_text()), (false, "be"));
+    assert_eq!(
+        (app.filtering(), app.lists.shown().filter_text()),
+        (false, "be")
+    );
     assert_eq!(shown(&app), ["bee"]);
-    assert_eq!(app.list.targets(RunOn::Matching).len(), 1);
-    assert_eq!(app.list.hidden_selected(), 1);
+    assert_eq!(app.lists.shown().targets(RunOn::Matching).len(), 1);
+    assert_eq!(app.lists.shown().hidden_selected(), 1);
 
     // Emptying the prompt shows the rest only on Enter.
     press(&mut app, KeyCode::Char('='));
@@ -685,10 +717,10 @@ fn the_session_toggle_wins_over_every_view() {
     assert_eq!(shown(&app).len(), 3);
     press(&mut app, KeyCode::Enter);
 
-    app.list.view_mut().config_mut().filter_on = Some(FilterOn::Change);
+    app.lists.shown_mut().view_mut().config_mut().filter_on = Some(FilterOn::Change);
     assert_eq!(app.filter_on(), FilterOn::Enter);
     app.dispatch_action(Action::ToggleFilterOn);
-    app.list.view_mut().config_mut().filter_on = Some(FilterOn::Enter);
+    app.lists.shown_mut().view_mut().config_mut().filter_on = Some(FilterOn::Enter);
     assert_eq!(app.filter_on(), FilterOn::Change);
 }
 
@@ -720,7 +752,10 @@ fn text_changed_by_a_paste_of_nothing_is_still_a_change() {
     // Pasting with nothing yanked only deletes what is selected.
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
     app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
-    assert_eq!((app.typed(), app.list.filter_text()), (Some("bee"), "bee"));
+    assert_eq!(
+        (app.typed(), app.lists.shown().filter_text()),
+        (Some("bee"), "bee")
+    );
     assert_eq!(shown(&app), ["bee"]);
 }
 
@@ -728,7 +763,7 @@ fn text_changed_by_a_paste_of_nothing_is_still_a_change() {
 async fn a_reload_follows_the_applied_filter_and_keeps_the_typed_text() {
     let (mut app, temp) = file_app("ant\nbee\ncat\n");
     finish_list(&mut app).await;
-    app.list.view_mut().config_mut().filter_on = Some(FilterOn::Enter);
+    app.lists.shown_mut().view_mut().config_mut().filter_on = Some(FilterOn::Enter);
     app.dispatch_action(Action::Filter);
     type_keys(&mut app, "a");
     press(&mut app, KeyCode::Enter);
@@ -736,11 +771,14 @@ async fn a_reload_follows_the_applied_filter_and_keeps_the_typed_text() {
     type_keys(&mut app, "n");
 
     std::fs::write(temp.path().join("list"), "ant\nbee\ncow\nyak\n").unwrap();
-    app.list.load();
+    app.lists.shown_mut().load();
     finish_list(&mut app).await;
 
     assert_eq!(shown(&app), ["ant", "yak"]);
-    assert_eq!((app.typed(), app.list.filter_text()), (Some("an"), "a"));
+    assert_eq!(
+        (app.typed(), app.lists.shown().filter_text()),
+        (Some("an"), "a")
+    );
     assert!(app.filtering());
 }
 
@@ -764,7 +802,7 @@ async fn enter_and_escape_end_a_debounce_at_once() {
     press(&mut app, KeyCode::Char('='));
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Esc);
-    assert_eq!((app.list.filter_text(), app.typed()), ("", None));
+    assert_eq!((app.lists.shown().filter_text(), app.typed()), ("", None));
     assert_eq!(shown(&app).len(), 3);
     assert_eq!(app.next_wake(), None);
     pass(&mut app, 1000).await;
@@ -780,9 +818,9 @@ async fn leaving_a_view_drops_the_filter_waiting_to_apply() {
     type_keys(&mut app, "=zz");
     app.open_view("other");
     // The wait is the prompt's, so it goes with it.
-    assert_eq!((app.typed(), app.list.filter_text()), (None, ""));
+    assert_eq!((app.typed(), app.lists.shown().filter_text()), (None, ""));
     app.go_back();
-    assert_eq!((app.typed(), app.list.filter_text()), (None, ""));
+    assert_eq!((app.typed(), app.lists.shown().filter_text()), (None, ""));
 }
 
 #[tokio::test]
@@ -791,10 +829,10 @@ async fn a_startup_filter_applies_at_once_in_every_mode() {
         let config = Config::with_views(&format!("{global}\n"), &[("v", "default_action = \"go\"\n[list]\ncommand = \"echo ant; echo bee\"\n[actions.go]\nrun = \"true\"\nmode = \"handoff\"\n")])
         .unwrap();
         let mut app = App::new(config, None, Some("be".into()));
-        app.list.load();
+        app.lists.shown_mut().load();
         wait_for_lists(&mut app).await;
         assert_eq!(shown(&app), ["bee"]);
-        assert_eq!(app.list.filter_text(), "be");
+        assert_eq!(app.lists.shown().filter_text(), "be");
 
         // Which is what the single match's action goes by.
         let handoff = tempfile::NamedTempFile::new().unwrap();
@@ -810,13 +848,16 @@ fn clearing_the_filter_keeps_the_current_item() {
     type_keys(&mut app, "three");
     press(&mut app, KeyCode::Enter);
     assert_eq!(shown(&app), ["three"]);
-    assert_eq!(app.list.view().items[app.list.list_selected()].id, "three");
+    assert_eq!(
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
+        "three"
+    );
 
     press(&mut app, KeyCode::Esc);
-    assert_eq!(app.list.filter_text(), "");
+    assert_eq!(app.lists.shown().filter_text(), "");
     assert_eq!(shown(&app), ["one", "two", "three"]);
     assert_eq!(
-        app.list.view().items[app.list.list_selected()].id,
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
         "three",
         "the cursor stays on the item chosen through the filter"
     );
@@ -826,13 +867,22 @@ fn clearing_the_filter_keeps_the_current_item() {
 fn clearing_without_a_filter_leaves_the_cursor_where_it_is() {
     let mut app = searchable_app(&["one", "two", "three"]);
     press(&mut app, KeyCode::Char('j'));
-    assert_eq!(app.list.view().items[app.list.list_selected()].id, "two");
+    assert_eq!(
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
+        "two"
+    );
 
     press(&mut app, KeyCode::Esc);
-    assert_eq!(app.list.view().items[app.list.list_selected()].id, "two");
+    assert_eq!(
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
+        "two"
+    );
 
-    app.list.clear_filter();
-    assert_eq!(app.list.view().items[app.list.list_selected()].id, "two");
+    app.lists.shown_mut().clear_filter();
+    assert_eq!(
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
+        "two"
+    );
 }
 
 #[test]
@@ -845,25 +895,45 @@ fn escape_and_ctrl_c_clear_filter_and_search() {
         press(app, KeyCode::Char('/'));
         type_keys(app, "o");
         press(app, KeyCode::Enter);
-        assert_eq!((app.list.filter_text(), app.list.search_text()), ("t", "o"));
+        assert_eq!(
+            (
+                app.lists.shown().filter_text(),
+                app.lists.shown().search_text()
+            ),
+            ("t", "o")
+        );
     };
 
     set_both(&mut app);
     press(&mut app, KeyCode::Esc);
-    assert_eq!((app.list.filter_text(), app.list.search_text()), ("", ""));
+    assert_eq!(
+        (
+            app.lists.shown().filter_text(),
+            app.lists.shown().search_text()
+        ),
+        ("", "")
+    );
 
     set_both(&mut app);
     ctrl(&mut app, 'c');
-    assert_eq!((app.list.filter_text(), app.list.search_text()), ("", ""));
+    assert_eq!(
+        (
+            app.lists.shown().filter_text(),
+            app.lists.shown().search_text()
+        ),
+        ("", "")
+    );
 }
 
 #[test]
 fn clear_filter_and_clear_search_actions_only_clear_their_own_state() {
     let mut app = searchable_app(&["one", "two", "three"]);
-    app.list
+    app.lists
+        .shown_mut()
         .keymap_mut()
         .insert(Key::from(KeyCode::Char('x')), Action::ClearFilter);
-    app.list
+    app.lists
+        .shown_mut()
         .keymap_mut()
         .insert(Key::from(KeyCode::Char('y')), Action::ClearSearch);
     let set_both = |app: &mut App| {
@@ -877,34 +947,49 @@ fn clear_filter_and_clear_search_actions_only_clear_their_own_state() {
 
     set_both(&mut app);
     press(&mut app, KeyCode::Char('x'));
-    assert_eq!((app.list.filter_text(), app.list.search_text()), ("", "o"));
+    assert_eq!(
+        (
+            app.lists.shown().filter_text(),
+            app.lists.shown().search_text()
+        ),
+        ("", "o")
+    );
 
     set_both(&mut app);
     press(&mut app, KeyCode::Char('y'));
-    assert_eq!((app.list.filter_text(), app.list.search_text()), ("t", ""));
+    assert_eq!(
+        (
+            app.lists.shown().filter_text(),
+            app.lists.shown().search_text()
+        ),
+        ("t", "")
+    );
 }
 
 #[test]
 fn typing_a_filter_keeps_the_cursor_while_the_current_item_matches() {
     let mut app = searchable_app(&["alpha", "beta", "omega"]);
     press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('j')]);
-    assert_eq!(app.list.view().items[app.list.list_selected()].id, "omega");
+    assert_eq!(
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
+        "omega"
+    );
 
     press(&mut app, KeyCode::Char('='));
     type_keys(&mut app, "a");
 
-    assert_eq!(app.list.filter_text(), "a", "all three match");
+    assert_eq!(app.lists.shown().filter_text(), "a", "all three match");
     assert_eq!(
-        app.list.view().items[app.list.list_selected()].id,
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
         "omega",
         "the cursor stays on the matching current item"
     );
 
     press(&mut app, KeyCode::Backspace);
     type_keys(&mut app, "ph");
-    assert_eq!(app.list.filter_text(), "ph");
+    assert_eq!(app.lists.shown().filter_text(), "ph");
     assert_eq!(
-        app.list.view().items[app.list.list_selected()].id,
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
         "alpha",
         "only alpha matches, so the cursor moves to it"
     );
@@ -914,12 +999,18 @@ fn typing_a_filter_keeps_the_cursor_while_the_current_item_matches() {
 fn opening_the_filter_prompt_keeps_the_cursor_in_place() {
     let mut app = searchable_app(&["one", "two", "three"]);
     press(&mut app, KeyCode::Char('j'));
-    assert_eq!(app.list.view().items[app.list.list_selected()].id, "two");
+    assert_eq!(
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
+        "two"
+    );
 
     press(&mut app, KeyCode::Char('='));
 
     assert!(app.filtering());
-    assert_eq!(app.list.view().items[app.list.list_selected()].id, "two");
+    assert_eq!(
+        app.lists.shown().view().items[app.lists.shown().list_selected()].id,
+        "two"
+    );
 }
 
 #[test]
@@ -958,7 +1049,7 @@ async fn a_list_that_cant_start_as_the_prompt_closes_opens_the_log() {
 #[test]
 fn the_title_counts_shown_of_all_while_a_filter_is_typed() {
     let mut app = searchable_app(&["one", "two"]);
-    let count = |app: &App| ui::bar::view_title(app, app.list.filtered_indices().len());
+    let count = |app: &App| ui::bar::view_title(app, app.lists.shown().filtered_indices().len());
     let listed = count(&app);
 
     press(&mut app, KeyCode::Char('='));
@@ -980,14 +1071,14 @@ fn filter_preserves_text_on_second_key() {
         ("gamma", "/code/gamma"),
     ]);
     app.set_filter("alpha");
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
 
     let key = KeyEvent::new(KeyCode::Char('='), crossterm::event::KeyModifiers::NONE);
     app.handle_key(key);
 
     assert!(app.filtering(), "should enter filtering mode");
     assert_eq!(
-        app.list.filter_text(),
+        app.lists.shown().filter_text(),
         "alpha",
         "filter text should be preserved"
     );
@@ -998,9 +1089,12 @@ fn the_filter_prompt_moves_through_the_list_and_enter_runs_nothing() {
     let filter = r#""=" = "filter""#;
     let (mut app, temp) = details_app_with("true", "true", None, filter);
     for name in ["ant", "bee", "cat"] {
-        app.list.view_mut().upsert_item(Item::new(name));
+        app.lists
+            .shown_mut()
+            .view_mut()
+            .upsert_item(Item::new(name));
     }
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
 
     press(&mut app, KeyCode::Char('='));
     press(&mut app, KeyCode::Down);
@@ -1013,7 +1107,10 @@ fn the_filter_prompt_moves_through_the_list_and_enter_runs_nothing() {
     press(&mut app, KeyCode::Up);
     assert_eq!(current(&app), "ant");
     press(&mut app, KeyCode::Down);
-    assert_eq!((app.typed(), app.list.filter_text()), (Some(""), ""));
+    assert_eq!(
+        (app.typed(), app.lists.shown().filter_text()),
+        (Some(""), "")
+    );
 
     press(&mut app, KeyCode::Enter);
     assert_eq!((current(&app), app.typed()), ("bee", None));
@@ -1035,7 +1132,10 @@ fn a_row_moved_to_is_kept_while_it_matches_and_when_the_filter_is_cleared() {
     press(&mut app, KeyCode::Backspace);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Esc);
-    assert_eq!((current(&app), app.list.filter_text()), ("bee", ""));
+    assert_eq!(
+        (current(&app), app.lists.shown().filter_text()),
+        ("bee", "")
+    );
 }
 
 #[test]
@@ -1052,7 +1152,7 @@ fn moving_with_no_rows_shown_keeps_the_cursors_item() {
             press(&mut app, KeyCode::Enter);
             type_keys(&mut app, "jk=");
         }
-        assert!(app.list.current_item().is_none());
+        assert!(app.lists.shown().current_item().is_none());
         press(&mut app, KeyCode::Backspace);
         press(&mut app, KeyCode::Backspace);
         assert_eq!(current(&app), "bee", "at the prompt: {at_prompt}");
@@ -1066,7 +1166,7 @@ async fn moving_before_any_row_has_come_leaves_the_cursor_following_the_top() {
             while [ ! -e "$dir/first" ]; do sleep 0.01; done; echo xab
             while [ ! -e "$dir/second" ]; do sleep 0.01; done; echo ab"#;
         let (mut app, temp) = list_app_with(list, "", "");
-        app.list.load();
+        app.lists.shown_mut().load();
         type_keys(&mut app, "=ab");
         if at_prompt {
             press(&mut app, KeyCode::Down);
@@ -1109,7 +1209,7 @@ fn on_enter_the_keys_move_among_the_rows_shown() {
     press(&mut app, KeyCode::Down);
     assert_eq!((current(&app), shown(&app).len()), ("bee", 3));
     ctrl(&mut app, 'm');
-    assert_eq!((app.typed(), app.list.filter_text()), (None, "t"));
+    assert_eq!((app.typed(), app.lists.shown().filter_text()), (None, "t"));
     assert_eq!(current(&app), "ant");
 
     press(&mut app, KeyCode::Char('='));
@@ -1123,7 +1223,7 @@ async fn a_row_moved_to_at_the_prompt_is_kept_as_better_matches_stream_in() {
     for moved in [false, true] {
         let list = r#"echo xab; echo xxab; while [ ! -e "$dir/go" ]; do sleep 0.01; done; echo ab"#;
         let (mut app, temp) = list_app_with(list, "", "");
-        app.list.load();
+        app.lists.shown_mut().load();
         loaded(&mut app, 2).await;
         type_keys(&mut app, "=ab");
         if moved {
@@ -1144,11 +1244,11 @@ const BEST_LAST: &str =
 #[tokio::test]
 async fn a_list_filtered_from_the_start_shows_no_rows_until_it_has_ended() {
     let (mut app, temp) = list_app_with(BEST_LAST, "", "");
-    app.list.start_with_filter("ab".into());
-    app.list.load();
+    app.lists.shown_mut().start_with_filter("ab".into());
+    app.lists.shown_mut().load();
     loaded(&mut app, 2).await;
     assert!(shown(&app).is_empty());
-    assert!(app.list.loading());
+    assert!(app.lists.shown().loading());
 
     // Another filter still ranks them.
     filter_by(&mut app, "xab");
@@ -1163,18 +1263,18 @@ async fn a_list_filtered_from_the_start_shows_no_rows_until_it_has_ended() {
 #[tokio::test]
 async fn clearing_the_filter_of_an_unsorted_list_shows_what_has_come() {
     let (mut app, _temp) = list_app_with(BEST_LAST, "", "");
-    app.list.start_with_filter("ab".into());
-    app.list.load();
+    app.lists.shown_mut().start_with_filter("ab".into());
+    app.lists.shown_mut().load();
     loaded(&mut app, 2).await;
 
-    app.list.clear_filter();
+    app.lists.shown_mut().clear_filter();
     assert_eq!(shown(&app), ["xab", "xxab"]);
 }
 
 #[tokio::test]
 async fn a_filter_typed_while_an_unsorted_list_loads_hides_no_rows() {
     let (mut app, _temp) = list_app_with(BEST_LAST, "", "");
-    app.list.load();
+    app.lists.shown_mut().load();
     loaded(&mut app, 2).await;
 
     type_keys(&mut app, "=ab");
@@ -1185,13 +1285,13 @@ async fn a_filter_typed_while_an_unsorted_list_loads_hides_no_rows() {
 async fn a_filter_typed_or_cleared_while_a_sorted_view_waits_shows_no_rows() {
     let sort = "default_sort = \"name\"\nsorts.name = { field = \"name\" }";
     let (mut app, _temp) = list_app_with(BEST_LAST, sort, "");
-    app.list.load();
+    app.lists.shown_mut().load();
     loaded(&mut app, 2).await;
 
     type_keys(&mut app, "=ab");
     assert!(shown(&app).is_empty());
     press(&mut app, KeyCode::Enter);
-    app.list.clear_filter();
+    app.lists.shown_mut().clear_filter();
     assert!(shown(&app).is_empty());
 }
 
@@ -1200,7 +1300,7 @@ async fn a_filter_typed_before_an_unsorted_lists_first_row_waits_for_the_list() 
     let list = r#"while [ ! -e "$dir/go" ]; do sleep 0.01; done; echo xab
 while [ -e "$dir/hold" ]; do sleep 0.01; done; echo ab"#;
     let (mut app, temp) = list_app_with(list, "", "");
-    app.list.load();
+    app.lists.shown_mut().load();
 
     type_keys(&mut app, "=ab");
     flag(&temp, "hold");

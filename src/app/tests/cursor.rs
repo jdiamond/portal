@@ -79,7 +79,11 @@ const THREE: &str = "charlie\nalpha\nbravo\n";
 const FOUR_NOW: &str = "charlie\nalpha\nbravo\naardvark\n";
 
 fn under_cursor(app: &App) -> &str {
-    &app.list.current_item().expect("the cursor is on a row").id
+    &app.lists
+        .shown()
+        .current_item()
+        .expect("the cursor is on a row")
+        .id
 }
 
 /// List again with a new top row, and say where that leaves the cursor.
@@ -190,7 +194,7 @@ async fn a_list_that_was_emptied_is_followed_from_the_top_again() {
     let (mut app, temp) = listed_names(THREE).await;
     press(&mut app, KeyCode::Char('j'));
     reload_with(&mut app, &temp, "").await;
-    assert!(app.list.view().items.is_empty());
+    assert!(app.lists.shown().view().items.is_empty());
     reload_with(&mut app, &temp, THREE).await;
     assert_eq!(under_cursor(&app), "alpha");
 }
@@ -294,7 +298,7 @@ async fn a_new_order_puts_a_cursor_left_on_a_hidden_row_back_on_one_that_shows()
     type_keys(&mut app, "=an");
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Char('j'));
-    app.list.rows_mut().put(2);
+    app.lists.shown_mut().rows_mut().put(2);
     press(&mut app, KeyCode::Char('s'));
     assert_eq!(under_cursor(&app), "1", "the top row");
 }
@@ -313,7 +317,7 @@ async fn a_view_come_back_to_leaves_a_cursor_that_is_not_held_where_it_was() {
     type_keys(&mut app, "[");
 
     assert_eq!(under_cursor(&app), "alpha");
-    assert!(!app.list.rows().is_held());
+    assert!(!app.lists.shown().rows().is_held());
 }
 
 #[tokio::test]
@@ -324,17 +328,20 @@ async fn a_view_come_back_to_has_its_search_and_column_widths() {
     type_keys(&mut app, "br");
     press(&mut app, KeyCode::Enter);
     // As a row scrolled past would have left them.
-    app.list.widest_content(vec![30]);
+    app.lists.shown().widest_content(vec![30]);
 
     type_keys(&mut app, "l");
     wait_for_lists(&mut app).await;
-    assert_eq!(app.list.search_text(), "");
+    assert_eq!(app.lists.shown().search_text(), "");
     type_keys(&mut app, "[");
 
-    assert_eq!(app.list.search_text(), "br");
-    assert_eq!(app.list.search_direction(), SearchDirection::Backward);
+    assert_eq!(app.lists.shown().search_text(), "br");
+    assert_eq!(
+        app.lists.shown().search_direction(),
+        SearchDirection::Backward
+    );
     assert_eq!(under_cursor(&app), "bravo");
-    assert_eq!(app.list.widest_content(vec![1]), [30]);
+    assert_eq!(app.lists.shown().widest_content(vec![1]), [30]);
 }
 
 #[tokio::test]
@@ -349,13 +356,13 @@ async fn a_search_still_being_typed_stays_as_far_as_it_got_when_the_view_changes
     type_keys(&mut app, "[");
 
     assert!(app.prompt().is_none());
-    assert_eq!(app.list.search_text(), "br");
+    assert_eq!(app.lists.shown().search_text(), "br");
     assert_eq!(under_cursor(&app), "bravo");
     // The next search starts from here, and not from where that one did.
     type_keys(&mut app, "/");
     press(&mut app, KeyCode::Esc);
     assert_eq!(under_cursor(&app), "bravo");
-    assert_eq!(app.list.search_text(), "br");
+    assert_eq!(app.lists.shown().search_text(), "br");
 }
 
 #[tokio::test]
@@ -373,14 +380,14 @@ async fn a_reload_that_ends_while_away_and_drops_the_cursors_row_keeps_its_place
     type_keys(&mut app, "[");
 
     assert_eq!(under_cursor(&app), "charlie", "the second row still");
-    assert!(app.list.rows().is_held());
+    assert!(app.lists.shown().rows().is_held());
 }
 
 #[tokio::test]
 async fn rows_that_arrive_off_screen_are_placed_once_the_view_is_shown() {
     let (mut app, temp) = names_app(THREE, "");
     flag(&temp, "hold");
-    app.list.load();
+    app.lists.shown_mut().load();
     type_keys(&mut app, "l");
     unflag(&temp, "hold");
     wait_for_lists(&mut app).await;
@@ -392,7 +399,7 @@ async fn rows_that_arrive_off_screen_are_placed_once_the_view_is_shown() {
     type_keys(&mut app, "[");
     assert_eq!(shown(&app), ["alpha", "bravo", "charlie"]);
     assert_eq!(under_cursor(&app), "alpha", "following the top row");
-    assert!(!app.list.rows().is_held());
+    assert!(!app.lists.shown().rows().is_held());
 }
 
 /// A view that goes to another with `c` to be selected. That one lists once
@@ -444,7 +451,7 @@ async fn a_filter_typed_before_c_came_and_cleared(app: &mut App, temp: &tempfile
     flag(temp, "end");
     type_keys(app, "l=zz");
     unflag(temp, "hold");
-    drain_until(app, |app| app.list.view().items.len() == 3).await;
+    drain_until(app, |app| app.lists.shown().view().items.len() == 3).await;
     press(app, KeyCode::Backspace);
     press(app, KeyCode::Backspace);
     press(app, KeyCode::Enter);

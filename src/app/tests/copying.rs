@@ -45,11 +45,11 @@ copy_list = { copy = '{item.tags}' }
 async fn started_copy_app() -> (App, Arc<std::sync::Mutex<Vec<String>>>) {
     let (mut app, copied) = copy_app();
     finish_list(&mut app).await;
-    let item = &mut app.list.view_mut().items[0];
+    let item = &mut app.lists.shown_mut().view_mut().items[0];
     item.set_value("branch", serde_json::Value::String("feature/x".into()));
     item.set_value("count", serde_json::Value::from(41));
     item.set_value("tags", serde_json::Value::from(vec!["a"]));
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
     (app, copied)
 }
 
@@ -66,7 +66,7 @@ async fn copy_action_evaluates_item_vars_and_args_and_shows_notice() {
     assert!(app.errors.is_empty());
 
     // What the view was opened with stands in for the var's default.
-    app.list.view_mut().args = vec![("prefix".into(), "origin/".into())];
+    app.lists.shown_mut().view_mut().args = vec![("prefix".into(), "origin/".into())];
     press(&mut app, KeyCode::Char('y'));
     assert_eq!(copied.lock().unwrap()[1], "origin/feature/x");
 

@@ -29,6 +29,7 @@ use crate::keymap::{
 };
 use crate::list::{List, Look, News, ROWS_OUTDATED, ROWS_PARTIAL};
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
+use crate::open_lists::OpenLists;
 use crate::popups::{Confirm, Popup, Popups};
 use crate::process::Foreground;
 use crate::prompt::{Prompt, PromptOutcome, one_line};
@@ -65,8 +66,8 @@ pub struct App {
     /// Whether the theme in use came from `--theme` and not the config.
     theme_from_cli: bool,
     theme_before_picker: Option<String>,
-    /// The view on screen.
-    pub(crate) list: List,
+    /// The open views, which has the one on screen.
+    pub(crate) lists: OpenLists,
     /// The views kept besides that: each opened view as it was left, and
     /// whatever history leads back to.
     other_lists: Vec<List>,
@@ -130,7 +131,7 @@ impl App {
             theme_name,
             theme_from_cli,
             theme_before_picker: None,
-            list,
+            lists: OpenLists::new(list),
             other_lists: Vec::new(),
             configs,
             back: Vec::new(),
@@ -180,7 +181,7 @@ impl App {
     /// setting, else the config's, else as it is typed.
     fn filter_on(&self) -> FilterOn {
         self.session_filter_on
-            .or(self.list.view().config.filter_on)
+            .or(self.lists.shown().view().config.filter_on)
             .or(self.config.filter_on)
             .unwrap_or_default()
     }
@@ -193,13 +194,14 @@ impl App {
     /// How long typing pauses before the filter applies as you type.
     fn filter_debounce(&self) -> Duration {
         let milliseconds = self
-            .list
+            .lists
+            .shown()
             .view()
             .config
             .filter_debounce
             .or(self.config.filter_debounce);
         // Running the list command for every key is worth a pause by itself.
-        let unset = match self.list.view().filter_var() {
+        let unset = match self.lists.shown().view().filter_var() {
             Some(_) => LIST_FILTER_DEBOUNCE_MS,
             None => 0,
         };
@@ -208,7 +210,8 @@ impl App {
 
     /// The typed filter changed: apply it now, later, or leave it for `Enter`.
     fn filter_edited(&mut self, text: &str) {
-        let follows = self.filter_on() == FilterOn::Change && text != self.list.filter_text();
+        let follows =
+            self.filter_on() == FilterOn::Change && text != self.lists.shown().filter_text();
         if follows && self.filter_debounce().is_zero() {
             self.apply_filter(text);
         } else if let Some(prompt) = &mut self.prompt {
@@ -229,7 +232,8 @@ impl App {
 
     /// How the table is framed: the view's choice, else the config's.
     pub(crate) fn border(&self) -> crate::config::Border {
-        self.list
+        self.lists
+            .shown()
             .view()
             .config
             .table
@@ -246,12 +250,12 @@ impl App {
     /// handoff startup action without starting the TUI.
     pub async fn run(&mut self) -> Result<()> {
         // Other views wait until they are first shown.
-        self.list.load();
+        self.lists.shown_mut().load();
         self.await_direct_jump().await;
         if self.jump_to_only_match() {
             return Ok(());
         }
-        self.list.hold_back();
+        self.lists.shown_mut().hold_back();
 
         let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
         // Before `ratatui::init`, whose panic hook restores what it set and then
@@ -275,12 +279,12 @@ impl App {
         if self.no_startup_actions || self.config.disable_startup_single_match_action {
             return None;
         }
-        match &self.list.view().config.startup_single_match_action {
+        match &self.lists.shown().view().config.startup_single_match_action {
             Some(ViewStartupAction::Disabled) => None,
             Some(ViewStartupAction::Action(name)) => Some(name),
             None => match self.config.startup_single_match_action {
                 Some(false) => None,
-                Some(true) | None => self.list.view().config.default_action.as_deref(),
+                Some(true) | None => self.lists.shown().view().config.default_action.as_deref(),
             },
         }
     }
@@ -289,7 +293,7 @@ impl App {
     /// unconfirmed handoff commands are safe to run without showing anything.
     fn jump_action(&self) -> Option<CommandConfig> {
         let name = self.startup_action_name()?;
-        match &self.list.view().config.actions.get(name)?.does {
+        match &self.lists.shown().view().config.actions.get(name)?.does {
             Does::Run(command)
                 if command.mode == ShellMode::Handoff && command.confirm.is_none() =>
             {
@@ -302,16 +306,16 @@ impl App {
     /// Whether the initial filter settled on one item and jumped to it.
     fn jump_to_only_match(&mut self) -> bool {
         if !self.startup_filter
-            || self.list.rows_unsure().is_some()
+            || self.lists.shown().rows_unsure().is_some()
             || self.popups.error_log().is_some()
-            || self.list.filtered_indices().len() != 1
+            || self.lists.shown().filtered_indices().len() != 1
         {
             return false;
         }
         let Some(action) = self.jump_action() else {
             return false;
         };
-        self.list.put_on_first_row();
+        self.lists.shown_mut().put_on_first_row();
         self.run_command(&action);
         !self.running
     }
@@ -371,7 +375,7 @@ impl App {
             self.collect_reports();
             // Now that the rows on screen are known, more may be wanted, so
             // there is another turn to come. A key goes first.
-            self.list.view().wake.wake();
+            self.lists.shown().view().wake.wake();
         }
         self.wait_for_something(events).await
     }
@@ -385,7 +389,7 @@ impl App {
         S: Stream<Item = std::io::Result<Event>> + Unpin,
     {
         let deadline = self.next_wake();
-        let wake = self.list.view().wake.clone();
+        let wake = self.lists.shown().view().wake.clone();
         tokio::select! {
             biased;
             event = events.next() => match event {
@@ -415,8 +419,11 @@ impl App {
         let mut soonest: Option<Duration> = None;
         let mut by = |wait: Duration| soonest = Some(soonest.map_or(wait, |s| s.min(wait)));
 
-        let busy = self.list.view().is_busy();
-        if self.list.loading() || busy || self.list.view().scoring_name().is_some() {
+        let busy = self.lists.shown().view().is_busy();
+        if self.lists.shown().loading()
+            || busy
+            || self.lists.shown().view().scoring_name().is_some()
+        {
             let now = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -425,9 +432,9 @@ impl App {
                 SPINNER_STEP_MS - now % SPINNER_STEP_MS,
             ));
         }
-        if !self.list.loading()
+        if !self.lists.shown().loading()
             && !busy
-            && let Some(done_at) = self.list.view().operations_done_at
+            && let Some(done_at) = self.lists.shown().view().operations_done_at
         {
             let elapsed = SystemTime::now()
                 .duration_since(done_at)
@@ -441,7 +448,7 @@ impl App {
         {
             by(left);
         }
-        if let Some((_, Some(since))) = &self.list.view().lost_selected
+        if let Some((_, Some(since))) = &self.lists.shown().view().lost_selected
             && let Some(left) = self.notice_duration().checked_sub(since.elapsed())
         {
             by(left);
@@ -468,7 +475,7 @@ impl App {
     /// a command, or an error, each of which says so.
     fn take_redraw(&mut self) -> bool {
         // A notice of rows lost has its time from when its view is on screen.
-        self.list.see_lost_selected();
+        self.lists.shown_mut().see_lost_selected();
         let bars = ui::bar::contents(self);
         let changed = std::mem::take(&mut self.redraw) || bars != self.drawn_bars;
         self.drawn_bars = bars;
@@ -481,13 +488,13 @@ impl App {
         if !self.startup_filter || self.jump_action().is_none() {
             return;
         }
-        let wake = self.list.view().wake.clone();
-        while self.list.view().listing && self.list.filtered_indices().len() < 2 {
+        let wake = self.lists.shown().view().wake.clone();
+        while self.lists.shown().view().listing && self.lists.shown().filtered_indices().len() < 2 {
             // Each item listed wakes this.
             wake.woken().await;
             self.drain_status();
             // Nothing is on screen, so these can't be seen to move.
-            self.list.place_unplaced();
+            self.lists.shown_mut().place_unplaced();
         }
     }
 
@@ -496,7 +503,7 @@ impl App {
     /// none left to start, a run of commands may be over.
     fn schedule_details(&mut self) {
         // Not while loading, after which there may be more to run.
-        if self.start_details() || self.list.loading() {
+        if self.start_details() || self.lists.shown().loading() {
             return;
         }
         for list in self.lists_mut() {
@@ -506,7 +513,7 @@ impl App {
 
     /// Start the next details commands, returning whether there were any to.
     fn start_details(&mut self) -> bool {
-        let Some(errors) = self.list.start_details() else {
+        let Some(errors) = self.lists.shown_mut().start_details() else {
             return false;
         };
         // Rows show a placeholder while their details are fetched.
@@ -519,17 +526,17 @@ impl App {
 
     /// The view on screen and the others.
     fn lists(&self) -> impl Iterator<Item = &List> {
-        std::iter::once(&self.list).chain(&self.other_lists)
+        std::iter::once(self.lists.shown()).chain(&self.other_lists)
     }
 
     fn lists_mut(&mut self) -> impl Iterator<Item = &mut List> {
-        std::iter::once(&mut self.list).chain(&mut self.other_lists)
+        std::iter::once(self.lists.shown_mut()).chain(&mut self.other_lists)
     }
 
     /// An action's command for each of these rows. What can't be worked out
     /// is reported.
     fn row_commands(&mut self, action: &CommandConfig, indices: &[usize]) -> commands::RowCommands {
-        let mut made = self.list.row_commands(action, indices);
+        let mut made = self.lists.shown_mut().row_commands(action, indices);
         for (name, message) in std::mem::take(&mut made.errors) {
             self.push_error(name, message);
         }
@@ -541,7 +548,7 @@ impl App {
         for (name, message) in ran.errors {
             self.push_error(name, message);
         }
-        self.list.refresh_after(ran.refresh, ran.ids);
+        self.lists.shown_mut().refresh_after(ran.refresh, ran.ids);
         if let Some(invalidation) = ran.invalidation {
             self.invalidate(invalidation);
         }
@@ -575,13 +582,13 @@ impl App {
         let (message, since) = self.notice.as_ref()?;
         // Nothing is left to explain once the rows are all there.
         let explains = [ROWS_OUTDATED, ROWS_PARTIAL].contains(&message.as_str());
-        let answered = explains && self.list.rows_unsure().is_none();
+        let answered = explains && self.lists.shown().rows_unsure().is_none();
         (since.elapsed() < self.notice_duration() && !answered).then_some(message.as_str())
     }
 
     /// How many selected rows a new list dropped, while that's to be said.
     pub(crate) fn lost_selected(&self) -> Option<usize> {
-        let (count, since) = self.list.view().lost_selected?;
+        let (count, since) = self.lists.shown().view().lost_selected?;
         since
             .is_none_or(|at| at.elapsed() < self.notice_duration())
             .then_some(count)
@@ -604,27 +611,30 @@ impl App {
 
     /// What the view on screen is doing, or has just done.
     pub(crate) fn activity(&self) -> Option<String> {
-        if self.list.loading() {
+        if self.lists.shown().loading() {
             let spinner = self.spinner_char();
-            let loaded = self.list.view().loaded();
+            let loaded = self.lists.shown().view().loaded();
             // A reload's count would sit oddly under the rows already listed.
-            Some(if self.list.view().items.len() > loaded {
-                format!("{spinner} Reloading {}...", self.list.view().config.name)
+            Some(if self.lists.shown().view().items.len() > loaded {
+                format!(
+                    "{spinner} Reloading {}...",
+                    self.lists.shown().view().config.name
+                )
             } else {
                 format!(
                     "{spinner} Loading {}... ({loaded} found)",
-                    self.list.view().config.name
+                    self.lists.shown().view().config.name
                 )
             })
-        } else if self.list.view().is_busy() {
+        } else if self.lists.shown().view().is_busy() {
             Some(format!(
                 "{} {} operation(s) in progress...",
                 self.spinner_char(),
-                self.list.view().busy_items()
+                self.lists.shown().view().busy_items()
             ))
         } else {
             let elapsed = SystemTime::now()
-                .duration_since(self.list.view().operations_done_at?)
+                .duration_since(self.lists.shown().view().operations_done_at?)
                 .unwrap_or_default();
             (elapsed < self.notice_duration()).then(|| "✓ Done".into())
         }
@@ -632,17 +642,17 @@ impl App {
 
     /// That a score command is running, once the rows it ranks are listed.
     pub(crate) fn sorting(&self) -> Option<String> {
-        if self.list.loading() {
+        if self.lists.shown().loading() {
             return None;
         }
-        let name = self.list.view().scoring_name()?;
+        let name = self.lists.shown().view().scoring_name()?;
         Some(format!("{} Sorting by {name}...", self.spinner_char()))
     }
 
     /// Refresh details without listing again, saying so where a filter
     /// narrowed it.
     fn refresh(&mut self) {
-        if let Some(message) = self.list.refresh() {
+        if let Some(message) = self.lists.shown_mut().refresh() {
             self.notice = Some((message, Instant::now()));
         }
     }
@@ -665,7 +675,7 @@ impl App {
             self.push_error(name, message);
         }
         // Before what actions made stale, as listing again forgets that.
-        self.list.catch_up();
+        self.lists.shown_mut().catch_up();
         for invalidation in news.invalidations {
             self.invalidate(invalidation);
         }
@@ -682,7 +692,7 @@ impl App {
         for list in self.lists_mut() {
             list.invalidate(&invalidation);
         }
-        self.list.catch_up();
+        self.lists.shown_mut().catch_up();
     }
 
     fn draw(&self, frame: &mut Frame) {
@@ -706,7 +716,13 @@ impl App {
         for popup in self.popups.iter() {
             match popup {
                 Popup::Help(scroll) => {
-                    ui::popup::help(frame, area, self.list.keymap(), scroll, &self.theme);
+                    ui::popup::help(
+                        frame,
+                        area,
+                        self.lists.shown().keymap(),
+                        scroll,
+                        &self.theme,
+                    );
                 }
                 Popup::Errors(scroll) => {
                     ui::popup::errors(frame, area, &self.errors, scroll, &self.theme);
@@ -735,7 +751,7 @@ impl App {
         if let Some(prompt) = &mut self.prompt {
             prompt.set_waiting(false);
         }
-        self.list.apply_filter(text);
+        self.lists.shown_mut().apply_filter(text);
         self.redraw = true;
     }
 
@@ -750,20 +766,20 @@ impl App {
 
     fn start_search(&mut self, direction: SearchDirection) {
         self.withdraw_leave_warning();
-        self.list.start_search(direction);
+        self.lists.shown_mut().start_search(direction);
         self.prompt = Some(Prompt::search(self.theme.style("status")));
     }
 
     /// Preview the typed search, without narrowing the list.
     fn update_search_preview(&mut self, text: String) {
-        if self.list.preview_search(text) {
+        if self.lists.shown_mut().preview_search(text) {
             self.notice = None;
         }
     }
 
     /// Move to the next or previous match of the active search.
     fn step_search(&mut self, reverse: bool) {
-        let look = self.list.step_search(reverse);
+        let look = self.lists.shown_mut().step_search(reverse);
         self.say(look);
     }
 
@@ -799,7 +815,7 @@ impl App {
             return;
         }
 
-        if let Some(action) = self.list.action_for(key) {
+        if let Some(action) = self.lists.shown().action_for(key) {
             self.dispatch_action(action);
         }
     }
@@ -836,7 +852,7 @@ impl App {
 
     /// Take a key while a prompt is open.
     fn handle_prompt_key(&mut self, key: KeyEvent) {
-        let bound = self.list.action_for(key);
+        let bound = self.lists.shown().action_for(key);
         let Some(prompt) = &mut self.prompt else {
             return;
         };
@@ -850,11 +866,11 @@ impl App {
         match outcome {
             PromptOutcome::Cancelled if filter => {
                 self.prompt = None;
-                self.list.clear_filter();
+                self.lists.shown_mut().clear_filter();
             }
             PromptOutcome::Cancelled => {
                 self.prompt = None;
-                self.list.cancel_search();
+                self.lists.shown_mut().cancel_search();
             }
             PromptOutcome::Entered(text) if filter => {
                 self.prompt = None;
@@ -862,12 +878,12 @@ impl App {
             }
             PromptOutcome::Entered(text) => {
                 self.prompt = None;
-                let look = self.list.finish_search(text);
+                let look = self.lists.shown_mut().finish_search(text);
                 self.say(look);
             }
             PromptOutcome::Follow(text) if filter => self.filter_edited(&text),
             PromptOutcome::Follow(text) => self.update_search_preview(text),
-            PromptOutcome::Step(rows) => self.list.step(rows),
+            PromptOutcome::Step(rows) => self.lists.shown_mut().step(rows),
             PromptOutcome::Stay => {}
         }
     }
@@ -878,15 +894,15 @@ impl App {
         let plain = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-        Move::of(key.code)
-            .filter(|_| plain)
-            .or_else(|| match self.list.action_for(key)? {
+        Move::of(key.code).filter(|_| plain).or_else(|| {
+            match self.lists.shown().action_for(key)? {
                 Action::NavigateUp => Some(Move::Up),
                 Action::NavigateDown => Some(Move::Down),
                 Action::JumpTop => Some(Move::Top),
                 Action::JumpBottom => Some(Move::Bottom),
                 _ => None,
-            })
+            }
+        })
     }
 
     /// Take a key while the error log is up, and say whether it stays up. `c`
@@ -906,7 +922,7 @@ impl App {
             return true;
         }
         !matches!(
-            self.list.action_for(key),
+            self.lists.shown().action_for(key),
             Some(Action::Quit | Action::ShowErrors)
         )
     }
@@ -917,7 +933,7 @@ impl App {
     /// closes it and does that. Nothing else does anything, so trying keys out
     /// changes nothing, and nor does scrolling, which arrives as arrow keys.
     fn handle_help_key(&mut self, scroll: &Scroll, key: KeyEvent) -> bool {
-        let action = self.list.action_for(key);
+        let action = self.lists.shown().action_for(key);
         if closes_popup(key) || action == Some(Action::Help) {
             return false;
         }
@@ -933,7 +949,7 @@ impl App {
     /// Open the filter prompt on the filter in effect.
     pub(crate) fn open_filter_prompt(&mut self) {
         self.withdraw_leave_warning();
-        let text = self.list.filter_text().to_string();
+        let text = self.lists.shown().filter_text().to_string();
         self.prompt = Some(Prompt::filter(self.theme.style("status"), text));
     }
 
@@ -954,20 +970,20 @@ impl App {
                     self.running = false;
                 }
             }
-            Action::Clear if self.list.loading() => self.list.stop_loading(),
-            Action::Clear => self.list.clear(),
+            Action::Clear if self.lists.shown().loading() => self.lists.shown_mut().stop_loading(),
+            Action::Clear => self.lists.shown_mut().clear(),
             Action::ClearFilter => {
-                if !self.list.filter_text().is_empty() {
-                    self.list.clear_filter();
+                if !self.lists.shown().filter_text().is_empty() {
+                    self.lists.shown_mut().clear_filter();
                 }
             }
-            Action::ClearSearch => self.list.clear_search(),
+            Action::ClearSearch => self.lists.shown_mut().clear_search(),
             Action::Back => self.go_back(),
             Action::Forward => self.go_forward(),
-            Action::NavigateDown => self.list.step(1),
-            Action::NavigateUp => self.list.step(-1),
-            Action::JumpTop => self.list.go_to_top(),
-            Action::JumpBottom => self.list.jump_bottom(),
+            Action::NavigateDown => self.lists.shown_mut().step(1),
+            Action::NavigateUp => self.lists.shown_mut().step(-1),
+            Action::JumpTop => self.lists.shown_mut().go_to_top(),
+            Action::JumpBottom => self.lists.shown_mut().jump_bottom(),
 
             Action::Help => self.popups.open(Popup::Help(Scroll::default())),
             Action::ShowErrors => self.open_errors(),
@@ -982,15 +998,17 @@ impl App {
             Action::Unsort => self.unsort(),
             Action::SelectView => self.open_view_picker(),
             Action::SelectTheme => self.open_theme_picker(),
-            Action::ToggleSelect => self.list.toggle_select(),
-            Action::SelectRange => self.list.select_range(),
-            Action::RefreshCurrent => self.list.refresh_current(),
+            Action::ToggleSelect => self.lists.shown_mut().toggle_select(),
+            Action::SelectRange => self.lists.shown_mut().select_range(),
+            Action::RefreshCurrent => self.lists.shown_mut().refresh_current(),
             Action::Refresh => self.refresh(),
-            Action::Reload => self.list.load(),
+            Action::Reload => self.lists.shown_mut().load(),
             Action::DefaultAction => match self.default_action() {
                 Some(action) => self.run_action(&action),
                 // Only where there is something to act with.
-                None if !self.list.view().config.actions.is_empty() => self.open_action_menu(),
+                None if !self.lists.shown().view().config.actions.is_empty() => {
+                    self.open_action_menu()
+                }
                 None => {}
             },
             Action::ActionMenu => self.open_action_menu(),
@@ -999,8 +1017,8 @@ impl App {
     }
 
     fn default_action(&self) -> Option<Arc<ActionConfig>> {
-        let name = self.list.view().config.default_action.as_deref()?;
-        self.list.view().config.actions.get(name).cloned()
+        let name = self.lists.shown().view().config.default_action.as_deref()?;
+        self.lists.shown().view().config.actions.get(name).cloned()
     }
 
     /// Do what an action says, for the current item.
@@ -1016,18 +1034,19 @@ impl App {
     /// Copying is about one item, so it does nothing when there is none and
     /// failures go to the error log.
     fn copy_value(&mut self, value: &Argument) {
-        let Some(item) = self.list.current_item().cloned() else {
+        let Some(item) = self.lists.shown().current_item().cloned() else {
             return;
         };
-        self.list.hold();
+        self.lists.shown_mut().hold();
         let name = item.display_name().to_string();
-        let vars = &self.list.view().config.vars;
-        let text = match value.evaluate(Some(&item), vars, &self.list.view().current_args()) {
-            Ok(text) => text,
-            Err(message) => {
-                return self.report(name, anyhow::anyhow!("copy: {message}"));
-            }
-        };
+        let vars = &self.lists.shown().view().config.vars;
+        let text =
+            match value.evaluate(Some(&item), vars, &self.lists.shown().view().current_args()) {
+                Ok(text) => text,
+                Err(message) => {
+                    return self.report(name, anyhow::anyhow!("copy: {message}"));
+                }
+            };
         match self.clipboard.copy(&text) {
             Ok(()) => {
                 self.notice = Some(("Copied".into(), Instant::now()));
@@ -1043,15 +1062,15 @@ impl App {
     /// says to.
     fn run_command(&mut self, action: &CommandConfig) {
         if action.run_on == RunOn::Matching
-            && let Some(reason) = self.list.rows_unsure()
+            && let Some(reason) = self.lists.shown().rows_unsure()
         {
             self.notice = Some((reason.into(), Instant::now()));
             return;
         }
-        let targets = self.list.targets(action.run_on);
+        let targets = self.lists.shown().targets(action.run_on);
         if targets.is_empty() {
             // Never the current row instead of a selection that doesn't show.
-            if action.run_on == RunOn::Selected && !self.list.view().marked.is_empty() {
+            if action.run_on == RunOn::Selected && !self.lists.shown().view().marked.is_empty() {
                 self.notice = Some(("Selected rows are hidden".into(), Instant::now()));
             }
             return;
@@ -1065,10 +1084,10 @@ impl App {
     /// Put the question an action asks about these rows on screen. The answer
     /// decides whether it runs.
     fn ask(&mut self, question: &Argument, action: &CommandConfig, targets: Vec<usize>) {
-        let item = self.list.item_asked_about(&targets).cloned();
+        let item = self.lists.shown().item_asked_about(&targets).cloned();
         let (vars, args) = (
-            &self.list.view().config.vars,
-            self.list.view().current_args(),
+            &self.lists.shown().view().config.vars,
+            self.lists.shown().view().current_args(),
         );
         match question.ask(item.as_ref(), vars, &args, targets.len()) {
             Ok(question) => {
@@ -1082,7 +1101,7 @@ impl App {
             }
             Err(message) => {
                 let name = item.map_or_else(
-                    || self.list.view().config.name.clone(),
+                    || self.lists.shown().view().config.name.clone(),
                     |item| item.display_name().into(),
                 );
                 self.report(name, anyhow::anyhow!("confirm: {message}"));
@@ -1111,10 +1130,10 @@ impl App {
 
     /// Run a command against these rows.
     fn run_confirmed(&mut self, action: &CommandConfig, targets: &[usize]) {
-        self.list.acting_on(action.run_on, targets);
+        self.lists.shown_mut().acting_on(action.run_on, targets);
         let made = self.row_commands(action, targets);
         if action.mode == ShellMode::Background {
-            self.list.run_in_background(action, made.rows);
+            self.lists.shown_mut().run_in_background(action, made.rows);
             return;
         }
         let rows = made.rows;
@@ -1138,12 +1157,12 @@ impl App {
     /// Offer everything there is to do, with its keys, in tabs: on the current
     /// item, for the view or session, and app-wide. All of them show first.
     fn open_action_menu(&mut self) {
-        let heading = self.list.current_item().map_or_else(
-            || self.list.view().config.display_label().to_string(),
+        let heading = self.lists.shown().current_item().map_or_else(
+            || self.lists.shown().view().config.display_label().to_string(),
             |item| item.display_name().to_string(),
         );
         let mut entries = self.item_entries();
-        let has_details = self.list.view().config.details.is_some();
+        let has_details = self.lists.shown().view().config.details.is_some();
         for (_, action, group) in keymap::BUILTINS {
             if !has_details && matches!(action, Action::Refresh | Action::RefreshCurrent) {
                 continue;
@@ -1187,10 +1206,10 @@ impl App {
             hidden: false,
         };
         // Only what goes elsewhere may do without an item.
-        let has_item = self.list.current_item().is_some();
+        let has_item = self.lists.shown().current_item().is_some();
         let offered = |action: &ActionConfig| has_item || !action.needs_item();
-        let default = self.list.view().config.default_action.as_ref();
-        let mut actions: Vec<_> = self.list.view().config.actions.iter().collect();
+        let default = self.lists.shown().view().config.default_action.as_ref();
+        let mut actions: Vec<_> = self.lists.shown().view().config.actions.iter().collect();
         actions.sort_by_key(|(name, _)| Some(*name) != default);
         let mut entries = Vec::new();
         // What each does, whatever its `help` calls it.
@@ -1199,7 +1218,7 @@ impl App {
             if !offered(action) {
                 continue;
             }
-            let keys = keymap::keys_for(self.list.keymap(), |bound| match bound {
+            let keys = keymap::keys_for(self.lists.shown().keymap(), |bound| match bound {
                 Action::DefaultAction => Some(name) == default,
                 Action::Custom(bound) => bound.does == action.does,
                 _ => false,
@@ -1208,7 +1227,7 @@ impl App {
             let label = action.help.clone().unwrap_or_else(|| name.clone());
             entries.push(entry(label, keys, Action::Custom(action.clone())));
         }
-        for (action, keys) in keymap::bound_actions(self.list.keymap()) {
+        for (action, keys) in keymap::bound_actions(self.lists.shown().keymap()) {
             if offered(action) && !named.contains(&action.does) {
                 // A command of several lines is one entry.
                 let label = action.desc();
@@ -1224,7 +1243,7 @@ impl App {
     fn builtin_entry(&self, action: Action, group: MenuGroup) -> MenuEntry {
         MenuEntry {
             label: action.desc(),
-            keys: keymap::keys_for(self.list.keymap(), |bound| *bound == action),
+            keys: keymap::keys_for(self.lists.shown().keymap(), |bound| *bound == action),
             target: MenuTarget::Action(action),
             group: Some(group),
             hidden: false,
@@ -1243,14 +1262,15 @@ impl App {
             MenuOutcome::Close | MenuOutcome::Run(MenuTarget::Theme(_)) => {}
             MenuOutcome::Run(MenuTarget::Sort(name)) => {
                 if let Some(sort) = self
-                    .list
+                    .lists
+                    .shown()
                     .view()
                     .config
                     .sorts
                     .iter()
                     .position(|(sort_name, _)| *sort_name == name)
                 {
-                    self.list.apply_sort(Some(sort));
+                    self.lists.shown_mut().apply_sort(Some(sort));
                 }
             }
             MenuOutcome::Run(MenuTarget::View(name)) => self.open_view(&name),
@@ -1282,7 +1302,7 @@ impl App {
             views.insert(entry.name.clone(), entry);
         }
 
-        let current = self.list.view().config.name.clone();
+        let current = self.lists.shown().view().config.name.clone();
         let entries: Vec<MenuEntry> = views
             .into_values()
             .map(|view| MenuEntry {
@@ -1357,19 +1377,20 @@ impl App {
 
     /// Offer the view's sorts, by label, with the one in effect marked.
     fn open_sort_picker(&mut self) {
-        if self.list.view().config.sorts.is_empty() {
+        if self.lists.shown().view().config.sorts.is_empty() {
             self.no_sorts();
             return;
         }
         let entries: Vec<MenuEntry> = self
-            .list
+            .lists
+            .shown()
             .view()
             .config
             .sorts
             .iter()
             .enumerate()
             .map(|(index, (name, sort))| MenuEntry {
-                keys: if self.list.view().active_sort == Some(index) {
+                keys: if self.lists.shown().view().active_sort == Some(index) {
                     "(current)".into()
                 } else {
                     String::new()
@@ -1380,7 +1401,7 @@ impl App {
                 hidden: false,
             })
             .collect();
-        let selected = self.list.view().active_sort;
+        let selected = self.lists.shown().view().active_sort;
         let mut menu = ActionMenu::new("Sorts".into(), entries);
         menu.selected = selected.unwrap_or_default();
         self.popups.open(Popup::Menu(menu));
@@ -1459,7 +1480,7 @@ impl App {
     /// view's vars, and the cursor on the item `select` names.
     fn goto(&mut self, goto: &GotoConfig) {
         let GotoConfig { view, with, select } = goto;
-        let item = self.list.current_item().cloned();
+        let item = self.lists.shown().current_item().cloned();
         if item.is_none() && goto.needs_item() {
             return;
         }
@@ -1478,8 +1499,8 @@ impl App {
         }
         let mut args = BTreeMap::new();
         let (own, current) = (
-            &self.list.view().config.vars,
-            self.list.view().current_args(),
+            &self.lists.shown().view().config.vars,
+            self.lists.shown().view().current_args(),
         );
         let value = |argument: &Argument| argument.evaluate_optional(item.as_ref(), own, &current);
         for (var, argument) in with {
@@ -1514,10 +1535,10 @@ impl App {
     /// Go somewhere new, so that `back` returns here. Somewhere already open
     /// is shown as it was left, unless it's to be listed afresh.
     fn visit(&mut self, target: Location, fresh: bool, select: Option<String>) {
-        let here = self.list.view().location();
+        let here = self.lists.shown().view().location();
         // What's on screen: the view as opened, but with the filter it has now.
         let current = Location {
-            args: self.list.view().args_now(),
+            args: self.lists.shown().view().args_now(),
             ..here.clone()
         };
         if target == current {
@@ -1528,7 +1549,7 @@ impl App {
             let asked = target
                 .args
                 .iter()
-                .find(|(var, _)| Some(var.as_str()) == self.list.view().filter_var());
+                .find(|(var, _)| Some(var.as_str()) == self.lists.shown().view().filter_var());
             if let Some((_, filter)) = asked {
                 self.apply_filter(filter);
             }
@@ -1545,7 +1566,7 @@ impl App {
         self.show_location(&target);
         self.prompt_for_opened_view();
         if let Some(id) = select {
-            self.list.select(id);
+            self.lists.shown_mut().select(id);
         }
         self.prune();
     }
@@ -1566,14 +1587,14 @@ impl App {
 
     fn go_back(&mut self) {
         if let Some(location) = self.back.pop() {
-            self.forward.push(self.list.view().location());
+            self.forward.push(self.lists.shown().view().location());
             self.show_location(&location);
         }
     }
 
     fn go_forward(&mut self) {
         if let Some(location) = self.forward.pop() {
-            self.back.push(self.list.view().location());
+            self.back.push(self.lists.shown().view().location());
             self.show_location(&location);
         }
     }
@@ -1596,7 +1617,7 @@ impl App {
         let config = self.configs.get(&location.view)?;
         let view = View::opened(
             config.clone(),
-            self.list.view().wake.clone(),
+            self.lists.shown().view().wake.clone(),
             location.args.clone(),
         );
         let keymap = keymap_for_view(&self.config, &view);
@@ -1611,7 +1632,7 @@ impl App {
     /// Put a view on screen, opening it if nothing has yet.
     fn show_location(&mut self, target: &Location) {
         // Nothing to do when it's already on screen.
-        if self.list.view().location() == *target {
+        if self.lists.shown().view().location() == *target {
             return;
         }
         let open = |list: &List| list.view().location() == *target;
@@ -1630,21 +1651,21 @@ impl App {
         // Text that never applied stays behind, with its debounce.
         self.prompt = None;
         let next = self.other_lists.remove(other);
-        let left = std::mem::replace(&mut self.list, next);
-        self.list.show_in_place_of(&left);
+        let left = std::mem::replace(self.lists.shown_mut(), next);
+        self.lists.shown_mut().show_in_place_of(&left);
         self.other_lists.push(left);
     }
 
     fn next_sort(&mut self) {
-        if self.list.view().config.sorts.is_empty() {
+        if self.lists.shown().view().config.sorts.is_empty() {
             self.no_sorts();
             return;
         }
-        let next = match self.list.view().active_sort {
-            Some(active) => (active + 1) % self.list.view().config.sorts.len(),
+        let next = match self.lists.shown().view().active_sort {
+            Some(active) => (active + 1) % self.lists.shown().view().config.sorts.len(),
             None => 0,
         };
-        self.list.apply_sort(Some(next));
+        self.lists.shown_mut().apply_sort(Some(next));
     }
 
     fn no_sorts(&mut self) {
@@ -1653,7 +1674,7 @@ impl App {
 
     /// Clear the active sort, cancelling any score command it was running.
     fn unsort(&mut self) {
-        self.list.apply_sort(None);
+        self.lists.shown_mut().apply_sort(None);
     }
 
     /// Whether to leave now. Leaving stops the actions still running and drops
@@ -1705,8 +1726,8 @@ impl App {
 
     /// Move the mistakes found in element expressions to the error list.
     pub(crate) fn collect_reports(&mut self) {
-        for message in self.list.take_reports() {
-            let name = self.list.view().config.name.clone();
+        for message in self.lists.shown().take_reports() {
+            let name = self.lists.shown().view().config.name.clone();
             self.push_error(name, message);
         }
     }

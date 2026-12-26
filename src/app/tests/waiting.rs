@@ -57,9 +57,13 @@ const ADDED: &str = r#"{"id":"0","name":"ant"}
 "#;
 
 fn names(app: &App) -> Vec<String> {
-    let indices = app.list.filtered_indices().iter();
+    let indices = app.lists.shown().filtered_indices().iter();
     indices
-        .map(|&index| app.list.view().items[index].display_name().to_string())
+        .map(|&index| {
+            app.lists.shown().view().items[index]
+                .display_name()
+                .to_string()
+        })
         .collect()
 }
 
@@ -67,7 +71,7 @@ fn names(app: &App) -> Vec<String> {
 fn list_later(app: &mut App, temp: &tempfile::TempDir, lines: &str) {
     flag(temp, "hold");
     std::fs::write(temp.path().join("list"), lines).unwrap();
-    app.list.load();
+    app.lists.shown_mut().load();
 }
 
 /// Give the list command long enough to send everything, and take turns as the
@@ -139,7 +143,7 @@ async fn what_is_chosen_runs_on_what_it_was_opened_for_and_then_the_rows_catch_u
             let ran = std::fs::read_to_string(temp.path().join("ran")).unwrap();
             assert_eq!(ran, "cat\n", "{steps:?}");
             assert_eq!(
-                app.list.view().items.len(),
+                app.lists.shown().view().items.len(),
                 lines.lines().count(),
                 "{steps:?}"
             );

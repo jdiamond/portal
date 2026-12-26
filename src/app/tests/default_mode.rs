@@ -16,7 +16,7 @@ async fn normal_is_the_default_and_opens_no_prompt() {
         open(&mut app).await;
         run_named(&mut app, "away");
         assert_eq!(
-            (app.list.view().config.name.as_str(), app.typed()),
+            (app.lists.shown().view().config.name.as_str(), app.typed()),
             ("w", None)
         );
     }
@@ -27,8 +27,8 @@ async fn the_first_view_takes_typing_before_its_rows_are_in() {
     let global = format!("{FILTER}\nfilter_debounce = 0");
     let (mut app, temp) = filtering_app(&global, "", None);
     flag(&temp, "hold");
-    app.list.set_rows_on_screen(100);
-    app.list.load();
+    app.lists.shown().set_rows_on_screen(100);
+    app.lists.shown_mut().load();
     assert_eq!(app.typed(), Some(""));
 
     type_keys(&mut app, "an");
@@ -47,19 +47,19 @@ async fn a_view_opened_has_the_prompt_and_one_gone_back_to_does_not() {
 
     run_named(&mut app, "away");
     assert_eq!(
-        (app.list.view().config.name.as_str(), app.typed()),
+        (app.lists.shown().view().config.name.as_str(), app.typed()),
         ("w", Some(""))
     );
     leave_prompt(&mut app);
 
     app.dispatch_action(Action::Back);
     assert_eq!(
-        (app.list.view().config.name.as_str(), app.typed()),
+        (app.lists.shown().view().config.name.as_str(), app.typed()),
         ("v", None)
     );
     app.dispatch_action(Action::Forward);
     assert_eq!(
-        (app.list.view().config.name.as_str(), app.typed()),
+        (app.lists.shown().view().config.name.as_str(), app.typed()),
         ("w", None)
     );
 }
@@ -82,7 +82,7 @@ async fn a_view_picked_has_the_prompt() {
     pick(&mut app, "ot");
 
     assert_eq!(
-        (app.list.view().config.name.as_str(), app.typed()),
+        (app.lists.shown().view().config.name.as_str(), app.typed()),
         ("other", Some(""))
     );
 }
@@ -131,7 +131,7 @@ async fn a_view_that_fails_to_list_leaves_the_typing_alone() {
 
     assert!(app.error_log().is_none());
     assert_eq!((app.errors.len(), app.typed()), (1, Some("")));
-    assert!(app.list.view().list_failed);
+    assert!(app.lists.shown().view().list_failed);
 }
 
 #[tokio::test]

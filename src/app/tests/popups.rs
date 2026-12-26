@@ -2,8 +2,12 @@ use super::*;
 
 /// Bind `action` to `key` alone.
 fn rebind(app: &mut App, action: Action, key: &str) {
-    app.list.keymap_mut().retain(|_, bound| *bound != action);
-    app.list
+    app.lists
+        .shown_mut()
+        .keymap_mut()
+        .retain(|_, bound| *bound != action);
+    app.lists
+        .shown_mut()
         .keymap_mut()
         .insert(keymap::parse_key(key).unwrap(), action);
 }
@@ -119,7 +123,10 @@ async fn the_short_help_shows_the_keys_bound_now_and_leaves_out_the_rest() {
     let mut app = help_app().await;
     rebind(&mut app, Action::Filter, "F");
     for unbound in [Action::NavigateUp, Action::SelectView, Action::Quit] {
-        app.list.keymap_mut().retain(|_, bound| *bound != unbound);
+        app.lists
+            .shown_mut()
+            .keymap_mut()
+            .retain(|_, bound| *bound != unbound);
     }
     press(&mut app, KeyCode::Char('?'));
     assert_eq!(
@@ -142,7 +149,7 @@ async fn the_short_help_shows_the_keys_bound_now_and_leaves_out_the_rest() {
 async fn only_the_keys_it_shows_do_anything_from_the_short_help() {
     let mut app = help_app().await;
     press(&mut app, KeyCode::Char('?'));
-    let cursor = app.list.list_selected();
+    let cursor = app.lists.shown().list_selected();
     for code in [
         KeyCode::Up,
         KeyCode::Down,
@@ -158,10 +165,10 @@ async fn only_the_keys_it_shows_do_anything_from_the_short_help() {
     ] {
         press(&mut app, code);
         assert!(app.help().is_some(), "{code:?} closed help");
-        assert_eq!(app.list.list_selected(), cursor, "{code:?} moved");
+        assert_eq!(app.lists.shown().list_selected(), cursor, "{code:?} moved");
     }
     assert!(app.pending_spawn.is_none());
-    assert!(app.list.view().marked.is_empty());
+    assert!(app.lists.shown().view().marked.is_empty());
     assert!(app.menu().is_none());
 
     press(&mut app, KeyCode::Char('a'));
@@ -199,7 +206,8 @@ async fn enter_runs_the_default_action_from_the_short_help() {
 #[tokio::test]
 async fn a_second_key_for_an_action_works_from_the_short_help() {
     let mut app = help_app().await;
-    app.list
+    app.lists
+        .shown_mut()
         .keymap_mut()
         .insert(keymap::parse_key("<C-f>").unwrap(), Action::Search);
     press(&mut app, KeyCode::Char('?'));
@@ -213,7 +221,7 @@ async fn closing_the_short_help_clears_nothing() {
     let mut app = help_app().await;
     press(&mut app, KeyCode::Char(' '));
     app.set_filter("bet");
-    app.list.recompute_cache();
+    app.lists.shown_mut().recompute_cache();
     for close in ["<Esc>", "?", "<C-c>"] {
         press(&mut app, KeyCode::Char('?'));
         assert!(app.help().is_some());
@@ -226,8 +234,8 @@ async fn closing_the_short_help_clears_nothing() {
             }
         }));
         assert!(app.help().is_none(), "{close}");
-        assert_eq!(app.list.filter_text(), "bet", "{close}");
-        assert_eq!(app.list.view().marked.len(), 1, "{close}");
+        assert_eq!(app.lists.shown().filter_text(), "bet", "{close}");
+        assert_eq!(app.lists.shown().view().marked.len(), 1, "{close}");
     }
 }
 
@@ -289,7 +297,7 @@ async fn a_long_error_can_be_read_to_its_last_line() {
 #[tokio::test]
 async fn moving_keys_scroll_the_error_log_and_dont_close_it() {
     let mut app = long_log(60).await;
-    let cursor = app.list.list_selected();
+    let cursor = app.lists.shown().list_selected();
     let (first, _) = place_at(&app, 40, 12).unwrap();
     // A page is what shows, less one line, and as many show as the first
     // place says.
@@ -310,13 +318,17 @@ async fn moving_keys_scroll_the_error_log_and_dont_close_it() {
         press(&mut app, code);
         assert_eq!(place_at(&app, 40, 12), Some((at, 60)), "{code:?}");
     }
-    assert_eq!(app.list.list_selected(), cursor, "the list under it stayed");
+    assert_eq!(
+        app.lists.shown().list_selected(),
+        cursor,
+        "the list under it stayed"
+    );
 }
 
 #[tokio::test]
 async fn only_the_closing_keys_close_the_error_log_and_none_quits() {
     let mut app = long_log(60).await;
-    let cursor = app.list.list_selected();
+    let cursor = app.lists.shown().list_selected();
     screen_rows(&app, 40, 12);
     press(&mut app, KeyCode::PageDown);
     let place = place_at(&app, 40, 12);
@@ -329,8 +341,8 @@ async fn only_the_closing_keys_close_the_error_log_and_none_quits() {
     assert_eq!(place_at(&app, 40, 12), place);
     assert!(app.menu().is_none() && app.help().is_none() && app.pending_spawn.is_none());
     assert!(app.prompt.is_none());
-    assert!(app.list.view().marked.is_empty());
-    assert_eq!(app.list.list_selected(), cursor);
+    assert!(app.lists.shown().view().marked.is_empty());
+    assert_eq!(app.lists.shown().list_selected(), cursor);
 
     for close in [
         KeyEvent::from(KeyCode::Esc),
@@ -470,8 +482,8 @@ fn long_question() -> App {
     let words: Vec<String> = (1..=200).map(|i| format!("w{i}.")).collect();
     let mut item = Item::new("alpha");
     item.set_value("name", serde_json::Value::String(words.join(" ")));
-    app.list.view_mut().upsert_item(item);
-    app.list.recompute_cache();
+    app.lists.shown_mut().view_mut().upsert_item(item);
+    app.lists.shown_mut().recompute_cache();
     press(&mut app, KeyCode::Char('d'));
     app
 }

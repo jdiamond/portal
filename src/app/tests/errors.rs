@@ -74,10 +74,11 @@ fn c_clears_the_error_log_and_closes_the_popup() {
 #[tokio::test]
 async fn asking_for_an_empty_error_log_says_there_are_none() {
     let mut app = help_app().await;
-    app.list
+    app.lists
+        .shown_mut()
         .keymap_mut()
         .insert(keymap::parse_key("e").unwrap(), Action::ShowErrors);
-    let cursor = app.list.list_selected();
+    let cursor = app.lists.shown().list_selected();
     for from_help in [false, true] {
         for close in [KeyCode::Char('q'), KeyCode::Char('e'), KeyCode::Esc] {
             if from_help {
@@ -101,7 +102,7 @@ async fn asking_for_an_empty_error_log_says_there_are_none() {
             assert!(app.error_log().is_none());
             assert!(app.running);
             assert!(app.menu().is_none());
-            assert_eq!(app.list.list_selected(), cursor);
+            assert_eq!(app.lists.shown().list_selected(), cursor);
         }
     }
 }
@@ -126,7 +127,8 @@ fn c_outside_the_error_popup_keeps_its_binding_and_errors() {
 fn a_long_error_shows_its_first_line_and_keeps_the_hint() {
     let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
-    app.list
+    app.lists
+        .shown_mut()
         .keymap_mut()
         .insert(keymap::parse_key("e").unwrap(), Action::ShowErrors);
     app.push_error("v".into(), "\nfirst\nsecond\nthird".into());
@@ -142,10 +144,12 @@ fn the_error_hint_follows_the_key_for_the_log() {
     let mut app = App::new(config, None, None);
     app.push_error("v".into(), "broke".into());
 
-    app.list
+    app.lists
+        .shown_mut()
         .keymap_mut()
         .retain(|_, action| *action != Action::ShowErrors);
-    app.list
+    app.lists
+        .shown_mut()
         .keymap_mut()
         .insert(keymap::parse_key("<C-e>").unwrap(), Action::ShowErrors);
     let footer = app.footer_text().unwrap();
@@ -154,7 +158,8 @@ fn the_error_hint_follows_the_key_for_the_log() {
         "got: {footer}"
     );
 
-    app.list
+    app.lists
+        .shown_mut()
         .keymap_mut()
         .retain(|_, action| *action != Action::ShowErrors);
     let footer = app.footer_text().unwrap();
@@ -180,7 +185,7 @@ fn unstartable(app: &App, name: &str) -> View {
     let config = Config::with_views("", &[(name, view)]).unwrap();
     let mut view = View::opened(
         config.active_view(),
-        app.list.view().wake.clone(),
+        app.lists.shown().view().wake.clone(),
         Vec::new(),
     );
     view.set_filter("\0");
@@ -198,8 +203,9 @@ fn names(app: &App) -> Vec<(&str, &str)> {
 async fn a_reload_that_cant_start_is_told_after_the_action_that_asked_for_it() {
     let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
-    *app.list.view_mut() = unstartable(&app, "v");
-    app.list
+    *app.lists.shown_mut().view_mut() = unstartable(&app, "v");
+    app.lists
+        .shown()
         .view()
         .action_tx
         .send(failed_and_reloading(true))
@@ -237,7 +243,7 @@ async fn a_list_that_fails_off_screen_opens_the_log() {
     let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
     let mut other = unstartable(&app, "other");
-    let (tx, rx) = updates::channel(&app.list.view().wake);
+    let (tx, rx) = updates::channel(&app.lists.shown().view().wake);
     other.list_rx = Some(rx);
     app.other_lists.push(list_of(other));
     let error = Some("broke".into());
