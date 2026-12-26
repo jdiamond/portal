@@ -25,7 +25,7 @@ use crate::config::{
 };
 use crate::expr::Argument;
 use crate::keymap::{
-    self, Action, ActionConfig, CommandConfig, Does, GotoConfig, RunOn, ShellMode,
+    self, Action, ActionConfig, ActionKind, CommandConfig, GotoConfig, RunOn, ShellMode,
 };
 use crate::list::{Look, News, ROWS_OUTDATED, ROWS_PARTIAL};
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
@@ -279,8 +279,8 @@ impl App {
     /// unconfirmed handoff commands are safe to run without showing anything.
     fn jump_action(&self) -> Option<CommandConfig> {
         let name = self.startup_action_name()?;
-        match &self.lists.shown().view().config.actions.get(name)?.does {
-            Does::Run(command)
+        match &self.lists.shown().view().config.actions.get(name)?.kind {
+            ActionKind::Run(command)
                 if command.mode == ShellMode::Handoff && command.confirm.is_none() =>
             {
                 Some(command.clone())
@@ -992,10 +992,10 @@ impl App {
 
     /// Do what an action says, for the current item.
     fn run_action(&mut self, action: &ActionConfig) {
-        match &action.does {
-            Does::Run(command) => self.run_command(command),
-            Does::Goto(goto) => self.goto(goto),
-            Does::Copy(value) => self.copy_value(value),
+        match &action.kind {
+            ActionKind::Run(command) => self.run_command(command),
+            ActionKind::Goto(goto) => self.goto(goto),
+            ActionKind::Copy(value) => self.copy_value(value),
         }
     }
 
@@ -1189,15 +1189,15 @@ impl App {
             }
             let keys = keymap::keys_for(self.lists.shown().keymap(), |bound| match bound {
                 Action::DefaultAction => Some(name) == default,
-                Action::Custom(bound) => bound.does == action.does,
+                Action::Custom(bound) => bound.kind == action.kind,
                 _ => false,
             });
-            named.insert(&action.does);
+            named.insert(&action.kind);
             let label = action.help.clone().unwrap_or_else(|| name.clone());
             entries.push(entry(label, keys, Action::Custom(action.clone())));
         }
         for (action, keys) in keymap::bound_actions(self.lists.shown().keymap()) {
-            if offered(action) && !named.contains(&action.does) {
+            if offered(action) && !named.contains(&action.kind) {
                 // A command of several lines is one entry.
                 let label = action.desc();
                 let label = label.split_whitespace().collect::<Vec<_>>().join(" ");

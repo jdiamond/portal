@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use portal::config::{Config, ListFormat, SortBy, ViewConfig};
 use portal::item::Item;
-use portal::keymap::{ActionConfig, Does, KeyBindingConfig, RunOn};
+use portal::keymap::{ActionConfig, ActionKind, KeyBindingConfig, RunOn};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -138,8 +138,8 @@ impl Home {
 
 /// The script an action runs.
 fn script(action: &ActionConfig) -> &str {
-    match &action.does {
-        Does::Run(command) => &command.run,
+    match &action.kind {
+        ActionKind::Run(command) => &command.run,
         does => panic!("it runs no command: {does:?}"),
     }
 }
@@ -787,7 +787,7 @@ fn removing_asks_what_it_will_do_before_it_does() {
     let rows = listed_worktrees(&home, &repo);
     let view = worktrees_view();
     let ask = |action: &str, name: &str| {
-        let Does::Run(command) = &view.actions[action].does else {
+        let ActionKind::Run(command) = &view.actions[action].kind else {
             panic!("`{action}` runs a command");
         };
         let mut item = Item::new(rows[name]["id"].as_str().unwrap());
@@ -1156,7 +1156,7 @@ fn deleting_a_branch_asks_and_says_when_it_forces() {
     let repo = repo_with_branches(&home);
     let rows = listed_branches(&home, &repo);
     let view = branches_view();
-    let Does::Run(command) = &view.actions["delete"].does else {
+    let ActionKind::Run(command) = &view.actions["delete"].kind else {
         panic!("`delete` runs a command");
     };
     let ask = |name: &str, count: usize| {
@@ -1188,7 +1188,7 @@ fn only_fetching_and_pulling_run_several_at_once() {
         (worktrees_view(), &["remove", "remove_branch"], 1),
     ] {
         for name in names {
-            let Does::Run(command) = &view.actions[*name].does else {
+            let ActionKind::Run(command) = &view.actions[*name].kind else {
                 panic!("`{name}` runs a command");
             };
             assert_eq!(command.background_limit.limit(), limit, "{name}");
@@ -1262,7 +1262,8 @@ fn only_fetch_pull_upgrade_and_deleting_branches_run_on_selected_rows() {
         let view = config.open(name).unwrap();
         let mut names: Vec<String> = Vec::new();
         for (name, action) in &view.actions {
-            if matches!(&action.does, Does::Run(command) if command.run_on == RunOn::Selected) {
+            if matches!(&action.kind, ActionKind::Run(command) if command.run_on == RunOn::Selected)
+            {
                 names.push(format!("{}.{name}", view.name));
             }
         }
@@ -1471,7 +1472,7 @@ fn copying_a_commit_copies_its_full_hash() {
     for (field, value) in &row {
         item.set_value(field, json!(value));
     }
-    let Does::Copy(copy) = &view.actions["copy"].does else {
+    let ActionKind::Copy(copy) = &view.actions["copy"].kind else {
         panic!("`copy` copies");
     };
 

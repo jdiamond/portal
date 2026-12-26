@@ -824,8 +824,8 @@ async fn a_goto_that_puts_a_filter_back_moves_the_cursor_too() {
 fn goto_here(keys: &str) -> GotoConfig {
     let view = format!("[list]\ncommand = \"true\"\n[actions]\ngo = {{ view = \"v\", {keys} }}\n");
     let config = Config::with_views("", &[("v", &view)]).unwrap();
-    match &config.active_view().actions["go"].does {
-        Does::Goto(goto) => goto.clone(),
+    match &config.active_view().actions["go"].kind {
+        ActionKind::Goto(goto) => goto.clone(),
         _ => panic!("it goes to a view"),
     }
 }

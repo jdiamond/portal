@@ -2,17 +2,17 @@
 
 What a view lets you do with its items, and what happens when you do.
 
-Actions are a view's own commands, or values to copy to the clipboard:
+There are three kinds of action, by which of these keys it has. It has exactly
+one:
 
-```toml
-[actions]
-upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", foreground_pause = true, refresh = "list" }
-fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", run_on = "matching", background_limit = 4, refresh = "details" }
+| Key | What the action does |
+|---|---|
+| `run` | Runs a shell command; see [running a command](#running-a-command) |
+| `view` | Goes to another view; see [going to another view](#going-to-another-view) |
+| `copy` | Copies text to the clipboard; see [copying a field](#copying-a-field) |
 
-[keybindings]
-"u" = "upgrade"
-"F" = "fetch_all"
-```
+Any of them can have `help`, its label in the action picker. The other options
+belong to one kind, and are an error on another.
 
 A key binding is optional. Press `a` to open the action picker, which holds
 everything you can do here, with the keys for each: type to narrow the list, and
@@ -42,6 +42,20 @@ Actions belong to their view. If several views need the same command, define it
 in each view's `[actions]`, or add it to each view through a `[views.NAME]`
 table in `config.toml`.
 
+## Running a command
+
+An action with `run` runs a shell command:
+
+```toml
+[actions]
+upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", foreground_pause = true, refresh = "list" }
+fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", run_on = "matching", background_limit = 4, refresh = "details" }
+
+[keybindings]
+"u" = "upgrade"
+"F" = "fetch_all"
+```
+
 `{{field}}` is replaced with the current item's field, here and in `details`.
 Values arrive already shell-quoted, so don't put quotes around a placeholder,
 and a literal `}}` elsewhere in the command is rejected. Actions also get the
@@ -60,9 +74,6 @@ handoff, which runs where your shell is.
 | `refresh = false` | Refresh nothing (default) |
 | `invalidates` | Make rows of another view stale; see [below](#invalidating-another-view) |
 | `confirm` | Ask first; see [below](#asking-first) |
-| `view`, `with`, `select` | Go to another view instead of running a command; see [below](#going-to-another-view) |
-| `copy` | Copy a literal or expression to the clipboard instead of running a command; see [below](#copying-a-field) |
-| `help` | Label in the action picker |
 
 A setting for one mode is named after it, and has no effect in the others, so a
 tweak can change an action's `mode` alone.
@@ -105,15 +116,13 @@ copy_head = { copy = '{item.head}' }
 "y" = "copy_branch"
 ```
 
-`copy` is exclusive with `run` and `view`, and doesn't take their options
-(`mode`, `refresh`, `run_on`, `confirm`, `invalidates`, `with`, or `select`). A
-`copy` expression is compiled when the config loads, with mistakes reported at
+A `copy` expression is compiled when the config loads, with mistakes reported at
 the action's path. Copying applies only to the current item: it does nothing
 when there is none, never runs for every item, and doesn't ask for
 confirmation. On success a short `Copied` notice appears in the status bar; a
 value that fails to evaluate, such as one that comes to `null` or a list, or a
 clipboard that can't be opened (for example without a display) is reported in
-the error log. `help` is its label in the action picker; bind it with a key like
+the error log. Bind it with a key like
 any view action, use it as `default_action`, or choose it from the action
 picker's **Item** tab. There is no default key.
 
@@ -148,7 +157,7 @@ confirm = false
 
 ## Going to another view
 
-An action with a `view` and no `run` opens the view of that name, and `with`
+An action with a `view` opens the view of that name, and `with`
 hands it values from the current item. In a `repos.toml`:
 
 ```toml
@@ -202,8 +211,8 @@ cursor moves to the item without the view being listed again.
 
 The view's own `vars` are its parameters, with defaults for when nothing is
 passed, and values come only from these, never from a prompt. Loading checks
-that the expressions compile. The view you name isn't read until you go to it, so that it exists, and
-declares each var in `with`, is checked then. If not, the
+that the expressions compile. The view you name isn't read until you go to it,
+so that it exists, and declares each var in `with`, is checked then. If not, the
 [error log](using-portal.md#the-error-log) says why, and you stay where you are.
 
 - The view is listed afresh each time. `[` goes back to where you were, with

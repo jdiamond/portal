@@ -258,41 +258,42 @@ impl GotoConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "RawAction")]
 pub struct ActionConfig {
-    pub does: Does,
+    pub kind: ActionKind,
     /// Label in the action picker.
     pub help: Option<String>,
 }
 
-/// What an action of the config does.
+/// What kind of action it is, by what it does. Each has a key of its own in the
+/// config, and an action has exactly one of them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Does {
-    /// Run a shell command.
+pub enum ActionKind {
+    /// `run`: run a shell command.
     Run(CommandConfig),
-    /// Open another view.
+    /// `view`: go to another view.
     Goto(GotoConfig),
-    /// Copy text to the clipboard, worked out from the current item.
+    /// `copy`: copy text to the clipboard, worked out from the current item.
     Copy(Argument),
 }
 
 impl ActionConfig {
     /// Whether it can do nothing without a current item.
     pub fn needs_item(&self) -> bool {
-        match &self.does {
-            Does::Run(_) | Does::Copy(_) => true,
-            Does::Goto(goto) => goto.needs_item(),
+        match &self.kind {
+            ActionKind::Run(_) | ActionKind::Copy(_) => true,
+            ActionKind::Goto(goto) => goto.needs_item(),
         }
     }
 
     /// What the action picker calls it, where it has no name.
     pub fn desc(&self) -> String {
-        let plain = match &self.does {
-            Does::Run(command) => command.run.clone(),
-            Does::Goto(goto) => format!("Go to {}", goto.view),
-            Does::Copy(value) => format!("Copy {}", value.source()),
+        let plain = match &self.kind {
+            ActionKind::Run(command) => command.run.clone(),
+            ActionKind::Goto(goto) => format!("Go to {}", goto.view),
+            ActionKind::Copy(value) => format!("Copy {}", value.source()),
         };
         let label = self.help.clone().unwrap_or(plain);
-        let mode = match &self.does {
-            Does::Run(command) => command.mode,
+        let mode = match &self.kind {
+            ActionKind::Run(command) => command.mode,
             _ => ShellMode::Foreground,
         };
         match mode {
@@ -304,7 +305,7 @@ impl ActionConfig {
 
     /// Where it is listed among those bound straight to a key.
     fn order(&self) -> (u8, bool, &str) {
-        let Does::Run(command) = &self.does else {
+        let ActionKind::Run(command) = &self.kind else {
             return (3, false, "");
         };
         let mode = match command.mode {
@@ -394,10 +395,10 @@ impl TryFrom<RawAction> for ActionConfig {
                 Some((setting, _)) => Err(format!("`{setting}` is for an action that {what}")),
                 None => Ok(()),
             };
-        let does = match (run, view, copy) {
+        let kind = match (run, view, copy) {
             (Some(run), None, None) => {
                 refuse(&for_views, "goes to a `view`")?;
-                Does::Run(
+                ActionKind::Run(
                     CommandConfig {
                         run,
                         mode: mode.unwrap_or_default(),
@@ -413,7 +414,7 @@ impl TryFrom<RawAction> for ActionConfig {
             }
             (None, Some(view), None) => {
                 refuse(&for_commands, "runs a command")?;
-                Does::Goto(GotoConfig {
+                ActionKind::Goto(GotoConfig {
                     view,
                     with: with.unwrap_or_default(),
                     select,
@@ -425,7 +426,7 @@ impl TryFrom<RawAction> for ActionConfig {
                 if copy.source().trim().is_empty() {
                     return Err("`copy` cannot be empty".into());
                 }
-                Does::Copy(copy)
+                ActionKind::Copy(copy)
             }
             (None, None, None) => {
                 return Err(
@@ -440,7 +441,7 @@ impl TryFrom<RawAction> for ActionConfig {
                 );
             }
         };
-        Ok(Self { does, help })
+        Ok(Self { kind, help })
     }
 }
 
@@ -1224,7 +1225,7 @@ mod tests {
         .unwrap();
         assert_eq!(action.desc(), "Its branches");
         assert!(action.needs_item());
-        let Does::Goto(goto) = action.does else {
+        let ActionKind::Goto(goto) = action.kind else {
             panic!("it goes to a view");
         };
         assert_eq!(goto.view, "branches");
@@ -1241,9 +1242,9 @@ mod tests {
 
     /// The command an action written as this runs.
     fn command(toml: &str) -> CommandConfig {
-        match action(toml).unwrap().does {
-            Does::Run(command) => command,
-            does => panic!("it runs no command: {does:?}"),
+        match action(toml).unwrap().kind {
+            ActionKind::Run(command) => command,
+            kind => panic!("it runs no command: {kind:?}"),
         }
     }
 
@@ -1292,7 +1293,7 @@ mod tests {
     #[test]
     fn an_action_is_a_command_or_a_view_and_never_both() {
         let shell = action("run = \"ls\"\nmode = \"background\"\n").unwrap();
-        assert!(matches!(shell.does, Does::Run(_)));
+        assert!(matches!(shell.kind, ActionKind::Run(_)));
 
         let both = action("run = \"ls\"\nview = \"x\"\n").unwrap_err();
         assert!(both.to_string().contains("exclusive"), "{both}");

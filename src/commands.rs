@@ -315,7 +315,7 @@ pub(crate) fn shell_quote(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::config::Config;
-    use crate::keymap::Does;
+    use crate::keymap::ActionKind;
 
     #[test]
     fn action_field_placeholders_are_shell_quoted() {
@@ -368,7 +368,7 @@ mod tests {
     "#;
         let config = Config::with_views("", &[("v", toml)]).unwrap();
         let mut view = View::from_config(config.active_view());
-        let Does::Run(action) = view.config.actions["say"].does.clone() else {
+        let ActionKind::Run(action) = view.config.actions["say"].kind.clone() else {
             panic!("it runs a command");
         };
         let mut named = Item::new("one");

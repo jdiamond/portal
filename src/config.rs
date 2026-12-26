@@ -16,7 +16,7 @@ use ratatui::layout::Constraint;
 
 use crate::expr::Element;
 use crate::keymap::{
-    ActionConfig, Does, KeyBindingConfig, Refresh, check_keys, parse_action, parse_key,
+    ActionConfig, ActionKind, KeyBindingConfig, Refresh, check_keys, parse_action, parse_key,
 };
 use crate::ui::theme::{parse_color, parse_style};
 
@@ -1761,7 +1761,7 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
 /// What an action needs of its own view. Another view it names is checked when
 /// the action is used, since only reading that view's file would tell.
 fn check_action(action: &ActionConfig, view: &ViewConfig, path: &str) -> Result<()> {
-    if let Does::Run(command) = &action.does
+    if let ActionKind::Run(command) = &action.kind
         && command.refresh == Refresh::Details
         && view.details.is_none()
     {
@@ -1937,9 +1937,9 @@ mod tests {
 
     /// The command an action runs.
     fn shell(action: &ActionConfig) -> &CommandConfig {
-        match &action.does {
-            Does::Run(command) => command,
-            does => panic!("it runs no command: {does:?}"),
+        match &action.kind {
+            ActionKind::Run(command) => command,
+            kind => panic!("it runs no command: {kind:?}"),
         }
     }
 
@@ -3544,20 +3544,20 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
     fn an_action_can_copy_a_literal_or_an_expression_with_optional_help() {
         let config = Config::with_views("", &[("listed", COPY)]).unwrap();
         let view = config.active_view();
-        let Does::Copy(branch) = &view.actions["copy_branch"].does else {
+        let ActionKind::Copy(branch) = &view.actions["copy_branch"].kind else {
             panic!("`copy_branch` copies a value");
         };
         assert_eq!(branch.source(), "{item.branch}");
 
-        let Does::Copy(literal) = &view.actions["copy_literal"].does else {
+        let ActionKind::Copy(literal) = &view.actions["copy_literal"].kind else {
             panic!("`copy_literal` copies a value");
         };
         assert_eq!(literal.source(), "main");
         assert_eq!(view.actions["copy_literal"].help, None);
 
         assert!(matches!(
-            &view.actions["copy_with_vars"].does,
-            Does::Copy(copy) if copy.source() == "{vars.prefix + item.id}"
+            &view.actions["copy_with_vars"].kind,
+            ActionKind::Copy(copy) if copy.source() == "{vars.prefix + item.id}"
         ));
         assert_eq!(
             view.actions["copy_branch"].help.as_deref(),
@@ -3666,7 +3666,7 @@ branches = { view = "branches", with = { repo = '{item.path}' } }
     #[test]
     fn an_action_can_go_to_another_view() {
         let config = Config::with_views("", &[("repos", GOTO)]).unwrap();
-        let Does::Goto(goto) = &config.active_view().actions["branches"].does else {
+        let ActionKind::Goto(goto) = &config.active_view().actions["branches"].kind else {
             panic!("a view and no command");
         };
         assert_eq!(goto.view, "branches");
@@ -3691,8 +3691,8 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         )
         .unwrap();
         assert!(matches!(
-            config.active_view().actions["into"].does,
-            Does::Goto(_)
+            config.active_view().actions["into"].kind,
+            ActionKind::Goto(_)
         ));
     }
 
@@ -3838,8 +3838,8 @@ into = { view = "dirs", with = { root = '{item.id}' } }
                 _ => None,
             });
             for action in view.actions.values().map(Arc::as_ref).chain(inline) {
-                match &action.does {
-                    Does::Goto(goto) => {
+                match &action.kind {
+                    ActionKind::Goto(goto) => {
                         let target = config.open(&goto.view).unwrap();
                         for var in goto.with.keys() {
                             assert!(
@@ -3850,12 +3850,12 @@ into = { view = "dirs", with = { root = '{item.id}' } }
                             );
                         }
                     }
-                    Does::Run(command) => {
+                    ActionKind::Run(command) => {
                         if let Some(invalidates) = &command.invalidates {
                             config.open(&invalidates.view).unwrap();
                         }
                     }
-                    Does::Copy(_) => {}
+                    ActionKind::Copy(_) => {}
                 }
             }
         }
@@ -3867,7 +3867,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         let config = Config::load(Some(path)).unwrap();
         let repos = config.open("git-repos").unwrap();
 
-        let Does::Goto(goto) = &repos.actions["worktrees"].does else {
+        let ActionKind::Goto(goto) = &repos.actions["worktrees"].kind else {
             panic!("`worktrees` goes to a view");
         };
         assert_eq!(goto.view, "git-worktrees");
@@ -3883,7 +3883,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         assert_eq!(view.list.format, jsonl_by("id"));
         assert!(view.details.is_some());
         assert_eq!(view.default_sort.as_deref(), Some("oldest"));
-        let Does::Goto(up) = &view.actions["up"].does else {
+        let ActionKind::Goto(up) = &view.actions["up"].kind else {
             panic!("`up` goes to a view");
         };
         assert_eq!(up.view, "git-repos");
@@ -3918,7 +3918,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
 
         for from in ["git-repos", "git-worktrees"] {
             let from_view = named(from);
-            let Does::Goto(goto) = &from_view.actions["branches"].does else {
+            let ActionKind::Goto(goto) = &from_view.actions["branches"].kind else {
                 panic!("`branches` goes to a view");
             };
             assert_eq!(goto.view, "git-branches", "{from}");
@@ -3934,7 +3934,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             view.sorts.keys().collect::<Vec<_>>(),
             ["newest", "name", "oldest"]
         );
-        let Does::Goto(commits) = &view.actions["commits"].does else {
+        let ActionKind::Goto(commits) = &view.actions["commits"].kind else {
             panic!("`commits` goes to a view");
         };
         assert_eq!(commits.with["rev"].source(), "{item.id}");
@@ -3969,7 +3969,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         assert_eq!(view.sorts.keys().collect::<Vec<_>>(), ["newest", "oldest"]);
         for from in ["git-repos", "git-worktrees"] {
             let from_view = named(from);
-            let Does::Goto(goto) = &from_view.actions["commits"].does else {
+            let ActionKind::Goto(goto) = &from_view.actions["commits"].kind else {
                 panic!("`commits` goes to a view");
             };
             assert_eq!(goto.view, "git-commits", "{from}");
@@ -3979,7 +3979,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
                 Some(KeyBindingConfig::Named(name)) if name == "commits"
             ));
         }
-        let Does::Goto(up) = &view.actions["up"].does else {
+        let ActionKind::Goto(up) = &view.actions["up"].kind else {
             panic!("`up` goes to a view");
         };
         assert_eq!(up.view, "git-repos");
