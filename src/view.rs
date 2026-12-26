@@ -20,7 +20,7 @@ use crate::expr::{Element, Rendered, Reports, Row};
 use crate::item::Item;
 use crate::process::{self, Running};
 use crate::sort::{self, SortKey};
-use crate::updates::{self, UpdateSender, Wake};
+use crate::updates::{self, UpdateSender, WakeSignal};
 
 /// The fewest rows the list command may be read ahead of the main loop, which
 /// has the screen and the keys to see to between one batch and the next.
@@ -179,7 +179,7 @@ pub struct View {
     /// dropped alone, which cancels it.
     pub(crate) list_rx: Option<UnboundedReceiver<StatusUpdate>>,
     /// What wakes the main loop, which every view of an app shares.
-    pub(crate) wake: Wake,
+    wake_signal: WakeSignal,
     /// What actions report on, which lasts as long as the view.
     pub(crate) action_tx: UpdateSender,
     action_rx: UnboundedReceiver<StatusUpdate>,
@@ -333,12 +333,16 @@ fn upsert(items: &mut Vec<Item>, indices: &mut HashMap<String, usize>, mut patch
 
 impl View {
     pub fn from_config(config: impl Into<Arc<ViewConfig>>) -> Self {
-        Self::opened(config.into(), Wake::default(), Vec::new())
+        Self::opened(config.into(), WakeSignal::default(), Vec::new())
     }
 
     /// A view opened with values for some of its vars, that wakes the main loop
     /// it's shown by when it has news.
-    pub(crate) fn opened(config: Arc<ViewConfig>, wake: Wake, args: Vec<(String, String)>) -> Self {
+    pub(crate) fn opened(
+        config: Arc<ViewConfig>,
+        wake_signal: WakeSignal,
+        args: Vec<(String, String)>,
+    ) -> Self {
         let vars = config
             .env_with(&args)
             .expect("vars are validated when loaded");
@@ -349,9 +353,9 @@ impl View {
             .default_sort
             .as_ref()
             .and_then(|name| config.sorts.get_index_of(name));
-        let (action_tx, action_rx) = updates::channel(&wake);
+        let (action_tx, action_rx) = updates::channel(&wake_signal);
         let mut view = Self {
-            wake,
+            wake_signal,
             action_tx,
             action_rx,
             details_running: HashSet::new(),
@@ -616,7 +620,7 @@ impl View {
 
     /// Run the list command to completion, for callers that need the whole list.
     pub async fn load_items(&mut self) -> Result<()> {
-        let (tx, mut rx) = updates::channel(&self.wake);
+        let (tx, mut rx) = updates::channel(&self.wake_signal);
         self.start_list(tx)?;
         self.allowed.send_replace(usize::MAX);
         while let Some(update) = rx.recv().await {
@@ -722,10 +726,10 @@ impl View {
         self.stale.clear();
         self.expire_scores();
 
-        let (tx, rx) = updates::channel(&self.wake);
+        let (tx, rx) = updates::channel(&self.wake_signal);
         self.status_tx = Some(tx);
         self.status_rx = Some(rx);
-        let (tx, rx) = updates::channel(&self.wake);
+        let (tx, rx) = updates::channel(&self.wake_signal);
         self.list_rx = Some(rx);
         match self.start_list(tx.clone()) {
             Ok(()) => self.score_active_sort(),
@@ -1606,9 +1610,9 @@ width = "fill"
         let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n[details]\ncommand = \"true\"\n[sorts.used]\nscore = \"true\"\n")])
         .unwrap();
         let mut view = View::from_config(config.active_view());
-        let (list, rx) = updates::channel(&view.wake);
+        let (list, rx) = updates::channel(&view.wake_signal);
         view.list_rx = Some(rx);
-        let (status, rx) = updates::channel(&view.wake);
+        let (status, rx) = updates::channel(&view.wake_signal);
         view.status_rx = Some(rx);
         view.listing = true;
         (view, list, status)

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::config::{Config, ViewConfig};
 use crate::keymap::{self, Action, Key};
 use crate::list::List;
-use crate::updates::Wake;
+use crate::updates::WakeSignal;
 use crate::view::{Location, View};
 
 /// How many places `back` can return to. Going further drops the oldest.
@@ -44,20 +44,25 @@ pub(crate) struct OpenLists {
     back: Vec<Location>,
     /// Where `back` returned from, most recent last.
     forward: Vec<Location>,
+    /// The app's own, which every view is given when it's opened, so that one
+    /// off screen can wake the main loop too.
+    wake_signal: WakeSignal,
 }
 
 impl OpenLists {
-    /// The view Portal starts with, on screen and not yet listed.
-    pub(crate) fn new(config: &Config) -> Self {
+    /// The view Portal starts with, on screen and not yet listed. Every view
+    /// opened wakes the main loop with `wake_signal`.
+    pub(crate) fn new(config: &Config, wake_signal: WakeSignal) -> Self {
         let first = config.active_view();
         let configs = HashMap::from([(first.name.clone(), first.clone())]);
-        let view = View::opened(first, Wake::default(), Vec::new());
+        let view = View::opened(first, wake_signal.clone(), Vec::new());
         Self {
             shown: list_of(view, config),
             others: Vec::new(),
             configs,
             back: Vec::new(),
             forward: Vec::new(),
+            wake_signal,
         }
     }
 
@@ -223,9 +228,8 @@ impl OpenLists {
     /// A view as it is when first opened, without its commands run.
     fn instantiate(&self, location: &Location, config: &Config) -> Option<List> {
         let view = self.configs.get(&location.view)?;
-        // One wake for all of them, so that any one rouses the event loop.
-        let wake = self.shown.view().wake.clone();
-        let view = View::opened(view.clone(), wake, location.args.clone());
+        let wake_signal = self.wake_signal.clone();
+        let view = View::opened(view.clone(), wake_signal, location.args.clone());
         Some(list_of(view, config))
     }
 }
@@ -299,7 +303,7 @@ mod tests {
     fn open() -> (Config, OpenLists) {
         let views = [("first", LIST), ("second", LIST), ("third", LIST)];
         let config = Config::with_views("", &views).unwrap();
-        let lists = OpenLists::new(&config);
+        let lists = OpenLists::new(&config, WakeSignal::default());
         (config, lists)
     }
 

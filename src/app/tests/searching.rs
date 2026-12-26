@@ -313,8 +313,7 @@ async fn switching_views_keeps_the_search_direction() {
         item.set_value("name", serde_json::Value::String(id.into()));
         app.lists.shown_mut().view_mut().upsert_item(item);
     }
-    app.lists.shown_mut().view_mut().status_tx =
-        Some(updates::channel(&app.lists.shown().view().wake).0);
+    app.lists.shown_mut().view_mut().status_tx = Some(updates::channel(&app.wake_signal).0);
     app.lists.shown_mut().recompute_cache();
 
     app.lists.shown_mut().rows_mut().go_to(2);

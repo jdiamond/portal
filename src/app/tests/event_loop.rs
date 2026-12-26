@@ -177,7 +177,7 @@ async fn an_idle_app_sleeps_instead_of_ticking() {
 #[tokio::test]
 async fn an_update_from_a_command_wakes_the_app_at_once() {
     let mut app = themed_app();
-    let (tx, _rx) = updates::channel(&app.lists.shown().view().wake);
+    let (tx, _rx) = updates::channel(&app.wake_signal);
     tx.send(StatusUpdate::ListFinished { error: None }).unwrap();
 
     let woke = tokio::time::timeout(PROMPTLY, app.wait_for_something(&mut no_events())).await;

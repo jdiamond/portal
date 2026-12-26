@@ -8,8 +8,7 @@ async fn back_and_forward_restore_each_view_as_it_was_left() {
         app.lists.shown_mut().view_mut().upsert_item(Item::new(id));
     }
     // Stands in for a load, so that returning doesn't start one.
-    app.lists.shown_mut().view_mut().status_tx =
-        Some(updates::channel(&app.lists.shown().view().wake).0);
+    app.lists.shown_mut().view_mut().status_tx = Some(updates::channel(&app.wake_signal).0);
     app.lists.shown_mut().recompute_cache();
     press(&mut app, KeyCode::Char('j'));
     assert_eq!(

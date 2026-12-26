@@ -38,6 +38,7 @@ use crate::terminal::{AppTerminal, close_terminal, open_terminal, wait_to_go_bac
 use crate::ui;
 use crate::ui::scroll::{Move, Scroll};
 use crate::ui::theme::Theme;
+use crate::updates::WakeSignal;
 use crate::view::{Invalidation, Location};
 
 /// How long typing pauses before a filter runs the list command, when no setting
@@ -64,6 +65,9 @@ pub struct App {
     theme_before_picker: Option<String>,
     /// The open views, the one on screen among them, and the history.
     pub(crate) lists: OpenLists,
+    /// What wakes the main loop. This is the only one, and `lists` gives it to
+    /// every view.
+    wake_signal: WakeSignal,
     /// Whether Portal was started with a filter, which a single match may act on.
     startup_filter: bool,
     /// What the toggle chose for this session, over every setting.
@@ -101,7 +105,8 @@ impl App {
         let theme_name = config.theme_name().to_string();
         let theme_from_cli = config.theme_from_cli;
         let theme = Theme::resolve(&config.themes, &theme_name);
-        let mut lists = OpenLists::new(&config);
+        let wake_signal = WakeSignal::default();
+        let mut lists = OpenLists::new(&config, wake_signal.clone());
         // A startup filter is in effect from the start, whenever typed ones are.
         // Where the list command filters, it's told before it first runs, and
         // without one the var's own value is the filter.
@@ -116,6 +121,7 @@ impl App {
             theme_from_cli,
             theme_before_picker: None,
             lists,
+            wake_signal,
             startup_filter,
             session_filter_on: None,
             handoff_file,
@@ -355,7 +361,7 @@ impl App {
             self.collect_reports();
             // Now that the rows on screen are known, more may be wanted, so
             // there is another turn to come. A key goes first.
-            self.lists.shown().view().wake.wake();
+            self.wake_signal.send();
         }
         self.wait_for_something(events).await
     }
@@ -369,14 +375,13 @@ impl App {
         S: Stream<Item = std::io::Result<Event>> + Unpin,
     {
         let deadline = self.next_wake();
-        let wake = self.lists.shown().view().wake.clone();
         tokio::select! {
             biased;
             event = events.next() => match event {
                 Some(event) => self.handle_event(event?),
                 None => return Ok(false),
             },
-            _ = wake.woken() => {}
+            _ = self.wake_signal.wait() => {}
             _ = sleep_for(deadline) => {}
         }
         self.apply_due_filter();
@@ -468,10 +473,9 @@ impl App {
         if !self.startup_filter || self.jump_action().is_none() {
             return;
         }
-        let wake = self.lists.shown().view().wake.clone();
         while self.lists.shown().view().listing && self.lists.shown().filtered_indices().len() < 2 {
             // Each item listed wakes this.
-            wake.woken().await;
+            self.wake_signal.wait().await;
             self.drain_status();
             // Nothing is on screen, so these can't be seen to move.
             self.lists.shown_mut().place_unplaced();

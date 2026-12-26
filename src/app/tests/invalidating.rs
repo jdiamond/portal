@@ -63,8 +63,7 @@ fn invalidating_app() -> App {
     for id in ["one", "two", "three"] {
         app.lists.shown_mut().view_mut().upsert_item(Item::new(id));
     }
-    app.lists.shown_mut().view_mut().status_tx =
-        Some(updates::channel(&app.lists.shown().view().wake).0);
+    app.lists.shown_mut().view_mut().status_tx = Some(updates::channel(&app.wake_signal).0);
     app.lists.shown_mut().recompute_cache();
     press_all(&mut app, &[KeyCode::Char('j'), KeyCode::Char('g')]);
     assert_eq!(app.lists.shown().view().config.name, "tags");

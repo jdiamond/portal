@@ -47,7 +47,7 @@ fn selection_stays_on_top_while_items_stream_in_until_moved() {
         1,
         HashMap::from([("/c".into(), 1.0), ("/b".into(), 2.0), ("/a".into(), 0.5)]),
     );
-    let (tx, rx) = updates::channel(&app.lists.shown().view().wake);
+    let (tx, rx) = updates::channel(&app.wake_signal);
     app.lists.shown_mut().view_mut().list_rx = Some(rx);
     let arrive = |app: &mut App, path: &str| {
         let mut item = Item::new(path);
@@ -1513,7 +1513,7 @@ async fn widths_are_kept_until_a_row_moves() {
 async fn a_taller_terminal_reads_on_once_it_is_drawn() {
     let (mut app, _temp) = lazy_app(ENDLESS).await;
     // What woke it for those rows is over, and nothing else is to come.
-    app.lists.shown().view().wake.clone().woken().await;
+    app.wake_signal.wait().await;
     let mut terminal = Terminal::new(TestBackend::new(60, 52)).unwrap();
     let mut events = no_events();
     while app.lists.shown().view().loaded() == 40 {
@@ -1630,14 +1630,10 @@ async fn what_another_view_sends_leaves_the_rows_on_screen_alone() {
         None,
         None,
     );
-    let mut other = View::opened(
-        config.active_view(),
-        app.lists.shown().view().wake.clone(),
-        Vec::new(),
-    );
+    let mut other = View::opened(config.active_view(), app.wake_signal.clone(), Vec::new());
     other.upsert_item(Item::new("old"));
     other.begin_listing();
-    let (tx, rx) = updates::channel(&app.lists.shown().view().wake);
+    let (tx, rx) = updates::channel(&app.wake_signal);
     other.list_rx = Some(rx);
     let item = Item::new("new");
     tx.send(StatusUpdate::ListItem { item }).unwrap();
@@ -1650,12 +1646,8 @@ async fn what_another_view_sends_leaves_the_rows_on_screen_alone() {
         })
         .unwrap();
     // A new row, rather than one of a list taking the rows' place.
-    let mut filling = View::opened(
-        config.active_view(),
-        app.lists.shown().view().wake.clone(),
-        Vec::new(),
-    );
-    let (tx, rx) = updates::channel(&app.lists.shown().view().wake);
+    let mut filling = View::opened(config.active_view(), app.wake_signal.clone(), Vec::new());
+    let (tx, rx) = updates::channel(&app.wake_signal);
     filling.list_rx = Some(rx);
     let item = Item::new("first");
     tx.send(StatusUpdate::ListItem { item }).unwrap();
@@ -1702,7 +1694,7 @@ async fn a_move_since_counts_before_a_new_list_is_judged_long_enough() {
     }
     app.lists.shown_mut().recompute_cache();
     app.lists.shown_mut().view_mut().begin_listing();
-    let (tx, rx) = updates::channel(&app.lists.shown().view().wake);
+    let (tx, rx) = updates::channel(&app.wake_signal);
     app.lists.shown_mut().view_mut().list_rx = Some(rx);
     app.lists.shown_mut().read_on();
     for index in 0..app.lists.shown().view().wanted {

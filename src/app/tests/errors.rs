@@ -183,11 +183,7 @@ fn failed_and_reloading(reload: bool) -> StatusUpdate {
 fn unstartable(app: &App, name: &str) -> View {
     let view = "[vars]\nq = \"\"\n[list]\nfilter_var = \"q\"\ncommand = \"true\"\n";
     let config = Config::with_views("", &[(name, view)]).unwrap();
-    let mut view = View::opened(
-        config.active_view(),
-        app.lists.shown().view().wake.clone(),
-        Vec::new(),
-    );
+    let mut view = View::opened(config.active_view(), app.wake_signal.clone(), Vec::new());
     view.set_filter("\0");
     view
 }
@@ -243,7 +239,7 @@ async fn a_list_that_fails_off_screen_opens_the_log() {
     let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
     let mut other = unstartable(&app, "other");
-    let (tx, rx) = updates::channel(&app.lists.shown().view().wake);
+    let (tx, rx) = updates::channel(&app.wake_signal);
     other.list_rx = Some(rx);
     app.lists.others_mut().push(list_of(other));
     let error = Some("broke".into());
