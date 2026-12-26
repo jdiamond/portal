@@ -523,7 +523,7 @@ async fn going_back_restores_the_filter_its_var_and_its_rows() {
     app.go_forward();
     unflag(&temp, "hold");
     drain_until(&mut app, |app| {
-        app.other_lists.iter().all(|list| !list.view().listing)
+        app.lists.others().iter().all(|list| !list.view().listing)
     })
     .await;
     app.go_back();

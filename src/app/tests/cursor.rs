@@ -241,7 +241,7 @@ async fn coming_back_to_a_row_the_filter_now_leaves_out_moves_to_the_top() {
     type_keys(&mut app, "jl");
     wait_for_lists(&mut app).await;
     // Details arrive while the view is away.
-    let away = app.other_lists.iter().map(List::view);
+    let away = app.lists.others().iter().map(List::view);
     let view = away
         .into_iter()
         .find(|view| view.config.name == "v")
@@ -392,7 +392,7 @@ async fn rows_that_arrive_off_screen_are_placed_once_the_view_is_shown() {
     unflag(&temp, "hold");
     wait_for_lists(&mut app).await;
 
-    let left = &app.other_lists[0];
+    let left = &app.lists.others()[0];
     assert_eq!(left.view().items.len(), 3, "taken in all the same");
     assert!(left.filtered_indices().is_empty(), "not sorted while away");
 
@@ -503,7 +503,7 @@ async fn a_new_list_that_comes_while_away_forgets_rows_waiting_to_be_placed() {
     app.dispatch_action(Action::Reload);
     type_keys(&mut app, "l");
     // Details for the last row, which the new list is too short to have.
-    let view = app.other_lists[0].view();
+    let view = app.lists.others()[0].view();
     let id = view.items[2].id.clone();
     let details = StatusUpdate::DetailsFinished {
         id: id.clone(),

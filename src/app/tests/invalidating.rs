@@ -78,7 +78,8 @@ fn invalidating_app() -> App {
 }
 
 fn repos_of(app: &App) -> &View {
-    app.other_lists
+    app.lists
+        .others()
         .iter()
         .map(List::view)
         .find(|view| view.config.name == "repos")
@@ -104,7 +105,7 @@ async fn it_does_not_matter_how_the_view_was_reached() {
     // was put there, with the repository it is about, and `repos` is only
     // another view of the same file that happens to be open.
     let mut app = invalidating_app();
-    app.back.clear();
+    app.lists.forget_back();
     app.lists.shown_mut().view_mut().args = vec![("repo".into(), "one".into())];
 
     press(&mut app, KeyCode::Char('r'));
@@ -126,7 +127,8 @@ async fn an_action_on_many_items_names_the_rows_of_all_of_them() {
 
     let mut app = invalidating_app();
     for id in ["x", "y"] {
-        app.other_lists
+        app.lists
+            .others_mut()
             .iter_mut()
             .find(|list| list.view().config.name == "repos")
             .unwrap()
@@ -323,7 +325,7 @@ away = {{ view = "other" }}
     drain_until(&mut app, |app| app.unfinished_actions() == 0).await;
     wait_for_lists(&mut app).await;
 
-    let files = app.other_lists[0].view();
+    let files = app.lists.others()[0].view();
     assert!(!files.listing, "not while it's out of sight");
     assert_eq!(runs(&temp), 1);
 

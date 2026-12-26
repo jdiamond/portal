@@ -689,7 +689,7 @@ async fn expressions_read_what_the_sort_set_and_other_views_dont_get_it() {
 
     // Going to the same view, with nothing new, is going nowhere.
     run_named(&mut app, "again");
-    assert!(app.back.is_empty());
+    assert!(app.lists.back().is_empty());
     assert_eq!(sort_name(&app), Some("up"));
 
     // A var of the same name isn't handed what the sort set,
@@ -741,7 +741,7 @@ async fn what_a_view_was_opened_with_is_kept_whatever_the_sort_sets() {
     );
     run_named(&mut app, "opened");
     assert_eq!(sort_name(&app), Some("up"));
-    assert_eq!(app.back.len(), 1, "it went nowhere");
+    assert_eq!(app.lists.back().len(), 1, "it went nowhere");
 }
 
 #[tokio::test]
@@ -849,7 +849,7 @@ async fn going_to_the_same_view_with_what_the_sort_set_opens_another() {
 
     // What's on screen wasn't opened with it, whatever the sort set.
     run_named(&mut app, "there");
-    assert_eq!(app.back.len(), 1);
+    assert_eq!(app.lists.back().len(), 1);
     assert_eq!(
         app.lists.shown().view().args,
         [("order".to_string(), "down".to_string())]
@@ -1167,7 +1167,10 @@ async fn a_view_left_while_waiting_goes_on_waiting_or_is_ready_on_return() {
 
     run_named(&mut app, "away");
     unflag(&temp, "hold");
-    drain_until(&mut app, |app| app.lists().all(|list| !list.view().listing)).await;
+    drain_until(&mut app, |app| {
+        app.lists.all().all(|list| !list.view().listing)
+    })
+    .await;
     app.go_back();
     assert_eq!(shown(&app), ["a", "b", "c"]);
 }

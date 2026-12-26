@@ -268,7 +268,7 @@ field = "author"
             looked = Instant::now();
             Poll::Pending
         });
-        while app.lists().any(|list| list.view().listing) {
+        while app.lists.all().any(|list| list.view().listing) {
             app.turn(&mut terminal, &mut events).await.unwrap();
         }
         println!("{name:<26}{} {:>15}", ms(start.elapsed()), ms(longest));

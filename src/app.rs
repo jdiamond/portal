@@ -2,7 +2,7 @@
 //!
 //! Orchestrates: list → details → render → input.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io;
 use std::panic;
 use std::path::PathBuf;
@@ -20,16 +20,16 @@ use ratatui::{Frame, Terminal};
 use crate::clipboard::{Clipboard, SystemClipboard};
 use crate::commands::{self, PendingSpawn, Ran};
 use crate::config::{
-    Config, DEFAULT_THEME, DefaultMode, FilterOn, ViewConfig, ViewEntry, ViewOrigin,
-    ViewStartupAction, declared_vars,
+    Config, DEFAULT_THEME, DefaultMode, FilterOn, ViewEntry, ViewOrigin, ViewStartupAction,
+    declared_vars,
 };
 use crate::expr::Argument;
 use crate::keymap::{
-    self, Action, ActionConfig, CommandConfig, Does, GotoConfig, Key, RunOn, ShellMode,
+    self, Action, ActionConfig, CommandConfig, Does, GotoConfig, RunOn, ShellMode,
 };
-use crate::list::{List, Look, News, ROWS_OUTDATED, ROWS_PARTIAL};
+use crate::list::{Look, News, ROWS_OUTDATED, ROWS_PARTIAL};
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
-use crate::open_lists::OpenLists;
+use crate::open_lists::{OpenLists, Visit};
 use crate::popups::{Confirm, Popup, Popups};
 use crate::process::Foreground;
 use crate::prompt::{Prompt, PromptOutcome, one_line};
@@ -38,15 +38,11 @@ use crate::terminal::{AppTerminal, close_terminal, open_terminal, wait_to_go_bac
 use crate::ui;
 use crate::ui::scroll::{Move, Scroll};
 use crate::ui::theme::Theme;
-use crate::updates::Wake;
-use crate::view::{Invalidation, Location, View};
+use crate::view::{Invalidation, Location};
 
 /// How long typing pauses before a filter runs the list command, when no setting
 /// says.
 const LIST_FILTER_DEBOUNCE_MS: u64 = 250;
-
-/// How many places `back` can return to. Going further drops the oldest.
-const MAX_HISTORY: usize = 100;
 
 /// How long a warning about leaving waits to be confirmed.
 const LEAVE_CONFIRM: Duration = Duration::from_secs(5);
@@ -66,16 +62,8 @@ pub struct App {
     /// Whether the theme in use came from `--theme` and not the config.
     theme_from_cli: bool,
     theme_before_picker: Option<String>,
-    /// The open views, which has the one on screen.
+    /// The open views, the one on screen among them, and the history.
     pub(crate) lists: OpenLists,
-    /// The views kept besides that: each opened view as it was left, and
-    /// whatever history leads back to.
-    other_lists: Vec<List>,
-    /// The views read so far, by name, which are kept for the session.
-    configs: HashMap<String, Arc<ViewConfig>>,
-    /// Where to return to, most recent last, and where `back` returned from.
-    back: Vec<Location>,
-    forward: Vec<Location>,
     /// Whether Portal was started with a filter, which a single match may act on.
     startup_filter: bool,
     /// What the toggle chose for this session, over every setting.
@@ -113,17 +101,13 @@ impl App {
         let theme_name = config.theme_name().to_string();
         let theme_from_cli = config.theme_from_cli;
         let theme = Theme::resolve(&config.themes, &theme_name);
-        let first = config.active_view();
-        let configs = HashMap::from([(first.name.clone(), first.clone())]);
-        let view = View::opened(first, Wake::default(), Vec::new());
-        let keymap = keymap_for_view(&config, &view);
-        let mut list = List::new(view, keymap);
+        let mut lists = OpenLists::new(&config);
         // A startup filter is in effect from the start, whenever typed ones are.
         // Where the list command filters, it's told before it first runs, and
         // without one the var's own value is the filter.
         let startup_filter = initial_filter.as_ref().is_some_and(|text| !text.is_empty());
         if let Some(text) = initial_filter {
-            list.start_with_filter(text);
+            lists.shown_mut().start_with_filter(text);
         }
         let mut app = Self {
             config,
@@ -131,11 +115,7 @@ impl App {
             theme_name,
             theme_from_cli,
             theme_before_picker: None,
-            lists: OpenLists::new(list),
-            other_lists: Vec::new(),
-            configs,
-            back: Vec::new(),
-            forward: Vec::new(),
+            lists,
             startup_filter,
             session_filter_on: None,
             handoff_file,
@@ -506,7 +486,7 @@ impl App {
         if self.start_details() || self.lists.shown().loading() {
             return;
         }
-        for list in self.lists_mut() {
+        for list in self.lists.all_mut() {
             list.settle_operations();
         }
     }
@@ -522,15 +502,6 @@ impl App {
             self.push_error(name, message);
         }
         true
-    }
-
-    /// The view on screen and the others.
-    fn lists(&self) -> impl Iterator<Item = &List> {
-        std::iter::once(self.lists.shown()).chain(&self.other_lists)
-    }
-
-    fn lists_mut(&mut self) -> impl Iterator<Item = &mut List> {
-        std::iter::once(self.lists.shown_mut()).chain(&mut self.other_lists)
     }
 
     /// An action's command for each of these rows. What can't be worked out
@@ -597,7 +568,8 @@ impl App {
     /// How many background actions are running or waiting for a turn, in any
     /// view.
     fn unfinished_actions(&self) -> usize {
-        self.lists()
+        self.lists
+            .all()
             .flat_map(|list| list.view().actions_running.values())
             .sum()
     }
@@ -664,7 +636,7 @@ impl App {
             return;
         }
         let mut news = News::default();
-        for list in self.lists_mut() {
+        for list in self.lists.all_mut() {
             news.add(list.take_updates());
         }
         self.redraw |= news.received;
@@ -681,7 +653,7 @@ impl App {
         }
         // Where the cursors are now, and what has been found, say how far to
         // read.
-        for list in self.lists_mut() {
+        for list in self.lists.all_mut() {
             list.read_on();
         }
     }
@@ -689,7 +661,7 @@ impl App {
     /// Make stale what an action changed in a view, wherever it is open. A view
     /// that isn't open has nothing stale, so its file isn't read.
     fn invalidate(&mut self, invalidation: Invalidation) {
-        for list in self.lists_mut() {
+        for list in self.lists.all_mut() {
             list.invalidate(&invalidation);
         }
         self.lists.shown_mut().catch_up();
@@ -1292,7 +1264,7 @@ impl App {
         };
         // A view already read is shown as it was read, and one opened by its
         // path is listed too, to get back to it.
-        for view in self.configs.values() {
+        for view in self.lists.configs_read() {
             let entry = ViewEntry {
                 name: view.name.clone(),
                 label: view.display_label().to_string(),
@@ -1454,19 +1426,9 @@ impl App {
         self.theme_name = name.to_string();
     }
 
-    /// A view's config, reading its file the first time.
-    fn view_config(&mut self, name: &str) -> anyhow::Result<Arc<ViewConfig>> {
-        if let Some(config) = self.configs.get(name) {
-            return Ok(config.clone());
-        }
-        let config = self.config.open(name)?;
-        self.configs.insert(name.to_string(), config.clone());
-        Ok(config)
-    }
-
     /// Show a view, as chosen in the picker.
     fn open_view(&mut self, name: &str) {
-        if let Err(error) = self.view_config(name) {
+        if let Err(error) = self.lists.view_config(name, &self.config) {
             return self.report(name.into(), error);
         }
         let target = Location {
@@ -1484,7 +1446,7 @@ impl App {
         if item.is_none() && goto.needs_item() {
             return;
         }
-        let target = match self.view_config(view) {
+        let target = match self.lists.view_config(view, &self.config) {
             Ok(target) => target,
             Err(error) => return self.report(view.clone(), error),
         };
@@ -1532,128 +1494,44 @@ impl App {
         self.visit(target, true, select);
     }
 
-    /// Go somewhere new, so that `back` returns here. Somewhere already open
-    /// is shown as it was left, unless it's to be listed afresh.
+    /// Go to a view, with the cursor on the item `select` names if that takes
+    /// the screen.
     fn visit(&mut self, target: Location, fresh: bool, select: Option<String>) {
-        let here = self.lists.shown().view().location();
-        // What's on screen: the view as opened, but with the filter it has now.
-        let current = Location {
-            args: self.lists.shown().view().args_now(),
-            ..here.clone()
-        };
-        if target == current {
-            return;
-        }
-        if target == here {
-            // The filter has changed since the view was opened with one.
-            let asked = target
-                .args
-                .iter()
-                .find(|(var, _)| Some(var.as_str()) == self.lists.shown().view().filter_var());
-            if let Some((_, filter)) = asked {
-                self.apply_filter(filter);
+        match self.lists.visit(target, fresh, &self.config) {
+            Visit::Stayed => {}
+            Visit::Refilter(filter) => self.apply_filter(&filter),
+            Visit::Moved => {
+                self.drop_what_was_about_the_view_left();
+                self.prompt_for_opened_view();
+                if let Some(id) = select {
+                    self.lists.shown_mut().select(id);
+                }
             }
-            return;
-        }
-        if fresh {
-            self.open_afresh(&target);
-        }
-        self.back.push(here);
-        if self.back.len() > MAX_HISTORY {
-            self.back.remove(0);
-        }
-        self.forward.clear();
-        self.show_location(&target);
-        self.prompt_for_opened_view();
-        if let Some(id) = select {
-            self.lists.shown_mut().select(id);
-        }
-        self.prune();
-    }
-
-    /// Put a new view in place of the one open there, if one is, which takes
-    /// over the actions still running in it.
-    fn open_afresh(&mut self, target: &Location) {
-        let open = |list: &List| list.view().location() == *target;
-        let Some(old) = self.other_lists.iter().position(open) else {
-            return;
-        };
-        let old = self.other_lists.remove(old);
-        if let Some(mut list) = self.instantiate(target) {
-            list.take_over_actions(old);
-            self.other_lists.push(list);
         }
     }
 
     fn go_back(&mut self) {
-        if let Some(location) = self.back.pop() {
-            self.forward.push(self.lists.shown().view().location());
-            self.show_location(&location);
+        if self.lists.go_back(&self.config) {
+            self.drop_what_was_about_the_view_left();
         }
     }
 
     fn go_forward(&mut self) {
-        if let Some(location) = self.forward.pop() {
-            self.back.push(self.lists.shown().view().location());
-            self.show_location(&location);
+        if self.lists.go_forward(&self.config) {
+            self.drop_what_was_about_the_view_left();
         }
     }
 
-    /// Let go of the views opened with values that history no longer leads to,
-    /// which stops what they were running. A view still running an action is
-    /// kept until it's done, so it can say how it went.
-    fn prune(&mut self) {
-        let (back, forward) = (&self.back, &self.forward);
-        self.other_lists.retain(|list| {
-            let view = list.view();
-            view.args.is_empty()
-                || !view.actions_running.is_empty()
-                || back.iter().chain(forward).any(|at| *at == view.location())
-        });
-    }
-
-    /// A view as it is when first opened, without its commands run.
-    fn instantiate(&self, location: &Location) -> Option<List> {
-        let config = self.configs.get(&location.view)?;
-        let view = View::opened(
-            config.clone(),
-            self.lists.shown().view().wake.clone(),
-            location.args.clone(),
-        );
-        let keymap = keymap_for_view(&self.config, &view);
-        Some(List::new(view, keymap))
+    fn drop_what_was_about_the_view_left(&mut self) {
+        // What was said of it isn't about this one.
+        self.notice = None;
+        // Text that never applied stays behind, with its debounce.
+        self.prompt = None;
     }
 
     fn report(&mut self, name: String, error: anyhow::Error) {
         self.push_error(name, format!("{error:#}"));
         self.open_errors();
-    }
-
-    /// Put a view on screen, opening it if nothing has yet.
-    fn show_location(&mut self, target: &Location) {
-        // Nothing to do when it's already on screen.
-        if self.lists.shown().view().location() == *target {
-            return;
-        }
-        let open = |list: &List| list.view().location() == *target;
-        let other = match self.other_lists.iter().position(open) {
-            Some(other) => other,
-            None => {
-                let Some(list) = self.instantiate(target) else {
-                    return;
-                };
-                self.other_lists.push(list);
-                self.other_lists.len() - 1
-            }
-        };
-        // What was said of the view being left isn't about this one.
-        self.notice = None;
-        // Text that never applied stays behind, with its debounce.
-        self.prompt = None;
-        let next = self.other_lists.remove(other);
-        let left = std::mem::replace(self.lists.shown_mut(), next);
-        self.lists.shown_mut().show_in_place_of(&left);
-        self.other_lists.push(left);
     }
 
     fn next_sort(&mut self) {
@@ -1758,22 +1636,6 @@ async fn sleep_for(wait: Option<Duration>) {
         Some(wait) => tokio::time::sleep(wait).await,
         None => std::future::pending().await,
     }
-}
-
-/// The global keys and the view's own keys, both able to name the view's
-/// actions. Refresh stays refresh and reload stays reload, even without details.
-fn keymaps_for_view(config: &Config, view: &View) -> (HashMap<Key, Action>, HashMap<Key, Action>) {
-    (
-        keymap::build_keymap(&config.keybindings, &view.config.actions),
-        keymap::build_keymap(&view.config.keybindings, &view.config.actions),
-    )
-}
-
-/// The keys in effect for a view: its own take precedence over global ones.
-fn keymap_for_view(config: &Config, view: &View) -> HashMap<Key, Action> {
-    let (mut keys, own) = keymaps_for_view(config, view);
-    keys.extend(own);
-    keys
 }
 
 #[cfg(test)]

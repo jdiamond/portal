@@ -227,15 +227,15 @@ async fn another_views_reload_waits_while_the_rest_of_what_it_says_is_told() {
     for (name, reload) in [("first", true), ("second", false)] {
         let view = unstartable(&app, name);
         view.action_tx.send(failed_and_reloading(reload)).unwrap();
-        app.other_lists.push(list_of(view));
+        app.lists.others_mut().push(list_of(view));
     }
 
     app.drain_status();
 
     // Its list command would fail to start, had it been tried.
     assert_eq!(names(&app), [("action", "no"), ("action", "no")]);
-    assert!(app.other_lists[0].view().reload_on_return);
-    assert!(!app.other_lists[1].view().reload_on_return);
+    assert!(app.lists.others()[0].view().reload_on_return);
+    assert!(!app.lists.others()[1].view().reload_on_return);
 }
 
 #[tokio::test]
@@ -245,7 +245,7 @@ async fn a_list_that_fails_off_screen_opens_the_log() {
     let mut other = unstartable(&app, "other");
     let (tx, rx) = updates::channel(&app.lists.shown().view().wake);
     other.list_rx = Some(rx);
-    app.other_lists.push(list_of(other));
+    app.lists.others_mut().push(list_of(other));
     let error = Some("broke".into());
     tx.send(StatusUpdate::ListFinished { error }).unwrap();
 

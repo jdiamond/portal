@@ -1,4 +1,5 @@
 use super::*;
+use crate::open_lists::MAX_HISTORY;
 
 #[tokio::test]
 async fn back_and_forward_restore_each_view_as_it_was_left() {
@@ -343,7 +344,8 @@ async fn going_to_a_view_lists_it_afresh() {
         "the old one was let go"
     );
     let places = |app: &App, view: &str| {
-        app.other_lists
+        app.lists
+            .others()
             .iter()
             .filter(|other| other.view().config.name == view)
             .count()
@@ -492,7 +494,8 @@ async fn views_opened_with_values_are_let_go_once_history_forgets_them() {
     press(&mut app, KeyCode::Char('b'));
     press(&mut app, KeyCode::Char('['));
     let kept = |app: &App| {
-        app.other_lists
+        app.lists
+            .others()
             .iter()
             .filter(|list| !list.view().args.is_empty())
             .count()
@@ -507,7 +510,7 @@ async fn views_opened_with_values_are_let_go_once_history_forgets_them() {
         0,
         "going somewhere new dropped what was forward"
     );
-    assert!(app.forward.is_empty());
+    assert!(app.lists.forward().is_empty());
     press(&mut app, KeyCode::Char('['));
     assert_eq!(app.lists.shown().view().config.name, "repos");
     assert_eq!(kept(&app), 1, "the one just left is still a way forward");
@@ -644,11 +647,11 @@ async fn a_cursor_the_user_moved_is_left_where_it_is() {
 async fn going_to_the_view_already_on_screen_does_nothing() {
     let mut app = app_on_repos(&["/code/one"]);
     press(&mut app, KeyCode::Char('b'));
-    let depth = app.back.len();
+    let depth = app.lists.back().len();
 
     go_to(&mut app, "branches", &[("repo", "{item.path}")]);
 
-    assert_eq!(app.back.len(), depth);
+    assert_eq!(app.lists.back().len(), depth);
 }
 
 #[tokio::test]
@@ -662,7 +665,21 @@ async fn history_keeps_only_the_most_recent_places() {
         };
         go_to(&mut app, view, &[]);
     }
-    assert_eq!(app.back.len(), MAX_HISTORY);
+    assert_eq!(app.lists.back().len(), MAX_HISTORY);
+}
+
+#[tokio::test]
+async fn history_past_its_limit_drops_the_oldest_place() {
+    let mut app = app_on_repos(&["/code/one"]);
+    go_to(&mut app, "elsewhere", &[]);
+    for _ in 0..MAX_HISTORY / 2 {
+        go_to(&mut app, "tags", &[]);
+        go_to(&mut app, "commits", &[]);
+    }
+
+    // The first place left was `repos`, so it's the one to go.
+    assert_eq!(app.lists.back()[0].view, "elsewhere");
+    assert_eq!(app.lists.back().last().unwrap().view, "tags");
 }
 
 #[tokio::test]
@@ -694,10 +711,10 @@ async fn going_to_what_is_already_on_screen_goes_nowhere() {
     listed(&mut app).await;
     filter_by(&mut app, "c");
     listed(&mut app).await;
-    let history = app.back.len();
+    let history = app.lists.back().len();
 
     go_to(&mut app, "v", &[("q", "c")]);
-    assert_eq!(app.back.len(), history);
+    assert_eq!(app.lists.back().len(), history);
     assert!(!app.lists.shown().view().listing, "not listed again");
     assert_eq!(filters(&temp), ["[]", "[b]", "[c]"]);
 }

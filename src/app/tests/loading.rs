@@ -186,7 +186,7 @@ command = """{}"""
     app.lists.shown_mut().load();
     wait_for_lists(&mut app).await;
     assert_eq!(ran(), "alpha\n");
-    assert!(app.other_lists.is_empty(), "beta waits until it's shown");
+    assert!(app.lists.others().is_empty(), "beta waits until it's shown");
 
     press(&mut app, KeyCode::Char('b'));
     wait_for_lists(&mut app).await;
@@ -225,18 +225,12 @@ command = "true"
     )
     .unwrap();
     let mut app = App::new(config, None, None);
-    app.view_config("beta").unwrap();
-    let beta = Location {
-        view: "beta".into(),
-        args: Vec::new(),
-    };
-    let beta = app.instantiate(&beta).unwrap();
-    app.other_lists.push(beta);
+    app.lists.open_off_screen("beta", &app.config);
     app.lists
         .shown_mut()
         .view_mut()
         .upsert_item(Item::new("same-id"));
-    app.other_lists[0]
+    app.lists.others_mut()[0]
         .view_mut()
         .upsert_item(Item::new("same-id"));
 
@@ -248,7 +242,7 @@ command = "true"
     let (active_tx, active_rx) = tokio::sync::mpsc::unbounded_channel();
     let (other_tx, other_rx) = tokio::sync::mpsc::unbounded_channel();
     app.lists.shown_mut().view_mut().list_rx = Some(active_rx);
-    app.other_lists[0].view_mut().list_rx = Some(other_rx);
+    app.lists.others_mut()[0].view_mut().list_rx = Some(other_rx);
     active_tx.send(patch("main")).unwrap();
     other_tx.send(patch("work")).unwrap();
     app.drain_status();
@@ -258,7 +252,7 @@ command = "true"
         Some("main")
     );
     assert_eq!(
-        app.other_lists[0].view().items[0].text("branch"),
+        app.lists.others()[0].view().items[0].text("branch"),
         Some("work")
     );
 }
@@ -1013,17 +1007,21 @@ while [ -e "$dir/hold" ]; do sleep 0.01; done; seq 2 30; fi"#;
         }
         run_named(&mut app, "away");
         let left = app
-            .other_lists
+            .lists
+            .others()
             .iter()
             .position(|list| list.view().config.name == "v");
         let left = left.unwrap();
         if !leave_after_first {
             unflag(&temp, "first");
-            drain_until(&mut app, |app| app.other_lists[left].view().loaded() == 1).await;
+            drain_until(&mut app, |app| {
+                app.lists.others()[left].view().loaded() == 1
+            })
+            .await;
         }
         if return_after_rest {
             unflag(&temp, "hold");
-            drain_until(&mut app, |app| !app.other_lists[left].view().listing).await;
+            drain_until(&mut app, |app| !app.lists.others()[left].view().listing).await;
         }
         app.go_back();
         app.drain_status();
@@ -1126,11 +1124,12 @@ seq 11 300"#;
     run_named(&mut app, "away");
     unflag(&temp, "hold");
     let left = app
-        .other_lists
+        .lists
+        .others()
         .iter()
         .position(|list| list.view().config.name == "v");
     let left = left.unwrap();
-    drain_until(&mut app, |app| !app.other_lists[left].view().listing).await;
+    drain_until(&mut app, |app| !app.lists.others()[left].view().listing).await;
     app.go_back();
     app.drain_status();
     assert_eq!(
@@ -1455,14 +1454,14 @@ async fn views_in_the_history_read_on_and_take_in_a_reload() {
     app.lists.shown_mut().load();
     app.drain_status();
     run_named(&mut app, "away");
-    drain_until(&mut app, |app| !app.other_lists[0].view().listing).await;
+    drain_until(&mut app, |app| !app.lists.others()[0].view().listing).await;
     app.go_back();
     assert_eq!(title_of(&app), "v · 10000");
 
     app.dispatch_action(Action::Reload);
     run_named(&mut app, "away");
-    assert!(app.other_lists[0].view().is_relisting());
-    drain_until(&mut app, |app| !app.other_lists[0].view().is_relisting()).await;
+    assert!(app.lists.others()[0].view().is_relisting());
+    drain_until(&mut app, |app| !app.lists.others()[0].view().is_relisting()).await;
     app.go_back();
     assert_eq!(title_of(&app), "v · 10000");
 }
@@ -1660,7 +1659,7 @@ async fn what_another_view_sends_leaves_the_rows_on_screen_alone() {
     filling.list_rx = Some(rx);
     let item = Item::new("first");
     tx.send(StatusUpdate::ListItem { item }).unwrap();
-    app.other_lists = vec![list_of(other), list_of(filling)];
+    *app.lists.others_mut() = vec![list_of(other), list_of(filling)];
 
     app.redraw = false;
     app.drain_status();
@@ -1671,11 +1670,11 @@ async fn what_another_view_sends_leaves_the_rows_on_screen_alone() {
             && app.lists.shown().filtered_indices().is_empty()
     );
     assert_eq!(
-        app.other_lists[0].view().items[0].id,
+        app.lists.others()[0].view().items[0].id,
         "new",
         "kept all the same"
     );
-    assert_eq!(app.other_lists[1].view().items.len(), 1);
+    assert_eq!(app.lists.others()[1].view().items.len(), 1);
 
     app.redraw = false;
     tx.send(StatusUpdate::ListFinished { error: None }).unwrap();

@@ -380,16 +380,15 @@ An `app(toml)` helper for the 63 places that end in
 ### decompose-app — Give what belongs to one open view a type of its own
 
 `App` holds too much that any of its methods can change. What belongs to the view
-on screen or to one off it is `List`'s; what is left is how views are opened and
-listed to choose from, and what is shared between them.
+on screen or to one off it is `List`'s, and which views are open and the history
+among them are `OpenLists`'; what is left is what there is to choose from, and
+what is shared between views.
 
 Spreading `impl App` over files would hide that, not fix it. A type earns its
 place by owning state and rules, and none is given `&mut App`. The aim is parts
 that can be read and reviewed alone; the total hardly shrinks. In order, each step
 its own change that leaves everything working:
 
-6. **`open_lists.rs`**: `OpenLists` owns the open views, the configs read, and `back`
-   and `forward`, which are only right together.
 7. Optional: the theme in use and the one to go back to as a `ThemeChoice`, and
    pickers as functions that return an `ActionMenu`.
 
@@ -928,6 +927,11 @@ for each view that sends copies of its rows.
   every view and `env()` puts it in the var. How a filter matches an item is one
   `FilterMatcher`, which the list and `--list` share, so shell completion can't
   come to match differently from the list
+- `open-lists` — a step of `decompose-app`: `OpenLists` in `src/open_lists.rs`
+  owns the view on screen, the others, the view files read, and `back` and
+  `forward`, so the rules of opening, returning to, and letting go of views are
+  in one place. A visit says whether another view took the screen, and `App`
+  then does what follows: the notice, the prompt, and the row to select
 
 ## Rejected (don't re-litigate)
 

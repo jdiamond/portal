@@ -47,13 +47,33 @@ async fn a_view_file_is_read_only_when_the_view_is_gone_to() {
 }
 
 #[tokio::test]
+async fn picking_a_view_whose_file_is_broken_changes_nothing_but_the_error_log() {
+    let (_temp, mut app) = folder(
+        "default_view = \"first\"\n",
+        &[("first", LIST), ("second", LIST), ("broken", "not toml [")],
+    );
+    go_to(&mut app, "second", &[]);
+    app.go_back();
+    let history = (app.lists.back().to_vec(), app.lists.forward().to_vec());
+
+    app.open_view("broken");
+
+    assert_eq!(app.lists.shown().view().config.name, "first");
+    assert_eq!(
+        (app.lists.back().to_vec(), app.lists.forward().to_vec()),
+        history
+    );
+    assert!(only_error(&app).contains("broken.toml"), "{:?}", app.errors);
+}
+
+#[tokio::test]
 async fn going_to_a_view_that_does_not_exist_stays_put() {
     let (_temp, mut app) = folder("default_view = \"first\"\n", &[("first", LIST)]);
 
     go_to(&mut app, "nowhere", &[]);
 
     assert_eq!(app.lists.shown().view().config.name, "first");
-    assert!(app.back.is_empty());
+    assert!(app.lists.back().is_empty());
     let error = only_error(&app);
     assert!(error.contains("there is no view `nowhere`"), "{error}");
 }
@@ -74,7 +94,7 @@ async fn going_to_a_view_with_a_var_it_does_not_declare_stays_put() {
     go_to(&mut app, "second", &[("path", "x")]);
 
     assert_eq!(app.lists.shown().view().config.name, "first");
-    assert!(app.back.is_empty());
+    assert!(app.lists.back().is_empty());
     let error = only_error(&app);
     assert!(
         error.contains("with.path: view `second` has no var `path`; its vars are repo"),

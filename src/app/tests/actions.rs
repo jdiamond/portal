@@ -1,4 +1,5 @@
 use super::*;
+use crate::open_lists::keymaps_for_view;
 
 #[tokio::test]
 async fn leaving_with_unfinished_actions_takes_a_second_press() {
@@ -415,7 +416,10 @@ async fn waiting_once_started(
 /// Let every command finish, in this view and any left behind.
 async fn let_go(app: &mut App, temp: &tempfile::TempDir) {
     flag(temp, "gate");
-    drain_until(app, |app| app.lists().all(|list| !list.view().is_busy())).await;
+    drain_until(app, |app| {
+        app.lists.all().all(|list| !list.view().is_busy())
+    })
+    .await;
     assert_eq!(app.unfinished_actions(), 0);
     assert!(app.errors.is_empty(), "got: {:?}", app.errors);
 }

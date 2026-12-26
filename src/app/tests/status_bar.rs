@@ -479,7 +479,7 @@ async fn a_loss_at_a_prompt_or_in_another_view_is_told_when_it_can_be_seen() {
     run_named(&mut app, "away");
     unflag(&temp, "hold");
     drain_until(&mut app, |app| {
-        app.other_lists.iter().all(|list| !list.view().listing)
+        app.lists.others().iter().all(|list| !list.view().listing)
     })
     .await;
     assert!(!status_line(&mut app).contains("selected"), "another view");

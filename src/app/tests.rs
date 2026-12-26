@@ -1,12 +1,15 @@
 use super::*;
 use crate::config::DetailsLoad;
 use crate::item::Item;
+use crate::keymap::Key;
 use crate::keymap::Refresh;
+use crate::list::List;
 use crate::updates;
-use crate::view::{Sought, StatusUpdate};
+use crate::view::{Sought, StatusUpdate, View};
 use crate::workers;
 use futures_util::stream;
 use ratatui::backend::TestBackend;
+use std::collections::HashMap;
 
 mod action_picker;
 mod actions;
@@ -128,7 +131,7 @@ fn app_with_repos(names: &[(&str, &str)]) -> App {
 async fn wait_for_lists(app: &mut App) {
     tokio::time::timeout(Duration::from_secs(2), async {
         while app.lists.shown().view().listing
-            || app.other_lists.iter().any(|list| list.view().listing)
+            || app.lists.others().iter().any(|list| list.view().listing)
         {
             app.drain_status();
             tokio::task::yield_now().await;
