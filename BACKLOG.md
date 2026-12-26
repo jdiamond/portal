@@ -142,27 +142,11 @@ Each on its own, when someone needs it:
 - A way to set a view's vars from the command line for one run.
 - Prompting for a value, typing a path to open, say (see `source-prompts`).
 
-### cel-uniform — Use CEL wherever Portal takes a value
-
-A value is literal text or one whole-field `{expression}`, so the expression
-language is one thing to learn. Elements read `item` and `value`; actions read
-`item`, `vars` (the vars of the view they run in, with what it was opened with),
-and `view.name`; a title reads `vars`.
-
-Already CEL: elements, a goto's `view`, `with`, and `select`, `set`, `copy`,
-`confirm`, `invalidates.item`, `title`, and `when`.
-
-Left alone: the `{{field}}` placeholders in a command's `run`. They are text
-with holes in it, so the whole-field rule can't fit, and they shell-quote what
-they paste in, which is a safety property. Retiring them means handing item
-fields to commands some other way, such as environment variables as `vars` are;
-that is its own item.
-
 ### file-system — Browse files and directories
 
-One view for looking around and for choosing a directory. It lists
-one directory, where Portal started unless told otherwise, directories first,
-with columns for the name, size, and date, and a sort for each.
+One view for looking around and for choosing a directory. It lists one
+directory, where Portal started unless told otherwise, directories first, with
+columns for the name, size, and date, and a sort for each.
 
 | Key | What it does |
 |---|---|
@@ -942,6 +926,11 @@ for each view that sends copies of its rows.
   on the rest. A key, and `default_action`, can list actions, and the first that
   applies runs. A failing `when` runs nothing, not even the next in a list. The
   picker doesn't try every row of a `matching` action
+- `cel-uniform` — every value Portal takes is literal text or one whole-field
+  `{expression}`: elements read `item` and `value`, actions `item`, `vars`, and
+  `view.name`, and a title `vars`. The `{{field}}` placeholders in a command's
+  `run` stay: they are text with holes in it, so the whole-field rule can't fit,
+  and they shell-quote what they paste in, which is a safety property
 
 ## Rejected (don't re-litigate)
 

@@ -33,8 +33,8 @@ previous one, wrapping around. Switching tabs keeps the typed query and resets
 the selection to the top match. Keys shown beside actions come from your keymap,
 and unbound actions such as `unsort` appear with no key hint. A key that
 [lists several actions](config.md#keybindings) is shown beside the one it would
-run now. Choosing an action does what its key does. With no current item, such as in an empty list, the
-**Item** tab holds only the [`view`](#going-to-another-view) and
+run now. Choosing an action does what its key does. With no current item, such as
+in an empty list, the **Item** tab holds only the [`view`](#going-to-another-view) and
 [`set`](#setting-the-views-vars) actions that read none, such as the one that
 goes up from a directory. The keys that open the picker aren't listed in it, and
 nor is `default_action`'s `Enter` in a view with no default, where it opens the
@@ -51,13 +51,14 @@ table in `config.toml`.
 `when` says which rows an action applies to. Any kind of action can have one:
 
 ```toml
+default_action = ["into", "edit"]    # `Enter` runs the one that applies
+
 [actions]
 into = { view = '{view.name}', with = { root = '{item.id}' }, when = '{item.kind == "directory"}' }
-edit = { run = '${VISUAL:-${EDITOR:-vi}} {{id}}', when = '{item.kind == "file"}' }
+edit = { run = '${VISUAL:-${EDITOR:-vi}} {{id}}', mode = "foreground", when = '{item.kind == "file"}' }
 
 [keybindings]
-"l" = "into"
-"<Enter>" = ["into", "edit"]
+"l" = "into"                         # does nothing on a file
 ```
 
 It is one expression in curlies, seeing what a
@@ -68,8 +69,8 @@ command is judged by each row [`run_on`](#running-a-command) gives, and runs on
 those it applies to: `count` in its [question](#asking-first) counts only them.
 With no current item, a `when` that reads `item` means the action doesn't apply.
 
-A key, and [`default_action`](#default-action), can list several actions, and the
-first that applies runs.
+[`default_action`](#default-action) and a [key](config.md#keybindings) can each
+list several actions, and the first that applies runs.
 
 A `when` that fails, or gives anything else, such as `null`, is reported in the
 [error log](using-portal.md#the-error-log), and nothing runs: not on the other

@@ -82,7 +82,7 @@ A key can also list names, and the first action that
 
 ```toml
 [keybindings]
-"<Enter>" = ["into", "edit"]
+"o" = ["into", "edit"]
 ```
 
 In a view each name must be a built-in action or one of the view's. A global list
