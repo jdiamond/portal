@@ -66,7 +66,8 @@ connect = { run = "ssh {{name}}", mode = "handoff" }
 ```
 
 Views can also have columns filled in by a second command, sorts, and keys of
-their own, all described below.
+their own, all described below. For a fuller view of SSH hosts, see the built-in
+[`ssh`](config/views/ssh.toml) view.
 
 ## Built-in views
 

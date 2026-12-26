@@ -358,8 +358,8 @@ list and four popups.
 ## Done
 
 - `ssh-view` — the first of `view-cookbook`: a built-in `ssh` view of the hosts
-  named in the SSH config, where `Enter` connects. `ssh -vvv -G` says which files
-  are included and where, so `Include` isn't reimplemented, and `ssh -G` gives a
+  named in the SSH config, where `Enter` connects. `ssh -v -G` says which files
+  are read, so `Include` isn't reimplemented, and `ssh -G` gives a
   row's address, user, and port. No host is checked for being up
 - `type-to-filter` — `default_mode = "filter"` in `config.toml` opens the filter
   prompt whenever a view is opened, but not on going back to one; `normal` is the

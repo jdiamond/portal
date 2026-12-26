@@ -12,75 +12,21 @@ search_fields = ["name"]
 
 [views.ssh.list]
 command = '''
-# ssh itself says which files it reads and where each is included, so that
-# `Include` means here what it means to ssh. The name asked about is arbitrary.
-log=$(ssh -vvv -G portal-list-hosts 2>&1 >/dev/null) || {
-  printf '%s\n' "$log" | tr -d '\r' | grep -v '^debug[0-9]:' >&2
-  exit 255
+# ssh says which files it reads, so `Include` isn't reimplemented here. The name
+# asked about is arbitrary.
+log=$(ssh -v -G portal-list-hosts 2>&1 >/dev/null) || {
+  printf '%s\n' "$log" | tr -d '\r' | grep -v '^debug' >&2
+  exit 1
 }
-printf '%s\n' "$log" | awk '
-  # The names on a `Host` line, split as ssh splits them.
-  function hosts(line,   i, c, quote, name) {
-    if (!match(line, /^[ \t]*[Hh][Oo][Ss][Tt]([ \t]*=|[ \t])[ \t]*/)) return
-    line = substr(line, RLENGTH + 1) " "
-    for (i = 1; i <= length(line); i++) {
-      c = substr(line, i, 1)
-      if (c == "\\" && index("\\\"\047 ", substr(line, i + 1, 1))) {
-        name = name substr(line, ++i, 1)
-      } else if (quote != "") {
-        if (c == quote) quote = ""; else name = name c
-      } else if (c == "\"" || c == "\047") {
-        quote = c
-      } else if (c == " " || c == "\t") {
-        # Patterns and exclusions are not hosts to connect to.
-        if (name != "" && name !~ /^!|[*?]/ && !listed[name]++) print name
-        name = ""
-      } else if (c == "#" && name == "") {
-        return
-      } else {
-        name = name c
-      }
+# The `echo` ends a file's last line where it has no newline.
+printf '%s\n' "$log" | tr -d '\r' | sed -n 's/^debug1: Reading configuration data //p' |
+  while IFS= read -r file; do cat -- "$file" 2>/dev/null; echo; done |
+  awk '
+    { gsub(/["\047\r]/, ""); sub(/=/, " "); sub(/[ \t]#.*/, "") }
+    tolower($1) == "host" {
+      for (i = 2; i <= NF; i++) if ($i !~ /[*?!]/ && !listed[$i]++) print $i
     }
-  }
-  # One file, with each file it includes where the `Include` line is.
-  function walk(file,   quoted, line, number, i) {
-    # A pattern can match a directory, which ssh reads as empty and awk dies on.
-    quoted = file
-    gsub(/\047/, "\047\\\047\047", quoted)
-    if (system("test -d \047" quoted "\047") == 0) return
-    while ((getline line < file) > 0) {
-      sub(/\r$/, "", line)
-      hosts(line)
-      number++
-      for (i = 1; i <= includes[file, number]; i++) walk(included[file, number, i])
-    }
-    close(file)
-  }
-  { sub(/\r$/, "") }
-  # The first file read is yours, unless you have none.
-  /^debug1: Reading configuration data / && root == "" {
-    root = substr($0, index($0, " data ") + 6)
-  }
-  /^debug3: .* line [0-9]+: Including file / {
-    match($0, / line [0-9]+: Including file /)
-    file = substr($0, 9, RSTART - 9)
-    number = substr($0, RSTART + 6) + 0
-    child = substr($0, RSTART + RLENGTH)
-    sub(/ depth [0-9]+( \(parse only\))?$/, "", child)
-    # ssh may read the config twice.
-    if (!found[file, number, child]++) included[file, number, ++includes[file, number]] = child
-  }
-  END {
-    # The system config is not yours to connect from.
-    if (root == "" || root ~ /\/etc(\/ssh)?\/ssh_config$/) exit
-    if ((getline line < root) < 0) {
-      print "cannot read " root > "/dev/stderr"
-      exit 1
-    }
-    close(root)
-    walk(root)
-  }
-'
+  '
 '''
 
 # What ssh would use to connect, which only it can work out from the config.
