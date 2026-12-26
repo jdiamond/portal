@@ -346,6 +346,18 @@ hint such as `2 config warnings · e to show` (sharing the indicator from
 fallback in effect. Keep them across view switches by carrying them on
 `Config` and per-view load results.
 
+### action-parallel — How many of an action's commands run at once
+
+Low priority. `parallel = 1` on a background action, like `xargs -P 1`, for
+commands that share a lock file or a rate limit. Unset stays 4, fixed today as
+`ACTION_CONCURRENCY`; details have a limit of their own.
+
+The limit is for the action, however many times it is run: a second run waits for
+the first. Today each run has a semaphore of its own, so two overlap. It holds
+within one Portal; two of them running the same thing is up to the user.
+Different actions can still overlap. In the foreground rows already run one at a
+time.
+
 ### flaky-ctrl-c-test — A Ctrl+C test that fails on a busy machine
 
 `ctrl_c_stops_the_rest_even_when_the_command_carries_on` fails now and then when
