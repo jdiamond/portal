@@ -279,7 +279,7 @@ async fn the_var_is_the_filter_and_a_startup_filter_wins() {
         // `Esc` empties the var, whatever it started as.
         press(&mut app, KeyCode::Esc);
         listed(&mut app).await;
-        assert_eq!(app.list.view().filter_value(), Some(""));
+        assert_eq!(app.list.filter_text(), "");
         assert_eq!(shown(&app), ["ant", "bee", "cat"]);
         assert_eq!(filters(&temp).len(), if filter.is_empty() { 1 } else { 2 });
     }
@@ -335,14 +335,14 @@ async fn a_filtering_list_command_waits_250_ms_unless_something_says_otherwise()
     type_keys(&mut app, "=b");
     assert_eq!(app.next_wake(), Some(Duration::from_millis(250)));
     pass(&mut app, 249).await;
-    assert_eq!(app.list.view().filter_value(), Some(""));
+    assert_eq!(app.list.filter_text(), "");
     pass(&mut app, 1).await;
-    assert_eq!(app.list.view().filter_value(), Some("b"));
+    assert_eq!(app.list.filter_text(), "b");
     assert!(app.list.view().listing);
 
     let (mut app, _temp) = filtering_app("filter_debounce = 0", "", None);
     type_keys(&mut app, "=b");
-    assert_eq!(app.list.view().filter_value(), Some("b"), "at once");
+    assert_eq!(app.list.filter_text(), "b", "at once");
 
     let (mut app, _temp) = filtering_app("filter_debounce = 40", "", None);
     assert_eq!(app.filter_debounce(), Duration::from_millis(40));
@@ -492,7 +492,7 @@ async fn going_back_restores_the_filter_its_var_and_its_rows() {
     press(&mut app, KeyCode::Char('='));
     assert_eq!(app.typed(), Some("a"));
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.list.view().filter_value(), Some("a"));
+    assert_eq!(app.list.filter_text(), "a");
     assert_eq!(shown(&app), ["ant", "cat"]);
     assert!(!app.list.view().listing && app.list.rows_unsure().is_none());
     assert_eq!(filters(&temp), ["[]", "[a]"]);

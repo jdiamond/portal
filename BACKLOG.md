@@ -388,9 +388,6 @@ place by owning state and rules, and none is given `&mut App`. The aim is parts
 that can be read and reviewed alone; the total hardly shrinks. In order, each step
 its own change that leaves everything working:
 
-5. **One filter**: the filter text is in `List` and also in the view's var where
-   the list command filters. Keep one. `cli.rs` builds the same matcher as the list
-   does; share it.
 6. **`open_lists.rs`**: `OpenLists` owns the open views, the configs read, and `back`
    and `forward`, which are only right together.
 7. Optional: the theme in use and the one to go back to as a `ThemeChoice`, and
@@ -926,6 +923,11 @@ for each view that sends copies of its rows.
   `Esc` shows what has come. Placing a million rows at once holds up the keys for
   some 270 ms, with nothing on screen, and the whole load is four times faster
   than placing them as they come
+- `one-filter` — a step of `decompose-app`: the filter text was in `List` and,
+  where the list command filters, also in the view's var. `View` holds it for
+  every view and `env()` puts it in the var. How a filter matches an item is one
+  `FilterMatcher`, which the list and `--list` share, so shell completion can't
+  come to match differently from the list
 
 ## Rejected (don't re-litigate)
 

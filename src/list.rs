@@ -6,8 +6,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crossterm::event::KeyEvent;
-use nucleo_matcher::Matcher as FuzzyMatcher;
-use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 
 use crate::commands::{self, RowCommand, RowCommands, merge, spawn_details};
 use crate::config::DetailsLoad;
@@ -17,7 +15,7 @@ use crate::keymap::{Action, CommandConfig, Key, Refresh, RunOn};
 use crate::rows::Rows;
 use crate::search::SearchDirection;
 use crate::ui;
-use crate::view::{Cells, Invalidation, Sought, UpdateOutcome, View};
+use crate::view::{Cells, FilterMatcher, Invalidation, Sought, UpdateOutcome, View};
 use crate::workers;
 
 /// Why an action on the matching rows didn't run.
@@ -37,8 +35,6 @@ pub(crate) struct List {
     /// arrives would slow the one being looked at, and until the view is no
     /// longer `waiting`.
     unplaced: Vec<usize>,
-    /// The filter in effect, where Portal does the filtering.
-    filter: String,
     /// The committed or being-previewed incremental search query.
     search: String,
     /// Which way that search runs, for repeating it.
@@ -52,8 +48,7 @@ pub(crate) struct List {
     widths: RefCell<Vec<usize>>,
     /// Mistakes in element expressions, found while preparing rows.
     reports: Reports,
-    fuzzy_matcher: FuzzyMatcher,
-    fuzzy_buf: Vec<char>,
+    matcher: FilterMatcher,
 }
 
 /// How things were when a search prompt opened: where the search looks from,
@@ -117,15 +112,13 @@ impl List {
             view,
             rows: Rows::default(),
             unplaced: Vec::new(),
-            filter: String::new(),
             search: String::new(),
             direction: SearchDirection::Forward,
             search_start: None,
             keymap,
             widths: RefCell::default(),
             reports: Reports::default(),
-            fuzzy_matcher: FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths()),
-            fuzzy_buf: Vec::new(),
+            matcher: FilterMatcher::default(),
         }
     }
 
@@ -240,10 +233,9 @@ impl List {
     /// come.
     fn waiting(&self) -> bool {
         let view = &self.view;
-        let ranked_by_filter = !self.filter.is_empty() && view.filter_var().is_none();
         self.rows.is_blank()
             && (view.is_reading() || view.scoring.is_some())
-            && (view.sorts_rows() || ranked_by_filter)
+            && (view.sorts_rows() || view.ranking_filter().is_some())
     }
 
     /// Whether the user is waiting for rows: the first screen of them, a new
@@ -440,27 +432,9 @@ impl List {
     /// the rows shown, if the filter leaves them there.
     pub(crate) fn place_rows(&mut self, items: &[usize]) {
         let view = &self.view;
-        // Where the list command filters, every row it listed matches.
-        let filter = Some(self.filter.as_str())
-            .filter(|filter| !filter.is_empty() && view.filter_var().is_none())
-            .map(|filter| {
-                Atom::new(
-                    filter,
-                    CaseMatching::Ignore,
-                    Normalization::Smart,
-                    AtomKind::Fuzzy,
-                    false, // multi-word
-                )
-            });
-        let (matcher, buffer) = (&mut self.fuzzy_matcher, &mut self.fuzzy_buf);
-        let score = |index: usize| match &filter {
-            Some(filter) => view.match_score(&view.items[index], filter, matcher, buffer),
-            // All the same, so the view's sort decides the whole order.
-            None => Some(0),
-        };
         let stayed = self.rows.place(
             items,
-            score,
+            self.matcher.scores(view),
             |index| view.sort_key(index),
             |a, b| view.compare(a, b),
         );
@@ -572,22 +546,21 @@ impl List {
 
     /// The filter in effect.
     pub(crate) fn filter_text(&self) -> &str {
-        self.view.filter_value().unwrap_or(&self.filter)
+        self.view.filter()
     }
 
     /// Have a filter in effect from the start, before anything is listed.
     pub(crate) fn start_with_filter(&mut self, text: String) {
         self.view.set_filter(&text);
-        self.filter = text;
     }
 
     /// Put a filter in effect. Where the list command filters, that's a new
     /// list.
     fn set_filter(&mut self, text: &str) {
-        self.filter = text.to_string();
-        if self.view.filter_var().is_some() {
-            self.relist_with(|view| view.set_filter(text));
-        } else {
+        self.relist_with(|view| view.set_filter(text));
+        // Where Portal does the filtering, that listed nothing again, and it's
+        // for the rows to be matched anew.
+        if self.view.filter_var().is_none() {
             self.recompute_cache();
         }
     }
@@ -1083,7 +1056,7 @@ impl List {
 
     /// Put a filter in effect, leaving the rows for the caller to work out.
     pub(crate) fn set_filter_text(&mut self, text: &str) {
-        self.filter = text.into();
+        self.view.set_filter(text);
     }
 
     pub(crate) fn set_search_text(&mut self, text: &str) {

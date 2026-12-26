@@ -6,13 +6,10 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use nucleo_matcher::Matcher as FuzzyMatcher;
-use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 
 use crate::config;
-use crate::item::Item;
 use crate::process;
-use crate::view::View;
+use crate::view::{FilterMatcher, View};
 
 #[derive(Parser)]
 #[command(
@@ -83,35 +80,16 @@ pub fn run_list(config: &config::Config, query: &str) -> Result<Vec<String>> {
             process::kill_on_signals()?;
             view.load_items().await
         })?;
-    if view.filter_var().is_some() || query.is_empty() {
-        return Ok(view
-            .items
-            .iter()
-            .map(|item| view.filter_word(item))
-            .collect());
-    }
-    let atom = Atom::new(
-        query,
-        CaseMatching::Ignore,
-        Normalization::Smart,
-        AtomKind::Fuzzy,
-        false,
-    );
-    let mut matcher = FuzzyMatcher::new(nucleo_matcher::Config::DEFAULT.match_paths());
-    let mut buffer = Vec::new();
-    let mut matches: Vec<(u16, &Item)> = view
-        .items
-        .iter()
-        .filter_map(|item| {
-            let score = view.match_score(item, &atom, &mut matcher, &mut buffer)?;
-            Some((score, item))
-        })
+    let mut matcher = FilterMatcher::default();
+    let mut score = matcher.scores(&view);
+    let mut matches: Vec<(u16, usize)> = (0..view.items.len())
+        .filter_map(|index| Some((score(index)?, index)))
         .collect();
     // Stable, so equal matches stay in the order listed.
-    matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    matches.sort_by_key(|&(score, _)| std::cmp::Reverse(score));
     Ok(matches
         .into_iter()
-        .map(|(_, item)| view.filter_word(item))
+        .map(|(_, index)| view.filter_word(&view.items[index]))
         .collect())
 }
 
@@ -128,11 +106,14 @@ const ZSH_INIT: &str = include_str!("cli/init.zsh");
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::fs;
 
     use tempfile::TempDir;
 
     use super::*;
+    use crate::item::Item;
+    use crate::list::List;
 
     fn listing(command: &str) -> config::Config {
         let tmp = TempDir::new().unwrap();
@@ -168,6 +149,29 @@ mod tests {
         assert!(names.contains(&"ponytail".to_string()));
         assert!(names.contains(&"portal".to_string()));
         assert!(!names.contains(&"alpha".to_string()));
+    }
+
+    /// `--list` stands in for the list in shell completion, so the two have to
+    /// match and rank alike.
+    #[test]
+    fn a_query_lists_what_the_list_shows_for_it() {
+        let names = ["xport", "a/port", "Port", "pórt", "port a", "p-o-r-t", "no"];
+        let config = listing("printf '%s\\\\n' xport a/port Port pórt 'port a' p-o-r-t no");
+        for query in ["", "port", "PORT", "pórt", "port a"] {
+            let mut view = View::from_config(config.active_view());
+            for name in names {
+                view.list_item(Item::new(name));
+            }
+            let mut list = List::new(view, HashMap::new());
+            list.apply_filter(query);
+            let view = list.view();
+            let shown: Vec<String> = list
+                .filtered_indices()
+                .iter()
+                .map(|&index| view.filter_word(&view.items[index]))
+                .collect();
+            assert_eq!(run_list(&config, query).unwrap(), shown, "{query:?}");
+        }
     }
 
     #[test]

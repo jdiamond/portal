@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use nucleo_matcher::pattern::Atom;
+use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Matcher, Utf32Str};
 use serde_json::{Map, Value};
 use tokio::io::BufReader;
@@ -147,9 +147,12 @@ pub struct View {
     pub(crate) lost_selected: Option<(usize, Option<Instant>)>,
     /// The view as its file defines it.
     pub config: Arc<ViewConfig>,
-    /// The environment the view's commands get, but for what the sort in effect
-    /// sets: its vars as it was opened, with the filter in its var.
+    /// The environment the view's commands get as it was opened, before what
+    /// the sort and the filter in effect set.
     vars: Vec<(String, String)>,
+    /// The filter in effect. It starts as what the filter var holds, where the
+    /// list command does the filtering.
+    filter: String,
     /// Which of the view's sorts is in effect.
     pub(crate) active_sort: Option<usize>,
     /// What each sort's command last reported, by item ID.
@@ -211,6 +214,58 @@ pub struct View {
     /// The run going on, from a command starting, or failing to, until none
     /// is running: whether any of it has failed.
     run_failed: Option<bool>,
+}
+
+/// How Portal matches items against a filter, for the list and `--list` alike.
+/// The matcher is large, so it's kept from one filter to the next.
+pub(crate) struct FilterMatcher {
+    matcher: Matcher,
+    buffer: Vec<char>,
+}
+
+impl Default for FilterMatcher {
+    fn default() -> Self {
+        Self {
+            matcher: Matcher::new(nucleo_matcher::Config::DEFAULT.match_paths()),
+            buffer: Vec::new(),
+        }
+    }
+}
+
+impl FilterMatcher {
+    /// How well each of a view's items, by index, matches its filter, going by
+    /// the item's best search field, or `None` where it doesn't. Where Portal
+    /// has nothing to match, all match the same, which leaves their order to
+    /// whoever asks.
+    pub(crate) fn scores<'a>(
+        &'a mut self,
+        view: &'a View,
+    ) -> impl FnMut(usize) -> Option<u16> + 'a {
+        let pattern = view.ranking_filter().map(|filter| {
+            Atom::new(
+                filter,
+                CaseMatching::Ignore,
+                Normalization::Smart,
+                AtomKind::Fuzzy,
+                false, // multi-word
+            )
+        });
+        move |index| {
+            let Some(pattern) = &pattern else {
+                return Some(0);
+            };
+            let item = &view.items[index];
+            view.config
+                .search_fields
+                .iter()
+                .filter_map(|field| item.search_text(field))
+                .filter_map(|text| {
+                    let text = Utf32Str::new(&text, &mut self.buffer);
+                    pattern.score(text, &mut self.matcher)
+                })
+                .max()
+        }
+    }
 }
 
 async fn run_scores(command: &str, env: Vec<(String, String)>) -> Result<HashMap<String, f64>> {
@@ -287,6 +342,9 @@ impl View {
         let vars = config
             .env_with(&args)
             .expect("vars are validated when loaded");
+        let filter_var = config.list.filter_var.as_ref();
+        let filter = vars.iter().find(|(var, _)| Some(var) == filter_var);
+        let filter = filter.map(|(_, value)| value.clone()).unwrap_or_default();
         let active_sort = config
             .default_sort
             .as_ref()
@@ -309,6 +367,7 @@ impl View {
             scored: HashSet::new(),
             scoring: None,
             vars,
+            filter,
             args,
             sought: None,
             reload_on_return: false,
@@ -351,22 +410,6 @@ impl View {
         self.run_failed = old.run_failed;
     }
 
-    /// How well an item matches a filter, going by its best search field.
-    pub fn match_score(
-        &self,
-        item: &Item,
-        pattern: &Atom,
-        matcher: &mut Matcher,
-        buffer: &mut Vec<char>,
-    ) -> Option<u16> {
-        self.config
-            .search_fields
-            .iter()
-            .filter_map(|field| item.search_text(field))
-            .filter_map(|text| pattern.score(Utf32Str::new(&text, buffer), matcher))
-            .max()
-    }
-
     /// The text that stands for an item outside the table, such as in shell
     /// completion. Typing it as a filter finds the item again.
     pub fn filter_word(&self, item: &Item) -> String {
@@ -389,24 +432,26 @@ impl View {
     }
 
     /// The var the filter is written to, where the list command does the
-    /// filtering. Every row it lists then matches.
+    /// filtering.
     pub fn filter_var(&self) -> Option<&str> {
         self.config.list.filter_var.as_deref()
     }
 
-    /// What that var holds, which is the filter.
-    pub(crate) fn filter_value(&self) -> Option<&str> {
-        let name = self.filter_var()?;
-        let (_, value) = self.vars.iter().find(|(var, _)| var == name)?;
-        Some(value)
+    /// The filter in effect.
+    pub(crate) fn filter(&self) -> &str {
+        &self.filter
     }
 
-    /// Write the filter to its var, for the commands run from now on. Where
-    /// Portal does the filtering there is none, and this does nothing.
-    pub fn set_filter(&mut self, text: &str) {
-        if let Some(name) = &self.config.list.filter_var {
-            set_var(&mut self.vars, name, text);
-        }
+    /// Put a filter in effect. Where the list command filters, it's told from
+    /// the next command run on.
+    pub(crate) fn set_filter(&mut self, text: &str) {
+        text.clone_into(&mut self.filter);
+    }
+
+    /// What Portal itself matches the items against, if anything. Where the
+    /// list command filters, every item it listed matches.
+    pub(crate) fn ranking_filter(&self) -> Option<&str> {
+        Some(self.filter()).filter(|filter| !filter.is_empty() && self.filter_var().is_none())
     }
 
     /// What the sort in effect goes by.
@@ -427,6 +472,9 @@ impl View {
     /// with what the sort in effect sets, and the filter.
     pub(crate) fn env(&self) -> Vec<(String, String)> {
         let mut env = self.vars.clone();
+        if let Some(name) = self.filter_var() {
+            set_var(&mut env, name, &self.filter);
+        }
         for (name, value) in self.sort_vars() {
             set_var(&mut env, name, value);
         }
@@ -436,8 +484,8 @@ impl View {
     /// What it was opened with, but for the filter, which is as it is now.
     pub(crate) fn args_now(&self) -> Vec<(String, String)> {
         let mut args = self.args.clone();
-        if let (Some(name), Some(value)) = (self.filter_var(), self.filter_value()) {
-            set_var(&mut args, name, value);
+        if let Some(name) = self.filter_var() {
+            set_var(&mut args, name, &self.filter);
             args.sort();
         }
         args
