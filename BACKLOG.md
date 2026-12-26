@@ -148,12 +148,9 @@ A value is literal text or one whole-field `{expression}`, so the expression
 language is one thing to learn. Elements read `item` and `value`; actions read
 `item`, `vars` (the vars of the view they run in, with what it was opened with),
 and `view.name`; a title reads `vars`.
-The rest of Portal's values should follow, each its own change:
-
-- `when` on an action (see `when`).
 
 Already CEL: elements, a goto's `view`, `with`, and `select`, `set`, `copy`,
-`confirm`, `invalidates.item`, and `title`.
+`confirm`, `invalidates.item`, `title`, and `when`.
 
 Left alone: the `{{field}}` placeholders in a command's `run`. They are text
 with holes in it, so the whole-field rule can't fit, and they shell-quote what
@@ -161,33 +158,9 @@ they paste in, which is a safety property. Retiring them means handing item
 fields to commands some other way, such as environment variables as `vars` are;
 that is its own item.
 
-Also decide then: what an expression sees when there is no current item (`item` is
-`null` now, and an expression that reads it isn't run).
-
-### when — Say which rows an action applies to
-
-Before `file-system`, where `Enter` goes into a directory and edits a file:
-
-```toml
-[actions]
-into = { view = '{view.name}', with = { root = '{item.id}' }, when = '{item.kind == "directory"}' }
-edit = { run = '${VISUAL:-${EDITOR:-vi}} {{id}}', mode = "foreground", when = '{item.kind == "file"}' }
-
-[keybindings]
-"l" = "into"
-"<Enter>" = ["into", "edit"]
-```
-
-`when` is a boolean, worked out like a `with` value. The action picker leaves out
-an action that doesn't apply, and its key does nothing. An action on several rows
-runs on those it applies to, and `count` in its question counts only them.
-
-A key, and `default_action`, can list several actions, and the first that applies
-runs.
-
 ### file-system — Browse files and directories
 
-After `when`. One view for looking around and for choosing a directory. It lists
+One view for looking around and for choosing a directory. It lists
 one directory, where Portal started unless told otherwise, directories first,
 with columns for the name, size, and date, and a sort for each.
 
@@ -964,6 +937,11 @@ for each view that sends copies of its rows.
   stay with it. Its file can add vars, being a view of its own. Invalidating a
   view reaches the open views that extend it. Whoever extends a view shouldn't
   have to change the views around it: see `goto-view-name`
+- `when` — an action's `when` says which rows it applies to: elsewhere its key
+  does nothing and the picker leaves it out, and a command on several rows runs
+  on the rest. A key, and `default_action`, can list actions, and the first that
+  applies runs. A failing `when` runs nothing, not even the next in a list. The
+  picker doesn't try every row of a `matching` action
 
 ## Rejected (don't re-litigate)
 

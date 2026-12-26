@@ -12,7 +12,8 @@ one:
 | `copy` | Copies text to the clipboard; see [copying a field](#copying-a-field) |
 | `set` | Sets vars of the view; see [setting the view's vars](#setting-the-views-vars) |
 
-Any of them can have `help`, its label in the action picker. The other options
+Any of them can have `help`, its label in the action picker, and
+[`when`](#when-an-action-applies), which says where it applies. The other options
 belong to one kind, and are an error on another.
 
 A key binding is optional. Press `a` to open the action picker, which holds
@@ -21,7 +22,7 @@ press `Enter` to run one. The picker has tabs by scope:
 
 | Tab | Shows |
 |---|---|
-| **Item** | The view's actions for the current item, with the view's default action first, then those [written where a key is bound](config.md#keybindings) |
+| **Item** | The view's actions that [apply](#when-an-action-applies) to the current item, with the default action `Enter` would run first, then those [written where a key is bound](config.md#keybindings) |
 | **View** | Actions for the current view or session: reload, refresh details, refresh the current item's details, next sort, choose sort, clear the sort, toggle the current row's selection, and select a range; then searching, filtering, clearing, and moving. Refresh entries are hidden when the view has no details |
 | **Global** | App-wide actions: choose view, back, forward, choose theme, toggle filtering on Enter, toggle help, show error log, and quit |
 | **All** | Item, then View, then Global |
@@ -30,8 +31,9 @@ The picker always opens on **All**, so with a `default_action`, `a` then `Enter`
 runs it on the current item. `Tab` goes to the next tab and `Shift+Tab` to the
 previous one, wrapping around. Switching tabs keeps the typed query and resets
 the selection to the top match. Keys shown beside actions come from your keymap,
-and unbound actions such as `unsort` appear with no key hint. Choosing an action
-does what its key does. With no current item, such as in an empty list, the
+and unbound actions such as `unsort` appear with no key hint. A key that
+[lists several actions](config.md#keybindings) is shown beside the one it would
+run now. Choosing an action does what its key does. With no current item, such as in an empty list, the
 **Item** tab holds only the [`view`](#going-to-another-view) and
 [`set`](#setting-the-views-vars) actions that read none, such as the one that
 goes up from a directory. The keys that open the picker aren't listed in it, and
@@ -43,6 +45,37 @@ apart from `Enter`, such as Ghostty, kitty, and WezTerm; tmux needs
 Actions belong to their view. If several views need the same command, define it
 in each view's `[actions]`, or add it to each view through a `[views.NAME]`
 table in `config.toml`.
+
+## When an action applies
+
+`when` says which rows an action applies to. Any kind of action can have one:
+
+```toml
+[actions]
+into = { view = '{view.name}', with = { root = '{item.id}' }, when = '{item.kind == "directory"}' }
+edit = { run = '${VISUAL:-${EDITOR:-vi}} {{id}}', when = '{item.kind == "file"}' }
+
+[keybindings]
+"l" = "into"
+"<Enter>" = ["into", "edit"]
+```
+
+It is one expression in curlies, seeing what a
+[`with` value](#going-to-another-view) does, and it must give `true` or `false`.
+Where it gives `false`, the action's key does nothing, and the action picker
+leaves it out. A goto, `copy`, or `set` action is judged by the current item. A
+command is judged by each row [`run_on`](#running-a-command) gives, and runs on
+those it applies to: `count` in its [question](#asking-first) counts only them.
+With no current item, a `when` that reads `item` means the action doesn't apply.
+
+A key, and [`default_action`](#default-action), can list several actions, and the
+first that applies runs.
+
+A `when` that fails, or gives anything else, such as `null`, is reported in the
+[error log](using-portal.md#the-error-log), and nothing runs: not on the other
+rows, and not a later action of a list. The picker still lists such an action, so
+that choosing it says what's wrong. For `run_on = "matching"`, the picker doesn't
+try every row: it lists the action, and `when` is worked out when it's used.
 
 ## Running a command
 
@@ -343,6 +376,13 @@ run = "cd -- {{path}}"      # always cd, even if zoxide is installed
 mode = "handoff"
 ```
 
+It can list several, and the first that
+[applies](#when-an-action-applies) runs; where none does, `Enter` does nothing:
+
+```toml
+default_action = ["into", "edit"]
+```
+
 In a view with actions but no `default_action`, `Enter` opens the action picker;
 a view with no actions does nothing.
 
@@ -363,7 +403,7 @@ TUI with the filter applied and the cursor on the first match, and no filter
 prompt unless [`default_mode`](using-portal.md#searching-and-filtering) is `"filter"`. The
 shortcut happens only at startup; filtering later never runs an action.
 
-`startup_single_match_action` names an action of the view, and is validated
+`startup_single_match_action` names one action of the view, and is validated
 like `default_action`. Unset falls back to `default_action`;
 `false` turns the shortcut off for that view. Top-level
 `startup_single_match_action` is a boolean default for views whose own key is
@@ -383,7 +423,11 @@ the same for one run while still applying the startup filter:
 portal --no-startup-actions stickr
 ```
 
-Where the startup action has `confirm` or another mode, Portal opens the list
-with the single match as the current item instead. Precedence is CLI flag,
+Where the startup action has `confirm` or another mode, or doesn't
+[apply](#when-an-action-applies) to the match, Portal opens the list with the
+single match as the current item instead. Of a `default_action` that lists
+several, the first that applies is the startup action. No details have run by
+then, so a `when` that reads a [detail field](writing-views.md#item-details) finds
+none. Precedence is CLI flag,
 global veto, per-view `startup_single_match_action` (view file then config
 overlay), global default, then `default_action`.

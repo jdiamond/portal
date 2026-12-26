@@ -38,6 +38,7 @@ mod titles;
 mod view_picker;
 mod views;
 mod waiting;
+mod when;
 
 /// A list on this view, with no keys.
 fn list_of(view: View) -> List {
@@ -648,7 +649,7 @@ fn go_to(app: &mut App, view: &str, with: &[(&str, &str)]) {
 
 fn run_named(app: &mut App, name: &str) {
     let action = app.lists.shown().view().config.actions[name].clone();
-    app.run_action(&action);
+    app.dispatch_action(Action::Custom(action));
 }
 
 /// What the actions have run on since last asked, sorted.

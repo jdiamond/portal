@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indexmap::IndexMap;
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{Error, MapAccess, Unexpected, Visitor};
+use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+use serde::de::{Error, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
 use tokio::sync::Semaphore;
 
@@ -134,6 +134,8 @@ pub enum Action {
     /// What the config defines: an action of the view, or one written where its
     /// key is bound.
     Custom(Arc<ActionConfig>),
+    /// What a key bound to a list does: the first of these that applies.
+    FirstOf(Vec<Action>),
 }
 
 /// How many of an action's commands may run at once in the background, and the
@@ -262,6 +264,9 @@ pub struct ActionConfig {
     pub kind: ActionKind,
     /// Label in the action picker.
     pub help: Option<String>,
+    /// Which rows it applies to, as an expression that says `true` or `false`.
+    /// Without it, all of them.
+    pub when: Option<Argument>,
 }
 
 /// What kind of action it is, by what it does. Each has a key of its own in the
@@ -282,11 +287,19 @@ pub enum ActionKind {
 impl ActionConfig {
     /// Whether it can do nothing without a current item.
     pub fn needs_item(&self) -> bool {
+        if self.when.as_ref().is_some_and(Argument::needs_item) {
+            return true;
+        }
         match &self.kind {
             ActionKind::Run(_) | ActionKind::Copy(_) => true,
             ActionKind::Goto(goto) => goto.needs_item(),
             ActionKind::Set(set) => set.values().any(Argument::needs_item),
         }
+    }
+
+    /// What it does and where, whatever its `help` calls it.
+    pub fn does(&self) -> (&ActionKind, &Option<Argument>) {
+        (&self.kind, &self.when)
     }
 
     /// What the action picker calls it, where it has no name.
@@ -367,6 +380,7 @@ struct RawAction {
     background_limit: Option<BackgroundLimit>,
     invalidates: Option<Invalidates>,
     help: Option<String>,
+    when: Option<Argument>,
     view: Option<Argument>,
     with: Option<BTreeMap<String, Argument>>,
     select: Option<Argument>,
@@ -388,6 +402,7 @@ impl TryFrom<RawAction> for ActionConfig {
             background_limit,
             invalidates,
             help,
+            when,
             view,
             with,
             select,
@@ -463,7 +478,10 @@ impl TryFrom<RawAction> for ActionConfig {
                 );
             }
         };
-        Ok(Self { kind, help })
+        if when.as_ref().is_some_and(|when| when.literal().is_some()) {
+            return Err("`when` must be an expression in curlies".into());
+        }
+        Ok(Self { kind, help, when })
     }
 }
 
@@ -488,11 +506,56 @@ impl CommandConfig {
     }
 }
 
-/// What a key is bound to: an action's name, an action written in its place, or
-/// nothing, written `false`.
+/// The names of actions, written as one name or a list of them, where the first
+/// that applies is the one meant.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Names(pub Vec<String>);
+
+impl From<&str> for Names {
+    fn from(name: &str) -> Self {
+        Self(vec![name.to_string()])
+    }
+}
+
+impl Names {
+    fn listed<'de, A: SeqAccess<'de>>(seq: A) -> Result<Self, A::Error> {
+        let names = Vec::<String>::deserialize(SeqAccessDeserializer::new(seq))?;
+        match names.is_empty() {
+            true => Err(Error::custom("a list of actions can't be empty")),
+            false => Ok(Self(names)),
+        }
+    }
+}
+
+struct NamesVisitor;
+
+impl<'de> Visitor<'de> for NamesVisitor {
+    type Value = Names;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("an action name or a list of them")
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        Names::listed(seq)
+    }
+}
+
+impl<'de> Deserialize<'de> for Names {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(NamesVisitor)
+    }
+}
+
+/// What a key is bound to: an action's name or a list of names, an action
+/// written in its place, or nothing, written `false`.
 #[derive(Debug, Clone)]
 pub enum KeyBindingConfig {
-    Named(String),
+    Named(Names),
     Inline(Arc<ActionConfig>),
     Off,
 }
@@ -505,7 +568,9 @@ impl<'de> Visitor<'de> for BindingVisitor {
     type Value = KeyBindingConfig;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("an action name, a table with `run`, or `false` to turn the key off")
+        formatter.write_str(
+            "an action name, a list of them, a table with `run`, or `false` to turn the key off",
+        )
     }
 
     fn visit_bool<E: Error>(self, value: bool) -> Result<Self::Value, E> {
@@ -516,7 +581,11 @@ impl<'de> Visitor<'de> for BindingVisitor {
     }
 
     fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(KeyBindingConfig::Named(value.to_string()))
+        NamesVisitor.visit_str(value).map(KeyBindingConfig::Named)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        Names::listed(seq).map(KeyBindingConfig::Named)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
@@ -697,19 +766,34 @@ pub const BUILTINS: &[(&str, Action, Option<MenuGroup>)] = &[
     ("action_menu", Action::ActionMenu, None),
 ];
 
+/// The built-in action of this name, or else the one of the view's `actions`.
+fn named_action(name: &str, actions: &IndexMap<String, Arc<ActionConfig>>) -> Option<Action> {
+    BUILTINS
+        .iter()
+        .find(|(builtin, ..)| *builtin == name)
+        .map(|(_, action, _)| action.clone())
+        .or_else(|| actions.get(name).cloned().map(Action::Custom))
+}
+
 /// Convert a config keybinding value into an `Action`. A named action is a
-/// built-in one, or one of the view's actions in `actions`.
+/// built-in one, or one of the view's actions in `actions`. A list leaves out
+/// the names there is nothing for.
 pub fn parse_action(
     raw: &KeyBindingConfig,
     actions: &IndexMap<String, Arc<ActionConfig>>,
 ) -> Option<Action> {
     match raw {
         KeyBindingConfig::Off => Some(Action::Nothing),
-        KeyBindingConfig::Named(name) => BUILTINS
-            .iter()
-            .find(|(builtin, ..)| builtin == name)
-            .map(|(_, action, _)| action.clone())
-            .or_else(|| actions.get(name).cloned().map(Action::Custom)),
+        KeyBindingConfig::Named(Names(names)) => {
+            let mut found: Vec<Action> = names
+                .iter()
+                .filter_map(|name| named_action(name, actions))
+                .collect();
+            match found.len() {
+                0 | 1 => found.pop(),
+                _ => Some(Action::FirstOf(found)),
+            }
+        }
         KeyBindingConfig::Inline(action) => Some(Action::Custom(action.clone())),
     }
 }
@@ -766,6 +850,7 @@ impl Action {
             Action::DefaultAction => "Run the default action".into(),
             Action::ActionMenu => "Choose an action".into(),
             Action::Custom(action) => action.desc(),
+            Action::FirstOf(_) => "Run the first that applies".into(),
         }
     }
 }
@@ -1384,5 +1469,56 @@ mod tests {
         assert_eq!(keys[&parse_key("X").unwrap()], Action::SelectRange);
         assert_eq!(keys[&parse_key("<S-Space>").unwrap()], Action::SelectRange);
         assert_eq!(key_for(&keys, &Action::SelectRange).as_deref(), Some("X"));
+    }
+
+    // ── lists of actions and `when` ──────────────────────────────────
+
+    fn bound(toml: &str) -> Result<HashMap<String, KeyBindingConfig>, toml::de::Error> {
+        toml::from_str(toml)
+    }
+
+    #[test]
+    fn a_list_takes_the_first_and_one_name_is_just_that() {
+        let parsed = |binding: &str| {
+            let keys = bound(&format!("k = {binding}")).unwrap();
+            parse_action(&keys["k"], &no_actions())
+        };
+        assert_eq!(parsed("[\"quit\"]"), Some(Action::Quit));
+        assert_eq!(parsed("[\"gone\", \"quit\"]"), Some(Action::Quit));
+        assert_eq!(parsed("[\"gone\"]"), None);
+        assert_eq!(
+            parsed("[\"help\", \"quit\"]"),
+            Some(Action::FirstOf(vec![Action::Help, Action::Quit]))
+        );
+    }
+
+    #[test]
+    fn a_list_must_hold_names_and_not_be_empty() {
+        for (binding, why) in [
+            ("[]", "can't be empty"),
+            ("[1]", "expected a string"),
+            ("[\"quit\", false]", "expected a string"),
+            ("[{ run = \"x\" }]", "expected a string"),
+        ] {
+            let error = bound(&format!("k = {binding}")).unwrap_err().to_string();
+            assert!(error.contains(why), "{binding}: {error}");
+        }
+    }
+
+    #[test]
+    fn when_must_be_one_expression_over_what_a_value_sees() {
+        let action =
+            |when: &str| toml::from_str::<ActionConfig>(&format!("copy = \"x\"\nwhen = {when}"));
+        assert!(action("'{item.a == view.name && vars.b}'").is_ok());
+        for (when, why) in [
+            ("'true'", "must be an expression in curlies"),
+            ("'item.a'", "must be an expression in curlies"),
+            ("true", "expected a string"),
+            ("'{count > 1}'", "there is no variable `count`"),
+            ("'{item.}'", "when"),
+        ] {
+            let error = action(when).unwrap_err().to_string();
+            assert!(error.contains(why), "{when}: {error}");
+        }
     }
 }

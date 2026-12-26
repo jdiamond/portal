@@ -2,7 +2,7 @@
 //!
 //! Orchestrates: list → details → render → input.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::panic;
 use std::path::PathBuf;
@@ -24,8 +24,9 @@ use crate::config::{
     check_set, declared_vars,
 };
 use crate::expr::{Argument, var_values};
+use crate::item::Item;
 use crate::keymap::{
-    self, Action, ActionConfig, ActionKind, CommandConfig, GotoConfig, RunOn, ShellMode,
+    self, Action, ActionConfig, ActionKind, CommandConfig, GotoConfig, Key, RunOn, ShellMode,
 };
 use crate::list::{Look, News, ROWS_OUTDATED, ROWS_PARTIAL};
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
@@ -258,35 +259,30 @@ impl App {
         result
     }
 
-    /// The action a single startup match would run, before checking whether it
-    /// is one that can run without showing the TUI. Precedence: CLI flag,
-    /// global veto, per-view setting, global default, `default_action`.
-    fn startup_action_name(&self) -> Option<&str> {
+    /// The actions a single startup match would run the first of, before
+    /// checking whether that can run without showing the TUI. Precedence: CLI
+    /// flag, global veto, per-view setting, global default, `default_action`.
+    fn startup_actions(&self) -> Vec<Action> {
         if self.no_startup_actions || self.config.disable_startup_single_match_action {
-            return None;
+            return Vec::new();
         }
-        match &self.lists.shown().view().config.startup_single_match_action {
-            Some(ViewStartupAction::Disabled) => None,
-            Some(ViewStartupAction::Action(name)) => Some(name),
+        let view = &self.lists.shown().view().config;
+        match &view.startup_single_match_action {
+            Some(ViewStartupAction::Disabled) => Vec::new(),
+            Some(ViewStartupAction::Action(name)) => self.named_actions(std::slice::from_ref(name)),
             None => match self.config.startup_single_match_action {
-                Some(false) => None,
-                Some(true) | None => self.lists.shown().view().config.default_action.as_deref(),
+                Some(false) => Vec::new(),
+                Some(true) | None => self.default_actions(),
             },
         }
     }
 
-    /// The startup action, if it leaves Portal without asking anything. Only
-    /// unconfirmed handoff commands are safe to run without showing anything.
-    fn jump_action(&self) -> Option<CommandConfig> {
-        let name = self.startup_action_name()?;
-        match &self.lists.shown().view().config.actions.get(name)?.kind {
-            ActionKind::Run(command)
-                if command.mode == ShellMode::Handoff && command.confirm.is_none() =>
-            {
-                Some(command.clone())
-            }
-            _ => None,
-        }
+    /// Whether a startup action might leave Portal without asking anything.
+    fn may_jump(&self) -> bool {
+        let actions = self.startup_actions();
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::Custom(action) if leaves_unasked(action)))
     }
 
     /// Whether the initial filter settled on one item and jumped to it.
@@ -295,14 +291,19 @@ impl App {
             || self.lists.shown().rows_unsure().is_some()
             || self.popups.error_log().is_some()
             || self.lists.shown().filtered_indices().len() != 1
+            || !self.may_jump()
         {
             return false;
         }
-        let Some(action) = self.jump_action() else {
-            return false;
-        };
         self.lists.shown_mut().put_on_first_row();
-        self.run_command(&action);
+        let actions = self.startup_actions();
+        match self.first_of(&actions, true) {
+            Some((Action::Custom(action), Ok(Applies::Yes(rows)))) if leaves_unasked(action) => {
+                self.perform(action, rows);
+            }
+            Some((_, Err(failure))) => self.report_when(failure),
+            _ => {}
+        }
         !self.running
     }
 
@@ -466,7 +467,7 @@ impl App {
     /// With an initial query, hold the TUI until the list command has printed
     /// everything, or until a second match rules out jumping directly.
     async fn await_direct_jump(&mut self) {
-        if !self.startup_filter || self.jump_action().is_none() {
+        if !self.startup_filter || !self.may_jump() {
             return;
         }
         while self.lists.shown().view().listing && self.lists.shown().filtered_indices().len() < 2 {
@@ -972,28 +973,132 @@ impl App {
             Action::RefreshCurrent => self.lists.shown_mut().refresh_current(),
             Action::Refresh => self.refresh(),
             Action::Reload => self.lists.shown_mut().load(),
-            Action::DefaultAction => match self.default_action() {
-                Some(action) => self.run_action(&action),
-                // Only where there is something to act with.
-                None if !self.lists.shown().view().config.actions.is_empty() => {
-                    self.open_action_menu()
+            Action::DefaultAction => {
+                let actions = self.default_actions();
+                if !actions.is_empty() {
+                    self.run_first(&actions);
+                } else if !self.lists.shown().view().config.actions.is_empty() {
+                    // Only where there is something to act with.
+                    self.open_action_menu();
                 }
-                None => {}
-            },
+            }
             Action::ActionMenu => self.open_action_menu(),
-            Action::Custom(action) => self.run_action(&action),
+            Action::Custom(_) => self.run_first(std::slice::from_ref(&action)),
+            Action::FirstOf(actions) => self.run_first(&actions),
         }
     }
 
-    fn default_action(&self) -> Option<Arc<ActionConfig>> {
-        let name = self.lists.shown().view().config.default_action.as_deref()?;
-        self.lists.shown().view().config.actions.get(name).cloned()
+    /// The view's actions of these names.
+    fn named_actions(&self, names: &[String]) -> Vec<Action> {
+        let actions = &self.lists.shown().view().config.actions;
+        names
+            .iter()
+            .filter_map(|name| actions.get(name).cloned().map(Action::Custom))
+            .collect()
     }
 
-    /// Do what an action says, for the current item.
-    fn run_action(&mut self, action: &ActionConfig) {
+    /// What `default_action` names.
+    fn default_actions(&self) -> Vec<Action> {
+        self.named_actions(&self.lists.shown().view().config.default_action.0)
+    }
+
+    /// Where an action applies now. Running, choosing from a list of actions,
+    /// and the action picker all ask here, so they agree. A `using` one tries
+    /// every row it would run on; a look at what there is leaves all that match
+    /// to be tried then.
+    fn applies(&self, action: &ActionConfig, using: bool) -> Result<Applies, Failure> {
+        let list = self.lists.shown();
+        let view = list.view();
+        let args = view.current_args();
+        let holds = |item: Option<&Item>| {
+            let Some(when) = &action.when else {
+                return Ok(true);
+            };
+            when.holds(&view.scope(item, &args)).map_err(|message| {
+                let name = item.map_or(view.config.name.as_str(), Item::display_name);
+                (name.to_string(), message)
+            })
+        };
+
+        let ActionKind::Run(command) = &action.kind else {
+            let item = list.current_item();
+            let applies = (item.is_some() || !action.needs_item()) && holds(item)?;
+            return Ok(match applies {
+                true => Applies::Yes(Vec::new()),
+                false => Applies::No,
+            });
+        };
+        if command.run_on == RunOn::Matching
+            && let Some(reason) = list.rows_unsure()
+        {
+            return Ok(Applies::Stopped(reason));
+        }
+        let mut rows = list.targets(command.run_on);
+        if rows.is_empty() {
+            // Never the current row instead of a selection that doesn't show.
+            return Ok(match command.run_on {
+                RunOn::Selected if !view.marked.is_empty() => {
+                    Applies::Stopped("Selected rows are hidden")
+                }
+                _ => Applies::No,
+            });
+        }
+        if using || command.run_on != RunOn::Matching {
+            let mut held = Vec::with_capacity(rows.len());
+            for row in rows {
+                if holds(Some(&view.items[row]))? {
+                    held.push(row);
+                }
+            }
+            rows = held;
+        }
+        Ok(match rows.is_empty() {
+            true => Applies::No,
+            false => Applies::Yes(rows),
+        })
+    }
+
+    /// The first of these that applies, or whose `when` fails, with what
+    /// `applies` said of it. A built-in one always applies.
+    fn first_of<'a>(
+        &self,
+        actions: &'a [Action],
+        using: bool,
+    ) -> Option<(&'a Action, Result<Applies, Failure>)> {
+        actions.iter().find_map(|action| {
+            let applies = match action {
+                Action::Custom(action) => self.applies(action, using),
+                _ => Ok(Applies::Yes(Vec::new())),
+            };
+            (!matches!(applies, Ok(Applies::No))).then_some((action, applies))
+        })
+    }
+
+    /// Run the first of these that applies, if any does.
+    fn run_first(&mut self, actions: &[Action]) {
+        match self.first_of(actions, true) {
+            Some((_, Err(failure))) => self.report_when(failure),
+            Some((_, Ok(Applies::Stopped(reason)))) => {
+                self.notice = Some((reason.into(), Instant::now()));
+            }
+            Some((Action::Custom(action), Ok(Applies::Yes(rows)))) => self.perform(action, rows),
+            Some((builtin, _)) => self.dispatch_action(builtin.clone()),
+            None => {}
+        }
+    }
+
+    fn report_when(&mut self, (name, message): Failure) {
+        self.report(name, anyhow::anyhow!("when: {message}"));
+    }
+
+    /// Do what an action says, on the rows it `applies` to. A command asks
+    /// first if it says to.
+    fn perform(&mut self, action: &ActionConfig, rows: Vec<usize>) {
         match &action.kind {
-            ActionKind::Run(command) => self.run_command(command),
+            ActionKind::Run(command) => match &command.confirm {
+                Some(question) => self.ask(question, command, rows),
+                None => self.run_confirmed(command, &rows),
+            },
             ActionKind::Goto(goto) => self.goto(goto),
             ActionKind::Copy(value) => self.copy_value(value),
             ActionKind::Set(set) => self.set_vars(set),
@@ -1031,9 +1136,6 @@ impl App {
     /// now. All of them are set or none.
     fn set_vars(&mut self, set: &BTreeMap<String, Argument>) {
         let item = self.lists.shown().current_item();
-        if item.is_none() && set.values().any(Argument::needs_item) {
-            return;
-        }
         let view = self.lists.shown().view();
         let args = view.current_args();
         let scope = view.scope(item, &args);
@@ -1046,29 +1148,6 @@ impl App {
                 let name = view.config.name.clone();
                 self.report(name, anyhow::anyhow!("set.{message}"));
             }
-        }
-    }
-
-    /// Run a command against the rows its `run_on` names, after asking if it
-    /// says to.
-    fn run_command(&mut self, action: &CommandConfig) {
-        if action.run_on == RunOn::Matching
-            && let Some(reason) = self.lists.shown().rows_unsure()
-        {
-            self.notice = Some((reason.into(), Instant::now()));
-            return;
-        }
-        let targets = self.lists.shown().targets(action.run_on);
-        if targets.is_empty() {
-            // Never the current row instead of a selection that doesn't show.
-            if action.run_on == RunOn::Selected && !self.lists.shown().view().marked.is_empty() {
-                self.notice = Some(("Selected rows are hidden".into(), Instant::now()));
-            }
-            return;
-        }
-        match &action.confirm {
-            Some(question) => self.ask(question, action, targets),
-            None => self.run_confirmed(action, &targets),
         }
     }
 
@@ -1150,14 +1229,15 @@ impl App {
             || self.lists.shown().view().config.display_label().to_string(),
             |item| item.display_name().to_string(),
         );
-        let mut entries = self.item_entries();
+        let keymap = self.keys_now();
+        let mut entries = self.item_entries(&keymap);
         let has_details = self.lists.shown().view().config.details.is_some();
         for (_, action, group) in keymap::BUILTINS {
             if !has_details && matches!(action, Action::Refresh | Action::RefreshCurrent) {
                 continue;
             }
             if let Some(group) = *group {
-                entries.push(self.builtin_entry(action.clone(), group));
+                entries.push(self.builtin_entry(&keymap, action.clone(), group));
             }
         }
         let mut menu = ActionMenu::new(heading, entries);
@@ -1183,10 +1263,28 @@ impl App {
         self.popups.open(Popup::Menu(menu));
     }
 
-    /// The action-picker entries for the current item: the view's actions, the
-    /// default one first, then those written where a key is bound. With no item,
-    /// only the `view` and `set` actions that read none can do anything.
-    fn item_entries(&self) -> Vec<MenuEntry> {
+    /// The keys in effect, each bound to a list standing for what it would run
+    /// now.
+    fn keys_now(&self) -> HashMap<Key, Action> {
+        let keymap = self.lists.shown().keymap().iter();
+        keymap
+            .map(|(key, action)| {
+                let action = match action {
+                    Action::FirstOf(actions) => self
+                        .first_of(actions, false)
+                        .map_or(Action::Nothing, |(first, _)| first.clone()),
+                    action => action.clone(),
+                };
+                (*key, action)
+            })
+            .collect()
+    }
+
+    /// The action-picker entries for the current item: the view's actions that
+    /// apply, the default one first, then those written where a key is bound.
+    /// With no item, only the `view` and `set` actions that read none can do
+    /// anything.
+    fn item_entries(&self, keymap: &HashMap<Key, Action>) -> Vec<MenuEntry> {
         let entry = |label: String, keys: String, action: Action| MenuEntry {
             label,
             keys,
@@ -1194,11 +1292,21 @@ impl App {
             group: Some(MenuGroup::Item),
             hidden: false,
         };
-        // Only what goes elsewhere or sets vars may do without an item.
         let has_item = self.lists.shown().current_item().is_some();
-        let offered = |action: &ActionConfig| has_item || !action.needs_item();
-        let default = self.lists.shown().view().config.default_action.as_ref();
-        let mut actions: Vec<_> = self.lists.shown().view().config.actions.iter().collect();
+        // One whose `when` fails is listed, so choosing it says what's wrong.
+        let offered = |action: &ActionConfig| {
+            (has_item || !action.needs_item())
+                && !matches!(self.applies(action, false), Ok(Applies::No))
+        };
+        let view = &self.lists.shown().view().config;
+        // The one the default action's key would run now.
+        let defaults = self.default_actions();
+        let default = self.first_of(&defaults, false).and_then(|(first, _)| {
+            view.actions.iter().find_map(|(name, action)| {
+                matches!(first, Action::Custom(first) if Arc::ptr_eq(first, action)).then_some(name)
+            })
+        });
+        let mut actions: Vec<_> = view.actions.iter().collect();
         actions.sort_by_key(|(name, _)| Some(*name) != default);
         let mut entries = Vec::new();
         // What each does, whatever its `help` calls it.
@@ -1207,17 +1315,17 @@ impl App {
             if !offered(action) {
                 continue;
             }
-            let keys = keymap::keys_for(self.lists.shown().keymap(), |bound| match bound {
+            let keys = keymap::keys_for(keymap, |bound| match bound {
                 Action::DefaultAction => Some(name) == default,
-                Action::Custom(bound) => bound.kind == action.kind,
+                Action::Custom(bound) => bound.does() == action.does(),
                 _ => false,
             });
-            named.insert(&action.kind);
+            named.insert(action.does());
             let label = action.help.clone().unwrap_or_else(|| name.clone());
             entries.push(entry(label, keys, Action::Custom(action.clone())));
         }
-        for (action, keys) in keymap::bound_actions(self.lists.shown().keymap()) {
-            if offered(action) && !named.contains(&action.kind) {
+        for (action, keys) in keymap::bound_actions(keymap) {
+            if !named.contains(&action.does()) && offered(action) {
                 // A command of several lines is one entry.
                 let label = action.desc();
                 let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1227,12 +1335,16 @@ impl App {
         entries
     }
 
-    /// A built-in action as an action-picker entry, with the keys the live
-    /// keymap binds to it.
-    fn builtin_entry(&self, action: Action, group: MenuGroup) -> MenuEntry {
+    /// A built-in action as an action-picker entry, with the keys bound to it.
+    fn builtin_entry(
+        &self,
+        keymap: &HashMap<Key, Action>,
+        action: Action,
+        group: MenuGroup,
+    ) -> MenuEntry {
         MenuEntry {
             label: action.desc(),
-            keys: keymap::keys_for(self.lists.shown().keymap(), |bound| *bound == action),
+            keys: keymap::keys_for(keymap, |bound| *bound == action),
             target: MenuTarget::Action(action),
             group: Some(group),
             hidden: false,
@@ -1461,9 +1573,6 @@ impl App {
     fn goto(&mut self, goto: &GotoConfig) {
         let GotoConfig { view, with, select } = goto;
         let item = self.lists.shown().current_item().cloned();
-        if item.is_none() && goto.needs_item() {
-            return;
-        }
         let here = self.lists.shown().view();
         let current = here.current_args();
         let name = view
@@ -1635,6 +1744,27 @@ impl App {
             scroll.to_top();
         }
     }
+}
+
+/// Where an action applies now.
+enum Applies {
+    /// Nowhere: its key does nothing.
+    No,
+    /// It would run, but something stops it, which this says.
+    Stopped(&'static str),
+    /// Here: a command on these rows, and any other action on the current item.
+    Yes(Vec<usize>),
+}
+
+/// An action's `when` that couldn't be worked out: what it was being worked out
+/// for, and why.
+type Failure = (String, String);
+
+/// Whether an action is a command that leaves Portal without asking anything,
+/// which is what is safe to run without showing anything.
+fn leaves_unasked(action: &ActionConfig) -> bool {
+    matches!(&action.kind, ActionKind::Run(command)
+        if command.mode == ShellMode::Handoff && command.confirm.is_none())
 }
 
 /// Whether a key closes the error log and the help whatever is bound: `Esc` or

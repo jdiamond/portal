@@ -362,7 +362,7 @@ fn the_dirs_view_goes_in_with_l_and_up_with_h() {
             "`{action}` is an action of the view"
         );
         assert!(
-            matches!(view.keybindings.get(key), Some(KeyBindingConfig::Named(name)) if name == action),
+            matches!(view.keybindings.get(key), Some(KeyBindingConfig::Named(names)) if names.0 == [action]),
             "`{key}` is bound to `{action}`"
         );
     }
@@ -372,7 +372,7 @@ fn the_dirs_view_goes_in_with_l_and_up_with_h() {
 fn the_dirs_view_toggles_hidden_directories_with_a_dot_and_keeps_that_going_in_and_up() {
     let view = loaded("");
     assert!(
-        matches!(view.keybindings.get("."), Some(KeyBindingConfig::Named(name)) if name == "toggle_hidden")
+        matches!(view.keybindings.get("."), Some(KeyBindingConfig::Named(names)) if names.0 == ["toggle_hidden"])
     );
     let ActionKind::Set(set) = &view.actions["toggle_hidden"].kind else {
         panic!("it sets a var");

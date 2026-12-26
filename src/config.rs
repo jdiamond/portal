@@ -16,7 +16,7 @@ use ratatui::layout::Constraint;
 
 use crate::expr::{Argument, Element, Scope, var_value};
 use crate::keymap::{
-    ActionConfig, ActionKind, KeyBindingConfig, Refresh, check_keys, parse_action, parse_key,
+    ActionConfig, ActionKind, KeyBindingConfig, Names, Refresh, check_keys, parse_action, parse_key,
 };
 use crate::ui::theme::{parse_color, parse_style};
 
@@ -471,9 +471,9 @@ pub struct ViewConfig {
     /// In the order written, which is the order the action menu lists them.
     #[serde(default)]
     pub actions: IndexMap<String, Arc<ActionConfig>>,
-    /// The action that `<Enter>` runs.
+    /// The action that `<Enter>` runs, or the first of these that applies.
     #[serde(default)]
-    pub default_action: Option<String>,
+    pub default_action: Names,
     /// The action a single startup filter match runs; unset falls back to
     /// `default_action`, and `false` disables the startup shortcut here.
     #[serde(default)]
@@ -1388,9 +1388,8 @@ fn check_view(view: &ViewConfig) -> Result<()> {
 /// leads to an action of the view or a built-in. Checked once all layers are
 /// merged.
 fn check_view_references(view: &ViewConfig) -> Result<()> {
-    if let Some(name) = &view.default_action
-        && !view.actions.contains_key(name)
-    {
+    let mut defaults = view.default_action.0.iter();
+    if let Some(name) = defaults.find(|name| !view.actions.contains_key(*name)) {
         anyhow::bail!(
             "views.{}.default_action: there is no action named `{name}`",
             view.name
@@ -1407,14 +1406,20 @@ fn check_view_references(view: &ViewConfig) -> Result<()> {
     for (key, binding) in &view.keybindings {
         let path = format!("views.{}.keybindings.{key}", view.name);
         match binding {
-            KeyBindingConfig::Named(name) if parse_action(binding, &view.actions).is_none() => {
-                anyhow::bail!(
-                    "{path}: there is no action named `{name}`; name a built-in action or one of the view's, which are {}",
-                    listed(view.actions.keys())
-                );
+            KeyBindingConfig::Named(Names(names)) => {
+                let missing = names.iter().find(|name| {
+                    let one = KeyBindingConfig::Named(name.as_str().into());
+                    parse_action(&one, &view.actions).is_none()
+                });
+                if let Some(name) = missing {
+                    anyhow::bail!(
+                        "{path}: there is no action named `{name}`; name a built-in action or one of the view's, which are {}",
+                        listed(view.actions.keys())
+                    );
+                }
             }
             KeyBindingConfig::Inline(action) => check_action(action, view, &path)?,
-            KeyBindingConfig::Named(_) | KeyBindingConfig::Off => {}
+            KeyBindingConfig::Off => {}
         }
     }
     Ok(())
@@ -1651,11 +1656,9 @@ fn remove_disabled(view: &mut toml::Table) {
     let actions = remove_entries(view, "actions");
     let sorts = remove_entries(view, "sorts");
     for (key, removed) in [("default_action", &actions), ("default_sort", &sorts)] {
-        let gone = match view.get(key) {
-            Some(toml::Value::String(name)) => removed.contains(name),
-            Some(value) => *value == disabled,
-            None => false,
-        };
+        let gone = view
+            .get_mut(key)
+            .is_some_and(|value| *value == disabled || drop_names(value, removed));
         if gone {
             view.remove(key);
         }
@@ -1670,14 +1673,27 @@ fn remove_disabled(view: &mut toml::Table) {
     // A removed action takes its keys with it, leaving them to the global
     // bindings. A key that is itself `false` stays, to turn the key off.
     if let Some(toml::Value::Table(keys)) = view.get_mut("keybindings") {
-        keys.retain(|_, target| {
-            !target
-                .as_str()
-                .is_some_and(|name| actions.iter().any(|action| action == name))
-        });
+        keys.retain(|_, target| !drop_names(target, &actions));
     }
     if view.get("details") == Some(&disabled) {
         view.remove("details");
+    }
+}
+
+/// Take the removed names out of a name or a list of them, and say whether that
+/// leaves nothing. A list written empty stays, to be refused.
+fn drop_names(value: &mut toml::Value, removed: &[String]) -> bool {
+    let gone = |value: &toml::Value| {
+        value
+            .as_str()
+            .is_some_and(|name| removed.iter().any(|removed| removed == name))
+    };
+    match value {
+        toml::Value::Array(names) if !names.is_empty() => {
+            names.retain(|name| !gone(name));
+            names.is_empty()
+        }
+        value => gone(value),
     }
 }
 
@@ -2091,7 +2107,7 @@ q = "quit"
         let cfg = Config::from_str(toml).unwrap();
         assert_eq!(cfg.keybindings.len(), 2);
         match &cfg.keybindings["q"] {
-            KeyBindingConfig::Named(name) => assert_eq!(name, "quit"),
+            KeyBindingConfig::Named(names) => assert_eq!(names.0, ["quit"]),
             _ => panic!("expected Action"),
         }
     }
@@ -2585,11 +2601,77 @@ drop = false
         };
         let default = |patch: &str| load(patch).unwrap().active_view().default_action.clone();
 
-        assert_eq!(default("").as_deref(), Some("drop"));
-        assert_eq!(default("[views.base.actions]\ndrop = false\n"), None);
-        assert_eq!(default("[views.base]\ndefault_action = false\n"), None);
+        assert_eq!(default("").0, ["drop"]);
+        assert_eq!(
+            default("[views.base.actions]\ndrop = false\n"),
+            Names::default()
+        );
+        assert_eq!(
+            default("[views.base]\ndefault_action = false\n"),
+            Names::default()
+        );
         let error = load("[views.base]\ndefault_action = \"nope\"\n").unwrap_err();
         assert!(error.to_string().contains("default_action"), "{error}");
+    }
+
+    #[test]
+    fn removing_an_action_takes_it_out_of_lists() {
+        let base = format!(
+            "default_action = [\"pull\", \"drop\"]\n{BASE}\"e\" = [\"drop\", \"quit\", \"pull\"]\n"
+        );
+        let load = |patch: &str| {
+            let (_temp, path) = config_with(
+                &format!("view_files = [\"base.toml\"]\ndefault_view = \"base\"\n{patch}"),
+                &[("base.toml", base.clone())],
+            );
+            Config::load(Some(path)).map(|config| config.active_view().clone())
+        };
+        let names = |view: &ViewConfig, key: &str| match view.keybindings.get(key) {
+            Some(KeyBindingConfig::Named(names)) => names.0.clone(),
+            _ => Vec::new(),
+        };
+
+        let view = load("[views.base.actions]\ndrop = false\n").unwrap();
+        assert_eq!(view.default_action.0, ["pull"]);
+        assert_eq!(names(&view, "e"), ["quit", "pull"]);
+
+        // Left empty, the default and the key go.
+        let view = load(
+            "[views.base]\ndefault_action = [\"drop\"]\n\
+             [views.base.keybindings]\ne = [\"drop\"]\n[views.base.actions]\ndrop = false\n",
+        )
+        .unwrap();
+        assert_eq!(view.default_action, Names::default());
+        assert!(!view.keybindings.contains_key("e"));
+
+        // A tweak's list replaces the view's whole.
+        let view = load(
+            "[views.base]\ndefault_action = [\"drop\"]\n\
+             [views.base.keybindings]\ne = [\"quit\", \"help\"]\n",
+        )
+        .unwrap();
+        assert_eq!(view.default_action.0, ["drop"]);
+        assert_eq!(names(&view, "e"), ["quit", "help"]);
+
+        for (patch, why) in [
+            ("default_action = []", "can't be empty"),
+            ("default_action = [1]", "expected a string"),
+            (
+                "default_action = [\"pull\", \"quit\"]",
+                "no action named `quit`",
+            ),
+            ("keybindings = { e = [] }", "can't be empty"),
+            (
+                "keybindings = { e = [\"pull\", \"nope\"] }",
+                "no action named `nope`",
+            ),
+        ] {
+            let error = format!(
+                "{:#}",
+                load(&format!("[views.base]\n{patch}\n")).unwrap_err()
+            );
+            assert!(error.contains(why), "{patch}: {error}");
+        }
     }
 
     #[test]
@@ -3668,14 +3750,14 @@ drop = false
         for name in ["upgrade", "upgrade_all"] {
             assert_eq!(shell(&view.actions[name]).refresh, Refresh::List, "{name}");
         }
-        assert_eq!(view.default_action.as_deref(), Some("release_notes"));
+        assert_eq!(view.default_action.0, ["release_notes"]);
     }
 
     #[test]
     fn ssh_view_connects_by_default_and_hides_the_usual_port() {
         let view = shipped("ssh");
         assert_eq!(view.label.as_deref(), Some("SSH hosts"));
-        assert_eq!(view.default_action.as_deref(), Some("connect"));
+        assert_eq!(view.default_action.0, ["connect"]);
         assert_eq!(view.search_fields, ["name"]);
         assert!(view.details.is_some());
 
@@ -4038,10 +4120,10 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
         );
         let config = Config::with_views("", &[("listed", &view)]).unwrap();
         let view = config.active_view();
-        assert_eq!(view.default_action.as_deref(), Some("copy_branch"));
+        assert_eq!(view.default_action.0, ["copy_branch"]);
         assert!(matches!(
             view.keybindings.get("y"),
-            Some(KeyBindingConfig::Named(name)) if name == "copy_branch"
+            Some(KeyBindingConfig::Named(names)) if names.0 == ["copy_branch"]
         ));
     }
 
@@ -4248,7 +4330,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             format!("default_action = \"branches\"\n{GOTO}[keybindings]\n\"b\" = \"branches\"\n");
         let config = Config::with_views("", &[("repos", &view)]).unwrap();
         let repos = config.active_view();
-        assert_eq!(repos.default_action.as_deref(), Some("branches"));
+        assert_eq!(repos.default_action.0, ["branches"]);
     }
 
     #[test]
@@ -4347,7 +4429,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         assert!(up.select.is_some(), "it lands on the repository it left");
         assert!(matches!(
             view.keybindings.get("h"),
-            Some(KeyBindingConfig::Named(name)) if name == "up"
+            Some(KeyBindingConfig::Named(names)) if names.0 == ["up"]
         ));
         for name in ["remove", "remove_branch"] {
             let invalidates = shell(&view.actions[name]).invalidates.as_ref().unwrap();
@@ -4381,10 +4463,10 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             assert_eq!(goto.with["repo"].source(), "{item.path}", "{from}");
             assert!(matches!(
                 from_view.keybindings.get("b"),
-                Some(KeyBindingConfig::Named(name)) if name == "branches"
+                Some(KeyBindingConfig::Named(names)) if names.0 == ["branches"]
             ));
         }
-        assert_eq!(view.default_action.as_deref(), Some("switch"));
+        assert_eq!(view.default_action.0, ["switch"]);
         assert_eq!(view.default_sort.as_deref(), Some("newest"));
         assert_eq!(
             view.sorts.keys().collect::<Vec<_>>(),
@@ -4433,7 +4515,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             assert_eq!(goto.with["repo"].source(), "{item.path}", "{from}");
             assert!(matches!(
                 from_view.keybindings.get("c"),
-                Some(KeyBindingConfig::Named(name)) if name == "commits"
+                Some(KeyBindingConfig::Named(names)) if names.0 == ["commits"]
             ));
         }
         let ActionKind::Goto(up) = &view.actions["up"].kind else {
@@ -4441,7 +4523,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         };
         assert_eq!(view_of(up, &view), "git-repos");
         assert!(up.select.is_some(), "it lands on the repository it left");
-        assert_eq!(view.default_action.as_deref(), Some("show"));
+        assert_eq!(view.default_action.0, ["show"]);
         assert_eq!(shell(&view.actions["show"]).mode, ShellMode::Foreground);
         assert_eq!(shell(&view.actions["show"]).refresh, Refresh::None);
         assert_eq!(
@@ -4795,7 +4877,7 @@ open = {{ run = "true", mode = "handoff" }}
                 "[keybindings]\nx = 5",
                 &[
                     "keybindings.x",
-                    "an action name, a table with `run`, or `false`",
+                    "an action name, a list of them, a table with `run`, or `false`",
                 ],
             ),
             ("[keybindings]\nx = true", &["keybindings.x", "`false`"]),

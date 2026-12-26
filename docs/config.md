@@ -30,7 +30,9 @@ spelling if a change seems to do nothing.
   `table.columns`) and scripts, are replaced whole.
 - `false` removes an action, a sort, `default_action`, `default_sort`, or
   `details`, and turns off a view's `startup_single_match_action`. Removing an
-  action or a sort the view doesn't have is an error.
+  action or a sort the view doesn't have is an error. A removed action also
+  leaves any list that `default_action` or a key holds, and takes the default or
+  the key with it if it was the last there.
 - A key set to `false` does nothing: in a view's `keybindings`, in that view,
   even if it is bound globally; in the global `[keybindings]`, anywhere a view
   doesn't bind it. A key of a removed action is only no longer the view's, so a
@@ -74,6 +76,18 @@ and take precedence over the global `[keybindings]`, which belong in
 as in a view's [actions](actions.md#actions). A view key can do the same.
 `false` in place of any of these turns a key off: in a view, a global key
 too.
+
+A key can also list names, and the first action that
+[applies](actions.md#when-an-action-applies) runs; a built-in one always does:
+
+```toml
+[keybindings]
+"<Enter>" = ["into", "edit"]
+```
+
+In a view each name must be a built-in action or one of the view's. A global list
+skips the names the view on screen doesn't have. The short help and the hints
+along the bottom don't show a key for a built-in action that is in a list.
 
 The global keys Portal ships with are in
 [`config/defaults.toml`](../config/defaults.toml). Yours add to them or replace

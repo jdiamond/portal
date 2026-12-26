@@ -395,6 +395,14 @@ impl Argument {
             .ok_or_else(|| "gave no text (`null`)".to_string())
     }
 
+    /// Whether it comes to `true`. Anything but `true` or `false` is an error.
+    pub fn holds(&self, scope: &Scope) -> Result<bool, String> {
+        match self.value(scope, None)? {
+            Cel::Bool(holds) => Ok(holds),
+            _ => Err("must give true or false".into()),
+        }
+    }
+
     /// The IDs it comes to: none for `null`, those of a list, or the one a text
     /// or number is. Whatever else a list holds is an error.
     pub fn evaluate_ids(&self, scope: &Scope) -> Result<Vec<String>, String> {
