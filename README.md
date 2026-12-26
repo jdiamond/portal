@@ -1361,8 +1361,9 @@ then `n` again. `n` looks below the cursor, so after `G` loads more rows, press
 `+`, a search wraps around.
 
 Press `=` to filter the active view's search fields, and `Enter` to keep the
-filter. `Esc` or `Ctrl+C` clears the filter and any active search, and with
-neither left, the [selection](#selecting-rows), but while a list is
+filter; it runs nothing. While the prompt is open, `Up` and `Down` move through
+the list, as do `Ctrl+P` or `Ctrl+K` up and `Ctrl+N` or `Ctrl+J` down. `Esc` or
+`Ctrl+C` clears the filter and any active search, and with neither left, the [selection](#selecting-rows), but while a list is
 [loading](#stopping-a-list-thats-loading), it stops that instead. `clear_filter` and
 `clear_search` are also bindable if you want them cleared separately. `q`
 quits.
@@ -1450,9 +1451,10 @@ only some can tell `<S-Enter>` from `<Enter>`, or `<S-Space>` from `<Space>`.
 
 While you're typing a filter or search query, characters are text. In the
 filter prompt, a key bound to `clear` or `clear_filter` still works if it isn't a
-character, such as `<Esc>` or `<C-u>`. In the search prompt, `Esc` cancels the
-prompt and restores the active search, while `Enter` commits it. The pickers
-have fixed keys: `Esc` or `Ctrl+C` closes them, `Tab`/`Shift+Tab` cycles tabs
+character, such as `<Esc>` or `<C-u>`, and [some keys
+move](#searching-and-filtering) through the list. In the search prompt, `Esc`
+cancels the prompt and restores the active search, while `Enter` commits it. The
+pickers have fixed keys: `Esc` or `Ctrl+C` closes them, `Tab`/`Shift+Tab` cycles tabs
 when there are tabs, and [these move](#popups-that-scroll).
 
 ### Shell modes

@@ -411,3 +411,15 @@ async fn background_action_on_all_items_refreshes_their_details() {
     .await;
     assert!(app.errors.is_empty());
 }
+
+#[tokio::test]
+async fn a_row_moved_to_at_the_filter_prompt_has_its_details_fetched() {
+    let (mut app, temp) = logging_app("load = \"current\"", "a\nb\n");
+    finish_list(&mut app).await;
+    app.dispatch_action(Action::Filter);
+    press(&mut app, KeyCode::Down);
+    app.schedule_details();
+    tokio::time::sleep(CURSOR_REST).await;
+    finish_operations(&mut app).await;
+    assert_eq!(fetched(&temp), ["b"]);
+}

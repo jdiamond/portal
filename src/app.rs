@@ -1580,6 +1580,7 @@ impl App {
             PromptOutcome::Entered(text) => self.finish_search_prompt(text),
             PromptOutcome::Follow(text) if filter => self.filter_edited(&text),
             PromptOutcome::Follow(text) => self.update_search_preview(text),
+            PromptOutcome::Step(rows) => self.rows.step(rows),
             PromptOutcome::Stay => {}
         }
     }

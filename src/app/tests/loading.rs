@@ -1552,3 +1552,15 @@ async fn a_move_since_counts_before_a_new_list_is_judged_long_enough() {
     assert!(app.view.is_relisting(), "the old rows are still there");
     assert_eq!(app.view.items.len(), 100);
 }
+
+#[tokio::test]
+async fn moving_down_at_the_filter_prompt_reads_more_of_a_lazy_list() {
+    let (mut app, _temp) = lazy_app(ENDLESS).await;
+    press(&mut app, KeyCode::Char('='));
+    for _ in 0..10 {
+        press(&mut app, KeyCode::Down);
+    }
+    app.schedule_details();
+    read_ahead(&mut app).await;
+    assert_eq!((cursor(&app), title_of(&app).as_str()), ("11", "v · 50+"));
+}

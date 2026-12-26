@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ops::Range;
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// A step through what doesn't fit: the lines of a popup's text, or the entries
 /// of a picker.
@@ -28,6 +28,17 @@ impl Move {
             KeyCode::Home => Some(Move::Top),
             KeyCode::End => Some(Move::Bottom),
             _ => None,
+        }
+    }
+
+    /// The move of a key where letters are text, in a picker or the filter
+    /// prompt, where Ctrl makes some letters move too.
+    pub fn while_typing(key: KeyEvent) -> Option<Move> {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('p' | 'k') if control => Some(Move::Up),
+            KeyCode::Char('n' | 'j') if control => Some(Move::Down),
+            code => Move::of(code),
         }
     }
 

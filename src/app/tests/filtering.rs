@@ -985,3 +985,121 @@ fn filter_preserves_text_on_second_key() {
         "filter text should be preserved"
     );
 }
+
+#[test]
+fn the_filter_prompt_moves_through_the_list_and_enter_runs_nothing() {
+    let filter = r#""=" = "filter""#;
+    let (mut app, temp) = details_app_with("true", "true", None, filter);
+    for name in ["ant", "bee", "cat"] {
+        app.view.upsert_item(Item::new(name));
+    }
+    app.recompute_cache();
+
+    press(&mut app, KeyCode::Char('='));
+    press(&mut app, KeyCode::Down);
+    ctrl(&mut app, 'n');
+    assert_eq!(current(&app), "cat");
+    ctrl(&mut app, 'k');
+    assert_eq!(current(&app), "bee");
+    ctrl(&mut app, 'j');
+    ctrl(&mut app, 'p');
+    press(&mut app, KeyCode::Up);
+    assert_eq!(current(&app), "ant");
+    press(&mut app, KeyCode::Down);
+    assert_eq!((app.typed(), app.filter_text()), (Some(""), ""));
+
+    press(&mut app, KeyCode::Enter);
+    assert_eq!((current(&app), app.typed()), ("bee", None));
+    assert!(app.running);
+    assert!(!temp.path().join("handoff").exists(), "nothing ran");
+}
+
+#[test]
+fn a_row_moved_to_is_kept_while_it_matches_and_when_the_filter_is_cleared() {
+    let mut app = searchable_app(&["ant", "bat", "bee"]);
+    press(&mut app, KeyCode::Char('='));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    type_keys(&mut app, "b");
+    assert_eq!(current(&app), "bee", "it still matches");
+    type_keys(&mut app, "a");
+    assert_eq!(current(&app), "bat", "it no longer does, so the top row");
+
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!((current(&app), app.filter_text()), ("bee", ""));
+}
+
+#[test]
+fn moving_with_no_rows_shown_goes_to_the_first_item_as_it_does_in_the_list() {
+    for moved in [false, true] {
+        let mut app = searchable_app(&["ant", "bee"]);
+        press(&mut app, KeyCode::Char('j'));
+        type_keys(&mut app, "=zz");
+        if moved {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(
+            (app.typed(), app.current_item().is_none()),
+            (Some("zz"), true)
+        );
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(current(&app), if moved { "ant" } else { "bee" });
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn moving_neither_restarts_nor_drops_a_debounce() {
+    let mut app = timed_app("filter_debounce = 500", "");
+    type_keys(&mut app, "=t");
+    pass(&mut app, 400).await;
+    press(&mut app, KeyCode::Down);
+    assert!(app.filter_unapplied());
+    assert_eq!(current(&app), "bee");
+    pass(&mut app, 100).await;
+    assert_eq!(shown(&app), ["ant", "cat"]);
+    assert_eq!(current(&app), "ant", "bee doesn't match, so the top row");
+
+    // A row moved to during the wait stays, where it matches what is applied.
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Down);
+    pass(&mut app, 500).await;
+    assert_eq!((shown(&app).len(), current(&app)), (3, "cat"));
+}
+
+#[test]
+fn on_enter_the_keys_move_among_the_rows_shown() {
+    let mut app = timed_app("filter_on = \"enter\"", "");
+    type_keys(&mut app, "=t");
+    press(&mut app, KeyCode::Down);
+    assert_eq!((current(&app), shown(&app).len()), ("bee", 3));
+    ctrl(&mut app, 'm');
+    assert_eq!((app.typed(), app.filter_text()), (None, "t"));
+    assert_eq!(current(&app), "ant");
+
+    press(&mut app, KeyCode::Char('='));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(current(&app), "cat");
+}
+
+#[tokio::test]
+async fn a_row_moved_to_at_the_prompt_is_kept_as_better_matches_stream_in() {
+    for moved in [false, true] {
+        let list = r#"echo xab; echo xxab; while [ ! -e "$dir/go" ]; do sleep 0.01; done; echo ab"#;
+        let (mut app, temp) = list_app_with(list, "", "");
+        app.load_view();
+        loaded(&mut app, 2).await;
+        type_keys(&mut app, "=ab");
+        if moved {
+            // Even a step that the top stops holds the cursor.
+            press(&mut app, KeyCode::Up);
+        }
+        flag(&temp, "go");
+        listed(&mut app).await;
+        assert_eq!(shown(&app), ["ab", "xab", "xxab"]);
+        assert_eq!(current(&app), if moved { "xab" } else { "ab" });
+    }
+}

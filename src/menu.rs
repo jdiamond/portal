@@ -188,7 +188,7 @@ impl ActionMenu {
 
     pub fn handle_key(&mut self, key: KeyEvent) -> MenuOutcome {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        if let Some(movement) = Move::of(key.code) {
+        if let Some(movement) = Move::while_typing(key) {
             self.go(movement);
             return MenuOutcome::Stay;
         }
@@ -201,8 +201,6 @@ impl ActionMenu {
                     None => MenuOutcome::Stay,
                 };
             }
-            KeyCode::Char('p' | 'k') if control => self.go(Move::Up),
-            KeyCode::Char('n' | 'j') if control => self.go(Move::Down),
             KeyCode::Tab => {
                 self.cycle_tab(!key.modifiers.contains(KeyModifiers::SHIFT));
             }

@@ -62,13 +62,6 @@ match in memory.
 - Maybe later: `values = ["open", "closed"]` on a filter, and a picker that
   offers them and types `state:open` into the prompt.
 
-### filter-keys — Move through the list while typing a filter
-
-After `Prompt` (see `decompose-modules`). At the filter prompt, `Up` and `Down`,
-`Ctrl+P` and `Ctrl+N`, and `Ctrl+K` and `Ctrl+J` move the cursor, as they do in
-the pickers. The text box's own `Ctrl+K` and `Ctrl+J`, which delete to either end,
-go. `Enter` still leaves the prompt and keeps the filter; it doesn't run anything.
-
 ### type-to-filter — Start with the filter prompt open
 
 `default_mode = "filter"` at the top of `config.toml`, for those who'd rather type
@@ -376,6 +369,12 @@ list and four popups.
 
 ## Done
 
+- `filter-keys` — at the filter prompt, `Up` and `Down`, `Ctrl+P` and `Ctrl+N`,
+  and `Ctrl+K` and `Ctrl+J` move through the list as they move through a picker,
+  from one list of keys for both. So the text box's `Ctrl+K` and `Ctrl+J`, which
+  delete to either end, are gone there; the search prompt keeps them, as its
+  cursor shows the match. `Enter` still only leaves the prompt and keeps the
+  filter. `Ctrl+M` is `Enter` at both prompts, where the text box broke the line
 - `prompt` — a step of `decompose-modules`: what is being typed, for a filter or
   a search, is one `Prompt` in `src/prompt.rs`, in place of six fields that had to
   agree. It takes the keys and says what happened: `Enter`, cancelled, or text for

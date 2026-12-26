@@ -8,6 +8,7 @@ use tokio::time::Instant;
 
 use crate::keymap::Action;
 use crate::search::SearchDirection;
+use crate::ui::scroll::Move;
 
 /// The prompt that is open. With none, nothing is being typed.
 pub(crate) struct Prompt {
@@ -41,6 +42,9 @@ pub(crate) enum PromptOutcome {
     Entered(String),
     /// The prompt was given up.
     Cancelled,
+    /// The list's cursor is to move this many rows, with the prompt left as it
+    /// is.
+    Step(isize),
     /// Text for the list to follow: a filter's when the key changed it, and a
     /// search's after any key, as rows may have come that it matches.
     Follow(String),
@@ -96,7 +100,16 @@ impl Prompt {
         if clears || search && key.code == KeyCode::Esc {
             return PromptOutcome::Cancelled;
         }
-        if key.code == KeyCode::Enter {
+        // A filter narrows the list to choose from, so keys move through it. A
+        // search's cursor shows the match, so there they stay the text box's.
+        if !search {
+            match Move::while_typing(key) {
+                Some(Move::Up) => return PromptOutcome::Step(-1),
+                Some(Move::Down) => return PromptOutcome::Step(1),
+                _ => {}
+            }
+        }
+        if enters(key) {
             return PromptOutcome::Entered(self.text().into());
         }
         // The text is compared because `input` doesn't report every change.
@@ -146,6 +159,20 @@ impl Prompt {
             start.origin = Some(id);
             start.held = true;
         }
+    }
+}
+
+/// Whether a key is `Enter` to a prompt: that, or one the text box would take
+/// as a line break, when only the first line is shown and used. Some terminals
+/// report `Ctrl+M` apart from `Enter`.
+fn enters(key: KeyEvent) -> bool {
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Enter => true,
+        KeyCode::Char('m') => control && !alt,
+        KeyCode::Char('\n' | '\r') => !control && !alt,
+        _ => false,
     }
 }
 
@@ -209,6 +236,73 @@ mod tests {
             let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
             let outcome = prompt.key(enter, Some(Action::Clear));
             assert_eq!(outcome, PromptOutcome::Cancelled);
+        }
+    }
+
+    fn control(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn arrow(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn keys_that_move_step_the_list_and_leave_a_filters_text_alone() {
+        let up = [arrow(KeyCode::Up), control('p'), control('k')];
+        let down = [arrow(KeyCode::Down), control('n'), control('j')];
+        for (keys, rows) in [(up, -1), (down, 1)] {
+            for key in keys {
+                // With the text cursor in the middle, where `Ctrl+K` and
+                // `Ctrl+J` would each delete some.
+                let mut prompt = filter("ab");
+                press(&mut prompt, KeyCode::Left);
+                assert_eq!(prompt.key(key, None), PromptOutcome::Step(rows), "{key:?}");
+                assert_eq!(press(&mut prompt, KeyCode::Char('x')), follow("axb"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_and_the_keys_that_move_in_the_text_dont_step_the_list() {
+        let mut prompt = search();
+        press(&mut prompt, KeyCode::Char('a'));
+        press(&mut prompt, KeyCode::Char('b'));
+        press(&mut prompt, KeyCode::Left);
+        for key in [arrow(KeyCode::Up), arrow(KeyCode::Down), control('n')] {
+            assert_eq!(prompt.key(key, None), follow("ab"), "{key:?}");
+        }
+        assert_eq!(prompt.key(control('k'), None), follow("a"));
+
+        for code in [
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+            KeyCode::Home,
+            KeyCode::End,
+        ] {
+            assert_eq!(
+                press(&mut filter("ab"), code),
+                PromptOutcome::Stay,
+                "{code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_that_would_break_the_line_is_enter() {
+        for key in [
+            control('m'),
+            arrow(KeyCode::Char('\n')),
+            arrow(KeyCode::Char('\r')),
+        ] {
+            for mut prompt in [filter("ab"), search()] {
+                press(&mut prompt, KeyCode::Char('c'));
+                press(&mut prompt, KeyCode::Left);
+                let text = prompt.text().to_string();
+                let entered = PromptOutcome::Entered(text);
+                assert_eq!(prompt.key(key, None), entered, "{key:?}");
+                assert_eq!(prompt.widget().lines().len(), 1);
+            }
         }
     }
 
