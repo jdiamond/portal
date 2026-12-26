@@ -1,7 +1,7 @@
 # The `dirs` view: every directory below the one you started Portal in. Hidden
-# directories are left out.
+# directories are left out until `.` shows them.
 label = "Directories"
-title = '{"Directories: " + absolute(vars.root)}'
+title = '{"Directories: " + absolute(vars.root) + (vars.hidden ? " (with hidden)" : "")}'
 empty = "No directories to list here"
 default_action = "open"
 default_sort = "frecency"
@@ -10,10 +10,12 @@ search_fields = ["name"]
 # `root` is the directory to list below: `.` is where Portal started, and `l`
 # goes into the current directory, which sets it. `skip` names other
 # directories to leave out, with everything in them. A name leaves out every
-# directory called that; `~/name` leaves out only that one.
+# directory called that; `~/name` leaves out only that one. `hidden` lists the
+# directories whose names start with a dot too.
 [vars]
 root = "."
-skip = ["node_modules", "target", "~/Library"]
+skip = [".git", "node_modules", "target", "~/Library"]
+hidden = false
 
 [list]
 format = "tsv"
@@ -30,7 +32,10 @@ resolved=$(cd -- "$root" 2>/dev/null && pwd) || {
   exit 1
 }
 root=$resolved
-set -- -name '.?*'
+# Hidden directories are left out like the rest, and no name matches ''.
+dotted='.?*'
+if [ "$hidden" = true ]; then dotted=; fi
+set -- -name "$dotted"
 for entry in $skip; do
   case $entry in
     # Matched as a directory, so it doesn't matter which path leads there.
@@ -60,12 +65,15 @@ order = "desc"
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi', mode = "handoff", help = "Go to directory" }
 # The same view again, below the current directory. `[` comes back.
-into = { view = "dirs", with = { root = '{item.id}' }, help = "List the directories in it" }
+into = { view = "dirs", with = { root = '{item.id}', hidden = '{vars.hidden}' }, help = "List the directories in it" }
 # The same view again, above the directory it lists, with the cursor on the one
 # you came from. It needs no current item, so it works in a directory with
 # nothing in it, and `absolute` works out `..` so that `root` stays a plain path.
-up = { view = "dirs", with = { root = '{absolute(vars.root + "/..")}' }, select = '{absolute(vars.root)}', help = "List the directories above" }
+up = { view = "dirs", with = { root = '{absolute(vars.root + "/..")}', hidden = '{vars.hidden}' }, select = '{absolute(vars.root)}', help = "List the directories above" }
+
+toggle_hidden = { set = { hidden = "{!vars.hidden}" }, help = "Show or hide hidden directories" }
 
 [keybindings]
+"." = "toggle_hidden"
 "h" = "up"
 "l" = "into"

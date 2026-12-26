@@ -238,6 +238,47 @@ fn the_dirs_view_lists_everything_below_the_current_directory() {
     );
 }
 
+#[test]
+fn the_dirs_view_lists_hidden_directories_when_asked_but_never_git_ones() {
+    let home = Home::new();
+    for path in [
+        "a/.hidden dir/inside it",
+        ".top/below",
+        "a/.git/objects",
+        "a/plain dir",
+        "a/.config/node_modules/package",
+    ] {
+        std::fs::create_dir_all(home.path(path)).unwrap();
+    }
+    let view = loaded("");
+    let list = |hidden: &str| {
+        let script = format!("hidden={hidden}\n{}", view.list.command);
+        let output = home.sh_in(&home.path(""), &script, &view);
+        let mut names: Vec<String> = output
+            .lines()
+            .map(|line| line.split_once('\t').unwrap().1.to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+
+    assert_eq!(list("false"), ["a", "a/plain dir", "code"]);
+    assert_eq!(
+        list("true"),
+        [
+            ".top",
+            ".top/below",
+            "a",
+            "a/.config",
+            "a/.hidden dir",
+            "a/.hidden dir/inside it",
+            "a/plain dir",
+            "code",
+        ]
+    );
+}
+
 /// What a view's title says when it was opened with these values.
 fn title(view: &ViewConfig, args: &[(&str, &str)]) -> String {
     let args: Vec<(String, String)> = args
@@ -256,6 +297,10 @@ fn the_built_in_views_that_are_handed_values_show_the_full_path_in_their_titles(
 
     let dirs = loaded("");
     assert_eq!(title(&dirs, &[]), format!("Directories: {here}"));
+    assert_eq!(
+        title(&dirs, &[("hidden", "true")]),
+        format!("Directories: {here} (with hidden)")
+    );
     assert_eq!(
         title(&dirs, &[("root", "..")]),
         format!("Directories: {above}")
@@ -305,6 +350,24 @@ fn the_dirs_view_goes_in_with_l_and_up_with_h() {
             matches!(view.keybindings.get(key), Some(KeyBindingConfig::Named(name)) if name == action),
             "`{key}` is bound to `{action}`"
         );
+    }
+}
+
+#[test]
+fn the_dirs_view_toggles_hidden_directories_with_a_dot_and_keeps_that_going_in_and_up() {
+    let view = loaded("");
+    assert!(
+        matches!(view.keybindings.get("."), Some(KeyBindingConfig::Named(name)) if name == "toggle_hidden")
+    );
+    let ActionKind::Set(set) = &view.actions["toggle_hidden"].kind else {
+        panic!("it sets a var");
+    };
+    assert_eq!(set["hidden"].source(), "{!vars.hidden}");
+    for action in ["into", "up"] {
+        let ActionKind::Goto(goto) = &view.actions[action].kind else {
+            panic!("`{action}` goes to a view");
+        };
+        assert_eq!(goto.with["hidden"].source(), "{vars.hidden}", "{action}");
     }
 }
 
