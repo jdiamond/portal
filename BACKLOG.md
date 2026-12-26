@@ -132,8 +132,8 @@ go on, as in a list.
 
 ### view-cookbook — More views to ship
 
-Views for `config/`, built in, where a row has a status to show or something to do to it: SSH hosts
-first; then containers, and `just` recipes. Not plain searches, such as shell
+Views for `config/`, built in, where a row has a status to show or something to
+do to it: containers, and `just` recipes. Not plain searches, such as shell
 history, where fzf and television are better.
 
 ### goto-later — What goto leaves out
@@ -357,6 +357,10 @@ list and four popups.
 
 ## Done
 
+- `ssh-view` — the first of `view-cookbook`: a built-in `ssh` view of the hosts
+  named in the SSH config, where `Enter` connects. `ssh -vvv -G` says which files
+  are included and where, so `Include` isn't reimplemented, and `ssh -G` gives a
+  row's address, user, and port. No host is checked for being up
 - `type-to-filter` — `default_mode = "filter"` in `config.toml` opens the filter
   prompt whenever a view is opened, but not on going back to one; `normal` is the
   default. Pickers are unchanged: a normal mode in them would need its own ways

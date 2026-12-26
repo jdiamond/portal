@@ -91,6 +91,7 @@ Read a view before you use it: it's a shell script with a few columns around it.
 | [`repos`](config/views/repos.toml) | Directories and their Git status, `w` goes to a repository's worktrees, `b` to its branches, and `c` to its commits | `git`, `jq` |
 | [`npm-global`](config/views/npm-global.toml) | Outdated global npm packages, upgraded with `u` | `npm`, `jq` |
 | [`brew`](config/views/brew.toml) | Outdated Homebrew formulae and casks: `u` upgrades the selected ones, `U` all, `o` opens release notes | `brew`, `jq` |
+| [`ssh`](config/views/ssh.toml) | Hosts named in your SSH config and the files it includes: `Enter` connects, `y` copies the name. No host is contacted before that | `ssh`, `jq` |
 
 ### `repos`
 

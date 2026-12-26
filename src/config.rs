@@ -328,7 +328,7 @@ struct Builtin {
 }
 
 /// Views that ship with Portal. A view file of the same name replaces one.
-const BUILTIN_VIEWS: [Builtin; 4] = [
+const BUILTIN_VIEWS: [Builtin; 5] = [
     Builtin {
         name: "dirs",
         contents: include_str!("../config/views/dirs.toml"),
@@ -344,6 +344,10 @@ const BUILTIN_VIEWS: [Builtin; 4] = [
     Builtin {
         name: "brew",
         contents: include_str!("../config/views/brew.toml"),
+    },
+    Builtin {
+        name: "ssh",
+        contents: include_str!("../config/views/ssh.toml"),
     },
 ];
 
@@ -3047,7 +3051,7 @@ drop = false
         assert_eq!(default["current"], "on 237");
         assert_eq!(
             config.available().unwrap(),
-            ["aaa", "brew", "dirs", "npm-global", "repos"]
+            ["aaa", "brew", "dirs", "npm-global", "repos", "ssh"]
         );
     }
 
@@ -3085,7 +3089,7 @@ drop = false
             "your file replaces the built-in"
         );
         assert_eq!(entries["repos"], ViewOrigin::Builtin);
-        assert_eq!(entries.len(), 5, "a shadowed built-in appears once");
+        assert_eq!(entries.len(), 6, "a shadowed built-in appears once");
     }
 
     #[test]
@@ -3282,7 +3286,8 @@ drop = false
                 "npm-global",
                 "one",
                 "repos",
-                "shared"
+                "shared",
+                "ssh"
             ]
         );
     }
@@ -3403,6 +3408,23 @@ format = "jsonl"
             assert_eq!(shell(&view.actions[name]).refresh, Refresh::List, "{name}");
         }
         assert_eq!(view.default_action.as_deref(), Some("release_notes"));
+    }
+
+    #[test]
+    fn ssh_view_connects_by_default_and_hides_the_usual_port() {
+        let view = shipped("ssh");
+        assert_eq!(view.label.as_deref(), Some("SSH hosts"));
+        assert_eq!(view.default_action.as_deref(), Some("connect"));
+        assert_eq!(view.search_fields, ["name"]);
+        assert!(view.details.is_some());
+
+        let port = view.table.columns.last().unwrap();
+        let mut item = crate::item::Item::new("web");
+        assert_eq!(cell(port, &item), [""]);
+        item.set_value("port", serde_json::Value::from("22"));
+        assert_eq!(cell(port, &item), [""]);
+        item.set_value("port", serde_json::Value::from("2222"));
+        assert_eq!(cell(port, &item), ["2222"]);
     }
 
     #[test]
@@ -4331,7 +4353,7 @@ open = {{ run = "true", mode = "handoff" }}
 
         assert_eq!(
             config.available().unwrap(),
-            ["brew", "dirs", "mixed", "npm-global", "repos"]
+            ["brew", "dirs", "mixed", "npm-global", "repos", "ssh"]
         );
         let entries = config.available_entries().unwrap();
         assert!(!entries.iter().any(|(name, ..)| name == "all_hidden"));

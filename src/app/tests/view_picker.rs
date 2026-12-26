@@ -76,7 +76,8 @@ async fn the_view_picker_shows_file_labels_and_opens_by_file_name() {
             "Directories",
             "Outdated global npm packages",
             "plain",
-            "Repositories"
+            "Repositories",
+            "SSH hosts"
         ]
     );
     assert_eq!(menu.selected, 0, "the current file is selected by name");
@@ -224,7 +225,7 @@ fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
     let all = picker_entries(&app);
     assert_eq!(
         picker_names(&all),
-        ["brew", "dirs", "git", "npm-global", "plain", "repos"]
+        ["brew", "dirs", "git", "npm-global", "plain", "repos", "ssh"]
     );
     let entry = |name: &str| {
         all.iter()
@@ -260,7 +261,7 @@ fn the_view_picker_tabs_split_yours_built_in_and_all_with_shadowing() {
     let builtin = picker_entries(&app);
     assert_eq!(
         picker_names(&builtin),
-        ["brew", "npm-global", "repos"],
+        ["brew", "npm-global", "repos", "ssh"],
         "the shadowed built-in is not listed"
     );
     assert!(
