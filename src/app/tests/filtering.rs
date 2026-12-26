@@ -587,6 +587,9 @@ fn on_enter_nothing_follows_the_typed_text_until_enter() {
     assert_eq!(app.targets(RunOn::Matching).len(), 3);
     assert_eq!(app.hidden_selected(), 0);
     assert_eq!(app.next_wake(), None);
+    // Nothing is due, however long it's left.
+    app.apply_due_filter();
+    assert_eq!(app.filter_text(), "");
 
     press(&mut app, KeyCode::Enter);
     assert_eq!((app.filtering(), app.filter_text()), (false, "be"));
@@ -907,6 +910,59 @@ fn opening_the_filter_prompt_keeps_the_cursor_in_place() {
 
     assert!(app.filtering());
     assert_eq!(app.view.items[app.list_selected()].id, "two");
+}
+
+#[test]
+fn reopening_the_filter_prompt_types_at_the_end_of_the_filter() {
+    let mut app = searchable_app(&["abc"]);
+    type_keys(&mut app, "=ab");
+    press_all(&mut app, &[KeyCode::Left, KeyCode::Left, KeyCode::Enter]);
+
+    type_keys(&mut app, "=c");
+
+    assert_eq!(app.typed(), Some("abc"));
+}
+
+/// An app whose list command can never be started, for the NUL in it, with `a`
+/// as its filter.
+fn unstartable_app() -> App {
+    let config = Config::from_str(&format!(
+        "{}\n[views.v]\nfilter_on = \"enter\"\n[views.v.vars]\nq = \"a\"\n\
+         [views.v.list]\ncommand = \"\\u0000\"\nfilter_var = \"q\"\n",
+        include_str!("../../../config/defaults.toml")
+    ))
+    .unwrap();
+    App::new(config, None, None)
+}
+
+#[tokio::test]
+async fn a_list_that_cant_start_as_the_prompt_closes_opens_the_log() {
+    for keys in [vec![KeyCode::Char('b'), KeyCode::Enter], vec![KeyCode::Esc]] {
+        let mut app = unstartable_app();
+        press(&mut app, KeyCode::Char('='));
+        assert!(app.error_log().is_none());
+
+        press_all(&mut app, &keys);
+
+        assert!(app.error_log().is_some(), "{keys:?}");
+    }
+}
+
+#[test]
+fn the_title_counts_shown_of_all_while_a_filter_is_typed() {
+    let mut app = searchable_app(&["one", "two"]);
+    let count = |app: &App| ui::bar::view_title(app, app.filtered_indices().len());
+    let listed = count(&app);
+
+    press(&mut app, KeyCode::Char('='));
+    assert_eq!(
+        count(&app),
+        listed.replace("2", "2 / 2"),
+        "nothing typed yet"
+    );
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('/'));
+    assert_eq!(count(&app), listed, "a search leaves every row");
 }
 
 #[test]

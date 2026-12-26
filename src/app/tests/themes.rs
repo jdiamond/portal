@@ -311,3 +311,30 @@ fn a_theme_with_a_body_paints_the_whole_screen() {
         assert_eq!(buffer[(x, y)].bg, base, "at {x},{y}");
     }
 }
+
+#[test]
+fn a_prompt_is_drawn_in_the_theme_in_use() {
+    use ratatui::Terminal;
+
+    let mut app = themed_app();
+    // Each change leaves nothing of the theme before.
+    for theme in ["catppuccin-mocha", "catppuccin-latte", "default"] {
+        app.use_theme(theme);
+        for (open, label) in [('=', "Filter: "), ('/', "Search ↓: ")] {
+            press(&mut app, KeyCode::Char(open));
+            type_keys(&mut app, "al");
+            let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let line: String = (0..30).map(|x| buffer[(x, 5)].symbol()).collect();
+            assert!(line.starts_with(&format!("{label}al")), "{line}");
+
+            let typed = label.chars().count() as u16;
+            let colors = |x: u16| (buffer[(x, 5)].fg, buffer[(x, 5)].bg);
+            for x in [typed, typed + 1] {
+                assert_eq!(colors(x), colors(0), "{theme}, {label}at {x}");
+            }
+            press(&mut app, KeyCode::Esc);
+        }
+    }
+}

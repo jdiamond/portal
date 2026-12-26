@@ -115,6 +115,17 @@ async fn a_cancelled_search_leaves_the_cursor_following_the_top() {
 }
 
 #[tokio::test]
+async fn entering_a_search_with_no_match_leaves_the_cursor_as_it_was() {
+    // Following the top, or staying with the row it was moved to.
+    for (keys, after) in [("/zz", "aardvark"), ("j/zz", "bravo")] {
+        let (mut app, temp) = listed_names(THREE).await;
+        type_keys(&mut app, keys);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(after_a_new_top_row(&mut app, &temp).await, after);
+    }
+}
+
+#[tokio::test]
 async fn a_search_that_loses_its_row_does_not_send_a_held_cursor_to_the_top() {
     for undo in [KeyCode::Char('z'), KeyCode::Esc] {
         let (mut app, temp) = listed_names(THREE).await;

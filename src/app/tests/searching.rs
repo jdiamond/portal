@@ -127,6 +127,18 @@ async fn a_search_returns_to_the_row_selected_after_it_opened() {
 }
 
 #[test]
+fn each_key_of_a_search_looks_from_where_the_prompt_opened() {
+    let mut app = searchable_app(&["one", "ab", "abc"]);
+    press(&mut app, KeyCode::Char('/'));
+    type_keys(&mut app, "abc");
+    assert_eq!(app.current_item().unwrap().id, "abc");
+
+    press(&mut app, KeyCode::Backspace);
+
+    assert_eq!(app.current_item().unwrap().id, "ab", "the first from there");
+}
+
+#[test]
 fn slash_starts_an_empty_incremental_search_without_narrowing_the_list() {
     let mut app = searchable_app(&["one", "two", "three", "four"]);
     press(&mut app, KeyCode::Char('/'));
