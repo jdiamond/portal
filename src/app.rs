@@ -32,7 +32,7 @@ use crate::keymap::{
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
 use crate::popups::{Confirm, Popup, Popups};
 use crate::process::Foreground;
-use crate::prompt::{Prompt, PromptOutcome, SearchStart, one_line};
+use crate::prompt::{Prompt, PromptOutcome, one_line};
 use crate::rows::Rows;
 use crate::search::SearchDirection;
 use crate::terminal::{AppTerminal, close_terminal, open_terminal, wait_to_go_back};
@@ -67,6 +67,17 @@ const LEAVE_CONFIRM: Duration = Duration::from_secs(5);
 const NOTICE_DURATION_MS: u64 = 3000;
 /// How long each step of the spinner lasts.
 const SPINNER_STEP_MS: u64 = 120;
+
+/// How things were when a search prompt opened: where the search looks from,
+/// and what cancelling it goes back to.
+struct SearchStart {
+    query: String,
+    direction: SearchDirection,
+    /// The ID of the row the cursor was on, which a new list may move.
+    origin: Option<String>,
+    /// Whether the cursor was staying with that row.
+    held: bool,
+}
 
 // ── App ───────────────────────────────────────────────────────────────
 
@@ -128,6 +139,8 @@ pub struct App {
     rows: Rows,
     /// The committed or being-previewed incremental search query.
     search_query: String,
+    /// What the search being typed started from.
+    search_start: Option<SearchStart>,
     /// The prompt being typed at, which holds what isn't in effect yet.
     prompt: Option<Prompt>,
 }
@@ -190,6 +203,7 @@ impl App {
             fuzzy_buf: Vec::new(),
             rows: Rows::default(),
             search_query: String::new(),
+            search_start: None,
             prompt: None,
         };
         app.prompt_for_opened_view();
@@ -891,13 +905,13 @@ impl App {
         if let Some(index) = self.view.index_of(&sought.id)
             && self.rows.contains(index)
         {
-            let id = sought.id.clone();
+            // A search opened before the row was listed returns to it.
+            if let Some(start) = &mut self.search_start {
+                start.origin = Some(sought.id.clone());
+                start.held = true;
+            }
             self.rows.go_to(index);
             self.view.sought = None;
-            // A search opened before the row was listed returns to it.
-            if let Some(prompt) = &mut self.prompt {
-                prompt.start_from(id);
-            }
         }
     }
 
@@ -1220,21 +1234,21 @@ impl App {
 
     fn start_search(&mut self, direction: SearchDirection) {
         self.withdraw_leave_warning();
-        let start = SearchStart {
+        self.search_start = Some(SearchStart {
             query: self.search_query.clone(),
             direction: self.search_direction,
             origin: self.current_item().map(|item| item.id.clone()),
             held: self.rows.is_held(),
-        };
+        });
         self.search_direction = direction;
-        self.prompt = Some(Prompt::search(self.theme.style("status"), start));
+        self.prompt = Some(Prompt::search(self.theme.style("status")));
     }
 
     /// Preview the typed search from where the prompt opened, without narrowing
     /// the list.
     fn update_search_preview(&mut self, text: String) {
         self.search_query = text;
-        let Some(start) = self.prompt().and_then(Prompt::search_start) else {
+        let Some(start) = &self.search_start else {
             return;
         };
         let (origin, held) = (self.shown_row(start.origin.as_deref()), start.held);
@@ -1272,7 +1286,8 @@ impl App {
     }
 
     fn finish_search_prompt(&mut self, text: String) {
-        let Some(start) = self.prompt.take().and_then(Prompt::into_search_start) else {
+        self.prompt = None;
+        let Some(start) = self.search_start.take() else {
             return;
         };
         self.search_query = text;
@@ -1285,7 +1300,8 @@ impl App {
     }
 
     fn cancel_search_prompt(&mut self) {
-        let Some(start) = self.prompt.take().and_then(Prompt::into_search_start) else {
+        self.prompt = None;
+        let Some(start) = self.search_start.take() else {
             return;
         };
         self.search_query = start.query;
@@ -2281,6 +2297,7 @@ impl App {
         let filter = self.view.filter_value().map_or(filter, str::to_string);
         // Text that never applied stays behind, with its debounce.
         self.prompt = None;
+        self.search_start = None;
         self.applied_filter = filter;
         self.search_query = search;
         self.search_direction = search_direction;

@@ -8,7 +8,6 @@ use ratatui_textarea::{CursorMove, TextArea};
 use tokio::time::Instant;
 
 use crate::keymap::Action;
-use crate::search::SearchDirection;
 use crate::ui::scroll::Move;
 
 /// The prompt that is open. With none, nothing is being typed.
@@ -22,18 +21,7 @@ enum Kind {
         /// When the text last changed, while it waits out a debounce.
         typed_at: Option<Instant>,
     },
-    Search(SearchStart),
-}
-
-/// How things were when a search prompt opened: where the search looks from,
-/// and what cancelling it goes back to.
-pub(crate) struct SearchStart {
-    pub query: String,
-    pub direction: SearchDirection,
-    /// The ID of the row the cursor was on, which a new list may move.
-    pub origin: Option<String>,
-    /// Whether the cursor was staying with that row.
-    pub held: bool,
+    Search,
 }
 
 /// What a key at a prompt did.
@@ -63,10 +51,10 @@ impl Prompt {
     }
 
     /// A search prompt, which starts empty.
-    pub(crate) fn search(style: Style, start: SearchStart) -> Self {
+    pub(crate) fn search(style: Style) -> Self {
         Self {
             input: input(style, String::new()),
-            kind: Kind::Search(start),
+            kind: Kind::Search,
         }
     }
 
@@ -147,30 +135,7 @@ impl Prompt {
     pub(crate) fn wait_left(&self, debounce: Duration) -> Option<Duration> {
         match self.kind {
             Kind::Filter { typed_at } => typed_at.map(|at| debounce.saturating_sub(at.elapsed())),
-            Kind::Search(_) => None,
-        }
-    }
-
-    pub(crate) fn search_start(&self) -> Option<&SearchStart> {
-        match &self.kind {
-            Kind::Search(start) => Some(start),
-            Kind::Filter { .. } => None,
-        }
-    }
-
-    /// Close a search prompt, keeping what it started from.
-    pub(crate) fn into_search_start(self) -> Option<SearchStart> {
-        match self.kind {
-            Kind::Search(start) => Some(start),
-            Kind::Filter { .. } => None,
-        }
-    }
-
-    /// Have a search look from this row, with the cursor staying on it.
-    pub(crate) fn start_from(&mut self, id: String) {
-        if let Kind::Search(start) = &mut self.kind {
-            start.origin = Some(id);
-            start.held = true;
+            Kind::Search => None,
         }
     }
 }
@@ -215,13 +180,7 @@ mod tests {
     }
 
     fn search() -> Prompt {
-        let start = SearchStart {
-            query: "old".into(),
-            direction: SearchDirection::Forward,
-            origin: None,
-            held: false,
-        };
-        Prompt::search(Style::default(), start)
+        Prompt::search(Style::default())
     }
 
     fn press(prompt: &mut Prompt, code: KeyCode) -> PromptOutcome {
@@ -405,18 +364,5 @@ mod tests {
         let mut prompt = search();
         prompt.set_waiting(true);
         assert_eq!(prompt.wait_left(debounce), None);
-    }
-
-    #[test]
-    fn only_a_search_has_a_row_to_start_from() {
-        let mut prompt = search();
-        prompt.start_from("bee".into());
-        let start = prompt.into_search_start().unwrap();
-        assert_eq!((start.origin.as_deref(), start.held), (Some("bee"), true));
-        assert_eq!(start.query, "old");
-
-        let mut prompt = filter("");
-        prompt.start_from("bee".into());
-        assert!(prompt.search_start().is_none());
     }
 }
