@@ -77,6 +77,9 @@ impl TryFrom<RefreshConfig> for Refresh {
 /// A user-facing action. Shell commands carry their config inline.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Action {
+    /// What a key that is turned off does. It hides any other binding of the
+    /// key, and no list of keys asks for it.
+    Nothing,
     NavigateDown,
     NavigateUp,
     JumpTop,
@@ -483,11 +486,13 @@ impl From<&ActionConfig> for Action {
     }
 }
 
-/// What a key is bound to: an action's name, or a shell command of its own.
+/// What a key is bound to: an action's name, a shell command of its own, or
+/// nothing, written `false`.
 #[derive(Debug, Clone)]
 pub enum KeyBindingConfig {
     Action(String),
     Shell(InlineShell),
+    Off,
 }
 
 /// A command written where its key is bound.
@@ -508,55 +513,36 @@ pub struct InlineShell {
 }
 
 /// Reads a binding by what it is written as, so that a mistake in a table is
-/// told as one. `false`, which unbinds a key, is `None`.
-struct BindingVisitor {
-    may_unbind: bool,
-}
+/// told as one.
+struct BindingVisitor;
 
 impl<'de> Visitor<'de> for BindingVisitor {
-    type Value = Option<KeyBindingConfig>;
+    type Value = KeyBindingConfig;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("an action name, or a table with `shell`")?;
-        if self.may_unbind {
-            formatter.write_str(", or `false` to unbind the key")?;
-        }
-        Ok(())
+        formatter.write_str("an action name, a table with `shell`, or `false` to turn the key off")
     }
 
     fn visit_bool<E: Error>(self, value: bool) -> Result<Self::Value, E> {
-        if self.may_unbind && !value {
-            return Ok(None);
+        match value {
+            false => Ok(KeyBindingConfig::Off),
+            true => Err(E::invalid_value(Unexpected::Bool(value), &self)),
         }
-        Err(E::invalid_value(Unexpected::Bool(value), &self))
     }
 
     fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(Some(KeyBindingConfig::Action(value.to_string())))
+        Ok(KeyBindingConfig::Action(value.to_string()))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         let shell = InlineShell::deserialize(MapAccessDeserializer::new(map))?;
-        Ok(Some(KeyBindingConfig::Shell(shell)))
+        Ok(KeyBindingConfig::Shell(shell))
     }
 }
 
 impl<'de> Deserialize<'de> for KeyBindingConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let binding = deserializer.deserialize_any(BindingVisitor { may_unbind: false })?;
-        Ok(binding.expect("only unbinding gives no binding"))
-    }
-}
-
-/// A global key can be bound, or unbound with `false`.
-#[derive(Debug)]
-pub struct GlobalBinding(pub Option<KeyBindingConfig>);
-
-impl<'de> Deserialize<'de> for GlobalBinding {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer
-            .deserialize_any(BindingVisitor { may_unbind: true })
-            .map(GlobalBinding)
+        deserializer.deserialize_any(BindingVisitor)
     }
 }
 
@@ -733,19 +719,12 @@ pub fn parse_action(
     actions: &IndexMap<String, ActionConfig>,
 ) -> Option<Action> {
     match raw {
-        KeyBindingConfig::Action(name) => {
-            let name = match name.as_str() {
-                "search_forward" => "search",
-                "next_match" => "search_next",
-                "previous_match" => "search_previous",
-                name => name,
-            };
-            BUILTINS
-                .iter()
-                .find(|(builtin, ..)| *builtin == name)
-                .map(|(_, action, _)| action.clone())
-                .or_else(|| actions.get(name).map(Action::from))
-        }
+        KeyBindingConfig::Off => Some(Action::Nothing),
+        KeyBindingConfig::Action(name) => BUILTINS
+            .iter()
+            .find(|(builtin, ..)| builtin == name)
+            .map(|(_, action, _)| action.clone())
+            .or_else(|| actions.get(name).map(Action::from)),
         KeyBindingConfig::Shell(InlineShell {
             shell,
             mode,
@@ -796,6 +775,7 @@ impl Action {
     /// What the action picker calls it.
     pub fn desc(&self) -> String {
         match self {
+            Action::Nothing => "Nothing".into(),
             Action::NavigateDown => "Navigate down".into(),
             Action::NavigateUp => "Navigate up".into(),
             Action::JumpTop => "Jump to top".into(),

@@ -14,8 +14,8 @@ use ratatui::layout::Constraint;
 
 use crate::expr::{Argument, Element};
 use crate::keymap::{
-    ActionConfig, BackgroundLimit, CommandConfig, CopyConfig, GlobalBinding, GotoConfig,
-    InlineShell, KeyBindingConfig, Refresh, RunOn, ShellMode, check_keys, parse_action, parse_key,
+    ActionConfig, BackgroundLimit, CommandConfig, CopyConfig, GotoConfig, InlineShell,
+    KeyBindingConfig, Refresh, RunOn, ShellMode, check_keys, parse_action, parse_key,
 };
 use crate::ui::theme::{parse_color, parse_style};
 
@@ -252,7 +252,7 @@ struct ConfigFile {
     #[serde(default)]
     views: Option<toml::Value>,
     #[serde(default)]
-    keybindings: IndexMap<String, GlobalBinding>,
+    keybindings: IndexMap<String, KeyBindingConfig>,
     /// The theme to use, by name.
     #[serde(default)]
     theme: Option<String>,
@@ -1044,13 +1044,11 @@ impl Config {
     /// Lay the config file's global settings over these.
     fn apply(&mut self, file: ConfigFile) -> Result<()> {
         check_keys(file.keybindings.keys(), "keybindings")?;
-        for (key, GlobalBinding(binding)) in file.keybindings {
+        for (key, binding) in file.keybindings {
             // The same key may have been written another way before.
             self.keybindings
                 .retain(|other, _| parse_key(other) != parse_key(&key));
-            if let Some(binding) = binding {
-                self.keybindings.insert(key, binding);
-            }
+            self.keybindings.insert(key, binding);
         }
         if file.theme.is_some() {
             self.theme = file.theme;
@@ -1472,13 +1470,13 @@ fn remove_disabled(view: &mut toml::Table) {
     {
         view.remove("startup_single_match_action");
     }
-    // A removed action takes its keys with it.
+    // A removed action takes its keys with it, leaving them to the global
+    // bindings. A key that is itself `false` stays, to turn the key off.
     if let Some(toml::Value::Table(keys)) = view.get_mut("keybindings") {
         keys.retain(|_, target| {
-            *target != disabled
-                && !target
-                    .as_str()
-                    .is_some_and(|name| actions.iter().any(|action| action == name))
+            !target
+                .as_str()
+                .is_some_and(|name| actions.iter().any(|action| action == name))
         });
     }
     if view.get("details") == Some(&disabled) {
@@ -2434,8 +2432,11 @@ drop = false
         let view = &config.views[0];
         assert!(view.details.is_none());
         assert_eq!(view.actions.keys().collect::<Vec<_>>(), ["pull"]);
-        assert_eq!(view.keybindings.keys().collect::<Vec<_>>(), ["p"]);
-        assert!(!config.keybindings.contains_key("q"));
+        let mut keys: Vec<_> = view.keybindings.keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["p", "x"]);
+        assert!(matches!(view.keybindings["x"], KeyBindingConfig::Off));
+        assert!(matches!(config.keybindings["q"], KeyBindingConfig::Off));
         assert!(config.keybindings.contains_key("?"));
     }
 
@@ -4363,7 +4364,10 @@ command = "true"
             ),
             (
                 "[keybindings]\nx = 5",
-                &["keybindings.x", "an action name, or a table with `shell`"],
+                &[
+                    "keybindings.x",
+                    "an action name, a table with `shell`, or `false`",
+                ],
             ),
             ("[keybindings]\nx = true", &["keybindings.x", "`false`"]),
             (
@@ -4455,6 +4459,10 @@ command = "true"
                 &["views.v.keybindings.<Entr>", "is not a key"],
             ),
             (
+                "[views.v.keybindings]\nx = 'next_match'".into(),
+                &["views.v.keybindings.x", "no action named `next_match`"],
+            ),
+            (
                 "[views.v.keybindings]\n'<A-C-x>' = 'quit'\n'<C-A-x>' = 'help'".into(),
                 &["views.v.keybindings.<C-A-x>: the same key as `<A-C-x>`"],
             ),
@@ -4532,7 +4540,8 @@ command = "true"
         let config = Config::load_view(Some(path), Some("v")).unwrap();
         assert!(config.keybindings.contains_key("<C-C>"));
         assert!(!config.keybindings.contains_key("<C-c>"));
-        assert!(config.views[0].keybindings.is_empty());
+        let keys: Vec<_> = config.views[0].keybindings.keys().collect();
+        assert_eq!(keys, ["<A-C-x>"]);
     }
 
     #[test]

@@ -516,3 +516,77 @@ delete = {{ run = "echo {{{{id}}}} >> {}; [ {{{{id}}}} != c ] || {{ echo refused
     assert_eq!(logged(&temp, "log"), ["c", "a", "b"]);
     assert_eq!(app.errors, [("c".to_string(), "refused".to_string())]);
 }
+
+#[test]
+fn a_view_turns_off_a_global_key_for_itself_alone() {
+    let config = Config::from_str(
+        r#"
+[keybindings]
+"j" = "navigate_down"
+"q" = "quit"
+"?" = "help"
+"a" = "action_menu"
+"r" = "reload"
+"<Enter>" = "default_action"
+"<S-Enter>" = "action_menu"
+
+[views.v.keybindings]
+"j" = false
+"q" = false
+"?" = false
+"<S-Enter>" = false
+
+[views.v.list]
+command = "true"
+"#,
+    )
+    .unwrap();
+    let mut app = App::new(config, None, None);
+    for name in ["one", "two"] {
+        app.view.items.push(Item::new(name));
+    }
+    app.recompute_cache();
+
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.list_selected(), 0);
+    press(&mut app, KeyCode::Char('q'));
+    assert!(app.running);
+    // Nor does a shifted key that's off act as the unshifted one.
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+    assert!(app.menu().is_none());
+
+    // No list of keys shows one.
+    assert_eq!(app.hints(), [("a".to_string(), "actions")]);
+    press(&mut app, KeyCode::Char('a'));
+    let keys: Vec<String> = offered(&app).into_iter().map(|(_, keys)| keys).collect();
+    assert!(
+        keys.iter()
+            .all(|keys| !["j", "q", "?", "<S-Enter>"].contains(&keys.as_str())),
+        "{keys:?}"
+    );
+    // The rest are still shown.
+    assert!(keys.contains(&"r".to_string()), "{keys:?}");
+}
+
+#[test]
+fn a_key_of_a_removed_action_is_left_to_the_global_binding() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(temp.path().join("views")).unwrap();
+    std::fs::write(
+        temp.path().join("views/v.toml"),
+        "[views.v.list]\ncommand = 'true'\n[views.v.actions]\nlazygit = { run = 'x' }\n\
+         [views.v.keybindings]\nl = 'lazygit'\n",
+    )
+    .unwrap();
+    let path = temp.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "default_view = 'v'\n[keybindings]\nl = 'help'\n[views.v.actions]\nlazygit = false\n",
+    )
+    .unwrap();
+    let app = App::new(Config::load(Some(path)).unwrap(), None, None);
+    assert_eq!(
+        app.keymap.get(&Key::from(KeyCode::Char('l'))),
+        Some(&Action::Help)
+    );
+}

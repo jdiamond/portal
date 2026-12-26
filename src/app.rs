@@ -1691,6 +1691,7 @@ impl App {
     /// go through here.
     fn dispatch_action(&mut self, action: Action) {
         match action {
+            Action::Nothing => {}
             Action::Quit => {
                 if self.may_leave() {
                     self.running = false;
