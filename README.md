@@ -671,7 +671,7 @@ run in the `path` directory when an item has one.
 |---|---|
 | `mode` | See [shell modes](#shell-modes) |
 | `pause = true` | Wait for `Enter` before returning, so what a foreground command printed can be read (default `false`; no other mode takes it) |
-| `parallel` | How many of the action's commands run at once in the background (default `1`, as with `xargs`, which is safe whatever the command does; no other mode takes it). The limit holds however many times the action is run, for as long as Portal runs. With `1`, one run's rows go in the order listed |
+| `parallel` | How many of the action's commands run at once (default `1`, as with `xargs`, which is safe whatever the command does; only the background takes more). The limit holds however many times the action is run, for as long as Portal runs. With `1`, one run's rows go in the order listed |
 | `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](#selecting-rows); or `"matching"`, every row the filter leaves, once [the whole list](#refreshing) is there. A handoff takes only `"current"` |
 | `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on |
 | `refresh = "details"` | Rerun details for the items it ran on |

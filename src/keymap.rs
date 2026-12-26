@@ -165,35 +165,24 @@ pub enum Action {
     },
 }
 
-/// How many of an action's commands run at once when nothing says. One, as with
-/// `xargs`, is safe whatever the command does; more is for its author to ask.
-const DEFAULT_PARALLEL: usize = 1;
-
-/// How many of a background action's commands may run at once, and the turns
-/// they take to do it.
+/// How many of an action's commands may run at once, and the turns they take to
+/// do it. Only the background can run more than one.
+///
+/// Unless more is asked for it is one, as with `xargs`, which is safe whatever
+/// the command does.
 ///
 /// Clones share the turns, and an action is cloned from the config to wherever
 /// it is used, so it has one limit however often and from wherever it is run.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(from = "usize")]
 pub struct Parallel {
-    /// The number, if one is written.
-    written: Option<usize>,
+    limit: usize,
     turns: Arc<Semaphore>,
 }
 
 impl Parallel {
-    fn new(written: Option<usize>) -> Self {
-        let permits = written.unwrap_or(DEFAULT_PARALLEL);
-        Self {
-            written,
-            turns: Arc::new(Semaphore::new(permits.min(Semaphore::MAX_PERMITS))),
-        }
-    }
-
-    /// The number, if one is written.
-    pub fn written(&self) -> Option<usize> {
-        self.written
+    pub fn limit(&self) -> usize {
+        self.limit
     }
 
     /// What a command must hold a permit of while it runs.
@@ -203,14 +192,17 @@ impl Parallel {
 }
 
 impl From<usize> for Parallel {
-    fn from(written: usize) -> Self {
-        Self::new(Some(written))
+    fn from(limit: usize) -> Self {
+        Self {
+            limit,
+            turns: Arc::new(Semaphore::new(limit.min(Semaphore::MAX_PERMITS))),
+        }
     }
 }
 
 impl Default for Parallel {
     fn default() -> Self {
-        Self::new(None)
+        Self::from(1)
     }
 }
 
@@ -218,7 +210,7 @@ impl Default for Parallel {
 // is.
 impl PartialEq for Parallel {
     fn eq(&self, other: &Self) -> bool {
-        self.written == other.written
+        self.limit == other.limit
     }
 }
 
@@ -226,7 +218,7 @@ impl Eq for Parallel {}
 
 impl Hash for Parallel {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.written.hash(state);
+        self.limit.hash(state);
     }
 }
 

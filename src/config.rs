@@ -1651,11 +1651,13 @@ fn validate_action(
     if pause && *mode != ShellMode::Foreground {
         anyhow::bail!("{name}: only a command in the foreground can `pause`");
     }
-    if parallel.written().is_some() && *mode != ShellMode::Background {
-        anyhow::bail!("{name}: only a command in the background can have `parallel`");
-    }
-    if parallel.written() == Some(0) {
+    if parallel.limit() == 0 {
         anyhow::bail!("{name}: `parallel` can't be 0, or nothing would run");
+    }
+    if parallel.limit() > 1 && *mode != ShellMode::Background {
+        anyhow::bail!(
+            "{name}: `parallel` above 1 needs `mode = \"background\"`; otherwise set `parallel = 1`"
+        );
     }
     if refresh != Refresh::None && *mode == ShellMode::Handoff {
         anyhow::bail!("{name}: a handoff quits Portal, so it cannot refresh");
@@ -3362,18 +3364,18 @@ act = {action}
     }
 
     #[test]
-    fn only_a_command_in_the_background_takes_parallel_and_never_0() {
+    fn only_a_command_in_the_background_takes_parallel_above_1_and_none_takes_0() {
         let load = |settings: &str| {
             Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
                 .map_err(|error| format!("{error:#}"))
         };
         let action = |settings: &str| {
             let toml = format!("[views.v.actions]\nact = {{ run = \"x\"{settings} }}");
-            load(&toml).map(|config| shell(&config.views[0].actions["act"]).parallel.written())
+            load(&toml).map(|config| shell(&config.views[0].actions["act"]).parallel.limit())
         };
-        assert_eq!(action(""), Ok(None));
+        assert_eq!(action(""), Ok(1));
         let background = |n: &str| action(&format!(", mode = \"background\", parallel = {n}"));
-        assert_eq!(background("1"), Ok(Some(1)));
+        assert_eq!(background("2"), Ok(2));
         // More than there can be turns for is as good as no limit.
         assert!(background("9223372036854775807").is_ok());
 
@@ -3383,12 +3385,18 @@ act = {action}
         let binding = &config.views[0].keybindings["z"];
         assert!(matches!(
             crate::keymap::parse_action(binding, &IndexMap::new()),
-            Some(crate::keymap::Action::Shell { parallel, .. }) if parallel.written() == Some(2)
+            Some(crate::keymap::Action::Shell { parallel, .. }) if parallel.limit() == 2
         ));
 
+        for mode in ["foreground", "handoff"] {
+            assert_eq!(action(&format!(", mode = \"{mode}\", parallel = 1")), Ok(1));
+        }
+
         for settings in [
-            "mode = \"foreground\", parallel = 1",
-            "mode = \"handoff\", parallel = 1",
+            "mode = \"foreground\", parallel = 2",
+            "mode = \"handoff\", parallel = 2",
+            "mode = \"foreground\", parallel = 0",
+            "mode = \"handoff\", parallel = 0",
             "mode = \"background\", parallel = 0",
         ] {
             for (toml, path) in [
@@ -3417,6 +3425,24 @@ act = {action}
             let error = load(&toml).unwrap_err();
             assert!(error.contains("`parallel`"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_tweak_takes_an_action_that_runs_several_out_of_the_background() {
+        let tweaked = |settings: &str| {
+            let (_temp, path) = config_dir(&format!(
+                "default_view = \"repos\"\n[views.repos.actions]\nfetch = {{ {settings} }}\n"
+            ));
+            Config::load(Some(path))
+                .map(|config| shell(&config.views[0].actions["fetch"]).parallel.limit())
+                .map_err(|error| format!("{error:#}"))
+        };
+
+        let error = tweaked("mode = \"foreground\"").unwrap_err();
+        for part in ["actions.fetch", "`mode = \"background\"`", "`parallel = 1`"] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+        assert_eq!(tweaked("mode = \"foreground\", parallel = 1"), Ok(1));
     }
 
     #[test]

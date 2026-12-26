@@ -379,13 +379,14 @@ list and four popups.
 
 ## Done
 
-- `action-parallel` — `parallel = 1` on a background action or inline
-  keybinding says how many of its commands run at once. Unset is 1, as with
-  `xargs`: one at a time is safe whatever the command does, and running several
-  is for the action's author to ask for, as fetch and pull in `repos` do with 4.
-  The limit is the action's, shared by every run of it within one Portal, and one run's
+- `action-parallel` — `parallel` on a background action or inline keybinding
+  says how many of its commands run at once. Unset is 1, as with `xargs`: one at
+  a time is safe whatever the command does, and running several is for the
+  action's author to ask for, as fetch and pull in `repos` do with 4. The limit
+  is the action's, shared by every run of it within one Portal, and one run's
   rows start in the order listed; rows of two runs take turns. The limit is kept
-  with the action in the config, so clones of it find the same one. `d` in
+  with the action in the config, so clones of it find the same one. Other modes
+  take only 1, so that a tweak can move an action out of the background. `d` in
   `branches` deletes the selected rows, one at a time
 - `branches-view` — a built-in `branches` view of one repository's local
   branches, reached with `b` from `repos` and `worktrees`: how each stands with

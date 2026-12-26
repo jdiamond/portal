@@ -1165,20 +1165,16 @@ fn deleting_a_branch_asks_and_says_when_it_forces() {
 #[test]
 fn only_fetching_and_pulling_run_several_at_once() {
     // What writes `.git/config` is left at one at a time.
-    for (view, names, written) in [
-        (
-            view(),
-            &["fetch", "fetch_all", "pull", "pull_all"][..],
-            Some(4),
-        ),
-        (branches_view(), &["delete"], None),
-        (worktrees_view(), &["remove", "remove_branch"], None),
+    for (view, names, limit) in [
+        (view(), &["fetch", "fetch_all", "pull", "pull_all"][..], 4),
+        (branches_view(), &["delete"], 1),
+        (worktrees_view(), &["remove", "remove_branch"], 1),
     ] {
         for name in names {
             let ActionConfig::Shell(command) = &view.actions[*name] else {
                 panic!("`{name}` runs a command");
             };
-            assert_eq!(command.parallel.written(), written, "{name}");
+            assert_eq!(command.parallel.limit(), limit, "{name}");
         }
     }
 }
