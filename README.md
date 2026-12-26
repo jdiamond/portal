@@ -58,7 +58,8 @@ With no config, Portal shows the [`dirs`](config/views/dirs.toml) view: every
 directory below the one you're in, leaving out hidden ones (until `.` shows
 them), `node_modules`, `target`, and `~/Library`. `Enter` goes to the directory
 under the cursor, `s` sorts by frecency (with zoxide) or by name, `S` opens a
-picker of the sorts, and `v` opens another view.
+picker of the sorts, and `v` opens another view. It is the
+[`file-system`](docs/built-in-views.md#file-system) view listing directories.
 
 To leave out other directories, set them in `~/.config/portal/config.toml`:
 
@@ -106,7 +107,7 @@ Read a view before you use it: it's a shell script with a few columns around it.
 
 | View | Lists | Needs |
 |---|---|---|
-| [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one | Optional: `zoxide`, without which there's no frecency order |
+| [`dirs`](config/views/dirs.toml) | Directories below the current one, and `l` goes into one. It is `file-system` with other settings | Optional: `zoxide`, without which there's no frecency order |
 | [`file-system`](config/views/file-system.toml) | The files and directories in the current one: `l` goes into a directory, `Enter` edits a file | Optional: `zoxide`'s `z` for `c`, and `trash` or `gio` for `d` |
 | [`git-repos`](config/views/git-repos.toml) | Repositories and their Git status, `w` goes to a repository's worktrees, `b` to its branches, and `c` to its commits | `git`, `jq`. Optional: `zoxide` for frecency order, `lazygit` for `l`, `yazi` for `y` |
 | [`git-worktrees`](config/views/git-worktrees.toml), [`git-branches`](config/views/git-branches.toml), [`git-commits`](config/views/git-commits.toml) | A repository's worktrees, branches, and history, reached from `git-repos`. Hidden from the view picker | `git` |

@@ -1,79 +1,34 @@
 # The `dirs` view: every directory below the one you started Portal in. Hidden
-# directories are left out until `.` shows them.
+# directories are left out until `.` shows them. It is `file-system` with other
+# settings, so see that view for the list command and the rest of the actions.
+extends = "file-system"
 label = "Directories"
-title = '{"Directories: " + absolute(vars.root) + (vars.hidden ? " (with hidden)" : "")}'
 empty = "No directories to list here"
-default_action = "open"
+default_action = "cd"
 default_sort = "frecency"
-search_fields = ["name"]
 
-# `root` is the directory to list below: `.` is where Portal started, and `l`
-# goes into the current directory, which sets it. `skip` names other
-# directories to leave out, with everything in them. A name leaves out every
-# directory called that; `~/name` leaves out only that one. `hidden` lists the
-# directories whose names start with a dot too.
 [vars]
-root = "."
-skip = [".git", "node_modules", "target", "~/Library"]
-hidden = false
+deep = true
+show = "directories"
+# Symlinks to directories are left out, and so are sizes and times, which
+# nothing here shows.
+links = false
+stat = false
 
-[list]
-format = "tsv"
-fields = ["id", "name"]
-key_field = "id"
-command = '''
-# Keep `*` literal, and split only between entries.
-set -f
-IFS='
-'
-# A relative `root` is relative to where Portal started.
-resolved=$(cd -- "$root" 2>/dev/null && pwd) || {
-  echo "there is no directory $root" >&2
-  exit 1
-}
-root=$resolved
-# Hidden directories are left out like the rest, and no name matches ''.
-dotted='.?*'
-if [ "$hidden" = true ]; then dotted=; fi
-set -- -name "$dotted"
-for entry in $skip; do
-  case $entry in
-    # Matched as a directory, so it doesn't matter which path leads there.
-    "~/"*) if [ -e "$HOME/${entry#??}" ]; then set -- "$@" -o -samefile "$HOME/${entry#??}"; fi ;;
-    *) set -- "$@" -o -name "$entry" ;;
-  esac
-done
-# The two shallowest levels are listed first, so they lead any unscored list.
-# The last pass repeats them, and Portal drops the repeats.
-for depth in 1 2 999; do
-  find "$root" -mindepth 1 -maxdepth "$depth" \( "$@" \) -prune -o -type d -print |
-    LC_ALL=C sort
-done | awk -v root="${root%/}/" '{ print $0 "\t" substr($0, length(root) + 1); fflush() }'
-'''
+# `s` cycles through `name` and `frecency`, which puts the directories you use
+# most first. Without zoxide nothing is scored, and the list keeps its order.
+[sorts]
+newest = false
+largest = false
 
-# `s` cycles through these. `frecency` puts the directories you use most first.
-[sorts.name]
-field = "name"
-
-# Without zoxide nothing is scored, and the list keeps its order.
 [sorts.frecency]
 label = "most used"
 score = 'command -v zoxide >/dev/null || exit 0; zoxide query --list --score'
 order = "desc"
 
-[actions]
-# Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
-open = { run = 'if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi', mode = "handoff", help = "Go to directory" }
-# The same view again, below the current directory. `[` comes back.
-into = { view = '{view.name}', with = { root = '{item.id}', hidden = '{vars.hidden}' }, help = "List the directories in it" }
-# The same view again, above the directory it lists, with the cursor on the one
-# you came from. It needs no current item, so it works in a directory with
-# nothing in it, and `absolute` works out `..` so that `root` stays a plain path.
-up = { view = '{view.name}', with = { root = '{absolute(vars.root + "/..")}', hidden = '{vars.hidden}' }, select = '{absolute(vars.root)}', help = "List the directories above" }
+[table]
+show_header = false
 
-toggle_hidden = { set = { hidden = "{!vars.hidden}" }, help = "Show or hide hidden directories" }
-
-[keybindings]
-"." = "toggle_hidden"
-"h" = "up"
-"l" = "into"
+[[table.columns]]
+selector = "name"
+width = "fill"

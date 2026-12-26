@@ -287,6 +287,7 @@ fn put_item(app: &mut App, dir: &std::path::Path) {
     let mut item = Item::new(dir.clone());
     item.set_value("name", serde_json::Value::String(dir.clone()));
     item.set_value("path", serde_json::Value::String(dir));
+    item.set_value("kind", serde_json::Value::String("directory".into()));
     app.lists.shown_mut().view_mut().upsert_item(item);
     app.lists.shown_mut().recompute_cache();
 }

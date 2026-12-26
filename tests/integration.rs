@@ -198,6 +198,12 @@ fn fill(command: &str, path: &Path) -> String {
     command.replace("{{path}}", &format!("'{}'", path.display()))
 }
 
+/// The name in a line a list command of JSON rows prints.
+fn name_in(line: &str) -> String {
+    let row: Value = serde_json::from_str(line).expect(line);
+    row["name"].as_str().unwrap().to_string()
+}
+
 #[test]
 fn an_empty_config_starts_on_the_dirs_view() {
     assert_eq!(loaded("").name, "dirs");
@@ -218,10 +224,7 @@ fn the_dirs_view_lists_everything_below_the_current_directory() {
     }
 
     let output = home.sh_in(&home.path(""), &loaded("").list.command, &loaded(""));
-    let mut names: Vec<&str> = output
-        .lines()
-        .map(|line| line.split_once('\t').unwrap().1)
-        .collect();
+    let mut names: Vec<String> = output.lines().map(name_in).collect();
     // Shallow directories lead.
     assert!(!names[0].contains('/'));
     names.sort();
@@ -257,10 +260,7 @@ fn the_dirs_view_lists_hidden_directories_when_asked_but_never_git_ones() {
     let list = |hidden: &str| {
         let script = format!("hidden={hidden}\n{}", view.list.command);
         let output = home.sh_in(&home.path(""), &script, &view);
-        let mut names: Vec<String> = output
-            .lines()
-            .map(|line| line.split_once('\t').unwrap().1.to_string())
-            .collect();
+        let mut names: Vec<String> = output.lines().map(name_in).collect();
         names.sort();
         names.dedup();
         names
@@ -399,10 +399,7 @@ fn the_dirs_view_lists_below_its_root_when_given_one() {
     let list = |root: &str| {
         let script = format!("root='{root}'\n{}", view.list.command);
         let output = home.sh_in(&home.path(""), &script, &view);
-        let mut names: Vec<String> = output
-            .lines()
-            .map(|line| line.split_once('\t').unwrap().1.to_string())
-            .collect();
+        let mut names: Vec<String> = output.lines().map(name_in).collect();
         names.sort();
         names.dedup();
         names
@@ -418,7 +415,8 @@ fn the_dirs_view_lists_below_its_root_when_given_one() {
         &format!("root='a/deep'\n{}", view.list.command),
         &view,
     );
-    let (id, _) = output.lines().next().unwrap().split_once('\t').unwrap();
+    let row: Value = serde_json::from_str(output.lines().next().unwrap()).unwrap();
+    let id = row["id"].as_str().unwrap();
     assert!(id.ends_with("/a/deep/nested"), "{id}");
 
     // A root that isn't there is an error, not an empty list.
@@ -432,6 +430,30 @@ fn the_dirs_view_lists_below_its_root_when_given_one() {
     assert!(!output.status.success());
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("no directory nowhere"), "{message}");
+}
+
+#[test]
+fn the_dirs_view_is_the_file_system_view_listing_directories() {
+    let home = tree();
+    let view = loaded("");
+
+    assert_eq!(view.based_on, ["file-system"]);
+    assert_eq!(view.default_action.0, ["cd"]);
+    assert_eq!(view.default_sort.as_deref(), Some("frecency"));
+    let sorts: Vec<&str> = view.sorts.keys().map(String::as_str).collect();
+    assert_eq!(sorts, ["name", "frecency"]);
+    assert_eq!(view.empty.as_deref(), Some("No directories to list here"));
+    assert!(!view.table.show_header);
+    assert_eq!(view.table.columns.len(), 1);
+    let item = item_of(&json!({ "id": "/x", "name": "x", "kind": "directory" }));
+    let element = &view.table.columns[0].elements[0];
+    let shown = element.evaluate(&item, &mut |path, error| panic!("{path}: {error}"));
+    assert_eq!((shown.text.as_str(), shown.class.as_str()), ("x", ""));
+
+    // No files, no links, and no sizes or times to wait for.
+    let rows = rows(&home, &home.path("tree"), &view);
+    assert_eq!(names_of(&rows), ["a", "a/b", "a/b/c"]);
+    assert!(rows.iter().all(|row| row.get("modified").is_none()));
 }
 
 /// The `file-system` view, with these lines in its vars.
@@ -1951,7 +1973,7 @@ fn only_fetch_pull_upgrade_and_deleting_branches_run_on_selected_rows() {
     assert!(selected("git-commits").is_empty());
     assert_eq!(selected("brew"), ["brew.upgrade"]);
     assert_eq!(selected("npm-global"), ["npm-global.upgrade"]);
-    assert!(selected("dirs").is_empty());
+    assert_eq!(selected("dirs"), ["dirs.trash"]);
     assert_eq!(selected("file-system"), ["file-system.trash"]);
 }
 

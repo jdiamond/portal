@@ -129,6 +129,14 @@ Its rows have `id` (the full path), `name` (the path below `root`), `kind`
 
 ## `dirs`
 
+The view Portal starts on: [`file-system`](#file-system) with `deep = true` and
+`show = "directories"`, so it has that view's keys and vars. It differs in that:
+
+- `Enter` goes to the directory, as `c` does.
+- Only names are shown, sorted by frecency (with zoxide) or by name.
+- Symlinks to directories are left out (`links = false`), and sizes and times
+  aren't looked up (`stat = false`).
+
 `l` goes into the directory under the cursor, and `h` goes to the one above the
 current root, as in Yazi, with the cursor on the one you left. Each is the same
 view again, with `root` set by the [`view` action](actions.md#going-to-another-view).
@@ -148,6 +156,9 @@ The `skip` var names other directories to leave out, with everything in them. It
 starts as `.git`, `node_modules`, `target`, and `~/Library`, and a list of your
 own replaces it, so keep `.git` in it to leave the inside of each repository's
 out while hidden directories are showing.
+
+What you set in `[views.file-system]` reaches `dirs` too, unless `dirs` says
+otherwise, as it does for the vars above.
 
 ## `git-worktrees`
 

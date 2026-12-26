@@ -2431,8 +2431,11 @@ width = "fill"
 
     #[test]
     fn every_shipped_view_compiles() {
+        let (_temp, path) = config_dir("");
+        let config = Config::load(Some(path)).unwrap();
+        // Opened, so that a view which extends another has it beneath.
         for view in BUILTIN_VIEWS {
-            let table = shipped(view.name).table;
+            let table = config.open(view.name).unwrap().table.clone();
             assert!(!table.columns.is_empty(), "{} has no columns", view.name);
             assert!(
                 table

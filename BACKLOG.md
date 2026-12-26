@@ -142,29 +142,6 @@ Each on its own, when someone needs it:
 - A way to set a view's vars from the command line for one run.
 - Prompting for a value, typing a path to open, say (see `source-prompts`).
 
-### file-system — Browse files and directories
-
-One view for looking around and for choosing a directory. It lists one
-directory, where Portal started unless told otherwise, directories first, with
-columns for the name, size, and date, and a sort for each.
-
-| Key | What it does |
-|---|---|
-| `l`, `h` | Go in, go up |
-| `Enter` | Go into a directory, or edit a file |
-| `c` | Leave Portal and `cd` there, or to the directory a file is in |
-| `.` | Show or hide hidden entries |
-| `L` | List everything below, or one level |
-| `f` | List everything, only files, or only directories, in turn |
-| `d` | Move the selected entries to the trash, after asking |
-
-The keys that change the list `set` vars, which `l` and `h` pass on. The trash is
-macOS's `trash` or Linux's `gio trash`; without either it is an error, never `rm`.
-
-`dirs` then extends it: every level, directories only, the most used first, and
-`Enter` goes there in the shell. It stays the default view. The name isn't
-`files`, which sounds as if it leaves directories out.
-
 ### sort-setting — An action that sets the sort and the columns
 
 Later, if wanted: a `set` action (see `set-action` under Done) sets vars only.
@@ -931,6 +908,11 @@ for each view that sends copies of its rows.
   `view.name`, and a title `vars`. The `{{field}}` placeholders in a command's
   `run` stay: they are text with holes in it, so the whole-field rule can't fit,
   and they shell-quote what they paste in, which is a safety property
+- `file-system` — a view of one directory, or of all below it, with files and
+  directories, their sizes and times, and keys to go in and up, edit, `cd`, and
+  trash. It trashes with `trash` or `gio trash`, never `rm`. `dirs` extends it
+  with other vars and stays the default. The name isn't `files`, which sounds as
+  if it leaves directories out
 
 ## Rejected (don't re-litigate)
 
