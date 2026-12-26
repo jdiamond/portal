@@ -920,11 +920,12 @@ for each view that sends copies of its rows.
   wherever it happened. A view come back to is exactly as it was left. Rows that
   arrive off screen are placed when it's next shown: placing them as they come
   made a million sorted rows take 3.3 s to read while away, in place of 0.5 s
-- `steady-rows` — a view with no rows that Portal sorts, or filters from the
-  start, shows none until the list and the scores are there, then draws once; a
-  list in the order it's printed still shows rows as they come. There is no timer
-  or maximum wait: `Esc` shows what has come. Rows are placed out of sight as
-  they arrive, since placing a million at once held up the keys for some 265 ms.
+- `steady-rows` — a view with no rows that Portal sorts or filters shows none
+  until the list and the scores are there, then draws once; a list in the order
+  it's printed still shows rows as they come. There is no timer or maximum wait:
+  `Esc` shows what has come. Placing a million rows at once holds up the keys for
+  some 270 ms, with nothing on screen, and the whole load is four times faster
+  than placing them as they come
 
 ## Rejected (don't re-litigate)
 

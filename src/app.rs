@@ -487,7 +487,7 @@ impl App {
             wake.woken().await;
             self.drain_status();
             // Nothing is on screen, so these can't be seen to move.
-            self.list.place_held();
+            self.list.place_unplaced();
         }
     }
 

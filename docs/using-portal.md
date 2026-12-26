@@ -138,8 +138,8 @@ this way. `F` and `P` in `git-repos` are `"matching"` actions. The rest, and `co
 ## While a view first loads
 
 Rows show as the list command prints them in a view that keeps the order they're
-printed in. A view that Portal sorts, or filters from the start, as with
-`portal foo`, shows none until the list has ended and any
+printed in. A view that Portal sorts, or filters before its first row has come,
+as with `portal foo`, shows none until the list has ended and any
 [scores](writing-views.md#sorting) are in, and then all at once. Placing rows as
 they came would move them under you as better ones arrived. The status bar says
 `Loading` meanwhile, and `Esc` shows what there is.

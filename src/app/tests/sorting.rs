@@ -1156,3 +1156,35 @@ async fn a_view_left_while_waiting_goes_on_waiting_or_is_ready_on_return() {
     app.go_back();
     assert_eq!(shown(&app), ["a", "b", "c"]);
 }
+
+#[tokio::test]
+async fn a_list_that_names_the_same_rows_over_and_over_doesnt_pile_them_up() {
+    let list = r#"i=0; while [ $i -lt 500 ]; do echo c; echo a; i=$((i+1)); done; echo b
+while [ -e "$dir/hold" ]; do sleep 0.01; done"#;
+    let (mut app, temp) = list_app_with(list, BY_NAME, "");
+    flag(&temp, "hold");
+    app.list.load();
+    loaded(&mut app, 3).await;
+    let unplaced = app.list.unplaced().len();
+    assert!(unplaced <= 6, "{unplaced}");
+
+    unflag(&temp, "hold");
+    listed(&mut app).await;
+    assert_eq!(shown(&app), ["a", "b", "c"]);
+}
+
+#[tokio::test]
+async fn a_score_command_that_fails_after_the_list_ended_shows_the_rows() {
+    let sort = r#"default_sort = "used"
+sorts.used = { score = 'while [ -e "$dir/scores" ]; do sleep 0.01; done; exit 1' }"#;
+    let (mut app, temp) = list_app_with(UNSORTED, sort, "");
+    flag(&temp, "scores");
+    app.list.load();
+    listed(&mut app).await;
+    assert!(shown(&app).is_empty());
+
+    unflag(&temp, "scores");
+    drain_until(&mut app, |app| !app.errors.is_empty()).await;
+    assert_eq!(shown(&app), ["c", "a", "b"]);
+    assert!(!app.list.loading());
+}

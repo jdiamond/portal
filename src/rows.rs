@@ -176,14 +176,6 @@ impl Rows {
         self.found.set(None);
     }
 
-    /// Take over the items placed in `other`, which is left blank. The cursor
-    /// is this one's still.
-    pub(crate) fn take_placed(&mut self, other: &mut Rows) {
-        self.order = std::mem::take(&mut other.order);
-        self.matches = std::mem::take(&mut other.matches);
-        self.found.set(None);
-    }
-
     /// Put new or changed items where they belong, leaving the order of the
     /// others alone, so that a list read a little at a time isn't sorted afresh
     /// each time. `items` are in order without repeats. Returns whether every

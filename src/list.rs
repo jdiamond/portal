@@ -33,19 +33,12 @@ pub(crate) struct List {
     /// The items to show, in order, and the cursor among them.
     rows: Rows,
     /// Items that are new or changed and have yet to be placed among the rows,
-    /// which waits until the list is on screen. Sorting a long list as it
-    /// arrives would slow the one being looked at.
+    /// which waits until the list is on screen, as sorting a long list as it
+    /// arrives would slow the one being looked at, and until the view is no
+    /// longer `waiting`.
     unplaced: Vec<usize>,
-    /// Where items are placed while the view is `waiting`, out of sight. They
-    /// are placed as they come, since placing a long list all at once would
-    /// hold up the keys.
-    staged: Rows,
     /// The filter in effect, where Portal does the filtering.
     filter: String,
-    /// Whether there was a filter when the list command was last started, so
-    /// that the rows are waited for. One typed later must not hide rows that
-    /// may be showing by then.
-    started_filtered: bool,
     /// The committed or being-previewed incremental search query.
     search: String,
     /// Which way that search runs, for repeating it.
@@ -124,9 +117,7 @@ impl List {
             view,
             rows: Rows::default(),
             unplaced: Vec::new(),
-            staged: Rows::default(),
             filter: String::new(),
-            started_filtered: false,
             search: String::new(),
             direction: SearchDirection::Forward,
             search_start: None,
@@ -191,7 +182,6 @@ impl List {
     /// the rows were listed for other vars.
     pub(crate) fn load(&mut self) {
         self.view.reload_on_return = false;
-        self.started_filtered = !self.filter.is_empty();
         self.view.start_listing();
         if self.view.items.is_empty() {
             self.rows.forget_cursor();
@@ -244,13 +234,13 @@ impl List {
 
     /// Whether the rows are held back, to be placed all at once. Rows placed as
     /// they come would be pushed down by better ones, and scores that come last
-    /// would reorder them all, so a view with none placed that is sorted or
-    /// filtered waits for the list and the scores. In the printed order rows
-    /// are only added at the end, so they show as they come.
+    /// would reorder them all, so a view that is sorted or filtered waits for
+    /// the list and the scores. Rows already placed are never held back, and in
+    /// the printed order they are only added at the end, so those show as they
+    /// come.
     fn waiting(&self) -> bool {
         let view = &self.view;
-        let ranked_by_filter =
-            self.started_filtered && !self.filter.is_empty() && view.filter_var().is_none();
+        let ranked_by_filter = !self.filter.is_empty() && view.filter_var().is_none();
         self.rows.is_blank()
             && (view.is_reading() || view.scoring.is_some())
             && (view.sorts_rows() || ranked_by_filter)
@@ -318,6 +308,12 @@ impl List {
             invalidations,
         } = self.view.take_updates();
         self.unplaced.extend(changed);
+        // A list may name the same item over and over, which mustn't pile up
+        // while it goes unplaced.
+        if self.unplaced.len() > 2 * self.view.items.len() {
+            self.unplaced.sort_unstable();
+            self.unplaced.dedup();
+        }
         // A new list or order can't wait, as the cursor goes by where its row
         // was before.
         if rows_replaced || reorder {
@@ -348,9 +344,8 @@ impl List {
     /// if an action asked for that.
     pub(crate) fn catch_up(&mut self) {
         if !self.waiting() {
-            self.show_staged();
+            self.place_unplaced();
         }
-        self.place_unplaced();
         // Even with no rows to place, as clearing a filter may show the row.
         self.apply_select();
         if self.view.reload_on_return {
@@ -363,8 +358,8 @@ impl List {
         }
     }
 
-    /// Place the rows that have come, among those shown or out of sight.
-    fn place_unplaced(&mut self) {
+    /// Place the rows that have come, waited for or not.
+    pub(crate) fn place_unplaced(&mut self) {
         if self.unplaced.is_empty() {
             return;
         }
@@ -375,22 +370,8 @@ impl List {
         self.follow_rows(None);
     }
 
-    /// Show the rows placed out of sight, if there are any.
-    fn show_staged(&mut self) {
-        if !self.staged.is_blank() {
-            self.rows.take_placed(&mut self.staged);
-            self.follow_rows(None);
-        }
-    }
-
-    /// Place and show the rows that have come, waited for or not.
-    pub(crate) fn place_held(&mut self) {
-        self.place_unplaced();
-        self.show_staged();
-    }
-
-    /// Undo `place_held`, for rows that were placed before anything was on
-    /// screen and are yet to be waited for.
+    /// Hold back again rows that were placed before anything was on screen, if
+    /// they are still to be waited for.
     pub(crate) fn hold_back(&mut self) {
         self.rows.clear();
         self.recompute_cache();
@@ -444,7 +425,6 @@ impl List {
         // Asked first, as rows that are showing must not be held back.
         let waiting = self.waiting();
         self.rows.clear();
-        self.staged.clear();
         self.unplaced.clear();
         // The rows are about to change, so what was widest may not be.
         self.widths.get_mut().clear();
@@ -452,23 +432,13 @@ impl List {
         if waiting {
             self.unplaced = all;
         } else {
-            self.place_among(&all, false);
+            self.place_rows(&all);
         }
     }
 
     /// Put these items, which are new or have changed, where they belong among
-    /// the rows, if the filter leaves them there. While the view is `waiting`
-    /// those are not the rows shown.
+    /// the rows shown, if the filter leaves them there.
     pub(crate) fn place_rows(&mut self, items: &[usize]) {
-        self.place_among(items, self.waiting());
-    }
-
-    /// `place_rows`, for a caller that knows which rows they go among.
-    fn place_among(&mut self, items: &[usize], staged: bool) {
-        let rows = match staged {
-            true => &mut self.staged,
-            false => &mut self.rows,
-        };
         let view = &self.view;
         // Where the list command filters, every row it listed matches.
         let filter = Some(self.filter.as_str())
@@ -488,7 +458,7 @@ impl List {
             // All the same, so the view's sort decides the whole order.
             None => Some(0),
         };
-        let stayed = rows.place(
+        let stayed = self.rows.place(
             items,
             score,
             |index| view.sort_key(index),
@@ -1097,6 +1067,10 @@ impl List {
 
     pub(crate) fn rows(&self) -> &Rows {
         &self.rows
+    }
+
+    pub(crate) fn unplaced(&self) -> &[usize] {
+        &self.unplaced
     }
 
     pub(crate) fn rows_mut(&mut self) -> &mut Rows {

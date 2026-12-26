@@ -1196,13 +1196,19 @@ async fn a_filter_typed_or_cleared_while_a_sorted_view_waits_shows_no_rows() {
 }
 
 #[tokio::test]
-async fn a_filter_typed_before_an_unsorted_lists_first_row_holds_nothing_back() {
-    let list = r#"while [ ! -e "$dir/go" ]; do sleep 0.01; done; echo ab; sleep 5"#;
+async fn a_filter_typed_before_an_unsorted_lists_first_row_waits_for_the_list() {
+    let list = r#"while [ ! -e "$dir/go" ]; do sleep 0.01; done; echo xab
+while [ -e "$dir/hold" ]; do sleep 0.01; done; echo ab"#;
     let (mut app, temp) = list_app_with(list, "", "");
     app.list.load();
 
     type_keys(&mut app, "=ab");
+    flag(&temp, "hold");
     flag(&temp, "go");
     loaded(&mut app, 1).await;
-    assert_eq!(shown(&app), ["ab"]);
+    assert!(shown(&app).is_empty());
+
+    unflag(&temp, "hold");
+    listed(&mut app).await;
+    assert_eq!(shown(&app), ["ab", "xab"]);
 }
