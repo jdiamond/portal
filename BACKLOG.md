@@ -157,7 +157,7 @@ language is one thing to learn. Elements read `item` and `value`; the rest read
 The rest of Portal's values should follow, each its own change:
 
 - `view` on a goto, and `when` on an action (see `goto-later`).
-- `title` (see `title-format`), over `vars`, the counts, and the sort.
+- `title` (see `title-format`), over `vars`.
 
 Already CEL: elements, `with`, `select`, `confirm`, and `invalidates.item`.
 
@@ -172,55 +172,61 @@ stays a list) or as the text a command sees, and what an expression sees when
 there is no current item (`item` is `null` now, and an expression that reads it
 isn't run).
 
-### set-action — An action that changes what a view shows
+### set-action — An action that changes the view's vars
 
-An action, so that it can have a key and is in the action picker, that sets any
-of a view's vars, its sort, and the columns it shows. It is applied once and
-isn't a mode: what it doesn't mention stays as it is, and changing the sort
-afterwards is only that. A changed var lists again: files, directories, or both;
-hidden files or not; local branches or all. The list command reads the var, so
-Portal knows nothing of what it means. A sort with `vars` can do this now, but
-then it isn't a sort, and takes the place of one.
+A fourth kind of action, `set`, beside `run`, `view`, and `copy`. It sets vars of
+the view on screen, each to text or an expression, as `with` does for another
+view. It only sets: that an action toggles is in its name and its expression.
 
 ```toml
+[vars]
+hidden = false
+
 [actions]
-compact = { set = { columns = ["name", "branch"] }, help = "Just the branch" }
-files = { set = { vars = { show = "files" } }, help = "Only files" }
+toggle_hidden = { set = { hidden = "{!vars.hidden}" }, help = "Show or hide hidden directories" }
 ```
 
-Columns need names for this, which would also let `config.toml` change one
-without a copy of them all. Hiding a column saves room, not work: the details
-command still runs whole.
+The list command reads the var, so Portal knows nothing of what it means, and a
+changed one lists again. Rows listed for other vars are `outdated` already (see
+`list-sort` under Done). The first use is hidden directories in `dirs`.
 
-Much is there already for vars: rows listed for other vars are `outdated` and
-listed again (see `list-sort` under Done).
+In order, each its own change:
 
-To decide:
+1. A var keeps the type of its default (see `cel-uniform`). Now a value from
+   `with` or a sort is text to an expression, so a toggle would fail the second
+   time, as `!` takes no text. A value that doesn't fit the type is an error.
+2. `title-format`, so that a view can say what is in effect.
+3. `set` itself.
 
-- How one key moves to the next of a few values, since `set` always sets the same
-  one: something like `values = ["all", "files", "dirs"]`, or left to `presets`.
-- How to get back to what the view started with.
-- How the value in effect is shown, since rows alone may not tell. The title bar
-  is the likely place.
-- Whether history and views gone to get the value, as they do what a view was
-  opened with, or not, as with a sort's vars.
-- What a sort that sets the same var does. Refusing it at load is simplest, as for
-  `filter_var`.
+Decided:
 
-### presets — Name what a `set` action sets
+- A `set` for a var the view doesn't declare is an error at load, as is one for
+  its `filter_var`, or for a var that one of its sorts sets.
+- The values set are kept beside what the view was opened with, as the filter is,
+  so they are no step in the history. `back` and `forward` keep them, a view gone
+  to gets only what `with` passes, and an action that goes to the view you are in
+  puts back what it asks for.
+- To go through three values, write the expression, or an action for each. A list
+  of values to cycle through was turned down: it made `set` mean more than set.
+
+Later, if wanted: setting the sort, and the columns shown, which need names
+first. Hiding a column saves room, not work: the details command still runs whole.
+
+### presets — Name what an action sets
 
 After `set-action`, once a view repeats the same `set` or wants to cycle through a
-few. A preset is a `set` with a name, and takes the same keys:
+few. A preset is what such an action sets, with a name:
 
 ```toml
 [presets.attention]
 label = "Needs attention"
 columns = ["name", "dirty", "ahead"]
 sort = "name"
+set = { show = "changed" }
 
 [actions]
-attention = { set = { preset = "attention" } }
-both = { set = { preset = "attention", vars = { show = "files" } } }
+attention = { preset = "attention" }
+both = { preset = "attention", set = { show = "all" } }
 ```
 
 The preset is applied first, and what is written beside it wins. A preset can't
@@ -281,8 +287,10 @@ Read the two lists of each bar from config (see `bars`). Nobody needs it yet.
 
 The status bar says `168 of 257` at its right end. Open until it has been used:
 
-- Whether the title still needs its count, which also says how many rows a
-  filter leaves and how many are selected (see `item-counts`).
+- Whether the title still needs its count. Both say how many rows are shown, and
+  only the title says how many there are behind a filter, how many are selected,
+  and that there are none. The position also goes when the status bar is short
+  of room, and the title's counts never do.
 - Whether the end needs more than equal numbers, such as `end` or another style.
 
 The alternative is a line under the last row, in lists too long for the screen:
@@ -296,15 +304,25 @@ a given field set, as a piece of a bar (see `bars`).
 
 ### title-format — An expression for the title
 
-The title bar is fixed: the view's `label`, a `·`, the count, and on the right the
-sort. A view could write its own `title` (see `labels`) as a CEL expression, like
-every other value (see `cel-uniform`), over what the title shows today: the
-label, the count, the visible count, the sort, and the view's vars. The title
-shows the arguments a view was opened with, as `label: a, b`; this would let a
-view write that itself.
+A view writes its own `title` (see `labels`) as text or a CEL expression over its
+`vars`, like every other value (see `cel-uniform`). Without one the title is the
+view's `label`:
 
-Counts over the items (see `item-counts`) are the same need, so build
-them once. Don't build this for the title alone.
+```toml
+title = '{"Directories: " + absolute(vars.root) + (vars.hidden ? " (with hidden)" : "")}'
+```
+
+Portal stops adding what a view was opened with by itself, as it can't know which
+values matter or how to say them. The built-in views that are given values get a
+`title` each. One too long is cut at its end, with `…`: which part matters most is
+the view's business too.
+
+The counts, `outdated`, and the sort stay Portal's own pieces beside it. Whether
+the count belongs there at all is in `position-later`.
+
+Later, if wanted: the room there is for the title as a variable of the expression,
+with functions to shorten text to it, and counts over the items (see
+`item-counts`).
 
 ### translations — Portal's own words in other languages
 
