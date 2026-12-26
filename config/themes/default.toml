@@ -4,8 +4,9 @@
 #
 # A style is `"fg on bg modifiers"`: colors are names (`red`, `lightblue`), hex
 # (`#ff0000`), or 256-color numbers; modifiers are `bold`, `dim`, `italic`,
-# `underline`, `reversed`, and `crossed_out`. A theme can have a `palette` table
-# of its own color names. An empty style leaves a class unstyled.
+# `underline`, `reversed`, `crossed_out`, `hidden`, `slow_blink`, and
+# `rapid_blink`. A theme can have a `palette` table of its own color names. An
+# empty style leaves a class unstyled.
 #
 # Views name a class with `class = "..."` on an element. The classes below are
 # the whole vocabulary, so every theme covers every view. A theme's `label` is
