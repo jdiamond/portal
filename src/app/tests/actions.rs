@@ -615,3 +615,33 @@ fn a_key_of_a_removed_action_is_left_to_the_global_binding() {
         Some(&Action::Help)
     );
 }
+
+#[tokio::test]
+async fn a_view_off_screen_is_done_without_waiting_for_the_one_on_screen_to_load() {
+    let temp = tempfile::tempdir().unwrap();
+    let hold = temp.path().join("hold");
+    let slow = format!(
+        "[list]\ncommand = \"while [ -e '{}' ]; do sleep 0.01; done\"\n",
+        hold.display()
+    );
+    let acting = r#"
+[list]
+command = "echo a"
+[actions]
+one = { run = "true", mode = "background" }
+away = { view = "slow" }
+"#;
+    let config = Config::with_views("", &[("acting", acting), ("slow", &slow)]).unwrap();
+    let mut app = App::new(config, None, None);
+    finish_list(&mut app).await;
+    flag(&temp, "hold");
+    run_named(&mut app, "one");
+    run_named(&mut app, "away");
+
+    drain_until(&mut app, |app| {
+        app.lists.others()[0].view().operations_done_at.is_some()
+    })
+    .await;
+    assert!(app.lists.shown().loading(), "the other is still loading");
+    unflag(&temp, "hold");
+}

@@ -480,13 +480,12 @@ impl App {
 
     /// Start details commands for the items the view wants that are out of
     /// date, a few at a time, so rows scrolled past are never fetched. With
-    /// none left to start, a run of commands may be over.
+    /// none left to start, its run of commands may be over, as may those of the
+    /// views off screen.
     fn schedule_details(&mut self) {
-        // Not while loading, after which there may be more to run.
-        if self.start_details() || self.lists.shown().loading() {
-            return;
-        }
-        for list in self.lists.all_mut() {
+        // The one on screen comes first, and has more to start if it just did.
+        let unfinished = usize::from(self.start_details());
+        for list in self.lists.all_mut().skip(unfinished) {
             list.settle_operations();
         }
     }

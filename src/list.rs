@@ -952,9 +952,12 @@ impl List {
         }
     }
 
-    /// End a run of commands if nothing is left of it.
+    /// End a run of commands if nothing is left of it. While the rows are being
+    /// loaded there may be, as they can need commands of their own.
     pub(crate) fn settle_operations(&mut self) {
-        self.view.settle_operations();
+        if !self.loading() {
+            self.view.settle_operations();
+        }
     }
 
     /// A notice of rows lost has its time from when it can be seen.
