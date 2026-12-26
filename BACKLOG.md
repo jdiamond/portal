@@ -203,16 +203,15 @@ Names are now shared by all views, so the built-in ones say what they are about:
 `git-repos`, `git-worktrees`, `git-branches`, and `git-commits`. Configs that say
 `default_view = "repos"` or `[views.repos]` have to change.
 
+`hidden = true` comes to mean only that the picker and `--list-views` leave a view
+out. It opens by name, with `-v` or from another view, where now it can't be
+opened by itself. The three views reached from the repositories set it, and a
+config can set or unset it for any view. `Ctrl+H` in the picker already shows
+hidden ones. A second word, such as `secondary`, for what an author left out as
+opposed to what the user hid, was considered and isn't needed.
+
 To decide:
 
-- Which views the picker leaves out. The simplest is for `hidden = true` to mean
-  only that: the view opens by name, with `-v` or from another view. The three
-  views reached from the repositories set it, and a config can set or unset it
-  for any view. `Ctrl+H` in the picker already shows hidden ones. The
-  alternative is a second word, such as `secondary`, for a view meant to be
-  reached from another, to tell what its author left out from what the user hid.
-  It can't be worked out from the vars: those three have `repo = "."`, so they
-  work by themselves.
 - Where a view opened by a path looks for the views it names: probably beside
   its own file, then where any name is looked for.
 - Whether the vars a view was opened with still carry over to the next one that
@@ -242,6 +241,33 @@ and the `stale` theme class). `fetched` stays, to say what a reload refreshes.
 `repos` stays `"visible"`; `load = "manual"` in the config is how to try it
 there. Its status columns are blank until asked for, which an expression could
 say better (see `glyphs`).
+
+### switch-var — An action that changes one of the view's vars
+
+An action, so that it can have a key and is in the action picker, that moves a var
+to the next of a few values and lists again: files, directories, or both; hidden
+files or not; local branches or all. The list command reads the var, so Portal
+knows nothing of what it means. A sort with `vars` can do this now, but then it
+isn't a sort, and takes the place of one. One way to write it:
+
+```toml
+[views.files.actions]
+show = { switch = "show", values = ["all", "files", "dirs"], help = "Files, directories, or both" }
+```
+
+Much is there already: rows listed for other vars are `outdated` and listed
+again (see `list-sort` under Done).
+
+To decide:
+
+- How the value in effect is shown, since rows alone may not tell. The title bar
+  is the likely place.
+- Whether history and views gone to get the value, as they do what a view was
+  opened with, or not, as with a sort's vars.
+- What a sort that sets the same var does. Refusing it at load is simplest, as for
+  `filter_var`.
+- Whether to pick a value from a list too, as `S` does for sorts, or only go to
+  the next.
 
 ### hint-config — Choose the hints and when they show
 
