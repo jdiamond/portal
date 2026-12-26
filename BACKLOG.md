@@ -358,15 +358,13 @@ An `app(toml)` helper for the 63 places that end in
 
 ### decompose-modules — Take what belongs together out of App
 
-`App` has 41 fields and 132 methods, and any method can change any field.
+`App` has 36 fields and 134 methods, and any method can change any field.
 Spreading `impl App` over files would hide that, not fix it. Take out types that
 own their fields and rules and say what happened, as `Rows` and `ActionMenu` do;
-none is given `&mut App`. See `cursor-verbs`, `view-updates`, and `popups` under
-Done for the steps taken. Stop here and see; these may follow, each on its own:
+none is given `&mut App`. See `cursor-verbs`, `view-updates`, `popups`, and
+`prompt` under Done for the steps taken. Stop here and see; these may follow,
+each on its own:
 
-- **`Prompt`**: what is being typed, for a filter or a search, in place of six
-  fields that must agree. What is in effect stays in `App`. Reopening the filter
-  prompt would put the text cursor at the end.
 - The terminal, command text, and `run_rows` to files of their own; `run_rows`
   needs only a way to report errors.
 - What the pickers offer: about 200 lines that only read.
@@ -378,6 +376,12 @@ list and four popups.
 
 ## Done
 
+- `prompt` — a step of `decompose-modules`: what is being typed, for a filter or
+  a search, is one `Prompt` in `src/prompt.rs`, in place of six fields that had to
+  agree. It takes the keys and says what happened: `Enter`, cancelled, or text for
+  the list to follow. What is in effect stays in `App`. A closed prompt holds
+  nothing, so reopening the filter prompt puts the text cursor at the end, with
+  nothing to undo or paste back
 - `view-keys-off` — `"j" = false` in a view's keybindings turns `j` off in that
   view, a global `j` included, where it did nothing to a global key before. A
   shifted key that's off doesn't act as the unshifted one. A key that goes with
