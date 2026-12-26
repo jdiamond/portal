@@ -145,7 +145,7 @@ branches were deleted on the remote.
 
 | Column | Says |
 |---|---|
-| Remote | `gone`: it tracked a remote branch that has since been deleted, as after a merged pull request. `local`: it exists on no remote, so it was never pushed. `pushed`: a branch of that name is on a remote, but isn't tracked. `tracking`: it tracks one that is still there |
+| Remote | `gone`: it tracked a remote branch that has since been deleted, as after a merged pull request. `local`: it exists on no remote, so it was never pushed. `pushed`: a branch of that name is on a remote, but isn't tracked. `tracking`: it tracks one that is still there. Tracking another local branch doesn't count |
 | Unpushed | Commits on no remote branch at all. After a squash merge these still count, so `gone` is the surer sign |
 | Merged | Its commit is already part of the default branch |
 | Last commit | How long ago the tip commit was made; `s` sorts oldest first or by name |
@@ -173,7 +173,7 @@ fetched, so press `f` first to learn which branches were deleted on the remote.
 
 | Column | Says |
 |---|---|
-| Remote | `gone`, `local`, `pushed`, or `tracking`, as in [`worktrees`](#worktrees). Tracking another local branch doesn't count |
+| Remote | `gone`, `local`, `pushed`, or `tracking`, as in [`worktrees`](#worktrees) |
 | Ahead/Behind | Commits ahead of and behind its upstream, or `—` when even with it; blank without one |
 | Merged | Its commit is already part of the default branch |
 | Last commit | How long ago the tip commit was made; `s` sorts newest first, by name, or oldest first |

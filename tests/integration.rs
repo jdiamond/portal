@@ -643,6 +643,26 @@ fn a_pushed_branch_is_tracking_or_just_pushed() {
 }
 
 #[test]
+fn tracking_a_local_branch_never_has_a_worktree_branch_force_deleted() {
+    let home = Home::new();
+    let repo = home.repo_with_remote();
+    home.run(
+        "cd code/local && git branch base \
+         && git worktree add -q --track ../../topic -b topic base \
+         && git -C ../../topic commit -q --allow-empty -m t",
+    );
+    // Another local branch is no remote, while it's there or after.
+    assert_eq!(listed_worktrees(&home, &repo)["topic"]["remote"], "local");
+    home.run("git -C code/local branch -q -D base");
+    assert_eq!(listed_worktrees(&home, &repo)["topic"]["remote"], "local");
+
+    let removed = act_on(&home, &repo, "remove_branch", "topic");
+
+    assert!(!removed.status.success());
+    assert!(branches(&home, &repo).contains(&"topic".to_string()));
+}
+
+#[test]
 fn the_worktrees_view_marks_locked_and_missing_worktrees() {
     let home = Home::new();
     let repo = home.repo_with_remote();
@@ -1076,9 +1096,6 @@ fn switching_neither_creates_a_branch_nor_loses_changes() {
     home.run("git -C code/local branch -q -D pushed");
     refused(&rows["pushed"]);
     assert!(!branches(&home, &repo).contains(&"pushed".to_string()));
-    // To Git, the previous branch.
-    home.run("git -C code/local switch -q wip && git -C code/local switch -q main");
-    refused(&json!({ "name": "-" }));
     // Changes that would be lost.
     home.run("cd code/local && git switch -q wip && echo mine > file && git commit -qam mine && git switch -q main && echo dirty > file");
     assert!(refused(&rows["wip"]).contains("overwritten"));

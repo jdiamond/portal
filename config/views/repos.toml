@@ -252,6 +252,8 @@ repo = "."
 #             merged pull request; `local`: it exists on no remote, so it was
 #             never pushed; `pushed`: a branch of that name is on a remote, but
 #             it isn't tracked; `tracking`: it tracks one that is still there.
+#             Tracking another local branch is none of this: deleting that one
+#             says nothing about whether the work is done.
 #   unpushed  commits that are on no remote branch at all. After a squash merge
 #             those are still counted, so `gone` is the surer sign.
 #   merged    its commit is already part of the default branch.
@@ -282,7 +284,7 @@ sep=$(printf '\037')
 # Each local branch with its upstream, whether that's gone, and its last commit,
 # and the names of the branches that exist on remotes.
 heads=$(git -C "$repo" for-each-ref \
-  --format='%(refname:lstrip=2)%1f%(upstream:short)%1f%(upstream:track)%1f%(committerdate:unix)%1f%(committerdate:relative)' \
+  --format='%(refname:lstrip=2)%1f%(upstream)%1f%(upstream:track)%1f%(committerdate:unix)%1f%(committerdate:relative)' \
   refs/heads)
 remote_branches=$(git -C "$repo" for-each-ref --format='%(refname:lstrip=3)' refs/remotes)
 
@@ -295,11 +297,13 @@ emit() {
     IFS=$sep read -r _ upstream track committed age <<END_HEAD
 $(printf '%s\n' "$heads" | awk -F "$sep" -v branch="$branch" '$1 == branch { print; exit }')
 END_HEAD
-    case $track in
-      *gone*) remote=gone ;;
-      *) if [ -n "$upstream" ]; then
-           remote=tracking
-         elif printf '%s\n' "$remote_branches" | grep -Fxq -- "$branch"; then
+    case $upstream in
+      refs/remotes/*)
+        case $track in
+          *gone*) remote=gone ;;
+          *) remote=tracking ;;
+        esac ;;
+      *) if printf '%s\n' "$remote_branches" | grep -Fxq -- "$branch"; then
            remote=pushed
          else
            remote=local
@@ -528,7 +532,7 @@ search_fields = ["name"]
 repo = "."
 
 # One row per local branch. `remote` and `merged` mean what they do in
-# `worktrees`. A branch can track another local one, which is no remote.
+# `worktrees`.
 #
 # There can be hundreds of branches, so Git is asked about all of them at once,
 # and `jq` puts the answers together.
@@ -667,14 +671,8 @@ width = "pct:10"
 up = { view = "repos", select = '{absolute(vars.repo)}', help = "List the repositories" }
 # Git refuses where changes would be lost or another worktree has the branch,
 # and what it says is the error to read (`e`). `--no-guess` keeps a name that is
-# gone from being made again from a remote's. `-` means the previous branch.
-switch = { run = '''
-if [ {{name}} = - ]; then
-  echo 'Git takes `-` for the previous branch' >&2
-  exit 1
-fi
-git -C "$repo" switch --quiet --no-guess -- {{name}}
-''', mode = "background", refresh = "list", invalidates = { view = "repos", item = '{absolute(vars.repo)}' }, help = "Switch to branch" }
+# gone from being made again from a remote's.
+switch = { run = 'git -C "$repo" switch --quiet --no-guess -- {{name}}', mode = "background", refresh = "list", invalidates = { view = "repos", item = '{absolute(vars.repo)}' }, help = "Switch to branch" }
 # `git branch -d` refuses one that isn't merged into its upstream, or into
 # `HEAD` without one. A squash merge never looks merged, so a branch whose
 # remote is gone is deleted with `-D` instead.
