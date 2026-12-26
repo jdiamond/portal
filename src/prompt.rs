@@ -175,10 +175,10 @@ impl Prompt {
 }
 
 /// Pasted text as one line, as a prompt and a picker's query take it: line
-/// breaks, tabs, and other control characters each part words, and are dropped
-/// at either end.
+/// breaks, tabs, and other control characters each part words, and the spaces
+/// beside them and at either end are dropped, as a filter matches every one.
 pub(crate) fn one_line(text: &str) -> String {
-    let pieces = text.split(char::is_control);
+    let pieces = text.split(char::is_control).map(str::trim);
     let pieces: Vec<&str> = pieces.filter(|piece| !piece.is_empty()).collect();
     pieces.join(" ")
 }
@@ -337,7 +337,9 @@ mod tests {
             ("apple\npie", "apple pie"),
             ("apple\r\npie\r\n", "apple pie"),
             ("\n\napple\n\n\tpie\u{1b}", "apple pie"),
-            (" two  spaces ", " two  spaces "),
+            (" two  spaces ", "two  spaces"),
+            ("apple  \n    pie", "apple pie"),
+            ("   ", ""),
             ("\r\n\t", ""),
             ("", ""),
         ] {
