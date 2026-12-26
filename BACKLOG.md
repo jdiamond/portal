@@ -170,6 +170,82 @@ that is its own item.
 Also decide then: what an expression sees when there is no current item (`item` is
 `null` now, and an expression that reads it isn't run).
 
+### goto-view-name — Work out which view to go to
+
+Before `extends`, so that a view based on another keeps its place among the
+views around it. `view` on a goto becomes a value like those in `with`: literal
+text, or an expression over `item` and `vars`. Expressions of actions can also
+read `view.name`, the view the action runs in.
+
+A view hands over its own name, and the views it opens go back to that:
+
+```toml
+# git-repos
+worktrees = { view = "git-worktrees", with = { repo = '{item.path}', repos_view = '{view.name}' } }
+
+# git-worktrees
+[vars]
+repos_view = "git-repos"
+
+[actions]
+up = { view = '{vars.repos_view}', select = '{absolute(vars.repo)}' }
+branches = { view = "git-branches", with = { repo = '{item.path}', repos_view = '{vars.repos_view}' } }
+```
+
+A `work-repos` that extends `git-repos` inherits `worktrees` as it is, and `h`
+comes back to `work-repos`. `l` and `h` in `dirs` go to `'{view.name}'`, so a view
+based on it stays in itself. `repos_view` is only a var those views share: Portal
+knows nothing of parents.
+
+A `view = "self"` was the other idea. It is a word and a reserved name to learn,
+and can't be handed to another view.
+
+### extends — Base a view on another
+
+A view file names the view it starts from, and says only what differs:
+
+```toml
+# views/work-repos.toml
+extends = "git-repos"
+label = "Work repositories"
+
+[vars]
+roots = ["~/GitHub"]
+```
+
+It is a view like any other, with its own name: in the picker, for `-v`, as
+`default_view`, and in a goto. A view is already built from layers, its file and
+then the config's `[views.NAME]`, so the view it extends is laid beneath them,
+and the same rules hold: tables merge, lists are replaced, and `false` removes an
+action or a sort.
+
+- Any view can be extended, built in or yours, including one that extends
+  another. A loop is an error.
+- It extends the view as you have it, with your `[views.git-repos]` changes.
+- It can add vars, as it can add actions: it is a view of its own. A
+  `[views.NAME]` table in the config still can't, since there an unknown var is
+  a mistake.
+- Invalidating a view reaches the open views that extend it too, so that
+  removing a worktree marks its repository in `work-repos` as well as in
+  `git-repos`.
+
+Whoever extends a view shouldn't have to change the views around it. Those that
+go to it, or back to it, are told its name; see `goto-view-name`.
+
+### file-system — Browse files and directories
+
+One view for looking around and for choosing a directory, after `extends`. It
+lists one directory, where Portal started unless told otherwise. Vars, set by
+keys, choose hidden entries, everything below rather than one level, and files,
+directories, or both. `l` and `h` go in and up, as in `dirs`. Actions could
+include opening an editor and moving to the trash after confirming, and columns
+the size and date.
+
+`dirs` then extends it: every level, directories only, and `Enter` goes there in
+the shell. The name isn't `files`, which sounds as if it leaves directories out.
+What `Enter` does on a file and on a directory may need `when` (see
+`goto-later`).
+
 ### sort-setting — An action that sets the sort and the columns
 
 Later, if wanted: a `set` action (see `set-action` under Done) sets vars only.
@@ -178,8 +254,10 @@ column saves room, not work: the details command still runs whole.
 
 ### presets — Name what an action sets
 
-Once a view repeats the same `set` or wants to cycle through a few. A preset is
-what such an action sets, with a name:
+Change several things about the view on screen with one key. An action's `set`
+already does that for vars, so this waits until a view repeats the same `set`,
+wants to cycle through a few, or wants the sort and columns to change with them.
+A preset is what such an action sets, with a name:
 
 ```toml
 [presets.attention]
@@ -196,8 +274,8 @@ both = { preset = "attention", set = { show = "all" } }
 The preset is applied first, and what is written beside it wins. A preset can't
 name another, so that reading one says all it does. Names allow a key for the
 next one, in the order they are written, a `default_preset`, and overriding one
-in `config.toml`. This is instead of a second view file that repeats most of the
-first.
+in `config.toml`. A variant that deserves a name of its own is a view that
+`extends` another instead.
 
 A picker comes last, when some view has enough presets that the action picker
 isn't enough. It would offer the view's defaults too, and mark the last preset
