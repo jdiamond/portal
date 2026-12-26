@@ -528,6 +528,7 @@ refresh = "list"
         invalidation: None,
         interrupted: None,
         foreground_pause: false,
+        errors: Vec::new(),
     });
     listed(&mut app).await;
     assert!(app.view.index_of("elk").is_some());

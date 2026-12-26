@@ -4,44 +4,40 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io;
 use std::panic;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEvent,
-    KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
+    self, DisableBracketedPaste, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
 };
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use futures_util::{Stream, StreamExt};
-use ratatui::backend::{Backend, CrosstermBackend};
+use ratatui::backend::Backend;
 use ratatui::{Frame, Terminal};
-use rustix::termios::{QueueSelector, tcflush};
 
 use crate::clipboard::{Clipboard, SystemClipboard};
+use crate::commands::{self, PendingSpawn, Ran, RowCommand, merge, spawn_details};
 use crate::config::{
     Config, DEFAULT_THEME, DefaultMode, DetailsLoad, FilterOn, ViewConfig, ViewEntry, ViewOrigin,
     ViewStartupAction, declared_vars,
 };
 use crate::expr::Argument;
-use crate::item::{FieldValue, Item};
+use crate::item::Item;
 use crate::keymap::{
     self, Action, ActionConfig, CommandConfig, Does, GotoConfig, Key, Refresh, RunOn, ShellMode,
 };
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
 use crate::popups::{Confirm, Popup, Popups};
-use crate::process::{self, Foreground};
+use crate::process::Foreground;
 use crate::prompt::{Prompt, PromptOutcome, SearchStart, one_line};
 use crate::rows::Rows;
 use crate::search::SearchDirection;
+use crate::terminal::{AppTerminal, close_terminal, open_terminal, wait_to_go_back};
 use crate::ui;
 use crate::ui::scroll::{Move, Scroll};
-use crate::ui::sync::SyncWriter;
 use crate::ui::theme::Theme;
 use crate::updates::Wake;
 use crate::view::{Invalidation, Location, Place, Sought, UpdateOutcome, View};
@@ -71,30 +67,6 @@ const LEAVE_CONFIRM: Duration = Duration::from_secs(5);
 const NOTICE_DURATION_MS: u64 = 3000;
 /// How long each step of the spinner lasts.
 const SPINNER_STEP_MS: u64 = 120;
-
-/// An action's command for one row, with what it makes stale in another view.
-type RowCommand = (workers::ActionTarget, Option<Invalidation>);
-
-/// A foreground action waiting for the terminal: its command for each row, to
-/// run in turn with the TUI suspended.
-struct PendingSpawn {
-    rows: Vec<RowCommand>,
-    refresh: Refresh,
-    foreground_pause: bool,
-}
-
-/// What running a foreground action left to do once back in the TUI.
-struct Ran {
-    refresh: Refresh,
-    /// The rows whose command was started.
-    ids: Vec<String>,
-    /// What those made stale in another view.
-    invalidation: Option<Invalidation>,
-    /// How many rows were left when `Ctrl+C` stopped them.
-    interrupted: Option<usize>,
-    /// Whether to wait for `Enter` before going back to the TUI.
-    foreground_pause: bool,
-}
 
 // ── App ───────────────────────────────────────────────────────────────
 
@@ -412,7 +384,7 @@ impl App {
                 // Before raw mode ends, after which `Ctrl+C` is a signal.
                 let foreground = Foreground::begin()?;
                 close_terminal(enhanced);
-                let ran = self.run_rows(spawn, &foreground);
+                let ran = commands::run_rows(spawn, &foreground);
                 if ran.foreground_pause {
                     // Carry on if the terminal can't be asked.
                     let _ = wait_to_go_back();
@@ -664,41 +636,12 @@ impl App {
         action: &CommandConfig,
         indices: &[usize],
     ) -> (Vec<RowCommand>, bool) {
-        let mut rows = Vec::new();
-        let mut errors = Vec::new();
-        let mut left_out = false;
-        for &index in indices {
-            let Some(item) = self.view.items.get(index) else {
-                continue;
-            };
-            let name = item.display_name().to_string();
-            let invalidation = self.invalidation(action, item).unwrap_or_else(|error| {
-                errors.push((name.clone(), error));
-                None
-            });
-            match interpolate_command(&action.run, item) {
-                Ok(command) => {
-                    let target = workers::ActionTarget {
-                        id: item.id.clone(),
-                        env: self.view.env(),
-                        item_id: item_target(item).to_string(),
-                        item_name: name,
-                        command,
-                        cwd: item_path(item),
-                    };
-                    rows.push((target, invalidation));
-                }
-                Err(error) => {
-                    errors.push((name, error.to_string()));
-                    left_out = true;
-                }
-            }
-        }
-        for (name, message) in errors {
+        let made = commands::row_commands(&self.view, action, indices);
+        for (name, message) in made.errors {
             self.view.operation_failed();
             self.push_error(name, message);
         }
-        (rows, left_out)
+        (made.rows, made.left_out)
     }
 
     /// Run a background action on these rows.
@@ -734,60 +677,11 @@ impl App {
         );
     }
 
-    /// Run a foreground action's commands one row after another, on the
-    /// terminal Portal has left. A failure is reported and the rest still run;
-    /// `Ctrl+C` stops them all.
-    fn run_rows(&mut self, spawn: PendingSpawn, foreground: &Foreground) -> Ran {
-        let mut ran = Ran {
-            refresh: spawn.refresh,
-            ids: Vec::new(),
-            invalidation: None,
-            interrupted: None,
-            foreground_pause: false,
-        };
-        let total = spawn.rows.len();
-        for (row, (target, invalidation)) in spawn.rows.into_iter().enumerate() {
-            // Pressed between one command and the next.
-            if foreground.interrupted() {
-                ran.interrupted = Some(total - row);
-                break;
-            }
-            let mut command = shell_command(
-                &target.command,
-                &target.item_id,
-                &target.item_name,
-                target.cwd.as_deref(),
-            );
-            command.envs(target.env.iter().map(|(name, value)| (name, value)));
-            let status = command.status();
-            // One that couldn't be started has changed nothing.
-            if status.is_ok() {
-                ran.ids.push(target.id);
-                ran.invalidation = merge(ran.invalidation.take(), invalidation);
-            }
-            let stopped = status
-                .as_ref()
-                .is_ok_and(|status| process::ended_by_interrupt(*status));
-            if stopped || foreground.interrupted() {
-                ran.interrupted = Some(total - row - 1);
-                break;
-            }
-            match status {
-                // Leaving a pager early is no failure of what fed it.
-                Ok(status) if !status.success() && !process::ended_by_broken_pipe(status) => {
-                    self.push_error(target.item_name, format!("exited with {status}"));
-                }
-                Err(error) => self.push_error(target.item_name, error.to_string()),
-                Ok(_) => {}
-            }
-        }
-        // Not after `Ctrl+C`: they asked to get out.
-        ran.foreground_pause = spawn.foreground_pause && ran.interrupted.is_none();
-        ran
-    }
-
     /// Catch up with what a foreground action did, once for all of its rows.
     fn after_foreground(&mut self, ran: Ran) {
+        for (name, message) in ran.errors {
+            self.push_error(name, message);
+        }
         if !ran.ids.is_empty() {
             match ran.refresh {
                 Refresh::List => {
@@ -1139,31 +1033,6 @@ impl App {
             view.reload_on_return |= reload;
         }
         outcome
-    }
-
-    /// What an action on `item` makes stale in another view, if it says so.
-    fn invalidation(
-        &self,
-        action: &CommandConfig,
-        item: &Item,
-    ) -> Result<Option<Invalidation>, String> {
-        let Some(invalidates) = &action.invalidates else {
-            return Ok(None);
-        };
-        let Some(item_ids) = &invalidates.item else {
-            return Ok(Some(Invalidation {
-                view: invalidates.view.clone(),
-                items: None,
-            }));
-        };
-        let (vars, args) = (&self.view.config.vars, self.view.current_args());
-        let ids = item_ids
-            .evaluate_ids(Some(item), vars, &args)
-            .map_err(|message| format!("invalidates.item: {message}"))?;
-        Ok(Some(Invalidation {
-            view: invalidates.view.clone(),
-            items: Some(ids),
-        }))
     }
 
     /// Make stale what an action changed in a view, wherever it is open: the
@@ -2598,12 +2467,7 @@ impl App {
             self.open_errors();
             return;
         };
-        let script = format!(
-            "ITEM={}\nITEM_NAME={}\n{}\n",
-            shell_quote(item_id),
-            shell_quote(display_name),
-            command,
-        );
+        let script = commands::handoff_script(item_id, display_name, command);
         match std::fs::write(&handoff_file, script) {
             Ok(()) => self.running = false,
             Err(error) => {
@@ -2644,77 +2508,12 @@ fn closes_popup(key: KeyEvent) -> bool {
     key.code == KeyCode::Esc || ctrl_c
 }
 
-/// Join what several items of one action make stale: the rows of the same view,
-/// or all of it.
-fn merge(so_far: Option<Invalidation>, more: Option<Invalidation>) -> Option<Invalidation> {
-    match (so_far, more) {
-        (None, other) | (other, None) => other,
-        (Some(mut first), Some(second)) => {
-            first.items = match (first.items, second.items) {
-                (Some(mut ids), Some(more)) => {
-                    for id in more {
-                        if !ids.contains(&id) {
-                            ids.push(id);
-                        }
-                    }
-                    Some(ids)
-                }
-                _ => None,
-            };
-            Some(first)
-        }
-    }
-}
-
 /// Sleep for this long, or for ever if there's nothing to wake for.
 async fn sleep_for(wait: Option<Duration>) {
     match wait {
         Some(wait) => tokio::time::sleep(wait).await,
         None => std::future::pending().await,
     }
-}
-
-/// Start the view's details command for each of these items. Returns the items
-/// whose command could not be built.
-fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String, String)> {
-    let mut errors = Vec::new();
-    let config = view.config.clone();
-    let (Some(details), Some(tx)) = (&config.details, view.status_tx.clone()) else {
-        return errors;
-    };
-    let env = view.env();
-    let mut targets = Vec::new();
-    for index in indices {
-        let Some(item) = view.items.get_mut(index) else {
-            continue;
-        };
-        match interpolate_command(&details.command, item) {
-            Ok(command) => {
-                view.stale.remove(&item.id);
-                view.details_running.insert(item.id.clone());
-                targets.push(workers::DetailsTarget {
-                    env: env.clone(),
-                    item_id: item.id.clone(),
-                    command,
-                    cwd: item_path(item),
-                });
-            }
-            Err(error) => {
-                view.stale.remove(&item.id);
-                errors.push((item.display_name().to_string(), error.to_string()));
-                view.operation_failed();
-            }
-        }
-    }
-    if !targets.is_empty() {
-        view.operation_started();
-    }
-    workers::spawn_details_workers(targets, tx, workers::DETAILS_CONCURRENCY);
-    errors
-}
-
-fn item_path(item: &Item) -> Option<PathBuf> {
-    item.text("path").map(PathBuf::from)
 }
 
 /// The global keys and the view's own keys, both able to name the view's
@@ -2731,128 +2530,6 @@ fn keymap_for_view(config: &Config, view: &View) -> HashMap<Key, Action> {
     let (mut keys, own) = keymaps_for_view(config, view);
     keys.extend(own);
     keys
-}
-
-fn item_target(item: &Item) -> &str {
-    item.text("path").unwrap_or(&item.id)
-}
-
-fn interpolate_command(command: &str, item: &Item) -> Result<String> {
-    let mut expanded = String::new();
-    let mut remaining = command;
-    while let Some(open) = remaining.find("{{") {
-        let (prefix, rest) = remaining.split_at(open);
-        expanded.push_str(prefix);
-        let placeholder = &rest[2..];
-        let Some(close) = placeholder.find("}}") else {
-            anyhow::bail!("unclosed item field placeholder");
-        };
-        let field = placeholder[..close].trim();
-        if field.is_empty() {
-            anyhow::bail!("item field placeholder cannot be empty");
-        }
-        let value = if field == "id" && item.field(field).is_none() {
-            item.id.clone()
-        } else {
-            template_value(field, item.field(field))?
-        };
-        expanded.push_str(&shell_quote(&value));
-        remaining = &placeholder[close + 2..];
-    }
-    if remaining.contains("}}") {
-        anyhow::bail!("unmatched closing item field placeholder");
-    }
-    expanded.push_str(remaining);
-    Ok(expanded)
-}
-
-fn template_value(field: &str, value: Option<&FieldValue>) -> Result<String> {
-    match value {
-        None => anyhow::bail!("item has no field `{field}`"),
-        Some(FieldValue::Empty) => Ok(String::new()),
-        Some(FieldValue::Value(serde_json::Value::String(value))) => Ok(value.clone()),
-        Some(FieldValue::Value(serde_json::Value::Number(value))) => Ok(value.to_string()),
-        Some(FieldValue::Value(serde_json::Value::Bool(value))) => Ok(value.to_string()),
-        Some(FieldValue::Value(serde_json::Value::Null)) => Ok(String::new()),
-        Some(FieldValue::Value(
-            value @ (serde_json::Value::Array(_) | serde_json::Value::Object(_)),
-        )) => Ok(value.to_string()),
-    }
-}
-
-fn shell_command(
-    command: &str,
-    item_id: &str,
-    item_name: &str,
-    cwd: Option<&Path>,
-) -> std::process::Command {
-    let mut process = std::process::Command::new("/bin/sh");
-    process
-        .arg("-c")
-        .arg(command)
-        .env("ITEM", item_id)
-        .env("ITEM_NAME", item_name);
-    if let Some(cwd) = cwd {
-        process.current_dir(cwd);
-    }
-    process
-}
-
-/// The terminal Portal draws on, which shows each frame at once.
-type AppTerminal = Terminal<CrosstermBackend<SyncWriter<std::io::Stdout>>>;
-
-/// Start the TUI, asking the terminal to report keys such as Shift+Enter
-/// distinctly if it can.
-fn open_terminal(enhanced: bool) -> AppTerminal {
-    // Raw mode, the alternate screen, and restoring both if Portal panics.
-    drop(ratatui::init());
-    let terminal = Terminal::new(CrosstermBackend::new(SyncWriter::new(std::io::stdout())))
-        .expect("Failed to initialize terminal");
-    // So that pasted text arrives as text, not as keys that act.
-    let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
-    if enhanced {
-        let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
-        let _ = crossterm::execute!(std::io::stdout(), PushKeyboardEnhancementFlags(flags));
-    }
-    terminal
-}
-
-fn close_terminal(enhanced: bool) {
-    let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
-    if enhanced {
-        let _ = crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
-    }
-    ratatui::restore();
-}
-
-/// Keep what commands printed on screen until `Enter` or `Ctrl+C`. This reads
-/// the terminal itself, since crossterm reads one that has gone away forever.
-fn wait_to_go_back() -> io::Result<()> {
-    let mut terminal = File::open("/dev/tty")?;
-    enable_raw_mode()?;
-    let waited = (|| {
-        // What was typed while the commands ran is no answer.
-        tcflush(&terminal, QueueSelector::IFlush)?;
-        let mut out = io::stdout();
-        // A blank line first, or just the end of a line the command left open.
-        write!(out, "\r\nPress Enter to go back to Portal")?;
-        out.flush()?;
-        read_until_answered(&mut terminal);
-        // So that what runs next starts on a line of its own.
-        write!(out, "\r\n")
-    })();
-    disable_raw_mode().and(waited)
-}
-
-/// Read keys until `Enter` or `Ctrl+C`, which in raw mode is only a key, or
-/// until there is no more to read.
-fn read_until_answered(input: &mut impl Read) {
-    let mut key = [0];
-    while input.read_exact(&mut key).is_ok() && !matches!(key[0], b'\r' | b'\n' | 3) {}
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]

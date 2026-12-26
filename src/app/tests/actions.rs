@@ -141,29 +141,6 @@ fn handoff_write_failure_warns_with_path_and_stays_open() {
 }
 
 #[test]
-fn action_field_placeholders_are_shell_quoted() {
-    let mut item = Item::new("pkg-1");
-    item.set_value("name", serde_json::Value::String("package's name".into()));
-    item.set_value("version", serde_json::Value::from(7));
-
-    let command = interpolate_command("npm install {{name}}@{{version}}", &item).unwrap();
-
-    assert_eq!(command, "npm install 'package'\\''s name'@'7'");
-}
-
-#[test]
-fn action_field_placeholders_report_unknown_fields() {
-    let item = Item::new("pkg-1");
-
-    assert!(
-        interpolate_command("upgrade {{unknown}}", &item)
-            .unwrap_err()
-            .to_string()
-            .contains("no field")
-    );
-}
-
-#[test]
 fn view_actions_interpolate_current_item_fields() {
     let config = Config::with_views(
         "",
@@ -368,19 +345,6 @@ async fn a_pausing_action_asks_once_after_its_rows_unless_interrupted() {
     assert!(!asks(&["alpha", "bravo", "charlie"], 'z'), "stopped");
     assert!(!asks(&["bravo"], 'z'), "stopped on the last row");
     assert!(!asks(&["alpha"], 'u'), "not asked for");
-}
-
-#[test]
-fn enter_or_ctrl_c_or_the_end_of_input_ends_the_wait() {
-    let left = |keys: &[u8]| {
-        let mut input = keys;
-        read_until_answered(&mut input);
-        input.len()
-    };
-    assert_eq!(left(b"q y\rmore"), 4);
-    assert_eq!(left(b"\nmore"), 4);
-    assert_eq!(left(b"\x03more"), 4);
-    assert_eq!(left(b"q"), 0);
 }
 
 /// A view of rows c, a, and b whose actions log each row they start on, then

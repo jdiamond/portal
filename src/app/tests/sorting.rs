@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::shell_quote;
 
 #[tokio::test]
 async fn sorts_cycle_between_a_field_and_command_scores() {

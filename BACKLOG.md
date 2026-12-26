@@ -365,9 +365,6 @@ place by owning state and rules, and none is given `&mut App`. The aim is parts
 that can be read and reviewed alone; the total hardly shrinks. In order, each step
 its own change that leaves everything working:
 
-3. **`commands.rs` and `terminal.rs`**: working out command text for rows, running
-   it in the foreground, and opening and closing the terminal need almost nothing
-   of `App`. Errors come back in the result.
 4. **`list.rs`**: `List` is one open view as the user sees it, with its `View`,
    `Rows`, filter, search, keymap, and column widths. Showing another view swaps
    one for another, and taking in updates is the same on and off screen. `Prompt`
@@ -900,6 +897,12 @@ for each view that sends copies of its rows.
   that ends off screen lists its view again when it's shown, not at once, as
   `invalidates` already did. One rule in place of two, and no command runs for
   what nobody sees. The old rows show until the new list takes their place
+- `commands-module` — a step of `decompose-app`: working out the command text
+  and targets for rows, running them in the foreground, and writing a handoff are
+  in `src/commands.rs`, and opening, closing, and waiting on the terminal are in
+  `src/terminal.rs`. Neither sees `App`: errors come back in the result, and
+  `App` reports them. What runs background actions stayed, as it mostly keeps
+  the view's own count of them
 
 ## Rejected (don't re-litigate)
 

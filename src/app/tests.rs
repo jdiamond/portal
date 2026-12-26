@@ -909,7 +909,7 @@ fn run_waiting(app: &mut App) -> bool {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let spawn = app.pending_spawn.take().expect("an action is waiting");
     let foreground = Foreground::begin().unwrap();
-    let ran = app.run_rows(spawn, &foreground);
+    let ran = commands::run_rows(spawn, &foreground);
     drop(foreground);
     let foreground_pause = ran.foreground_pause;
     app.after_foreground(ran);

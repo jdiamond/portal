@@ -1,6 +1,7 @@
 pub mod app;
 pub mod cli;
 pub mod clipboard;
+mod commands;
 pub mod config;
 pub mod expr;
 pub mod item;
@@ -12,6 +13,7 @@ mod prompt;
 mod rows;
 pub mod search;
 pub mod sort;
+mod terminal;
 pub mod ui;
 pub mod updates;
 pub mod view;
