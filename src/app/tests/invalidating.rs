@@ -374,3 +374,44 @@ async fn rows_made_stale_stay_so_when_the_same_news_lists_the_view_again() {
     // Listing again forgets what was stale, so this came after it.
     assert!(app.lists.shown().view().stale.contains("one"));
 }
+
+#[tokio::test]
+async fn invalidating_a_view_reaches_those_that_extend_it() {
+    let base = "[list]\ncommand = \"true\"\n[details]\ncommand = \"true\"\n";
+    let views = [
+        ("repos", base),
+        ("work", "extends = \"repos\"\n"),
+        ("deeper", "extends = \"work\"\n"),
+        ("home", "extends = \"repos\"\n"),
+    ];
+    for (invalidated, reached) in [
+        ("repos", &["deeper", "home", "repos", "work"][..]),
+        ("work", &["deeper", "work"]),
+        ("deeper", &["deeper"]),
+    ] {
+        let mut app = App::new(Config::with_views("", &views).unwrap(), None, None);
+        for view in ["repos", "work", "deeper", "home"] {
+            go_to(&mut app, view, &[]);
+            app.lists
+                .shown_mut()
+                .view_mut()
+                .upsert_item(Item::new("one"));
+            app.lists.shown_mut().view_mut().stale.clear();
+        }
+
+        app.invalidate(Invalidation {
+            view: invalidated.into(),
+            items: Some(vec!["one".into()]),
+        });
+
+        let shown = std::iter::once(app.lists.shown());
+        let mut stale: Vec<_> = shown
+            .chain(app.lists.others())
+            .map(List::view)
+            .filter(|view| view.stale.contains("one"))
+            .map(|view| view.config.name.as_str())
+            .collect();
+        stale.sort();
+        assert_eq!(stale, reached, "{invalidated}");
+    }
+}

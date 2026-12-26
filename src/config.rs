@@ -435,6 +435,9 @@ impl<'de> Deserialize<'de> for ViewStartupAction {
 pub struct ViewConfig {
     /// The name of the view's file.
     pub name: String,
+    /// The views it extends, the nearest first.
+    #[serde(skip)]
+    pub based_on: Vec<String>,
     /// What a person sees the view called, in lists and messages, and in the
     /// title bar without a `title`; its name when unset.
     #[serde(default)]
@@ -1126,20 +1129,8 @@ impl Config {
 
     /// Read a view, by its name.
     pub fn open(&self, name: &str) -> Result<Arc<ViewConfig>> {
-        let (layer, origin) = match self.library.path_of(name)? {
-            Some(path) => (read_view_file(&path)?, ViewOrigin::Yours),
-            None => match builtin_view(name) {
-                Some(contents) => (
-                    parse_view_file(contents, &format!("builtin:{name}"))?,
-                    ViewOrigin::Builtin,
-                ),
-                None => anyhow::bail!(
-                    "there is no view `{name}`; the views are {}",
-                    listed(&self.library.names()?)
-                ),
-            },
-        };
-        self.view_from(name, layer, origin)
+        let (file, origin) = self.library.read(name)?;
+        self.view_from(name, file, origin)
     }
 
     /// Read the view in the file at a path, and look beside it for the others
@@ -1152,24 +1143,71 @@ impl Config {
         self.view_from(name, layer, ViewOrigin::Yours)
     }
 
-    /// A view as its file has it, with the config's tweaks of it.
+    /// A view from its file, ready to open.
     fn view_from(&self, name: &str, file: Layer, origin: ViewOrigin) -> Result<Arc<ViewConfig>> {
-        let mut layers = vec![file];
+        let (mut view, _) = self.compose(name, file, &mut Vec::new())?;
+        view.portal_env = self.library.portal_env.clone();
+        view.origin = origin;
+        check_view(&view)?;
+        Ok(Arc::new(view))
+    }
+
+    /// A view's file, with the view it extends beneath it and the config's
+    /// tweak of it on top: the view, and all of that merged, for a view that
+    /// extends this one. `extending` is the views that led here.
+    fn compose(
+        &self,
+        name: &str,
+        mut file: Layer,
+        extending: &mut Vec<String>,
+    ) -> Result<(ViewConfig, Layer)> {
+        extending.push(name.to_string());
+        let mut layers = Vec::new();
+        let mut based_on = Vec::new();
+        if let Some(extends) = file.view.remove("extends") {
+            let path = format!("{}: views.{name}.extends", file.origin);
+            let base = match extends.as_str() {
+                Some(base) if !base.trim().is_empty() => base,
+                _ => anyhow::bail!("{path}: must be the name of a view"),
+            };
+            if let Some(start) = extending.iter().position(|view| view == base) {
+                let around: Vec<_> = extending[start..]
+                    .iter()
+                    .map(String::as_str)
+                    .chain([base])
+                    .map(|view| format!("`{view}`"))
+                    .collect();
+                anyhow::bail!("{path}: views extend in a loop: {}", around.join(" -> "));
+            }
+            let (base_file, _) = self.library.read(base).with_context(|| path.clone())?;
+            let (view, mut below) = self.compose(base, base_file, extending)?;
+            // As it would open, so that what's wrong with it is told of it.
+            check_view(&view).with_context(|| format!("view `{base}` (from {})", below.origin))?;
+            // These are about the one view.
+            below.view.remove("label");
+            below.view.remove("hidden");
+            layers.push(below);
+            based_on.push(view.name);
+            based_on.extend(view.based_on);
+        }
+        layers.push(file);
         if let Some(tweak) = self.library.tweaks.get(name) {
             let tweaks_origin = &self.library.tweaks_origin;
             let toml::Value::Table(view) = tweak else {
                 anyhow::bail!("{tweaks_origin}: `views.{name}` must be a table");
             };
+            if view.contains_key("extends") {
+                anyhow::bail!("{tweaks_origin}: `views.{name}.extends` belongs in the view's file");
+            }
             layers.push(Layer {
                 view: view.clone(),
                 origin: tweaks_origin.clone(),
+                tweak: true,
             });
         }
-        let mut view = build_view(name, layers)?;
-        view.portal_env = self.library.portal_env.clone();
-        view.origin = origin;
-        check_view(&view)?;
-        Ok(Arc::new(view))
+        let (mut view, merged) = build_view(name, layers)?;
+        view.based_on = based_on;
+        Ok((view, merged))
     }
 
     /// Lay the config file's global settings over these.
@@ -1382,12 +1420,15 @@ fn check_view_references(view: &ViewConfig) -> Result<()> {
     Ok(())
 }
 
-/// A view as one place has it: its file, or the config's tweak of it.
+/// A view as one place has it: its file, the config's tweak of it, or the view
+/// it extends.
 #[derive(Debug)]
 struct Layer {
     view: toml::Table,
     /// The file or built-in it came from, for error messages.
     origin: String,
+    /// Whether it is the config's, which can't add a var.
+    tweak: bool,
 }
 
 impl Library {
@@ -1403,6 +1444,21 @@ impl Library {
         }
         let mut files = self.files()?.into_iter();
         Ok(files.find(|path| file_name(path) == Some(name)))
+    }
+
+    /// The file of a view, yours or else built in.
+    fn read(&self, name: &str) -> Result<(Layer, ViewOrigin)> {
+        if let Some(path) = self.path_of(name)? {
+            return Ok((read_view_file(&path)?, ViewOrigin::Yours));
+        }
+        let Some(contents) = builtin_view(name) else {
+            anyhow::bail!(
+                "there is no view `{name}`; the views are {}",
+                listed(&self.names()?)
+            );
+        };
+        let file = parse_view_file(contents, &format!("builtin:{name}"))?;
+        Ok((file, ViewOrigin::Builtin))
     }
 
     /// The names of the views in `view_files` and the built-in ones. A folder
@@ -1468,14 +1524,20 @@ fn parse_view_file(contents: &str, origin: &str) -> Result<Layer> {
     Ok(Layer {
         view,
         origin: origin.to_string(),
+        tweak: false,
     })
 }
 
-/// Merge the layers into the view.
-fn build_view(name: &str, layers: Vec<Layer>) -> Result<ViewConfig> {
+/// Merge the layers into the view, and into one layer.
+fn build_view(name: &str, layers: Vec<Layer>) -> Result<(ViewConfig, Layer)> {
     let mut merged: Option<toml::Table> = None;
     let mut origins = Vec::new();
-    for Layer { view, origin } in layers {
+    for Layer {
+        view,
+        origin,
+        tweak,
+    } in layers
+    {
         if view.contains_key("name") {
             anyhow::bail!(
                 "{origin}: `views.{name}` takes its name from its file, so remove `name`"
@@ -1492,7 +1554,8 @@ fn build_view(name: &str, layers: Vec<Layer>) -> Result<ViewConfig> {
                 bound.retain(|key, _| !new.contains(&parse_key(key)));
             }
         }
-        check_changes(merged.as_ref(), &view, &format!("{origin}: views.{name}"))?;
+        let path = format!("{origin}: views.{name}");
+        check_changes(merged.as_ref(), &view, tweak, &path)?;
         origins.push(origin);
         match &mut merged {
             Some(merged) => merge_tables(merged, view),
@@ -1506,6 +1569,11 @@ fn build_view(name: &str, layers: Vec<Layer>) -> Result<ViewConfig> {
     if !view.contains_key("list") {
         anyhow::bail!("view `{name}` (from {from}) needs a `list.command`");
     }
+    let merged = Layer {
+        view: view.clone(),
+        origin: from.clone(),
+        tweak: false,
+    };
     view.insert("name".into(), toml::Value::String(name.into()));
     let mut view: ViewConfig = serde_path_to_error::deserialize(toml::Value::Table(view))
         .map_err(|error| {
@@ -1520,13 +1588,18 @@ fn build_view(name: &str, layers: Vec<Layer>) -> Result<ViewConfig> {
     view.table
         .compile(&format!("views.{name}.table"))
         .with_context(|| format!("view `{name}` (from {from})"))?;
-    Ok(view)
+    Ok((view, merged))
 }
 
-/// A layer can't remove an action or a sort that isn't there, and one that
-/// changes a view can't give it a var it doesn't declare: either would do
-/// nothing. `existing` is the view as the earlier layers have it.
-fn check_changes(existing: Option<&toml::Table>, view: &toml::Table, path: &str) -> Result<()> {
+/// A layer can't remove an action or a sort that isn't there, and a tweak can't
+/// give a view a var it doesn't declare: either would do nothing. `existing` is
+/// the view as the earlier layers have it.
+fn check_changes(
+    existing: Option<&toml::Table>,
+    view: &toml::Table,
+    tweak: bool,
+    path: &str,
+) -> Result<()> {
     let section = |view: Option<&toml::Table>, name: &str| {
         view.and_then(|view| view.get(name)?.as_table().cloned())
             .unwrap_or_default()
@@ -1542,7 +1615,7 @@ fn check_changes(existing: Option<&toml::Table>, view: &toml::Table, path: &str)
             }
         }
     }
-    if existing.is_some() {
+    if tweak {
         let declared = section(existing, "vars");
         if let Some(var) = section(Some(view), "vars")
             .keys()
@@ -2333,7 +2406,7 @@ width = "fill"
 
     fn shipped(name: &str) -> ViewConfig {
         let layer = parse_view_file(super::builtin_view(name).unwrap(), name).unwrap();
-        build_view(name, vec![layer]).unwrap()
+        build_view(name, vec![layer]).unwrap().0
     }
 
     #[test]
@@ -2698,6 +2771,218 @@ drop = false
 
     fn open(path: &Path, view: &str) -> Result<Config> {
         Config::load_view(Some(path.to_path_buf()), Some(view))
+    }
+
+    /// A config directory with these view files, and `view` of it opened.
+    fn opened(config: &str, views: &[(&str, &str)], view: &str) -> Result<Arc<ViewConfig>> {
+        let files: Vec<_> = views
+            .iter()
+            .map(|(name, contents)| (format!("views/{name}.toml"), contents.to_string()))
+            .collect();
+        let files: Vec<_> = files
+            .iter()
+            .map(|(file, contents)| (file.as_str(), contents.clone()))
+            .collect();
+        let (_temp, path) = config_with(config, &files);
+        Ok(open(&path, view)?.active_view())
+    }
+
+    #[test]
+    fn a_view_and_its_tweak_go_over_the_base_and_its_tweak() {
+        let base = "[list]\ncommand = \"true\"\n\
+                    [vars]\na = 1\nb = 1\nc = 1\nd = 1\n";
+        let view = "extends = \"base\"\n[vars]\nb = 3\nc = 3\nd = 3\n";
+        let tweaks = "[views.base.vars]\nb = 2\nc = 2\nd = 2\n\
+                      [views.base]\nempty = \"base\"\n\
+                      [views.mine.vars]\nd = 4\n";
+
+        let mine = opened(tweaks, &[("base", base), ("mine", view)], "mine").unwrap();
+
+        let values: Vec<_> = mine.vars.values().filter_map(|v| v.as_integer()).collect();
+        assert_eq!(values, [1, 3, 3, 4]);
+        assert_eq!(mine.empty.as_deref(), Some("base"));
+        assert_eq!(mine.name, "mine");
+        assert_eq!(mine.based_on, ["base"]);
+        assert_eq!(mine.origin, ViewOrigin::Yours);
+
+        // The base's tweak is over the base's file, and under this view's.
+        let view = "extends = \"base\"\n[vars]\nc = 3\n";
+        let mine = opened(tweaks, &[("base", base), ("mine", view)], "mine").unwrap();
+        let values: Vec<_> = mine.vars.values().filter_map(|v| v.as_integer()).collect();
+        assert_eq!(values, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn views_extend_in_a_chain_and_a_built_in_can_be_extended() {
+        let views = [
+            ("one", "extends = \"git-repos\"\n[vars]\nmax_depth = 1\n"),
+            ("two", "extends = \"one\"\n"),
+        ];
+
+        let two = opened("", &views, "two").unwrap();
+
+        assert_eq!(two.based_on, ["one", "git-repos"]);
+        assert_eq!(two.vars["max_depth"].as_integer(), Some(1));
+        assert!(two.actions.contains_key("worktrees"));
+        assert_eq!(two.origin, ViewOrigin::Yours);
+    }
+
+    #[test]
+    fn extending_in_a_loop_shows_the_loop() {
+        for (views, around) in [
+            (&[("a", "extends = \"a\"\n")][..], "`a` -> `a`"),
+            (
+                &[("a", "extends = \"b\"\n"), ("b", "extends = \"a\"\n")],
+                "`a` -> `b` -> `a`",
+            ),
+            (
+                &[
+                    ("a", "extends = \"b\"\n"),
+                    ("b", "extends = \"c\"\n"),
+                    ("c", "extends = \"b\"\n"),
+                ],
+                ": `b` -> `c` -> `b`",
+            ),
+        ] {
+            let error = format!("{:#}", opened("", views, "a").unwrap_err());
+            assert!(error.contains(around), "{around}: {error}");
+        }
+    }
+
+    #[test]
+    fn extends_must_name_a_view_there_is() {
+        let error =
+            |view: &str| format!("{:#}", opened("", &[("mine", view)], "mine").unwrap_err());
+
+        let missing = error("extends = \"nope\"\n");
+        assert!(
+            missing.contains("mine.toml: views.mine.extends: there is no view `nope`")
+                && missing.contains("git-repos"),
+            "{missing}"
+        );
+        for wrong in ["1", "\"\"", "\"  \"", "[\"dirs\"]", "false"] {
+            let error = error(&format!("extends = {wrong}\n"));
+            assert!(
+                error.contains("views.mine.extends: must be the name of a view"),
+                "{wrong}: {error}"
+            );
+        }
+        let tweaked = opened(
+            "[views.mine]\nextends = \"dirs\"\n",
+            &[("mine", &view_toml())],
+            "mine",
+        );
+        let error = format!("{:#}", tweaked.unwrap_err());
+        assert!(
+            error.contains("config.toml: `views.mine.extends` belongs in the view's file"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_base_is_told_of_its_file() {
+        for base in [
+            "not toml [",
+            "[list]\ncomand = \"true\"\n",
+            "default_action = \"nope\"\n[list]\ncommand = \"true\"\n",
+            "[actions]\nx = false\n[list]\ncommand = \"true\"\n",
+            "",
+        ] {
+            let views = [("base", base), ("mine", "extends = \"base\"\n")];
+            let error = format!("{:#}", opened("", &views, "mine").unwrap_err());
+            assert!(error.contains("base.toml"), "{base}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_label_and_hiding_are_not_inherited() {
+        let base = "label = \"Base\"\nhidden = true\ntitle = \"Both\"\n\
+                    [list]\ncommand = \"true\"\n";
+        let views = [("base", base), ("mine", "extends = \"base\"\n")];
+
+        for tweaks in ["", "[views.base]\nlabel = \"Tweaked\"\nhidden = true\n"] {
+            let mine = opened(tweaks, &views, "mine").unwrap();
+            assert_eq!(mine.display_label(), "mine", "{tweaks}");
+            assert!(!mine.hidden, "{tweaks}");
+            assert!(mine.title.is_some(), "{tweaks}");
+        }
+        let mine = opened(
+            "[views.mine]\nlabel = \"Own\"\nhidden = true\n",
+            &views,
+            "mine",
+        )
+        .unwrap();
+        assert_eq!((mine.display_label(), mine.hidden), ("Own", true));
+    }
+
+    #[test]
+    fn a_view_that_extends_can_add_a_var_and_its_tweak_cannot() {
+        let views = [
+            ("base", "[vars]\nold = 1\n[list]\ncommand = \"true\"\n"),
+            ("mine", "extends = \"base\"\n[vars]\nnew = 2\n"),
+        ];
+
+        let mine = opened("[views.mine.vars]\nold = 3\nnew = 4\n", &views, "mine").unwrap();
+        assert_eq!(mine.vars.len(), 2);
+
+        let error = opened("[views.mine.vars]\nother = 1\n", &views, "mine").unwrap_err();
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("there is no var `other`; its vars are old, new"),
+            "{error}"
+        );
+        let error = opened("[views.base.vars]\nnew = 1\n", &views, "mine").unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("there is no var `new`"), "{error}");
+    }
+
+    #[test]
+    fn a_view_that_extends_can_remove_and_rebind_what_it_inherits() {
+        let views = |own: &str| {
+            let own = format!("extends = \"base\"\n{own}");
+            opened("", &[("base", BASE), ("mine", &own)], "mine")
+        };
+
+        let mine =
+            views("[actions]\ndrop = false\n[keybindings]\n\"<Enter>\" = \"pull\"\n").unwrap();
+        assert_eq!(mine.actions.keys().collect::<Vec<_>>(), ["pull"]);
+        let mut keys: Vec<_> = mine.keybindings.keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["<Enter>", "p"]);
+
+        let base = format!("{BASE}\"<C-a>\" = \"drop\"\n");
+        let own = "extends = \"base\"\n[keybindings]\n\"<C-A>\" = \"pull\"\n";
+        let mine = opened("", &[("base", &base), ("mine", own)], "mine").unwrap();
+        assert!(mine.keybindings.contains_key("<C-A>"));
+        assert!(!mine.keybindings.contains_key("<C-a>"));
+
+        let error = format!("{:#}", views("[actions]\nnope = false\n").unwrap_err());
+        assert!(
+            error.contains("mine.toml: views.mine.actions.nope: there is no action named `nope`"),
+            "{error}"
+        );
+        // Removed by the base, it isn't there to remove again.
+        let base_tweak = "[views.base.actions]\ndrop = false\n";
+        let own = "extends = \"base\"\n[actions]\ndrop = false\n";
+        let error = opened(base_tweak, &[("base", BASE), ("mine", own)], "mine").unwrap_err();
+        assert!(format!("{error:#}").contains("to remove"), "{error:#}");
+    }
+
+    #[test]
+    fn a_view_opened_by_path_finds_what_it_extends_beside_it() {
+        let (temp, path) = config_with(
+            "",
+            &[
+                ("elsewhere/adhoc.toml", "extends = \"base\"\n".into()),
+                ("elsewhere/base.toml", running("beside")),
+                ("views/base.toml", running("listed")),
+            ],
+        );
+        let file = temp.path().join("elsewhere/adhoc.toml");
+
+        let config = open(&path, file.to_str().unwrap()).unwrap();
+
+        assert_eq!(config.active_view().list.command, "beside");
     }
 
     #[test]

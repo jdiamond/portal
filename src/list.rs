@@ -955,10 +955,11 @@ impl List {
         }
     }
 
-    /// Make stale what an action changed, if it was in this view: the rows to
-    /// run again, or the whole list, which `catch_up` then does.
+    /// Make stale what an action changed, if it was in this view or one this
+    /// view extends: the rows to run again, or the whole list, which `catch_up` then does.
     pub(crate) fn invalidate(&mut self, invalidation: &Invalidation) {
-        if self.view.config.name != invalidation.view {
+        let config = &self.view.config;
+        if config.name != invalidation.view && !config.based_on.contains(&invalidation.view) {
             return;
         }
         match &invalidation.items {

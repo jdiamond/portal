@@ -35,7 +35,7 @@ spelling if a change seems to do nothing.
   even if it is bound globally; in the global `[keybindings]`, anywhere a view
   doesn't bind it. A key of a removed action is only no longer the view's, so a
   global binding of it applies.
-- A tweak can set the vars a view declares, and can't add one.
+- A tweak can set the vars a view declares or inherits, and can't add one.
 - `hidden = true` leaves a view out of the view picker and `--list-views`, and
   `hidden = false` puts a hidden one back. To hide a built-in, set it in
   `config.toml`:
@@ -45,7 +45,10 @@ spelling if a change seems to do nothing.
   hidden = true
   ```
 
-The view file applies first, then `config.toml`.
+The view file applies first, then `config.toml`. For a view that
+[`extends` another](writing-views.md#basing-a-view-on-another), the other view
+comes beneath both: its file, its `[views.NAME]` table, this view's file, and
+then this view's table. `extends` itself goes only in a view file.
 
 A [sort](writing-views.md#sorting) orders by one of `field`, `score`, or `vars`, and since tables
 merge, setting a second one is an error. To change which one a sort has, remove

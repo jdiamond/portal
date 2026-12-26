@@ -51,6 +51,40 @@ Portal doesn't start with a setting it doesn't understand: it says which one and
 where. A view file read later is checked then, and its mistakes go to the
 [error log](using-portal.md#the-error-log).
 
+## Basing a view on another
+
+A view file can name a view to start from with `extends`, and say only what
+differs:
+
+```toml
+# ~/.config/portal/views/work-repos.toml
+extends = "git-repos"
+label = "Work repositories"
+
+[vars]
+roots = ["~/work"]
+```
+
+`work-repos` is a view like any other, with its own name: in the view picker, for
+`-v`, as `default_view`, and in a goto. The view it extends is laid beneath it as
+you have it: its file, then your `[views.git-repos]`. Over that go this file and
+then `[views.work-repos]`. The layers merge as
+[a config's changes](config.md#customizing-views) do: tables key by key, other
+values replaced whole, and `false` removing an action or a sort.
+
+- Any view can be extended, built in or yours, including one that extends
+  another. It is named, not given by a path, and found as other views are. A loop
+  is an error.
+- Everything is inherited, `title` included, except `label` and `hidden`, which
+  are about the one view. Without a `label` of its own it is shown by its name.
+- The file can add vars, as it can add actions. `[views.work-repos]` can only set
+  the vars the view has, inherited ones included.
+- `extends` belongs in the view's file, not in `config.toml`.
+- In expressions, `view.name` is the new view's name, so the views that
+  `git-repos` goes to [come back](built-in-views.md#git-repos) to `work-repos`.
+- [Invalidating](actions.md#invalidating-another-view) a view reaches the views
+  that extend it too.
+
 ## Variables
 
 A view's `vars` become environment variables for its list, details, and score

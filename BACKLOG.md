@@ -168,42 +168,10 @@ that is its own item.
 Also decide then: what an expression sees when there is no current item (`item` is
 `null` now, and an expression that reads it isn't run).
 
-### extends — Base a view on another
-
-A view file names the view it starts from, and says only what differs:
-
-```toml
-# views/work-repos.toml
-extends = "git-repos"
-label = "Work repositories"
-
-[vars]
-roots = ["~/GitHub"]
-```
-
-It is a view like any other, with its own name: in the picker, for `-v`, as
-`default_view`, and in a goto. A view is already built from layers, its file and
-then the config's `[views.NAME]`, so the view it extends is laid beneath them,
-and the same rules hold: tables merge, lists are replaced, and `false` removes an
-action or a sort.
-
-- Any view can be extended, built in or yours, including one that extends
-  another. A loop is an error.
-- It extends the view as you have it, with your `[views.git-repos]` changes.
-- It can add vars, as it can add actions: it is a view of its own. A
-  `[views.NAME]` table in the config still can't, since there an unknown var is
-  a mistake.
-- Invalidating a view reaches the open views that extend it too, so that
-  removing a worktree marks its repository in `work-repos` as well as in
-  `git-repos`.
-
-Whoever extends a view shouldn't have to change the views around it. Those that
-go to it, or back to it, are told its name; see `goto-view-name`.
-
 ### file-system — Browse files and directories
 
-One view for looking around and for choosing a directory, after `extends`. It
-lists one directory, where Portal started unless told otherwise. Vars, set by
+One view for looking around and for choosing a directory. It lists one
+directory, where Portal started unless told otherwise. Vars, set by
 keys, choose hidden entries, everything below rather than one level, and files,
 directories, or both. `l` and `h` go in and up, as in `dirs`. Actions could
 include opening an editor and moving to the trash after confirming, and columns
@@ -964,6 +932,12 @@ for each view that sends copies of its rows.
   that, so a copy of `git-repos` or `dirs` keeps its place. A `view = "self"`
   was turned down: a reserved word to learn, and it can't be handed on. Portal
   knows nothing of parents
+- `extends` — a view file names a view to start from and says only what differs.
+  That view, as it would open, is laid beneath the file and its `[views.NAME]`,
+  by the same rules, except that `label` and `hidden` are about the one view and
+  stay with it. Its file can add vars, being a view of its own. Invalidating a
+  view reaches the open views that extend it. Whoever extends a view shouldn't
+  have to change the views around it: see `goto-view-name`
 
 ## Rejected (don't re-litigate)
 

@@ -312,7 +312,9 @@ remove = { run = 'git worktree remove {{path}}', mode = "background", refresh = 
 
 When it finishes, the rows of that view with those IDs have their details run
 again the next time they're on screen, in every instance of the view that is
-open, however it was reached. Here the `Trees` count of a repository is right
+open, however it was reached. That includes views that
+[extend](writing-views.md#basing-a-view-on-another) it, directly or through
+others; naming a view that extends doesn't reach the one it extends. Here the `Trees` count of a repository is right
 when you go back after removing one of its worktrees. In a view with
 [`load = "manual"`](writing-views.md#refreshing), only rows whose details were
 asked for before run again. `view` is the name of a view, never an expression;

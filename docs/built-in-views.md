@@ -57,6 +57,21 @@ roots = ["~/code", "~/work", "~/dotfiles"]
 `~` is expanded, and a row's name is its path relative to the root it was found
 under.
 
+A second set of repositories can be a view of its own, which
+[extends](writing-views.md#basing-a-view-on-another) this one. Save this as
+`~/.config/portal/views/work-repos.toml`:
+
+```toml
+extends = "git-repos"
+label = "Work repositories"
+
+[vars]
+roots = ["~/work"]
+```
+
+It has the keys and columns of `git-repos`, and `h` in the worktrees, branches, or
+commits of one of its repositories comes back to it.
+
 ## `dirs`
 
 `l` goes into the directory under the cursor, and `h` goes to the one above the

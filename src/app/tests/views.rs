@@ -340,3 +340,39 @@ async fn a_copy_of_the_directories_view_stays_in_itself() {
         assert_eq!(app.lists.shown().view().config.name, "my-dirs", "{action}");
     }
 }
+
+#[tokio::test]
+async fn a_view_extending_the_repositories_is_where_their_views_go_up_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let mine = format!(
+        "extends = \"git-repos\"\n[vars]\nroots = [{:?}]\n",
+        dir.path()
+    );
+    let (_temp, mut app) = folder("default_view = \"work\"\n", &[("work", &mine)]);
+    put_item(&mut app, dir.path());
+
+    run_named(&mut app, "worktrees");
+    assert_eq!(app.lists.shown().view().config.name, "git-worktrees");
+    put_item(&mut app, dir.path());
+    run_named(&mut app, "up");
+
+    assert!(app.errors.is_empty(), "{:?}", app.errors);
+    assert_eq!(app.lists.shown().view().config.name, "work");
+}
+
+#[tokio::test]
+async fn a_view_extending_the_directories_stays_in_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let below = dir.path().join("below");
+    std::fs::create_dir(&below).unwrap();
+    let mine = format!("extends = \"dirs\"\n[vars]\nroot = {:?}\n", dir.path());
+    let (_temp, mut app) = folder("default_view = \"mine\"\n", &[("mine", &mine)]);
+    put_item(&mut app, &below);
+
+    for (moves, action) in [(1, "into"), (2, "up")] {
+        run_named(&mut app, action);
+        assert_eq!(app.lists.back().len(), moves, "{action} goes somewhere");
+        assert!(app.errors.is_empty(), "{action}: {:?}", app.errors);
+        assert_eq!(app.lists.shown().view().config.name, "mine", "{action}");
+    }
+}
