@@ -157,9 +157,9 @@ language is one thing to learn. Elements read `item` and `value`; the rest read
 The rest of Portal's values should follow, each its own change:
 
 - `view` on a goto, and `when` on an action (see `goto-later`).
-- `title` (see `title-format`), over `vars`.
 
-Already CEL: elements, `with`, `select`, `confirm`, and `invalidates.item`.
+Already CEL: elements, `with`, `select`, `confirm`, `invalidates.item`, and
+`title`.
 
 Left alone: the `{{field}}` placeholders in a command's `run`. They are text
 with holes in it, so the whole-field rule can't fit, and they shell-quote what
@@ -188,11 +188,9 @@ The list command reads the var, so Portal knows nothing of what it means, and a
 changed one lists again. Rows listed for other vars are `outdated` already (see
 `list-sort` under Done). The first use is hidden directories in `dirs`.
 
-In order, each its own change:
-
-1. `title-format`, so that a view can say what is in effect.
-2. `set` itself. A var keeps the type of its default (see `typed-vars`), so a
-   toggle can use `!`.
+A view can say what is in effect with its `title` (see `title-format` under
+Done). A var keeps the type of its default (see `typed-vars`), so a toggle can
+use `!`.
 
 Decided:
 
@@ -272,8 +270,8 @@ hints = [
 
 The order is which to keep when they don't all fit. The key always comes from
 the keymap. `when` is CEL (see `cel-uniform`) over facts such as the number of
-errors, the filter, and how many rows are selected. `title-format` needs the
-same facts, so define them once. The hints are one piece of a bar (see `bars`).
+errors, the filter, and how many rows are selected. The hints are one piece of a
+bar (see `bars`).
 
 ### bar-config — Say what goes where in the bars
 
@@ -293,25 +291,12 @@ costs a row.
 Counts over the items, such as "3 behind" or "5 dirty": the number of items with
 a given field set, as a piece of a bar (see `bars`).
 
-### title-format — An expression for the title
+### title-fit — Choose how a long title fits
 
-A view writes its own `title` (see `labels`) as text or a CEL expression over its
-`vars`, like every other value (see `cel-uniform`). Without one the title is the
-view's `label`:
-
-```toml
-title = '{"Directories: " + absolute(vars.root) + (vars.hidden ? " (with hidden)" : "")}'
-```
-
-Portal stops adding what a view was opened with by itself, as it can't know which
-values matter or how to say them. The built-in views that are given values get a
-`title` each. It is plain text, and only the sort shares the bar with it. One
-too long is cut at its start, in every view, so a title ends with what is most
-particular to it.
-
-Later, if wanted: which end to cut, or the room there is for the title as a
-variable of the expression, with functions to shorten text to it; and counts over
-the items (see `item-counts`).
+A title too long is cut at its start (see `title-format` under Done). Later, if
+wanted: which end to cut, or the room there is for the title as a variable of the
+expression, with functions to shorten text to it; and counts over the items (see
+`item-counts`).
 
 ### translations — Portal's own words in other languages
 
@@ -939,6 +924,11 @@ for each view that sends copies of its rows.
   own that stay longer than the filter and the position, and `outdated` isn't
   dimmed, being a warning. Counts beside the filter, as `Filter: abc (12 of 32)`,
   were turned down: two pieces saying `x of y` would mean different things
+- `title-format` — a view says its own `title`, literal text or an expression
+  over its `vars`, and without one the title is its `label`. Portal no longer
+  adds what the view was opened with, as it can't know which values matter or how
+  to say them. It is checked with the defaults at load, worked out again only when
+  the vars change, and cut at its start when too long
 - `open-lists` — a step of `decompose-app`: `OpenLists` in `src/open_lists.rs`
   owns the view on screen, the others, the view files read, and `back` and
   `forward`, so the rules of opening, returning to, and letting go of views are

@@ -173,10 +173,11 @@ are in [`config/themes/`](../config/themes/).
 
 ## Frame
 
-The title bar, the top line, says what the view is, and what it was opened
-with, with the sort in use on the right, or nothing there when unsorted. A view
-sets its own words with `label`, and a sort with its own `label`. Without one,
-the name is shown:
+The title bar, the top line, says what the view is, with the sort in use on the
+right, or nothing there when unsorted. A view sets its own words with `label`,
+and a sort with its own `label`. Without one, the name is shown. A view can also
+set a [`title`](writing-views.md#the-title), which only the title bar uses and
+which can say what it was opened with:
 
 ```toml
 label = "Repositories"

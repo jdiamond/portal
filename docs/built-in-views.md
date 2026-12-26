@@ -61,8 +61,8 @@ under.
 
 `l` goes into the directory under the cursor, and `h` goes to the one above the
 current root, as in Yazi, with the cursor on the one you left. Each is the same
-view again, with `root` set by the [`view` action](actions.md#going-to-another-view), and
-the title bar says where you are.
+view again, with `root` set by the [`view` action](actions.md#going-to-another-view).
+The title bar shows the full path of the root, as `Directories: /home/ada/code`.
 `[` comes back, and `]` goes forward again.
 
 ## `git-worktrees`
@@ -90,7 +90,8 @@ which branches were deleted on the remote.
 | `b` | Go to the [branches](#git-branches), as seen from this worktree |
 | `c` | Go to the worktree's [commits](#git-commits), from its own `HEAD` |
 
-The repository is the `repo` var, which `.` makes the one Portal started in.
+The repository is the `repo` var, which `.` makes the one Portal started in. The
+title bar shows its full path.
 
 ## `git-branches`
 
@@ -119,7 +120,8 @@ A narrow terminal leaves out the columns on the right.
 | `y` | Copy the branch's name |
 | `h` | Go up to the list of repositories, listed afresh, with the cursor on this one |
 
-The repository is the `repo` var, which `.` makes the one Portal started in.
+The repository is the `repo` var, which `.` makes the one Portal started in. The
+title bar shows its full path.
 
 ## `git-commits`
 
@@ -128,7 +130,8 @@ here: the history of its `HEAD`, newest first. From
 [`git-branches`](#git-branches) it is the history of that branch; the `rev` var says what to list, `HEAD` unless set. It is a
 [lazy list](writing-views.md#reading-a-long-list-as-you-scroll), so it opens at once however
 long the history is. Branch and tag names come before the subject. A narrow
-terminal leaves out the author and age.
+terminal leaves out the author and age. The title bar shows the repository's full
+path, and after it the `rev` unless that is `HEAD`.
 
 | Key | Action in `git-commits` |
 |---|---|

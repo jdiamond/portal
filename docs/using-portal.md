@@ -170,7 +170,9 @@ a list, or `outdated`, `G` runs the list command again.
 ## The title and status bars
 
 The title bar has the title on the left and the sort on the right. The title is
-the view's label, and what the view was opened with. The status bar, the bottom
+the view's label, unless the view [says its own](writing-views.md#the-title),
+as the built-in views that are about a directory or a repository do to show its
+path. The status bar, the bottom
 line, has on its left the filter, the search, messages, and what Portal is
 doing, and on its right the last error, as
 `⚠ portal: exited with 1 (2 total) · e to show`, then how many rows are
@@ -207,9 +209,8 @@ When not everything fits, what matters least gives way first, shortening with
 6. The filter and search in effect. A long one keeps 20 columns before what is
    below takes any.
 7. Loading, operations in progress, `✓ Done`, and sorting.
-8. The title and the sort. The title loses the start of what the view was opened
-   with, then the end of its label. A long one keeps 20 columns before the sort
-   takes any.
+8. The title and the sort. The title is cut at its start. A long one keeps 20
+   columns before the sort takes any.
 9. The position, which is never cut. It leaves out the total before it goes.
 10. Hints.
 

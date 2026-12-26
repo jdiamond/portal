@@ -218,8 +218,10 @@ so that it exists, and declares each var in `with`, is checked then. If not, the
 - The view is listed afresh each time. `[` goes back to where you were, with
   your filter, search, and cursor, and `]` forward again, and neither runs
   anything.
-- The title bar says what the view was opened with, as `Branches: ~/code/portal`,
-  shortening the start of it when there isn't room.
+- The title bar doesn't say by itself what a view was opened with. Two views of
+  the same file opened with different values look alike there unless its
+  [`title`](writing-views.md#the-title) tells them apart, as
+  `title = '{"Branches: " + absolute(vars.repo)}'` does.
 - A view gets only what `with` hands it, and its defaults for the rest. To keep
   being about the same repository, say so: `with = { repo = '{vars.repo}' }`.
 - An action without `with` needs no current item, so it can go to a view that

@@ -6,7 +6,8 @@ How a view file says what to list and what to show about each item.
 
 A view file is TOML that describes one view. The file's name is the view's:
 `views/hosts.toml` in your config folder is `portal -v hosts`. The view picker
-shows its `label`, else its name; a blank label counts as unset.
+shows its `label`, else its name; a blank label counts as unset. The title bar
+shows the same, unless the view [says its own title](#the-title).
 
 Portal reads a view's file when you first go to it, and keeps what it read until
 it exits. The exception is the view picker, which reads them all for their
@@ -72,6 +73,35 @@ A var keeps the type of its default. When an [action](actions.md#going-to-anothe
 or a [sort](#letting-the-list-command-sort) sets it, a boolean must be set to `true`
 or `false`, and a number to a number, and an expression sees it as one. A list is
 set to a list of one. Commands always get text.
+
+## The title
+
+A view's `title` is what the [title bar](using-portal.md#the-title-and-status-bars)
+says. It is literal text or one expression in curlies, like the fields of a
+[column](#columns), and it is plain text:
+
+```toml
+label = "Directories"
+title = '{"Directories: " + absolute(vars.root)}'
+
+[vars]
+root = "."
+```
+
+The expression sees `vars`: the view's vars as it was opened, and with what its
+filter and [sort](#letting-the-list-command-sort) have set since. It has no
+`item`. Without a `title`, or where it comes to blank text, the title bar shows
+the `label`. Lists and messages always use the label. Two views of the same file
+opened with different values therefore look alike in the title bar unless
+`title` tells them apart.
+
+A title too long for the bar is cut at its start, so end it with what says the
+most, such as a path.
+
+Portal works the title out with the default vars when it reads the view, so a var
+that doesn't exist, or a result that is `null`, a list, or a map, is an error
+then. If it fails later, with other values, the title bar shows the label, and
+the [error log](using-portal.md#the-error-log) says why.
 
 Portal sets the last two for every view: the path of the running `portal`, and
 the folder of its config file.
