@@ -394,3 +394,118 @@ async fn rows_that_arrive_off_screen_are_placed_once_the_view_is_shown() {
     assert_eq!(under_cursor(&app), "alpha", "following the top row");
     assert!(!app.list.rows().is_held());
 }
+
+/// A view that goes to another with `c` to be selected. That one lists once
+/// there is no file named `hold`, and goes on running while there is one named
+/// `end`. `touch` makes it stale.
+fn going_to_c() -> (App, tempfile::TempDir) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().display();
+    std::fs::write(temp.path().join("list"), "a\nb\nc\n").unwrap();
+    let config = Config::with_views(
+        include_str!("../../../config/defaults.toml"),
+        &[
+            (
+                "w",
+                r#"
+[list]
+command = "echo x"
+
+[actions]
+go = { view = "v", select = "c" }
+touch = { run = "true", mode = "background", invalidates = { view = "v" } }
+
+[keybindings]
+"l" = "go"
+"b" = "touch"
+"#,
+            ),
+            (
+                "v",
+                &format!(
+                    r#"
+[list]
+command = """while [ -e '{dir}/hold' ]; do sleep 0.01; done; cat '{dir}/list'
+while [ -e '{dir}/end' ]; do sleep 0.01; done"""
+"#
+                ),
+            ),
+        ],
+    )
+    .unwrap();
+    (App::new(config, None, None), temp)
+}
+
+/// Go there and type a filter that hides every row before any come, then take it
+/// back out once they have, which leaves the cursor following the top.
+async fn a_filter_typed_before_c_came_and_cleared(app: &mut App, temp: &tempfile::TempDir) {
+    open(app).await;
+    flag(temp, "hold");
+    flag(temp, "end");
+    type_keys(app, "l=zz");
+    unflag(temp, "hold");
+    drain_until(app, |app| app.list.view().items.len() == 3).await;
+    press(app, KeyCode::Backspace);
+    press(app, KeyCode::Backspace);
+    press(app, KeyCode::Enter);
+}
+
+#[tokio::test]
+async fn clearing_the_filter_that_hid_a_row_to_select_goes_to_it() {
+    let (mut app, temp) = going_to_c();
+    a_filter_typed_before_c_came_and_cleared(&mut app, &temp).await;
+    app.drain_status();
+    assert_eq!(under_cursor(&app), "c");
+    unflag(&temp, "end");
+}
+
+#[tokio::test]
+async fn coming_back_goes_to_a_row_to_select_that_a_filter_hid() {
+    let (mut app, temp) = going_to_c();
+    a_filter_typed_before_c_came_and_cleared(&mut app, &temp).await;
+    // Left before another turn, and the list ends with no more rows.
+    type_keys(&mut app, "[");
+    unflag(&temp, "end");
+    wait_for_lists(&mut app).await;
+    type_keys(&mut app, "]");
+    assert_eq!(under_cursor(&app), "c");
+}
+
+#[tokio::test]
+async fn a_reload_on_return_still_looks_for_the_row_to_select() {
+    let (mut app, temp) = going_to_c();
+    open(&mut app).await;
+    std::fs::write(temp.path().join("list"), "a\nb\n").unwrap();
+    flag(&temp, "hold");
+    type_keys(&mut app, "l[");
+    unflag(&temp, "hold");
+    wait_for_lists(&mut app).await;
+    std::fs::write(temp.path().join("list"), "a\nb\nc\n").unwrap();
+    type_keys(&mut app, "b");
+    finished(&mut app).await;
+    type_keys(&mut app, "]");
+    wait_for_lists(&mut app).await;
+    assert_eq!(under_cursor(&app), "c");
+}
+
+#[tokio::test]
+async fn a_new_list_that_comes_while_away_forgets_rows_waiting_to_be_placed() {
+    let (mut app, temp) = listed_names(THREE).await;
+    std::fs::write(temp.path().join("list"), "alpha\n").unwrap();
+    flag(&temp, "hold");
+    app.dispatch_action(Action::Reload);
+    type_keys(&mut app, "l");
+    // Details for the last row, which the new list is too short to have.
+    let view = app.other_lists[0].view();
+    let id = view.items[2].id.clone();
+    let details = StatusUpdate::DetailsFinished {
+        id: id.clone(),
+        result: Ok(Some(Item::new(id))),
+    };
+    view.action_tx.send(details).unwrap();
+    app.drain_status();
+    unflag(&temp, "hold");
+    wait_for_lists(&mut app).await;
+    type_keys(&mut app, "[");
+    assert_eq!(shown(&app), ["alpha"]);
+}

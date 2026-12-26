@@ -99,13 +99,15 @@ impl News {
 /// What looking for a match of the search came to, and so what's to be said.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Look {
-    /// There was nothing to look for.
+    /// There's nothing to say: there was nothing to look for, or nothing in a
+    /// whole list matches.
     Nothing,
     /// The cursor is on a match, so what was said of an earlier look no longer
     /// holds.
     Found,
-    /// No row matches, with what to say of that where it isn't the last word.
-    Missed(Option<String>),
+    /// No row loaded matches and there may be more, so this says how far it
+    /// looked.
+    Missed(String),
 }
 
 impl List {
@@ -157,9 +159,7 @@ impl List {
 
     /// Go on screen in place of `left`, which stays as it is. A view not yet
     /// listed is listed now.
-    pub(crate) fn show_in_place_of(&mut self, left: &mut List) {
-        // A search still being typed stays as far as it got.
-        left.search_start = None;
+    pub(crate) fn show_in_place_of(&mut self, left: &List) {
         // How many rows fit is for the screen to say, until this one is drawn.
         self.rows.fit_as(&left.rows);
         if self.view.status_tx.is_none() {
@@ -299,6 +299,7 @@ impl List {
                 row,
                 outdated,
             }));
+            self.apply_select();
         }
         self.view.reload_on_return |= reload;
         News {
@@ -310,7 +311,8 @@ impl List {
     }
 
     /// Do what waits for the list to be on screen: place the rows that have
-    /// come, and run the list command again if an action asked for that.
+    /// come, go to a row that's to be selected, and run the list command again
+    /// if an action asked for that.
     pub(crate) fn catch_up(&mut self) {
         if !self.unplaced.is_empty() {
             let mut items = std::mem::take(&mut self.unplaced);
@@ -319,12 +321,15 @@ impl List {
             self.place_rows(&items);
             self.follow_rows(None);
         }
-        // A list that has ended has no more to find the row in.
-        if !self.view.listing {
-            self.view.sought = None;
-        }
+        // Even with no rows to place, as clearing a filter may show the row.
+        self.apply_select();
         if self.view.reload_on_return {
             self.load();
+        }
+        // A list that has ended has no more to find the row in. One about to run
+        // again may yet.
+        if !self.view.listing {
+            self.view.sought = None;
         }
     }
 
@@ -343,7 +348,6 @@ impl List {
             Some(lost) => self.rows.put_on_row(lost.row),
             None => self.rows.keep_shown(),
         }
-        self.apply_select();
     }
 
     /// Have the cursor go to this row, reading the list until it turns up.
@@ -634,11 +638,12 @@ impl List {
         };
         let (origin, held) = (self.shown_row(start.origin.as_deref()), start.held);
         let from = origin.unwrap_or(self.rows.cursor());
-        let found = self.look_for(from, true);
-        if !found {
-            self.return_to(origin, held);
+        let found = self.find_search_match(from, true, self.direction);
+        match found {
+            Some(found) => self.rows.go_to(found),
+            None => self.return_to(origin, held),
         }
-        found
+        found.is_some()
     }
 
     /// Settle on a search. Rows may have come since the last key, and only now
@@ -696,7 +701,7 @@ impl List {
     /// around them all, and there is nothing to add.
     fn missed(&self, direction: SearchDirection) -> Look {
         if self.view.whole {
-            return Look::Missed(None);
+            return Look::Nothing;
         }
         let side = match direction {
             SearchDirection::Forward => "below",
@@ -704,7 +709,7 @@ impl List {
         };
         let count = self.rows.indices().len();
         let rows = if count == 1 { "row" } else { "rows" };
-        Look::Missed(Some(format!("No match {side} in {count} loaded {rows}")))
+        Look::Missed(format!("No match {side} in {count} loaded {rows}"))
     }
 
     /// Put the cursor back where a search started. If that row has gone, or
@@ -756,15 +761,6 @@ impl List {
             SearchDirection::Backward => behind.iter().chain(ahead).rfind(matches),
         };
         found.copied()
-    }
-
-    /// Move to the first match from `from` on, if there is one.
-    fn look_for(&mut self, from: usize, including: bool) -> bool {
-        let found = self.find_search_match(from, including, self.direction);
-        if let Some(found) = found {
-            self.rows.go_to(found);
-        }
-        found.is_some()
     }
 
     // ── selection ──

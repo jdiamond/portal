@@ -768,8 +768,8 @@ impl App {
     fn say(&mut self, look: Look) {
         match look {
             Look::Found => self.notice = None,
-            Look::Missed(Some(message)) => self.notice = Some((message, Instant::now())),
-            Look::Missed(None) | Look::Nothing => {}
+            Look::Missed(message) => self.notice = Some((message, Instant::now())),
+            Look::Nothing => {}
         }
     }
 
@@ -1627,8 +1627,8 @@ impl App {
         // Text that never applied stays behind, with its debounce.
         self.prompt = None;
         let next = self.other_lists.remove(other);
-        let mut left = std::mem::replace(&mut self.list, next);
-        self.list.show_in_place_of(&mut left);
+        let left = std::mem::replace(&mut self.list, next);
+        self.list.show_in_place_of(&left);
         self.other_lists.push(left);
     }
 
