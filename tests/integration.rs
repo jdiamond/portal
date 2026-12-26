@@ -1174,7 +1174,7 @@ fn only_fetching_and_pulling_run_several_at_once() {
             let ActionConfig::Shell(command) = &view.actions[*name] else {
                 panic!("`{name}` runs a command");
             };
-            assert_eq!(command.parallel.limit(), limit, "{name}");
+            assert_eq!(command.background_limit.limit(), limit, "{name}");
         }
     }
 }

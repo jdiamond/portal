@@ -87,7 +87,7 @@ type RowCommand = (workers::ActionTarget, Option<Invalidation>);
 struct PendingSpawn {
     rows: Vec<RowCommand>,
     refresh: Refresh,
-    pause: bool,
+    foreground_pause: bool,
 }
 
 /// What running a foreground action left to do once back in the TUI.
@@ -100,7 +100,7 @@ struct Ran {
     /// How many rows were left when `Ctrl+C` stopped them.
     interrupted: Option<usize>,
     /// Whether to wait for `Enter` before going back to the TUI.
-    pause: bool,
+    foreground_pause: bool,
 }
 
 /// A view file that has been opened, which any of its views can be shown from.
@@ -443,7 +443,7 @@ impl App {
                 let foreground = Foreground::begin()?;
                 close_terminal(enhanced);
                 let ran = self.run_rows(spawn, &foreground);
-                if ran.pause {
+                if ran.foreground_pause {
                     // Carry on if the terminal can't be asked.
                     let _ = wait_to_go_back();
                 }
@@ -777,7 +777,7 @@ impl App {
             action.refresh == Refresh::Details,
             action.refresh == Refresh::List,
             invalidation,
-            action.parallel.turns(),
+            action.background_limit.turns(),
             &self.queued_actions,
         );
     }
@@ -791,7 +791,7 @@ impl App {
             ids: Vec::new(),
             invalidation: None,
             interrupted: None,
-            pause: false,
+            foreground_pause: false,
         };
         let total = spawn.rows.len();
         for (row, (target, invalidation)) in spawn.rows.into_iter().enumerate() {
@@ -830,7 +830,7 @@ impl App {
             }
         }
         // Not after `Ctrl+C`: they asked to get out.
-        ran.pause = spawn.pause && ran.interrupted.is_none();
+        ran.foreground_pause = spawn.foreground_pause && ran.interrupted.is_none();
         ran
     }
 
@@ -1762,8 +1762,8 @@ impl App {
                 refresh,
                 run_on,
                 confirm,
-                pause,
-                parallel,
+                foreground_pause,
+                background_limit,
                 invalidates,
                 help,
             } => self.run_command(&CommandConfig {
@@ -1772,8 +1772,8 @@ impl App {
                 refresh,
                 run_on,
                 confirm,
-                pause,
-                parallel,
+                foreground_pause,
+                background_limit,
                 invalidates,
                 help,
             }),
@@ -1960,7 +1960,7 @@ impl App {
             self.pending_spawn = Some(PendingSpawn {
                 rows,
                 refresh: action.refresh,
-                pause: action.pause,
+                foreground_pause: action.foreground_pause,
             });
         }
     }

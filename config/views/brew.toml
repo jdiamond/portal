@@ -105,8 +105,8 @@ fi
 if command -v open >/dev/null; then open "$url"; else xdg-open "$url"; fi
 ''', mode = "background", help = "Open the release notes in the browser" }
 # Homebrew asks before it downloads anything, and shows what it will upgrade.
-upgrade = { run = "brew upgrade --{{type}} {{name}}", mode = "foreground", pause = true, run_on = "selected", refresh = "list", help = "Upgrade selected packages" }
-upgrade_all = { run = "brew upgrade", mode = "foreground", pause = true, refresh = "list", help = "Upgrade every outdated package" }
+upgrade = { run = "brew upgrade --{{type}} {{name}}", mode = "foreground", foreground_pause = true, run_on = "selected", refresh = "list", help = "Upgrade selected packages" }
+upgrade_all = { run = "brew upgrade", mode = "foreground", foreground_pause = true, refresh = "list", help = "Upgrade every outdated package" }
 
 [views.brew.keybindings]
 "o" = "release_notes"

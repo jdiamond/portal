@@ -80,7 +80,7 @@ impl Popups {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keymap::{Parallel, Refresh, RunOn, ShellMode};
+    use crate::keymap::{BackgroundLimit, Refresh, RunOn, ShellMode};
 
     /// One of each kind, from the back to the front.
     const KINDS: [&str; 4] = ["help", "errors", "menu", "confirm"];
@@ -101,8 +101,8 @@ mod tests {
                     refresh: Refresh::default(),
                     run_on: RunOn::default(),
                     confirm: None,
-                    pause: false,
-                    parallel: Parallel::default(),
+                    foreground_pause: false,
+                    background_limit: BackgroundLimit::default(),
                     invalidates: None,
                     help: None,
                 },

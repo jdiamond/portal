@@ -154,10 +154,11 @@ pub enum Action {
         run_on: RunOn,
         /// The question to ask first, as text or an expression.
         confirm: Option<String>,
-        /// Whether to wait for `Enter` before leaving what it printed.
-        pause: bool,
-        /// How many of its commands run at once.
-        parallel: Parallel,
+        /// Whether to wait for `Enter` before leaving what it printed in the
+        /// foreground.
+        foreground_pause: bool,
+        /// How many of its commands run at once in the background.
+        background_limit: BackgroundLimit,
         /// What it makes stale in another view.
         invalidates: Option<Invalidates>,
         /// Label in the action picker; falls back to `command` if absent.
@@ -165,8 +166,8 @@ pub enum Action {
     },
 }
 
-/// How many of an action's commands may run at once, and the turns they take to
-/// do it. Only the background can run more than one.
+/// How many of an action's commands may run at once in the background, and the
+/// turns they take to do it.
 ///
 /// Unless more is asked for it is one, as with `xargs`, which is safe whatever
 /// the command does.
@@ -175,12 +176,12 @@ pub enum Action {
 /// it is used, so it has one limit however often and from wherever it is run.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(from = "usize")]
-pub struct Parallel {
+pub struct BackgroundLimit {
     limit: usize,
     turns: Arc<Semaphore>,
 }
 
-impl Parallel {
+impl BackgroundLimit {
     pub fn limit(&self) -> usize {
         self.limit
     }
@@ -191,7 +192,7 @@ impl Parallel {
     }
 }
 
-impl From<usize> for Parallel {
+impl From<usize> for BackgroundLimit {
     fn from(limit: usize) -> Self {
         Self {
             limit,
@@ -200,7 +201,7 @@ impl From<usize> for Parallel {
     }
 }
 
-impl Default for Parallel {
+impl Default for BackgroundLimit {
     fn default() -> Self {
         Self::from(1)
     }
@@ -208,15 +209,15 @@ impl Default for Parallel {
 
 // Which actions are the same is a matter of what they say, not of whose turn it
 // is.
-impl PartialEq for Parallel {
+impl PartialEq for BackgroundLimit {
     fn eq(&self, other: &Self) -> bool {
         self.limit == other.limit
     }
 }
 
-impl Eq for Parallel {}
+impl Eq for BackgroundLimit {}
 
-impl Hash for Parallel {
+impl Hash for BackgroundLimit {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.limit.hash(state);
     }
@@ -254,13 +255,13 @@ pub struct CommandConfig {
     #[serde(default)]
     pub confirm: Option<String>,
     /// Whether to wait for `Enter` once it has run, while what it printed is
-    /// still on screen. Only for the foreground.
+    /// still on screen. No effect outside the foreground.
     #[serde(default)]
-    pub pause: bool,
-    /// How many of its commands run at once, however many times it is run.
-    /// Only for the background.
+    pub foreground_pause: bool,
+    /// How many of its commands run at once, however many times it is run. No
+    /// effect outside the background.
     #[serde(default)]
-    pub parallel: Parallel,
+    pub background_limit: BackgroundLimit,
     /// What it changes in another view of the file, which is to run its commands
     /// again for those rows the next time they're on screen.
     #[serde(default)]
@@ -354,8 +355,8 @@ struct RawAction {
     refresh: Option<Refresh>,
     run_on: Option<RunOn>,
     confirm: Option<Question>,
-    pause: Option<bool>,
-    parallel: Option<Parallel>,
+    foreground_pause: Option<bool>,
+    background_limit: Option<BackgroundLimit>,
     invalidates: Option<Invalidates>,
     help: Option<String>,
     view: Option<String>,
@@ -374,8 +375,8 @@ impl TryFrom<RawAction> for ActionConfig {
             refresh,
             run_on,
             confirm,
-            pause,
-            parallel,
+            foreground_pause,
+            background_limit,
             invalidates,
             help,
             view,
@@ -408,8 +409,8 @@ impl TryFrom<RawAction> for ActionConfig {
                     refresh: refresh.unwrap_or_default(),
                     run_on: run_on.unwrap_or_default(),
                     confirm: confirm.map(Question::text).transpose()?.flatten(),
-                    pause: pause.unwrap_or_default(),
-                    parallel: parallel.unwrap_or_default(),
+                    foreground_pause: foreground_pause.unwrap_or_default(),
+                    background_limit: background_limit.unwrap_or_default(),
                     invalidates,
                     help,
                 }))
@@ -419,12 +420,12 @@ impl TryFrom<RawAction> for ActionConfig {
                     || refresh.is_some()
                     || run_on.is_some()
                     || confirm.is_some()
-                    || pause.is_some()
-                    || parallel.is_some()
+                    || foreground_pause.is_some()
+                    || background_limit.is_some()
                     || invalidates.is_some()
                 {
                     return Err(
-                        "`mode`, `refresh`, `run_on`, `confirm`, `pause`, `parallel`, and `invalidates` are for an action that runs a command"
+                        "`mode`, `refresh`, `run_on`, `confirm`, `foreground_pause`, `background_limit`, and `invalidates` are for an action that runs a command"
                             .into(),
                     );
                 }
@@ -440,14 +441,14 @@ impl TryFrom<RawAction> for ActionConfig {
                     || refresh.is_some()
                     || run_on.is_some()
                     || confirm.is_some()
-                    || pause.is_some()
-                    || parallel.is_some()
+                    || foreground_pause.is_some()
+                    || background_limit.is_some()
                     || invalidates.is_some()
                     || with.is_some()
                     || select.is_some()
                 {
                     return Err(
-                        "`mode`, `refresh`, `run_on`, `confirm`, `pause`, `parallel`, `invalidates`, `with`, and `select` are not for an action that copies a value"
+                        "`mode`, `refresh`, `run_on`, `confirm`, `foreground_pause`, `background_limit`, `invalidates`, `with`, and `select` are not for an action that copies a value"
                             .into(),
                     );
                 }
@@ -467,11 +468,12 @@ impl From<&ActionConfig> for Action {
                 refresh: command.refresh,
                 run_on: command.run_on,
                 confirm: command.confirm.clone(),
-                pause: command.pause,
-                parallel: command.parallel.clone(),
+                foreground_pause: command.foreground_pause,
+                background_limit: command.background_limit.clone(),
                 invalidates: command.invalidates.clone(),
                 help: command.help.clone(),
-            },
+            }
+            .in_its_mode(),
             ActionConfig::Goto(goto) => Action::Goto {
                 view: goto.view.clone(),
                 with: goto.with.clone(),
@@ -500,9 +502,9 @@ pub enum KeyBindingConfig {
         #[serde(default)]
         run_on: RunOn,
         #[serde(default)]
-        pause: bool,
+        foreground_pause: bool,
         #[serde(default)]
-        parallel: Parallel,
+        background_limit: BackgroundLimit,
     },
 }
 
@@ -677,19 +679,22 @@ pub fn parse_action(
             mode,
             refresh,
             run_on,
-            pause,
-            parallel,
-        } => Some(Action::Shell {
-            command: shell.clone(),
-            mode: *mode,
-            refresh: *refresh,
-            run_on: *run_on,
-            confirm: None,
-            pause: *pause,
-            parallel: parallel.clone(),
-            invalidates: None,
-            help: None,
-        }),
+            foreground_pause,
+            background_limit,
+        } => Some(
+            Action::Shell {
+                command: shell.clone(),
+                mode: *mode,
+                refresh: *refresh,
+                run_on: *run_on,
+                confirm: None,
+                foreground_pause: *foreground_pause,
+                background_limit: background_limit.clone(),
+                invalidates: None,
+                help: None,
+            }
+            .in_its_mode(),
+        ),
     }
 }
 
@@ -709,6 +714,24 @@ pub fn key_display(key: &Key) -> String {
 }
 
 impl Action {
+    /// Without the settings of modes the command isn't in, so that they don't
+    /// tell apart two actions that do the same.
+    fn in_its_mode(mut self) -> Self {
+        if let Action::Shell {
+            mode,
+            foreground_pause,
+            background_limit,
+            ..
+        } = &mut self
+        {
+            *foreground_pause &= *mode == ShellMode::Foreground;
+            if *mode != ShellMode::Background {
+                *background_limit = BackgroundLimit::default();
+            }
+        }
+        self
+    }
+
     /// What the action does, without what its `help` calls it.
     pub fn unlabelled(mut self) -> Self {
         if let Action::Goto { help, .. } | Action::Copy { help, .. } | Action::Shell { help, .. } =
@@ -767,8 +790,8 @@ impl Action {
                 refresh: _,
                 run_on: _,
                 confirm: _,
-                pause: _,
-                parallel: _,
+                foreground_pause: _,
+                background_limit: _,
                 invalidates: _,
                 help,
             } => {
@@ -1028,8 +1051,8 @@ mod tests {
             mode: ShellMode::Foreground,
             refresh: Refresh::None,
             run_on: RunOn::Current,
-            pause: false,
-            parallel: Parallel::default(),
+            foreground_pause: false,
+            background_limit: BackgroundLimit::default(),
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -1039,8 +1062,8 @@ mod tests {
                 refresh: Refresh::None,
                 run_on: RunOn::Current,
                 confirm: None,
-                pause: false,
-                parallel: Parallel::default(),
+                foreground_pause: false,
+                background_limit: BackgroundLimit::default(),
                 invalidates: None,
                 help: None,
             })
@@ -1054,8 +1077,8 @@ mod tests {
             mode: ShellMode::Background,
             refresh: Refresh::None,
             run_on: RunOn::Current,
-            pause: false,
-            parallel: Parallel::default(),
+            foreground_pause: false,
+            background_limit: BackgroundLimit::default(),
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -1065,8 +1088,8 @@ mod tests {
                 refresh: Refresh::None,
                 run_on: RunOn::Current,
                 confirm: None,
-                pause: false,
-                parallel: Parallel::default(),
+                foreground_pause: false,
+                background_limit: BackgroundLimit::default(),
                 invalidates: None,
                 help: None,
             })
@@ -1080,8 +1103,8 @@ mod tests {
             mode: ShellMode::Handoff,
             refresh: Refresh::None,
             run_on: RunOn::Current,
-            pause: false,
-            parallel: Parallel::default(),
+            foreground_pause: false,
+            background_limit: BackgroundLimit::default(),
         };
         assert_eq!(
             parse_action(&cfg, &no_actions()),
@@ -1091,8 +1114,8 @@ mod tests {
                 refresh: Refresh::None,
                 run_on: RunOn::Current,
                 confirm: None,
-                pause: false,
-                parallel: Parallel::default(),
+                foreground_pause: false,
+                background_limit: BackgroundLimit::default(),
                 invalidates: None,
                 help: None,
             })
@@ -1110,8 +1133,8 @@ mod tests {
                 refresh: Refresh::None,
                 run_on: RunOn::Current,
                 confirm: None,
-                pause: false,
-                parallel: Parallel::default(),
+                foreground_pause: false,
+                background_limit: BackgroundLimit::default(),
                 invalidates: None,
                 help: None,
             }),
@@ -1125,8 +1148,8 @@ mod tests {
                 refresh: Refresh::None,
                 run_on: RunOn::Current,
                 confirm: None,
-                pause: false,
-                parallel: Parallel::default(),
+                foreground_pause: false,
+                background_limit: BackgroundLimit::default(),
                 invalidates: None,
                 help: None,
             })

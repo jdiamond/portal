@@ -385,9 +385,9 @@ list and four popups.
   action's author to ask for, as fetch and pull in `repos` do with 4. The limit
   is the action's, shared by every run of it within one Portal, and one run's
   rows start in the order listed; rows of two runs take turns. The limit is kept
-  with the action in the config, so clones of it find the same one. Other modes
-  take only 1, so that a tweak can move an action out of the background. `d` in
-  `branches` deletes the selected rows, one at a time
+  with the action in the config, so clones of it find the same one. `d` in
+  `branches` deletes the selected rows, one at a time. Now `background_limit`: a
+  setting for one mode is named after it, and has no effect in the others
 - `branches-view` — a built-in `branches` view of one repository's local
   branches, reached with `b` from `repos` and `worktrees`: how each stands with
   its remote and the default branch, with actions to switch to one and delete
@@ -419,7 +419,8 @@ list and four popups.
   Keys typed while it ran are thrown away. It is per action, since waiting after
   an editor or Lazygit is jarring. On for upgrading in `brew` and `npm-global`.
   Portal reads `/dev/tty` itself for it: crossterm reads a terminal that has gone
-  away forever
+  away forever. Now `foreground_pause`: a setting for one mode is named after it,
+  and has no effect in the others
 - `empty-message` — a view's `empty` says in plain text what an empty list means,
   in place of `No items found for view 'NAME'.` and nothing else: loading, a
   failed or stopped listing, and a filter with no match keep Portal's words.

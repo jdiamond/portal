@@ -767,8 +767,8 @@ ask = {{ run = "echo {{{{name}}}} >> '{log}'", mode = "foreground", run_on = "se
 fails = {{ run = "echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} != bravo ]", mode = "foreground", run_on = "selected", refresh = "list" }}
 dies = {{ run = "echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} != bravo ] || kill -INT $$", mode = "foreground", run_on = "selected", refresh = "list" }}
 signals = {{ run = "trap '' INT; echo {{{{name}}}} >> '{log}'; [ {{{{name}}}} != bravo ] || kill -INT $PPID", mode = "foreground", run_on = "selected" }}
-waits = {{ run = "[ {{{{name}}}} != bravo ]", run_on = "selected", pause = true }}
-quits = {{ run = "[ {{{{name}}}} != bravo ] || kill -INT $$", run_on = "selected", pause = true }}
+waits = {{ run = "[ {{{{name}}}} != bravo ]", run_on = "selected", foreground_pause = true }}
+quits = {{ run = "[ {{{{name}}}} != bravo ] || kill -INT $$", run_on = "selected", foreground_pause = true }}
 
 [views.v.keybindings]
 "u" = "up"
@@ -829,7 +829,7 @@ fn run_waiting(app: &mut App) -> bool {
     let foreground = Foreground::begin().unwrap();
     let ran = app.run_rows(spawn, &foreground);
     drop(foreground);
-    let pause = ran.pause;
+    let foreground_pause = ran.foreground_pause;
     app.after_foreground(ran);
-    pause
+    foreground_pause
 }

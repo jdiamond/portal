@@ -14,8 +14,8 @@ use ratatui::layout::Constraint;
 
 use crate::expr::{Argument, Element};
 use crate::keymap::{
-    ActionConfig, CommandConfig, CopyConfig, GotoConfig, KeyBindingConfig, Parallel, Refresh,
-    RunOn, ShellMode, parse_action, parse_key,
+    ActionConfig, BackgroundLimit, CommandConfig, CopyConfig, GotoConfig, KeyBindingConfig,
+    Refresh, RunOn, ShellMode, parse_action, parse_key,
 };
 
 #[derive(Debug, Default)]
@@ -1103,12 +1103,11 @@ impl Config {
                     mode,
                     refresh,
                     run_on,
-                    pause,
-                    parallel,
+                    background_limit,
                     ..
                 } = binding
                 {
-                    validate_action(mode, *refresh, *run_on, *pause, parallel, &path)?;
+                    validate_action(mode, *refresh, *run_on, background_limit, &path)?;
                 }
             }
         }
@@ -1164,11 +1163,10 @@ impl Config {
                             mode,
                             refresh,
                             run_on,
-                            pause,
-                            parallel,
+                            background_limit,
                             ..
                         } = command;
-                        validate_action(mode, *refresh, *run_on, *pause, parallel, &path)?;
+                        validate_action(mode, *refresh, *run_on, background_limit, &path)?;
                         validate_question(command, &path)?;
                         validate_invalidates(command, views, &path)?;
                         if command.refresh == Refresh::Details && view.details.is_none() {
@@ -1191,13 +1189,12 @@ impl Config {
                 mode,
                 refresh,
                 run_on,
-                pause,
-                parallel,
+                background_limit,
                 ..
             } = binding
             {
                 let path = format!("keybindings.{key}");
-                validate_action(mode, *refresh, *run_on, *pause, parallel, &path)?;
+                validate_action(mode, *refresh, *run_on, background_limit, &path)?;
             }
         }
         Ok(())
@@ -1644,20 +1641,11 @@ fn validate_action(
     mode: &ShellMode,
     refresh: Refresh,
     run_on: RunOn,
-    pause: bool,
-    parallel: &Parallel,
+    background_limit: &BackgroundLimit,
     name: &str,
 ) -> Result<()> {
-    if pause && *mode != ShellMode::Foreground {
-        anyhow::bail!("{name}: only a command in the foreground can `pause`");
-    }
-    if parallel.limit() == 0 {
-        anyhow::bail!("{name}: `parallel` can't be 0, or nothing would run");
-    }
-    if parallel.limit() > 1 && *mode != ShellMode::Background {
-        anyhow::bail!(
-            "{name}: `parallel` above 1 needs `mode = \"background\"`; otherwise set `parallel = 1`"
-        );
+    if background_limit.limit() == 0 {
+        anyhow::bail!("{name}: `background_limit` can't be 0, or nothing would run");
     }
     if refresh != Refresh::None && *mode == ShellMode::Handoff {
         anyhow::bail!("{name}: a handoff quits Portal, so it cannot refresh");
@@ -3320,85 +3308,52 @@ act = {action}
     }
 
     #[test]
-    fn a_command_in_the_foreground_can_pause_and_no_other_can() {
+    fn a_setting_named_after_a_mode_has_no_effect_in_the_others() {
         let load = |settings: &str| {
             Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
                 .map_err(|error| format!("{error:#}"))
         };
-        let action = |settings: &str| {
-            let toml = format!("[views.v.actions]\nact = {{ run = \"x\"{settings} }}");
-            load(&toml).map(|config| shell(&config.views[0].actions["act"]).pause)
-        };
-        assert_eq!(action(""), Ok(false));
-        assert_eq!(action(", pause = true"), Ok(true));
-        assert_eq!(action(", mode = \"foreground\", pause = true"), Ok(true));
-
-        let inline = "[views.v.keybindings]\nz = { shell = \"x\", pause = true }";
-        let config = load(inline).unwrap();
-        let binding = &config.views[0].keybindings["z"];
-        assert!(matches!(
-            crate::keymap::parse_action(binding, &IndexMap::new()),
-            Some(crate::keymap::Action::Shell { pause: true, .. })
-        ));
-
-        for mode in ["background", "handoff"] {
-            let settings = format!("mode = \"{mode}\", pause = true");
-            for (toml, path) in [
-                (
-                    format!("[views.v.actions]\nact = {{ run = \"x\", {settings} }}"),
-                    "views.v.actions.act",
+        let settings = "foreground_pause = true, background_limit = 4";
+        for (mode, pause, limit) in [
+            ("foreground", true, 1),
+            ("background", false, 4),
+            ("handoff", false, 1),
+        ] {
+            let config = load(&format!(
+                "[views.v.actions]\nact = {{ run = \"x\", mode = \"{mode}\", {settings} }}\n\
+                 [views.v.keybindings]\nz = {{ shell = \"x\", mode = \"{mode}\", {settings} }}"
+            ))
+            .unwrap();
+            let view = &config.views[0];
+            let named = crate::keymap::Action::from(&view.actions["act"]);
+            let inline =
+                crate::keymap::parse_action(&view.keybindings["z"], &IndexMap::new()).unwrap();
+            // The action picker tells commands apart by all they say.
+            assert_eq!(named.clone().unlabelled(), inline, "{mode}");
+            assert!(
+                matches!(
+                    &named,
+                    crate::keymap::Action::Shell { foreground_pause, background_limit, .. }
+                        if *foreground_pause == pause && background_limit.limit() == limit
                 ),
-                (
-                    format!("[views.v.keybindings]\nz = {{ shell = \"x\", {settings} }}"),
-                    "views.v.keybindings.z",
-                ),
-                (
-                    format!("[keybindings]\nz = {{ shell = \"x\", {settings} }}"),
-                    "keybindings.z",
-                ),
-            ] {
-                let error = load(&toml).unwrap_err();
-                assert!(error.contains(path) && error.contains("`pause`"), "{error}");
-            }
+                "{mode}: {named:?}"
+            );
         }
+        // More than there can be turns for is as good as no limit.
+        let huge = "[views.v.actions]\n\
+                    act = { run = \"x\", mode = \"background\", background_limit = 9223372036854775807 }";
+        assert!(load(huge).is_ok());
     }
 
     #[test]
-    fn only_a_command_in_the_background_takes_parallel_above_1_and_none_takes_0() {
+    fn no_command_takes_a_background_limit_of_0() {
         let load = |settings: &str| {
             Config::from_str(&format!("[views.v.list]\ncommand = \"true\"\n{settings}\n"))
+                .map(|_| ())
                 .map_err(|error| format!("{error:#}"))
         };
-        let action = |settings: &str| {
-            let toml = format!("[views.v.actions]\nact = {{ run = \"x\"{settings} }}");
-            load(&toml).map(|config| shell(&config.views[0].actions["act"]).parallel.limit())
-        };
-        assert_eq!(action(""), Ok(1));
-        let background = |n: &str| action(&format!(", mode = \"background\", parallel = {n}"));
-        assert_eq!(background("2"), Ok(2));
-        // More than there can be turns for is as good as no limit.
-        assert!(background("9223372036854775807").is_ok());
-
-        let inline =
-            "[views.v.keybindings]\nz = { shell = \"x\", mode = \"background\", parallel = 2 }";
-        let config = load(inline).unwrap();
-        let binding = &config.views[0].keybindings["z"];
-        assert!(matches!(
-            crate::keymap::parse_action(binding, &IndexMap::new()),
-            Some(crate::keymap::Action::Shell { parallel, .. }) if parallel.limit() == 2
-        ));
-
-        for mode in ["foreground", "handoff"] {
-            assert_eq!(action(&format!(", mode = \"{mode}\", parallel = 1")), Ok(1));
-        }
-
-        for settings in [
-            "mode = \"foreground\", parallel = 2",
-            "mode = \"handoff\", parallel = 2",
-            "mode = \"foreground\", parallel = 0",
-            "mode = \"handoff\", parallel = 0",
-            "mode = \"background\", parallel = 0",
-        ] {
+        for mode in ["foreground", "background", "handoff"] {
+            let settings = format!("mode = \"{mode}\", background_limit = 0");
             for (toml, path) in [
                 (
                     format!("[views.v.actions]\nact = {{ run = \"x\", {settings} }}"),
@@ -3415,34 +3370,55 @@ act = {action}
             ] {
                 let error = load(&toml).unwrap_err();
                 assert!(
-                    error.contains(path) && error.contains("`parallel`"),
+                    error.contains(path) && error.contains("`background_limit`"),
                     "{error}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_action_that_runs_no_command_takes_neither_setting() {
         for other in ["view = \"v\"", "copy = \"x\""] {
-            let toml = format!("[views.v.actions]\nact = {{ {other}, parallel = 1 }}");
-            let error = load(&toml).unwrap_err();
-            assert!(error.contains("`parallel`"), "{error}");
+            for setting in ["foreground_pause = false", "background_limit = 1"] {
+                let error = Config::from_str(&format!(
+                    "[views.v.list]\ncommand = \"true\"\n\
+                     [views.v.actions]\nact = {{ {other}, {setting} }}"
+                ))
+                .map(|_| ())
+                .unwrap_err();
+                let name = setting.split(' ').next().unwrap();
+                assert!(
+                    format!("{error:#}").contains(&format!("`{name}`")),
+                    "{error:#}"
+                );
+            }
         }
     }
 
     #[test]
-    fn a_tweak_takes_an_action_that_runs_several_out_of_the_background() {
-        let tweaked = |settings: &str| {
+    fn a_tweak_of_the_mode_alone_moves_a_built_in_action() {
+        let moved = |view: &str, action: &str, mode: &str| {
             let (_temp, path) = config_dir(&format!(
-                "default_view = \"repos\"\n[views.repos.actions]\nfetch = {{ {settings} }}\n"
+                "default_view = \"{view}\"\n[views.{view}.actions]\n\
+                 {action} = {{ mode = \"{mode}\" }}\n"
             ));
-            Config::load(Some(path))
-                .map(|config| shell(&config.views[0].actions["fetch"]).parallel.limit())
-                .map_err(|error| format!("{error:#}"))
+            let config = Config::load(Some(path)).unwrap();
+            crate::keymap::Action::from(&config.views[0].actions[action])
         };
-
-        let error = tweaked("mode = \"foreground\"").unwrap_err();
-        for part in ["actions.fetch", "`mode = \"background\"`", "`parallel = 1`"] {
-            assert!(error.contains(part), "{part}: {error}");
-        }
-        assert_eq!(tweaked("mode = \"foreground\", parallel = 1"), Ok(1));
+        assert!(matches!(
+            moved("repos", "fetch", "foreground"),
+            crate::keymap::Action::Shell { mode: ShellMode::Foreground, background_limit, .. }
+                if background_limit.limit() == 1
+        ));
+        assert!(matches!(
+            moved("brew", "upgrade", "background"),
+            crate::keymap::Action::Shell {
+                mode: ShellMode::Background,
+                foreground_pause: false,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -3476,6 +3452,8 @@ act = {action}
             "unknown variant `selected`",
         );
         refused(action("all = true"), "unknown field `all`");
+        refused(action("parallel = 2"), "unknown field `parallel`");
+        refused(action("pause = true"), "unknown field `pause`");
         refused(action("refresh = true"), "not true");
     }
 
@@ -3589,7 +3567,6 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
             r#"refresh = "list""#,
             r#"run_on = "current""#,
             r#"confirm = "Sure?""#,
-            "pause = false",
             r#"invalidates = { view = "v" }"#,
             r#"with = { x = "y" }"#,
             r#"select = "x""#,

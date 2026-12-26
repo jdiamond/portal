@@ -531,7 +531,7 @@ refresh = "list"
         ids: vec!["dog".into()],
         invalidation: None,
         interrupted: None,
-        pause: false,
+        foreground_pause: false,
     });
     listed(&mut app).await;
     assert!(app.view.index_of("elk").is_some());

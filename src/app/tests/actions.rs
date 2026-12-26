@@ -359,14 +359,14 @@ command = "printf 'c\\na\\nb\\n'"
 
 [views.v.actions]
 one = {{ run = "echo {{{{id}}}} >> {dir}/one; {wait}", mode = "background", run_on = "matching" }}
-two = {{ run = "echo {{{{id}}}} >> {dir}/two; {wait}", mode = "background", run_on = "matching", parallel = 2 }}
+two = {{ run = "echo {{{{id}}}} >> {dir}/two; {wait}", mode = "background", run_on = "matching", background_limit = 2 }}
 again = {{ view = "v", with = {{ x = "two" }} }}
 
 [views.v.keybindings]
 "1" = "one"
 "2" = "two"
 "g" = "again"
-"i" = {{ shell = "echo {{{{id}}}} >> {dir}/inline; {wait}", mode = "background", run_on = "matching", parallel = 1 }}
+"i" = {{ shell = "echo {{{{id}}}} >> {dir}/inline; {wait}", mode = "background", run_on = "matching", background_limit = 1 }}
 "#
     ))
     .unwrap();
@@ -407,7 +407,7 @@ async fn let_go(app: &mut App, temp: &tempfile::TempDir) {
 }
 
 #[tokio::test]
-async fn an_action_runs_only_as_many_at_once_as_its_parallel_says() {
+async fn an_action_runs_only_as_many_at_once_as_its_background_limit_says() {
     let (mut app, temp) = gated_app();
     finish_list(&mut app).await;
 

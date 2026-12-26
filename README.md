@@ -625,8 +625,8 @@ Actions are a view's own commands, or values to copy to the clipboard:
 
 ```toml
 [views.packages.actions]
-upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", pause = true, refresh = "list" }
-fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", run_on = "matching", parallel = 4, refresh = "details" }
+upgrade = { run = "npm install -g {{name}}@latest", mode = "foreground", foreground_pause = true, refresh = "list" }
+fetch_all = { run = "git -C {{path}} fetch --quiet", mode = "background", run_on = "matching", background_limit = 4, refresh = "details" }
 
 [views.packages.keybindings]
 "u" = "upgrade"
@@ -670,8 +670,8 @@ run in the `path` directory when an item has one.
 | Option | Meaning |
 |---|---|
 | `mode` | See [shell modes](#shell-modes) |
-| `pause = true` | Wait for `Enter` before returning, so what a foreground command printed can be read (default `false`; no other mode takes it) |
-| `parallel` | How many of the action's commands run at once (default `1`, as with `xargs`, which is safe whatever the command does; only the background takes more). The limit holds however many times the action is run, for as long as Portal runs. With `1`, one run's rows go in the order listed |
+| `foreground_pause = true` | Wait for `Enter` before returning, so what a foreground command printed can be read (default `false`; no effect in the other modes) |
+| `background_limit` | How many of the action's commands run at once in the background (default `1`, as with `xargs`, which is safe whatever the command does; no effect in the other modes, and never `0`). The limit holds however many times the action is run, for as long as Portal runs. With `1`, one run's rows go in the order listed |
 | `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](#selecting-rows); or `"matching"`, every row the filter leaves, once [the whole list](#refreshing) is there. A handoff takes only `"current"` |
 | `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on |
 | `refresh = "details"` | Rerun details for the items it ran on |
@@ -681,6 +681,9 @@ run in the `path` directory when an item has one.
 | `view`, `with`, `select` | Go to another view instead of running a command; see [below](#going-to-another-view) |
 | `copy` | Copy a literal or expression to the clipboard instead of running a command; see [below](#copying-a-field) |
 | `help` | Label in the action picker |
+
+A setting for one mode is named after it, and has no effect in the others, so a
+tweak can change an action's `mode` alone.
 
 See [`config/views/npm-global.toml`](config/views/npm-global.toml) for a complete view.
 
@@ -1443,7 +1446,7 @@ when there are tabs, and [these move](#popups-that-scroll).
 
 - `"foreground"` — suspend the TUI, run the command (for [each selected row](#selecting-rows), if it says to), then return. `Ctrl+C` stops the command without quitting Portal. Good for `lazygit`, `nvim`, `git log`.
 
-  With `pause = true`, on an action or an inline keybinding, Portal returns only after `Press Enter to go back to Portal` is answered, so the output can be read. It asks once, after the last row, whether the commands succeeded or failed, but not after `Ctrl+C` stopped them. `Ctrl+C` at the question goes back too. Upgrading in `brew` and `npm-global` does this.
+  With `foreground_pause = true`, on an action or an inline keybinding, Portal returns only after `Press Enter to go back to Portal` is answered, so the output can be read. It asks once, after the last row, whether the commands succeeded or failed, but not after `Ctrl+C` stopped them. `Ctrl+C` at the question goes back too. Upgrading in `brew` and `npm-global` does this.
 - `"background"` — the TUI stays active; a failure is reported against its item, with what the command printed to stderr, in the status bar, with a hint for the errors log (`e`). Good for `git fetch`, `open .`.
 - `"handoff"` — portal writes a shell script with `ITEM` and `ITEM_NAME` variables plus your command, then quits. The shell wrapper `source`s the script, so the command can change your shell's directory.
 
@@ -1472,7 +1475,7 @@ p proto    # launch portal pre-filtered to "proto"
 
 - **Rust** + **Ratatui** TUI, with **tokio** running the view commands (each batch runs
   up to 8 details at once, and one command of each background action unless its
-  `parallel` says more)
+  `background_limit` says more)
 - No built-in data sources: listing, status, sorting scores, and actions are
   shell commands
 - **TOML** config at `~/.config/portal/config.toml`
