@@ -8,6 +8,7 @@ pub mod keymap;
 pub mod menu;
 mod popups;
 pub mod process;
+mod prompt;
 mod rows;
 pub mod search;
 pub mod sort;

@@ -210,14 +210,12 @@ field = "author"
     let asks: [(&str, fn(&mut App)); 4] = [
         ("as listed", |_| {}),
         ("filter", |app| {
-            app.filter_textarea = filter_input(&app.theme, "part9".into());
-            app.apply_filter();
+            app.apply_filter("part9");
         }),
         ("field sort", |app| app.apply_sort(Some(0))),
         ("search", |app| {
             app.start_search(SearchDirection::Forward);
-            app.search_textarea.insert_str("zzz-no-match");
-            app.update_search_preview();
+            app.update_search_preview("zzz-no-match".into());
         }),
     ];
     println!();

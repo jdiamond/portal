@@ -28,11 +28,25 @@ mod view_picker;
 mod waiting;
 
 impl App {
-    /// Type and apply a filter without the prompt, leaving the rows for
-    /// the caller to work out.
+    /// Put a filter in effect without the prompt, leaving the rows for the
+    /// caller to work out.
     pub(crate) fn set_filter(&mut self, text: &str) {
-        self.filter_textarea = filter_input(&self.theme, text.into());
         self.applied_filter = text.into();
+    }
+
+    /// Open the filter prompt, for tests outside this module.
+    pub(crate) fn open_filter_prompt(&mut self) {
+        self.dispatch_action(Action::Filter);
+    }
+
+    /// What the open prompt holds, if one is open.
+    fn typed(&self) -> Option<&str> {
+        self.prompt().map(Prompt::text)
+    }
+
+    /// Whether the prompt holds a filter that isn't in effect.
+    fn filter_unapplied(&self) -> bool {
+        self.filtering() && self.typed() != Some(self.filter_text())
     }
 
     /// Put the cursor on an item, for tests outside this module.
@@ -530,8 +544,7 @@ async fn open(app: &mut App) {
 
 /// Apply a filter, as `Enter` at the prompt does.
 fn filter_by(app: &mut App, text: &str) {
-    app.filter_textarea = filter_input(&app.theme, text.into());
-    app.apply_filter();
+    app.apply_filter(text);
 }
 
 fn flag(temp: &tempfile::TempDir, name: &str) {

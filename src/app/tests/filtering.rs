@@ -8,7 +8,7 @@ async fn the_filter_is_cleared_by_its_binding_and_quit_only_quits() {
     press_all(&mut app, &keys);
     assert_eq!(app.filter_text(), "qx", "typed characters are text");
     ctrl(&mut app, 'c');
-    assert_eq!((app.filter_text(), app.filtering), ("", false));
+    assert_eq!((app.filter_text(), app.filtering()), ("", false));
 
     press_all(&mut app, &keys);
     press_all(&mut app, &[KeyCode::Enter, KeyCode::Esc]);
@@ -266,8 +266,10 @@ async fn the_var_is_the_filter_and_a_startup_filter_wins() {
     ] {
         let (mut app, temp) = filtering_app("", default, initial);
         assert_eq!(app.filter_text(), filter);
-        assert_eq!(app.typed_filter(), filter);
         open(&mut app).await;
+        press(&mut app, KeyCode::Char('='));
+        assert_eq!(app.typed(), Some(filter));
+        press(&mut app, KeyCode::Enter);
         assert_eq!(filters(&temp), [format!("[{filter}]")], "it runs once");
         assert_eq!(shown(&app), rows);
 
@@ -313,7 +315,7 @@ async fn the_same_text_lists_nothing_again_but_a_reload_does() {
     app.dispatch_action(Action::Reload);
     listed(&mut app).await;
     assert_eq!(filters(&temp), ["[a]", "[a]"]);
-    assert_eq!((app.typed_filter(), app.filter_text()), ("ax", "a"));
+    assert_eq!((app.typed(), app.filter_text()), (Some("ax"), "a"));
 
     press(&mut app, KeyCode::Esc);
     listed(&mut app).await;
@@ -480,7 +482,10 @@ async fn going_back_restores_the_filter_its_var_and_its_rows() {
     assert_eq!((app.view.name.as_str(), app.filter_text()), ("w", ""));
 
     app.go_back();
-    assert_eq!((app.filter_text(), app.typed_filter()), ("a", "a"));
+    assert_eq!(app.filter_text(), "a");
+    press(&mut app, KeyCode::Char('='));
+    assert_eq!(app.typed(), Some("a"));
+    press(&mut app, KeyCode::Enter);
     assert_eq!(app.view.filter_value(), Some("a"));
     assert_eq!(shown(&app), ["ant", "cat"]);
     assert!(!app.view.listing && app.rows_unsure().is_none());
@@ -584,7 +589,7 @@ fn on_enter_nothing_follows_the_typed_text_until_enter() {
     assert_eq!(app.next_wake(), None);
 
     press(&mut app, KeyCode::Enter);
-    assert!(!app.filtering && !app.filter_unapplied());
+    assert_eq!((app.filtering(), app.filter_text()), (false, "be"));
     assert_eq!(shown(&app), ["bee"]);
     assert_eq!(app.targets(RunOn::Matching).len(), 1);
     assert_eq!(app.hidden_selected(), 1);
@@ -687,7 +692,7 @@ async fn a_debounce_waits_for_typing_to_pause() {
     app.take_redraw();
     pass(&mut app, 100).await;
     assert_eq!(shown(&app), ["bee"]);
-    assert!(app.filtering && !app.filter_unapplied());
+    assert!(app.filtering() && !app.filter_unapplied());
     assert!(app.take_redraw());
     assert_eq!(app.next_wake(), None);
 }
@@ -700,7 +705,7 @@ fn text_changed_by_a_paste_of_nothing_is_still_a_change() {
     // Pasting with nothing yanked only deletes what is selected.
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
     app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
-    assert_eq!((app.typed_filter(), app.filter_text()), ("bee", "bee"));
+    assert_eq!((app.typed(), app.filter_text()), (Some("bee"), "bee"));
     assert_eq!(shown(&app), ["bee"]);
 }
 
@@ -720,8 +725,8 @@ async fn a_reload_follows_the_applied_filter_and_keeps_the_typed_text() {
     finish_list(&mut app).await;
 
     assert_eq!(shown(&app), ["ant", "yak"]);
-    assert_eq!((app.typed_filter(), app.filter_text()), ("an", "a"));
-    assert!(app.filtering);
+    assert_eq!((app.typed(), app.filter_text()), (Some("an"), "a"));
+    assert!(app.filtering());
 }
 
 #[tokio::test(start_paused = true)]
@@ -744,7 +749,7 @@ async fn enter_and_escape_end_a_debounce_at_once() {
     press(&mut app, KeyCode::Char('='));
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Esc);
-    assert_eq!((app.filter_text(), app.typed_filter()), ("", ""));
+    assert_eq!((app.filter_text(), app.typed()), ("", None));
     assert_eq!(shown(&app).len(), 3);
     assert_eq!(app.next_wake(), None);
     pass(&mut app, 1000).await;
@@ -759,11 +764,10 @@ async fn leaving_a_view_drops_the_filter_waiting_to_apply() {
     );
     type_keys(&mut app, "=zz");
     app.open_view("other");
-    assert_eq!((app.filtering, app.filter_text()), (false, ""));
-    assert!(app.filter_typed_at.is_none());
+    // The wait is the prompt's, so it goes with it.
+    assert_eq!((app.typed(), app.filter_text()), (None, ""));
     app.go_back();
-    assert_eq!((app.filter_text(), app.typed_filter()), ("", ""));
-    assert!(app.filter_typed_at.is_none());
+    assert_eq!((app.typed(), app.filter_text()), (None, ""));
 }
 
 #[tokio::test]
@@ -779,7 +783,7 @@ async fn a_startup_filter_applies_at_once_in_every_mode() {
         app.load_view();
         wait_for_lists(&mut app).await;
         assert_eq!(shown(&app), ["bee"]);
-        assert!(!app.filter_unapplied());
+        assert_eq!(app.filter_text(), "be");
 
         // Which is what the single match's action goes by.
         let handoff = tempfile::NamedTempFile::new().unwrap();
@@ -901,7 +905,7 @@ fn opening_the_filter_prompt_keeps_the_cursor_in_place() {
 
     press(&mut app, KeyCode::Char('='));
 
-    assert!(app.filtering);
+    assert!(app.filtering());
     assert_eq!(app.view.items[app.list_selected()].id, "two");
 }
 
@@ -918,7 +922,7 @@ fn filter_preserves_text_on_second_key() {
     let key = KeyEvent::new(KeyCode::Char('='), crossterm::event::KeyModifiers::NONE);
     app.handle_key(key);
 
-    assert!(app.filtering, "should enter filtering mode");
+    assert!(app.filtering(), "should enter filtering mode");
     assert_eq!(
         app.filter_text(),
         "alpha",

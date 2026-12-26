@@ -170,7 +170,7 @@ async fn only_the_keys_it_shows_do_anything_from_the_short_help() {
     press(&mut app, KeyCode::Char('?'));
     press(&mut app, KeyCode::Char('/'));
     assert!(app.help().is_none());
-    assert!(app.searching);
+    assert!(app.searching());
     press(&mut app, KeyCode::Esc);
 
     press(&mut app, KeyCode::Char('?'));
@@ -202,7 +202,7 @@ async fn a_second_key_for_an_action_works_from_the_short_help() {
     press(&mut app, KeyCode::Char('?'));
     ctrl(&mut app, 'f');
     assert!(app.help().is_none());
-    assert!(app.searching);
+    assert!(app.searching());
 }
 
 #[tokio::test]
@@ -325,7 +325,7 @@ async fn only_the_closing_keys_close_the_error_log_and_none_quits() {
     ctrl(&mut app, 'j');
     assert_eq!(place_at(&app, 40, 12), place);
     assert!(app.menu().is_none() && app.help().is_none() && app.pending_spawn.is_none());
-    assert!(!app.filtering && !app.searching);
+    assert!(app.prompt.is_none());
     assert!(app.view.marked.is_empty());
     assert_eq!(app.list_selected(), cursor);
 

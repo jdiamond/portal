@@ -129,8 +129,7 @@ async fn refresh_with_a_filter_refreshes_only_matching_details_without_listing_a
     fetched(&temp);
     std::fs::write(temp.path().join("list"), "apple\nbanana\napricot\n").unwrap();
 
-    app.set_filter("ap");
-    app.apply_filter();
+    app.apply_filter("ap");
     app.handle_key(KeyEvent::from(KeyCode::Char('R')));
     finish_operations(&mut app).await;
 

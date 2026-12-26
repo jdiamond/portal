@@ -346,14 +346,14 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
             ])
         }
         Slot::Errors => errors(app)?,
-        Slot::Filter if app.filtering => Piece::prompt(slot, "Filter: "),
+        Slot::Filter if app.filtering() => Piece::prompt(slot, "Filter: "),
         Slot::Filter => {
             let filter = Some(app.filter_text()).filter(|text| !text.is_empty())?;
             Piece::text(slot, USEFUL, vec![Form::cut("Filter: ", filter)])
         }
         Slot::Search => {
             let label = format!("Search {}: ", app.search_direction.arrow());
-            if app.searching {
+            if app.searching() {
                 Piece::prompt(slot, label)
             } else {
                 let query = Some(app.search_text()).filter(|text| !text.is_empty())?;
@@ -378,7 +378,7 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
         }
         Slot::Hints => {
             // At a prompt the keys are text.
-            if app.filtering || app.searching {
+            if app.prompt().is_some() {
                 return None;
             }
             let hints: Vec<String> = app
@@ -403,7 +403,7 @@ fn errors(app: &App) -> Option<Piece> {
     let count = app.errors.len();
     let bare = Form::whole(format!("⚠ {count}"));
     // There the keys are text, and a message would crowd what is being typed.
-    if app.filtering || app.searching {
+    if app.prompt().is_some() {
         return Some(Piece::text(Slot::Errors, usize::MAX, vec![bare]));
     }
     // One line: what follows a newline would be cut off, hint and all.
@@ -453,7 +453,7 @@ fn title(app: &App, shown: usize) -> Vec<Form> {
     // Where the list command filters, there's nothing to count but what it
     // listed.
     let filter_var = app.view.filter_var();
-    let mut count = if filter_var.is_some() || !app.filtering && app.filter_text().is_empty() {
+    let mut count = if filter_var.is_some() || !app.filtering() && app.filter_text().is_empty() {
         total.to_string()
     } else {
         format!("{shown} / {total}")
@@ -610,12 +610,10 @@ fn draw_piece(frame: &mut Frame, line: Rect, app: &App, placed: &Placed) {
         height: 1,
         ..line
     };
-    if input.width > 0 {
-        let textarea = match placed.piece.slot {
-            Slot::Search => &app.search_textarea,
-            _ => &app.filter_textarea,
-        };
-        frame.render_widget(textarea, input);
+    if input.width > 0
+        && let Some(prompt) = app.prompt()
+    {
+        frame.render_widget(prompt.widget(), input);
     }
 }
 
@@ -970,8 +968,8 @@ mod tests {
         )
         .unwrap();
         let mut app = App::new(config, None, None);
-        app.filtering = true;
-        app.filter_textarea.insert_str("an");
+        app.set_filter("an");
+        app.open_filter_prompt();
         let bar = Bar {
             left: &[Slot::Title, Slot::Filter],
             right: &[Slot::Sort],

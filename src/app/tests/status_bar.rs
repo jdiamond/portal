@@ -86,7 +86,7 @@ async fn a_list_failing_at_the_filter_prompt_leaves_the_typing_alone() {
 
     unflag(&temp, "fail");
     type_keys(&mut app, "nt");
-    assert_eq!((app.filtering, app.typed_filter()), (true, "ant"));
+    assert_eq!((app.filtering(), app.typed()), (true, Some("ant")));
     listed(&mut app).await;
     assert_eq!(shown(&app), ["ant"]);
 
@@ -108,7 +108,7 @@ async fn a_reload_failing_at_the_search_prompt_leaves_the_typing_alone() {
     assert!(app.error_log().is_none());
     assert_eq!(app.errors.len(), 1);
     type_keys(&mut app, "be");
-    assert_eq!(app.search_textarea.lines()[0], "be");
+    assert_eq!(app.typed(), Some("be"));
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.current_item().unwrap().id, "bee");
     assert!(status_line(&mut app).contains('⚠'));
@@ -123,7 +123,7 @@ async fn a_reload_failing_at_the_search_prompt_leaves_the_typing_alone() {
 async fn a_list_that_cant_start_leaves_a_prompt_alone_too() {
     let (mut app, _temp) = filtering_app("", "", None);
     open(&mut app).await;
-    app.filtering = true;
+    app.open_filter_prompt();
     // Nothing can be started with a NUL in its environment.
     let rows = app.view.items.len();
     filter_by(&mut app, "a\0");
@@ -133,7 +133,7 @@ async fn a_list_that_cant_start_leaves_a_prompt_alone_too() {
     assert!(app.error_log().is_none());
     assert!(app.view.list_failed);
 
-    app.filtering = false;
+    app.prompt = None;
     filter_by(&mut app, "b\0");
     assert!(app.error_log().is_some());
 }
@@ -175,8 +175,7 @@ fn barred_app(settings: &str) -> App {
 #[test]
 fn the_warning_about_queued_actions_is_whole_at_40_columns() {
     let mut app = barred_app("");
-    app.set_filter(&"a long filter ".repeat(9));
-    app.set_applied_filter();
+    app.set_applied_filter(&"a long filter ".repeat(9));
     app.search_query = "something searched for".into();
     app.push_error("v".into(), "broke".into());
     app.notice = Some(("Copied".into(), Instant::now()));
@@ -227,19 +226,16 @@ fn errors_stay_at_the_right_edge_as_other_things_come_and_go() {
         |_| {},
         |app| app.view.operations_done_at = Some(SystemTime::now()),
         |app| app.notice = Some(("Copied".into(), Instant::now())),
-        |app| {
-            app.set_filter("abc");
-            app.set_applied_filter();
-        },
-        |app| app.filtering = true,
+        |app| app.set_applied_filter("abc"),
+        App::open_filter_prompt,
     ];
     for change in changes {
         change(&mut app);
         let line = status_line_at(&mut app, 80);
-        let shown = if app.filtering { "  ⚠ 1" } else { error };
+        let shown = if app.filtering() { "  ⚠ 1" } else { error };
         assert!(line.ends_with(shown), "{line}");
     }
-    app.filtering = false;
+    app.prompt = None;
     let line = status_line_at(&mut app, 80);
     assert!(
         line.starts_with("Filter: abc │ Copied │ ✓ Done │ "),
@@ -541,7 +537,7 @@ refresh = "list"
 #[tokio::test]
 async fn an_empty_view_whose_listing_failed_doesnt_say_it_found_nothing() {
     let (mut app, temp) = filtering_app("filter_debounce = 0", "", None);
-    app.filtering = true;
+    app.open_filter_prompt();
     flag(&temp, "fail");
     open(&mut app).await;
     let failed = screen(&mut app);
@@ -584,7 +580,7 @@ async fn a_view_says_what_empty_means_only_of_a_whole_unfiltered_list() {
     // The list command does the filtering here.
     let (mut app, temp) = filtering_app("filter_debounce = 0", "", None);
     app.view.empty = Some(MEANS.into());
-    app.filtering = true;
+    app.open_filter_prompt();
     flag(&temp, "hold");
     app.load_view();
     assert!(screen(&mut app).contains("Loading v..."));

@@ -779,13 +779,13 @@ async fn moving_searching_and_filtering_run_from_the_picker() {
     assert_eq!(current(&app), "beta");
 
     choose(&mut app, "search forward");
-    assert!(app.searching);
+    assert!(app.searching());
     type_keys(&mut app, "gam");
     press(&mut app, KeyCode::Enter);
     assert_eq!(current(&app), "gamma");
 
     choose(&mut app, "filter items");
-    assert!(app.filtering);
+    assert!(app.filtering());
     type_keys(&mut app, "bet");
     press(&mut app, KeyCode::Enter);
     assert_eq!(shown(&app), ["beta"]);

@@ -123,8 +123,7 @@ fn a_range_runs_from_the_last_row_toggled_in_the_order_shown() {
 fn a_range_under_a_filter_takes_only_the_rows_it_shows() {
     let (mut app, _temp) = selecting_app(&["ant-1", "bee", "ant-2", "cat", "ant-3"]);
     toggle(&mut app, &["ant-1"]);
-    app.filter_textarea = filter_input(&app.theme, "ant".into());
-    app.apply_filter();
+    app.apply_filter("ant");
     cursor_on(&mut app, "ant-3");
 
     press(&mut app, KeyCode::Char('X'));
@@ -142,8 +141,7 @@ fn a_range_with_nowhere_to_start_is_the_current_row() {
     // The row toggled is one the filter now hides.
     press(&mut app, KeyCode::Esc);
     toggle(&mut app, &["alpha"]);
-    app.filter_textarea = filter_input(&app.theme, "delta".into());
-    app.apply_filter();
+    app.apply_filter("delta");
     press(&mut app, KeyCode::Char('X'));
     assert_eq!(marked(&app), ["alpha", "delta"]);
 }
@@ -204,8 +202,7 @@ fn hidden_selected_rows_are_left_out_and_counted() {
         "v · 4 · 2 selected"
     );
 
-    app.filter_textarea = filter_input(&app.theme, "alpha".into());
-    app.apply_filter();
+    app.apply_filter("alpha");
     assert_eq!(
         ui::bar::view_title(&app, app.filtered_indices().len()),
         "v · 1 / 4 · 2 selected, 1 hidden"
@@ -215,8 +212,7 @@ fn hidden_selected_rows_are_left_out_and_counted() {
 
     // With all of them hidden, nothing runs: not even on the current row.
     app.pending_spawn = None;
-    app.filter_textarea = filter_input(&app.theme, "delta".into());
-    app.apply_filter();
+    app.apply_filter("delta");
     for key in ['u', 'b', 'd'] {
         app.notice = None;
         press(&mut app, KeyCode::Char(key));
@@ -237,8 +233,7 @@ fn hidden_selected_rows_are_left_out_and_counted() {
 fn clear_drops_the_selection_only_once_there_is_no_filter_or_search() {
     let (mut app, _temp) = selecting_app(&FOUR);
     toggle(&mut app, &["alpha"]);
-    app.filter_textarea = filter_input(&app.theme, "a".into());
-    app.apply_filter();
+    app.apply_filter("a");
     app.search_query = "br".into();
 
     press(&mut app, KeyCode::Esc);
@@ -317,8 +312,7 @@ fn the_question_counts_the_rows_and_they_stand_until_answered() {
 
     // Neither the selection, the filter, nor the order changes the rows.
     app.view.marked.clear();
-    app.filter_textarea = filter_input(&app.theme, "alpha".into());
-    app.apply_filter();
+    app.apply_filter("alpha");
     press(&mut app, KeyCode::Char('y'));
     assert_eq!(waiting(&app), ["charlie", "delta"]);
 }

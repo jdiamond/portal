@@ -172,8 +172,10 @@ mod tests {
     fn make_app(filtering: bool, filter: &str) -> App {
         let config = Config::from_str("[views.repos.list]\ncommand = \"true\"\n").unwrap();
         let mut app = App::new(config, None, None);
-        app.filtering = filtering;
         app.set_filter(filter);
+        if filtering {
+            app.open_filter_prompt();
+        }
         app
     }
 

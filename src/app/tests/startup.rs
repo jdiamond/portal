@@ -205,7 +205,7 @@ async fn a_view_can_disable_the_startup_shortcut_even_when_the_default_is_on() {
         assert!(app.running);
         assert!(!temp.path().join("handoff").exists());
         assert_eq!(app.filter_text(), "beta");
-        assert!(!app.filtering);
+        assert!(!app.filtering());
         assert_eq!(app.list_selected(), app.view.index_of("beta").unwrap());
     }
 }
@@ -267,7 +267,7 @@ async fn the_global_veto_ignores_every_views_startup_action() {
         assert!(app.running);
         assert!(!temp.path().join("handoff").exists());
         assert_eq!(app.filter_text(), "beta");
-        assert!(!app.filtering);
+        assert!(!app.filtering());
         assert_eq!(app.list_selected(), app.view.index_of("beta").unwrap());
     }
 }
@@ -287,7 +287,7 @@ async fn the_cli_flag_disables_startup_actions_but_keeps_the_filter() {
     assert!(app.running);
     assert!(!temp.path().join("handoff").exists());
     assert_eq!(app.filter_text(), "beta");
-    assert!(!app.filtering);
+    assert!(!app.filtering());
     assert_eq!(app.list_selected(), app.view.index_of("beta").unwrap());
 }
 
@@ -305,7 +305,7 @@ async fn a_confirmed_startup_action_does_not_run_or_open_the_question() {
         assert!(app.confirming().is_none());
         assert!(!temp.path().join("handoff").exists());
         assert_eq!(app.filter_text(), "beta");
-        assert!(!app.filtering);
+        assert!(!app.filtering());
         assert_eq!(app.list_selected(), app.view.index_of("beta").unwrap());
     }
 }
@@ -325,7 +325,7 @@ async fn a_non_handoff_startup_action_opens_the_tui() {
     assert!(app.pending_spawn.is_none());
     assert!(!temp.path().join("handoff").exists());
     assert_eq!(app.filter_text(), "beta");
-    assert!(!app.filtering);
+    assert!(!app.filtering());
     assert_eq!(app.list_selected(), app.view.index_of("beta").unwrap());
 }
 
@@ -361,8 +361,8 @@ async fn zero_or_several_startup_matches_open_the_tui_with_the_filter_applied() 
     assert!(app.running);
     assert_eq!(app.filtered_indices().len(), 2);
     assert_eq!(app.filter_text(), "a");
-    assert!(!app.filtering);
-    assert!(!app.searching);
+    assert!(!app.filtering());
+    assert!(!app.searching());
     assert_eq!(app.list_selected(), app.filtered_indices()[0]);
     assert!(!temp.path().join("handoff").exists());
 
@@ -378,8 +378,8 @@ async fn zero_or_several_startup_matches_open_the_tui_with_the_filter_applied() 
     assert!(app.running);
     assert!(app.filtered_indices().is_empty());
     assert_eq!(app.filter_text(), "zzz");
-    assert!(!app.filtering);
-    assert!(!app.searching);
+    assert!(!app.filtering());
+    assert!(!app.searching());
     assert!(!temp.path().join("handoff").exists());
 }
 
@@ -394,7 +394,7 @@ async fn filtering_later_never_runs_an_action() {
     finish_list(&mut app).await;
 
     app.handle_key(KeyEvent::from(KeyCode::Char('=')));
-    assert!(app.filtering);
+    assert!(app.filtering());
     for c in "beta".chars() {
         app.handle_key(KeyEvent::from(KeyCode::Char(c)));
     }
@@ -404,7 +404,7 @@ async fn filtering_later_never_runs_an_action() {
     assert!(!temp.path().join("handoff").exists());
 
     app.handle_key(KeyEvent::from(KeyCode::Enter));
-    assert!(!app.filtering);
+    assert!(!app.filtering());
     assert!(app.running);
     assert!(!temp.path().join("handoff").exists());
 }

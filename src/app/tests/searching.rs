@@ -130,8 +130,8 @@ async fn a_search_returns_to_the_row_selected_after_it_opened() {
 fn slash_starts_an_empty_incremental_search_without_narrowing_the_list() {
     let mut app = searchable_app(&["one", "two", "three", "four"]);
     press(&mut app, KeyCode::Char('/'));
-    assert!(app.searching);
-    assert_eq!(app.search_textarea.lines()[0], "");
+    assert!(app.searching());
+    assert_eq!(app.typed(), Some(""));
     assert_eq!(app.list_selected(), 0);
 
     type_keys(&mut app, "th");
@@ -145,13 +145,13 @@ fn slash_starts_an_empty_incremental_search_without_narrowing_the_list() {
     assert_eq!(shown(&app), ["one", "two", "three", "four"]);
 
     press(&mut app, KeyCode::Enter);
-    assert!(!app.searching);
+    assert!(!app.searching());
     assert_eq!(app.search_text(), "th");
     assert_eq!(app.list_selected(), 2);
 
     press(&mut app, KeyCode::Char('/'));
-    assert!(app.searching);
-    assert_eq!(app.search_textarea.lines()[0], "");
+    assert!(app.searching());
+    assert_eq!(app.typed(), Some(""));
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.search_text(), "");
 }
@@ -281,7 +281,7 @@ fn escape_cancels_the_search_prompt_without_changing_the_active_search() {
     assert_eq!((app.search_text(), app.list_selected()), ("th", 2));
     press(&mut app, KeyCode::Esc);
 
-    assert!(!app.searching);
+    assert!(!app.searching());
     assert_eq!((app.search_text(), app.list_selected()), ("t", 1));
 }
 

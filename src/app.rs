@@ -31,6 +31,7 @@ use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, Run
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
 use crate::popups::{Confirm, Popup, Popups};
 use crate::process::{self, Foreground};
+use crate::prompt::{Prompt, PromptOutcome, SearchStart};
 use crate::rows::Rows;
 use crate::search::SearchDirection;
 use crate::ui;
@@ -68,16 +69,6 @@ const CURSOR_REST: Duration = Duration::from_millis(150);
 const NOTICE_DURATION_MS: u64 = 3000;
 /// How long each step of the spinner lasts.
 const SPINNER_STEP_MS: u64 = 120;
-
-/// The active search before a prompt opened, restored when it is cancelled.
-struct SearchPromptState {
-    query: String,
-    /// The ID of the row the cursor was on, which a new list may move.
-    origin: Option<String>,
-    /// Whether the cursor was staying with that row.
-    held: bool,
-    direction: SearchDirection,
-}
 
 /// An action's command for one row, with what it makes stale in another view.
 type RowCommand = (workers::ActionTarget, Option<Invalidation>);
@@ -133,25 +124,18 @@ pub struct App {
     /// Where to return to, most recent last, and where `back` returned from.
     back: Vec<Location>,
     forward: Vec<Location>,
-    /// What has been typed at the filter prompt, which may not be in effect yet.
-    pub filter_textarea: ratatui_textarea::TextArea<'static>,
     /// The filter in effect, which is all that rows and actions follow.
     applied_filter: String,
     /// Whether Portal was started with a filter, which a single match may act on.
     startup_filter: bool,
-    /// When the typed filter last changed, while it waits out a debounce.
-    filter_typed_at: Option<tokio::time::Instant>,
     /// What the toggle chose for this session, over every setting.
     session_filter_on: Option<FilterOn>,
-    pub search_textarea: ratatui_textarea::TextArea<'static>,
     pub handoff_file: Option<PathBuf>,
     /// Where a copy action sends its text.
     clipboard: Box<dyn Clipboard>,
     /// The CLI's `--no-startup-actions`: never run an action at startup.
     no_startup_actions: bool,
     pub running: bool,
-    pub filtering: bool,
-    pub searching: bool,
     pub search_direction: SearchDirection,
     /// What is open over the list: help, the error log, a picker, a question.
     popups: Popups,
@@ -188,8 +172,8 @@ pub struct App {
     rows: Rows,
     /// The committed or being-previewed incremental search query.
     search_query: String,
-    /// What to restore when the search prompt is cancelled.
-    search_prompt: Option<SearchPromptState>,
+    /// The prompt being typed at, which holds what isn't in effect yet.
+    prompt: Option<Prompt>,
 }
 
 impl App {
@@ -222,8 +206,6 @@ impl App {
             .map(str::to_string)
             .or(initial_filter)
             .unwrap_or_default();
-        let filter_textarea = filter_input(&theme, applied_filter.clone());
-        let search_textarea = filter_input(&theme, String::new());
         Self {
             config,
             theme,
@@ -235,12 +217,9 @@ impl App {
             open_files: vec![open_file],
             back: Vec::new(),
             forward: Vec::new(),
-            filter_textarea,
             applied_filter,
             startup_filter,
-            filter_typed_at: None,
             session_filter_on: None,
-            search_textarea,
             handoff_file,
             clipboard: Box::new(SystemClipboard::default()),
             no_startup_actions: false,
@@ -255,8 +234,6 @@ impl App {
             drawn_bars: Vec::new(),
             queued_actions: Arc::default(),
             leave_warned: None,
-            filtering: false,
-            searching: false,
             search_direction: SearchDirection::Forward,
             errors: VecDeque::new(),
             pending_spawn: None,
@@ -265,7 +242,7 @@ impl App {
             fuzzy_buf: Vec::new(),
             rows: Rows::default(),
             search_query: String::new(),
-            search_prompt: None,
+            prompt: None,
         }
     }
 
@@ -281,9 +258,19 @@ impl App {
         &self.applied_filter
     }
 
-    /// What the filter prompt holds.
-    fn typed_filter(&self) -> &str {
-        self.filter_textarea.lines()[0].as_str()
+    /// The prompt that is open, if one is.
+    pub(crate) fn prompt(&self) -> Option<&Prompt> {
+        self.prompt.as_ref()
+    }
+
+    /// Whether the filter prompt is open.
+    pub(crate) fn filtering(&self) -> bool {
+        self.prompt().is_some_and(Prompt::is_filter)
+    }
+
+    /// Whether the search prompt is open.
+    pub(crate) fn searching(&self) -> bool {
+        self.prompt().is_some_and(|prompt| !prompt.is_filter())
     }
 
     /// When a typed filter applies: the session's toggle, else the view's
@@ -311,31 +298,24 @@ impl App {
         Duration::from_millis(milliseconds.unwrap_or(unset))
     }
 
-    /// Whether the prompt holds text that isn't in effect.
-    fn filter_unapplied(&self) -> bool {
-        self.typed_filter() != self.applied_filter
-    }
-
     /// The typed filter changed: apply it now, later, or leave it for `Enter`.
-    fn filter_edited(&mut self) {
-        self.filter_typed_at = None;
-        if self.filter_on() == FilterOn::Enter || !self.filter_unapplied() {
-            return;
-        }
-        if self.filter_debounce().is_zero() {
-            self.apply_filter();
-        } else {
-            self.filter_typed_at = Some(tokio::time::Instant::now());
+    fn filter_edited(&mut self, text: &str) {
+        let follows = self.filter_on() == FilterOn::Change && text != self.applied_filter;
+        if follows && self.filter_debounce().is_zero() {
+            self.apply_filter(text);
+        } else if let Some(prompt) = &mut self.prompt {
+            prompt.set_waiting(follows);
         }
     }
 
     /// Apply a filter whose debounce is over.
     fn apply_due_filter(&mut self) {
-        if self
-            .filter_typed_at
-            .is_some_and(|at| at.elapsed() >= self.filter_debounce())
+        let debounce = self.filter_debounce();
+        if let Some(prompt) = &self.prompt
+            && prompt.wait_left(debounce) == Some(Duration::ZERO)
         {
-            self.apply_filter();
+            let text = prompt.text().to_string();
+            self.apply_filter(&text);
         }
     }
 
@@ -571,8 +551,9 @@ impl App {
         {
             by(left);
         }
-        if let Some(at) = self.filter_typed_at {
-            by(self.filter_debounce().saturating_sub(at.elapsed()));
+        let debounce = self.filter_debounce();
+        if let Some(left) = self.prompt().and_then(|prompt| prompt.wait_left(debounce)) {
+            by(left);
         }
         soonest
     }
@@ -954,7 +935,7 @@ impl App {
     /// moment. At a prompt it would take the next key, so there the error only
     /// waits in the log.
     fn show_list_failure(&mut self) {
-        if !self.filtering && !self.searching {
+        if self.prompt.is_none() {
             self.open_errors();
         }
     }
@@ -1042,9 +1023,8 @@ impl App {
             self.rows.go_to(index);
             self.view.sought = None;
             // A search opened before the row was listed returns to it.
-            if let Some(saved) = &mut self.search_prompt {
-                saved.origin = Some(id);
-                saved.held = true;
+            if let Some(prompt) = &mut self.prompt {
+                prompt.start_from(id);
             }
         }
     }
@@ -1281,13 +1261,13 @@ impl App {
         SPINNER[(dur.as_millis() as u64 / SPINNER_STEP_MS) as usize % SPINNER.len()]
     }
 
-    /// Put the typed filter in effect, dropping any debounce. Every change to
-    /// the filter in effect on this view goes through here.
-    fn set_applied_filter(&mut self) {
-        self.filter_typed_at = None;
-        if self.filter_unapplied() {
-            self.applied_filter = self.typed_filter().to_string();
+    /// Put a filter in effect, dropping any debounce. Every change to the
+    /// filter in effect on this view goes through here.
+    fn set_applied_filter(&mut self, text: &str) {
+        if let Some(prompt) = &mut self.prompt {
+            prompt.set_waiting(false);
         }
+        self.applied_filter = text.to_string();
         // Where the list command filters, a new filter is a new list.
         if self.view.filter_var().is_some() {
             let filter = self.applied_filter.clone();
@@ -1309,9 +1289,9 @@ impl App {
         }
     }
 
-    /// Apply the typed filter, keeping the cursor's row if it still matches.
-    fn apply_filter(&mut self) {
-        self.set_applied_filter();
+    /// Apply a filter, keeping the cursor's row if it still matches.
+    fn apply_filter(&mut self, text: &str) {
+        self.set_applied_filter(text);
         if self.rows.current().is_none() {
             self.rows.go_to_top();
         }
@@ -1333,8 +1313,7 @@ impl App {
 
     fn clear_filter(&mut self) {
         let had_filter = !self.filter_text().is_empty();
-        self.filter_textarea = filter_input(&self.theme, String::new());
-        self.set_applied_filter();
+        self.set_applied_filter("");
         if had_filter && self.rows.current().is_some() {
             self.rows.hold();
         } else {
@@ -1403,36 +1382,34 @@ impl App {
 
     fn start_search(&mut self, direction: SearchDirection) {
         self.withdraw_leave_warning();
-        self.searching = true;
-        self.search_prompt = Some(SearchPromptState {
+        let start = SearchStart {
             query: self.search_query.clone(),
+            direction: self.search_direction,
             origin: self.current_item().map(|item| item.id.clone()),
             held: self.rows.is_held(),
-            direction: self.search_direction,
-        });
+        };
         self.search_direction = direction;
-        self.search_textarea = filter_input(&self.theme, String::new());
+        self.prompt = Some(Prompt::search(self.theme.style("status"), start));
     }
 
     /// Preview the typed search from where the prompt opened, without narrowing
     /// the list.
-    fn update_search_preview(&mut self) {
-        self.search_query = self.search_textarea.lines()[0].to_string();
-        self.search_from_origin();
+    fn update_search_preview(&mut self, text: String) {
+        self.search_query = text;
+        let Some(start) = self.prompt().and_then(Prompt::search_start) else {
+            return;
+        };
+        let (origin, held) = (self.shown_row(start.origin.as_deref()), start.held);
+        self.search_from_origin(origin, held);
     }
 
     /// Look for the search from where its prompt opened, and go back there if
     /// nothing matches. Returns whether something did.
-    fn search_from_origin(&mut self) -> bool {
-        let Some(saved) = self.search_prompt.as_ref() else {
-            return false;
-        };
-        let origin_held = saved.held;
-        let origin = self.shown_row(saved.origin.as_deref());
+    fn search_from_origin(&mut self, origin: Option<usize>, held: bool) -> bool {
         let from = origin.unwrap_or(self.rows.cursor());
         let found = self.look_for(from, true, self.search_direction);
         if !found {
-            self.return_to(origin, origin_held);
+            self.return_to(origin, held);
         }
         found
     }
@@ -1456,29 +1433,27 @@ impl App {
         }
     }
 
-    fn finish_search_prompt(&mut self) {
-        self.search_query = self.search_textarea.lines()[0].to_string();
+    fn finish_search_prompt(&mut self, text: String) {
+        let Some(start) = self.prompt.take().and_then(Prompt::into_search_start) else {
+            return;
+        };
+        self.search_query = text;
         // Rows may have come since the last key, and only now is it time to say
         // that there is no match.
-        let missed = !self.search_query.is_empty() && !self.search_from_origin();
-        self.searching = false;
-        self.search_prompt = None;
-        self.search_textarea = filter_input(&self.theme, String::new());
-        if missed {
+        let origin = self.shown_row(start.origin.as_deref());
+        if !self.search_query.is_empty() && !self.search_from_origin(origin, start.held) {
             self.say_no_match(self.search_direction);
         }
     }
 
     fn cancel_search_prompt(&mut self) {
-        self.searching = false;
-        let Some(saved) = self.search_prompt.take() else {
+        let Some(start) = self.prompt.take().and_then(Prompt::into_search_start) else {
             return;
         };
-        self.search_query = saved.query;
-        self.search_direction = saved.direction;
-        let origin = self.shown_row(saved.origin.as_deref());
-        self.return_to(origin, saved.held);
-        self.search_textarea = filter_input(&self.theme, String::new());
+        self.search_query = start.query;
+        self.search_direction = start.direction;
+        let origin = self.shown_row(start.origin.as_deref());
+        self.return_to(origin, start.held);
     }
 
     /// The first of the rows shown that matches the active search, looking from
@@ -1573,59 +1548,39 @@ impl App {
             return;
         }
 
-        if self.searching {
-            let text = matches!(key.code, KeyCode::Char(_))
-                && !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-            if key.code == KeyCode::Esc
-                || (!text
-                    && matches!(
-                        self.action_for(key),
-                        Some(Action::Clear | Action::ClearFilter | Action::ClearSearch)
-                    ))
-            {
-                self.cancel_search_prompt();
-            } else if key.code == KeyCode::Enter {
-                self.finish_search_prompt();
-            } else {
-                self.search_textarea.input(key);
-                self.update_search_preview();
-            }
-            return;
-        }
-
-        if self.filtering {
-            // Typed characters are text, so only other keys can cancel.
-            let text = matches!(key.code, KeyCode::Char(_))
-                && !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-            if !text
-                && matches!(
-                    self.action_for(key),
-                    Some(Action::Clear | Action::ClearFilter)
-                )
-            {
-                self.filtering = false;
-                self.clear_filter();
-            } else if key.code == KeyCode::Enter {
-                self.filtering = false;
-                self.apply_filter();
-            } else {
-                // The text is compared because `input` doesn't report every
-                // change, and so that moving the cursor restarts no debounce.
-                let before = self.typed_filter().to_string();
-                self.filter_textarea.input(key);
-                if self.typed_filter() != before {
-                    self.filter_edited();
-                }
-            }
+        if self.prompt.is_some() {
+            self.handle_prompt_key(key);
             return;
         }
 
         if let Some(action) = self.action_for(key) {
             self.dispatch_action(action);
+        }
+    }
+
+    /// Take a key while a prompt is open.
+    fn handle_prompt_key(&mut self, key: KeyEvent) {
+        let bound = self.action_for(key);
+        let Some(prompt) = &mut self.prompt else {
+            return;
+        };
+        let filter = prompt.is_filter();
+        // `Enter` and clearing close a filter prompt before the filter changes,
+        // so that a list which can't start may open the error log.
+        match prompt.key(key, bound) {
+            PromptOutcome::Cancelled if filter => {
+                self.prompt = None;
+                self.clear_filter();
+            }
+            PromptOutcome::Cancelled => self.cancel_search_prompt(),
+            PromptOutcome::Entered(text) if filter => {
+                self.prompt = None;
+                self.apply_filter(&text);
+            }
+            PromptOutcome::Entered(text) => self.finish_search_prompt(text),
+            PromptOutcome::Follow(text) if filter => self.filter_edited(&text),
+            PromptOutcome::Follow(text) => self.update_search_preview(text),
+            PromptOutcome::Stay => {}
         }
     }
 
@@ -1729,7 +1684,8 @@ impl App {
             Action::ShowErrors => self.open_errors(),
             Action::Filter => {
                 self.withdraw_leave_warning();
-                self.filtering = true;
+                let text = self.applied_filter.clone();
+                self.prompt = Some(Prompt::filter(self.theme.style("status"), text));
             }
             Action::ToggleFilterOn => self.toggle_filter_on(),
             Action::Search => self.start_search(SearchDirection::Forward),
@@ -2260,8 +2216,6 @@ impl App {
         }
         self.theme = Theme::resolve(&self.config.themes, name);
         self.theme_name = name.to_string();
-        self.filter_textarea.set_style(self.theme.style("status"));
-        self.search_textarea.set_style(self.theme.style("status"));
     }
 
     /// Show a view file's first visible view, loading the file the first time.
@@ -2404,8 +2358,7 @@ impl App {
                 .iter()
                 .find(|(var, _)| Some(var.as_str()) == self.view.filter_var());
             if let Some((_, filter)) = asked {
-                self.filter_textarea = filter_input(&self.theme, filter.clone());
-                self.apply_filter();
+                self.apply_filter(filter);
             }
             return;
         }
@@ -2526,15 +2479,10 @@ impl App {
         // whether the view was here before or has just been opened with it.
         let filter = self.view.filter_value().map_or(filter, str::to_string);
         // Text that never applied stays behind, with its debounce.
-        self.filtering = false;
-        self.filter_typed_at = None;
-        self.filter_textarea = filter_input(&self.theme, filter.clone());
+        self.prompt = None;
         self.applied_filter = filter;
         self.search_query = search;
         self.search_direction = search_direction;
-        self.searching = false;
-        self.search_prompt = None;
-        self.search_textarea = filter_input(&self.theme, String::new());
         self.rows.forget_cursor();
         if self.view.status_tx.is_none() {
             self.load_view();
@@ -2880,14 +2828,6 @@ impl OpenFile {
     fn first_visible(&self) -> Option<&ViewConfig> {
         self.views.iter().find(|view| !view.hidden)
     }
-}
-
-/// The filter's input, ready to type at the end of `text`.
-fn filter_input(theme: &Theme, text: String) -> ratatui_textarea::TextArea<'static> {
-    let mut input = ratatui_textarea::TextArea::new(vec![text]);
-    input.set_style(theme.style("status"));
-    input.move_cursor(ratatui_textarea::CursorMove::End);
-    input
 }
 
 /// The keys in effect for a view: its own take precedence over global ones.

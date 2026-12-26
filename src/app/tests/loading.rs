@@ -982,7 +982,7 @@ async fn escape_keeps_the_cursor_on_a_match_of_a_list_not_ended() {
             press(&mut app, KeyCode::Enter);
         } else {
             // As the end of the debounce does.
-            app.apply_filter();
+            app.apply_filter("x");
         }
         read_ahead(&mut app).await;
         assert!(app.view.listing && cursor(&app) == "11", "{enter}");
@@ -1157,7 +1157,7 @@ async fn escape_at_a_prompt_leaves_the_loading_alone() {
     loaded(&mut app, 10).await;
     type_keys(&mut app, "/5");
     press(&mut app, KeyCode::Esc);
-    assert!(!app.searching && app.loading());
+    assert!(!app.searching() && app.loading());
 }
 
 #[tokio::test]

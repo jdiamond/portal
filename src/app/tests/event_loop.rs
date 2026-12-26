@@ -44,7 +44,7 @@ fn a_message_beside_a_prompt_asks_for_a_redraw_when_it_goes() {
     app.notice = Some(("Refreshing".into(), Instant::now()));
     app.take_redraw();
 
-    app.filtering = true;
+    app.open_filter_prompt();
     assert!(app.take_redraw(), "the prompt opened");
     app.notice = None;
     assert!(app.take_redraw(), "the message was beside it");
