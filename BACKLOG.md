@@ -365,9 +365,6 @@ place by owning state and rules, and none is given `&mut App`. The aim is parts
 that can be read and reviewed alone; the total hardly shrinks. In order, each step
 its own change that leaves everything working:
 
-2. **`wait-to-relist`**: when an action with `refresh = "list"` ends off screen, its
-   view lists again once it's shown, not at once, as `invalidates` does already.
-   That is one rule in place of two, and no command runs for what nobody sees.
 3. **`commands.rs` and `terminal.rs`**: working out command text for rows, running
    it in the foreground, and opening and closing the terminal need almost nothing
    of `App`. Errors come back in the result.
@@ -899,6 +896,10 @@ for each view that sends copies of its rows.
   it takes over the old one's running actions. Keeping the old copy beside it
   would have made two views with one location, and showing the old copy again
   would have meant resetting all that a new one starts with
+- `wait-to-relist` — a step of `decompose-app`: an action with `refresh = "list"`
+  that ends off screen lists its view again when it's shown, not at once, as
+  `invalidates` already did. One rule in place of two, and no command runs for
+  what nobody sees. The old rows show until the new list takes their place
 
 ## Rejected (don't re-litigate)
 

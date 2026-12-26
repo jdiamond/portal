@@ -1116,9 +1116,9 @@ impl App {
         }
     }
 
-    /// Ask every view what its commands sent. Changes to rows, and asking to be
-    /// listed again, matter here only from the view on screen. From the others
-    /// comes what counts wherever it happened, and they list again at once.
+    /// Ask every view what its commands sent. Changes to rows matter here only
+    /// from the view on screen. From the others comes what counts wherever it
+    /// happened, and one that asks to be listed again is once it's shown.
     fn take_updates(&mut self) -> UpdateOutcome {
         let mut outcome = self.view.take_updates();
         for view in &mut self.other_views {
@@ -1136,11 +1136,7 @@ impl App {
             outcome.list_failed |= list_failed;
             outcome.errors.extend(errors);
             outcome.invalidations.extend(invalidations);
-            if reload && let Err(error) = view.start_listing() {
-                outcome
-                    .errors
-                    .push((view.config.name.clone(), error.to_string()));
-            }
+            view.reload_on_return |= reload;
         }
         outcome
     }

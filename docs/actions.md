@@ -55,7 +55,7 @@ handoff, which runs where your shell is.
 | `foreground_pause = true` | Wait for `Enter` before returning from a [foreground](#shell-modes) command (default `false`) |
 | `background_limit` | How many of the action's commands run at once in the background (default `1`, as with `xargs`, which is safe whatever the command does; never `0`). The limit holds however many times the action is run, for as long as Portal runs. With `1`, one run's rows go in the order listed |
 | `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](using-portal.md#selecting-rows); or `"matching"`, every row the filter leaves, once [the whole list](writing-views.md#refreshing) is there. A handoff takes only `"current"` |
-| `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on |
+| `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on. If you've left the view by then, it runs when the view is next shown |
 | `refresh = "details"` | Run details for the items it ran on |
 | `refresh = false` | Refresh nothing (default) |
 | `invalidates` | Make rows of another view stale; see [below](#invalidating-another-view) |

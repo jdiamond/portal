@@ -143,8 +143,8 @@ pub struct View {
     /// The row to put the cursor on once the list has it. Dropped when the
     /// list has ended.
     pub(crate) sought: Option<Sought>,
-    /// Something done in another view changed what it lists, so the list command is to
-    /// run again when it's next on screen.
+    /// An action changed what it lists while it was off screen, its own or
+    /// another view's, so the list command is to run again when it's next shown.
     pub(crate) reload_on_return: bool,
     /// Where the user was when they last left.
     pub(crate) place: Place,

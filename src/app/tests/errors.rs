@@ -198,7 +198,7 @@ async fn a_reload_that_cant_start_is_told_after_the_action_that_asked_for_it() {
 }
 
 #[tokio::test]
-async fn another_views_reload_is_told_with_the_rest_of_what_it_says() {
+async fn another_views_reload_waits_while_the_rest_of_what_it_says_is_told() {
     let config = Config::with_views("", &[("v", "[list]\ncommand = \"true\"\n")]).unwrap();
     let mut app = App::new(config, None, None);
     for (name, reload) in [("first", true), ("second", false)] {
@@ -209,11 +209,10 @@ async fn another_views_reload_is_told_with_the_rest_of_what_it_says() {
 
     app.drain_status();
 
-    let start = "starting the view list command";
-    assert_eq!(
-        names(&app),
-        [("action", "no"), ("first", start), ("action", "no")]
-    );
+    // Its list command would fail to start, had it been tried.
+    assert_eq!(names(&app), [("action", "no"), ("action", "no")]);
+    assert!(app.other_views[0].reload_on_return);
+    assert!(!app.other_views[1].reload_on_return);
 }
 
 #[tokio::test]

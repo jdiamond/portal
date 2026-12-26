@@ -335,6 +335,10 @@ Running actions carry on. A
 it has been read as far as the cursor and any selected rows were, and a few
 screens more.
 
+An action that changes the list of a view you've left, with `refresh = "list"` or
+with [`invalidates`](actions.md#invalidating-another-view) and no `item`,
+reloads it when it's next shown, and runs nothing for it before then.
+
 Until a list has ended without failing, its rows may be only part of it. The
 title says so with a `+`, as `12+`, and an action with `run_on = "matching"`
 doesn't run. This is so while a view is first being listed or a new filter or

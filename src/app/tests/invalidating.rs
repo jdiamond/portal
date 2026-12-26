@@ -276,6 +276,56 @@ async fn a_failed_action_still_lists_again_and_says_what_went_wrong() {
 }
 
 #[tokio::test]
+async fn an_action_that_ends_off_screen_lists_its_view_again_once_it_is_shown() {
+    let temp = tempfile::tempdir().unwrap();
+    let runs_log = temp.path().join("runs").display().to_string();
+    let config = Config::with_views(
+        r#"
+[keybindings]
+"[" = "back"
+"#,
+        &[
+            (
+                "files",
+                &format!(
+                    r#"
+[list]
+command = "echo run >> '{runs_log}'; echo one"
+[actions]
+touch = {{ run = "true", mode = "background", refresh = "list" }}
+away = {{ view = "other" }}
+[keybindings]
+"x" = "touch"
+"g" = "away"
+"#
+                ),
+            ),
+            ("other", "[list]\ncommand = \"true\""),
+        ],
+    )
+    .unwrap();
+    let mut app = App::new(config, None, None);
+    finish_list(&mut app).await;
+    // Two actions, each of which asks for the list again.
+    press_all(&mut app, &[KeyCode::Char('x'), KeyCode::Char('x')]);
+    press(&mut app, KeyCode::Char('g'));
+
+    drain_until(&mut app, |app| app.unfinished_actions() == 0).await;
+    wait_for_lists(&mut app).await;
+
+    let files = &app.other_views[0];
+    assert!(!files.listing, "not while it's out of sight");
+    assert_eq!(runs(&temp), 1);
+
+    press(&mut app, KeyCode::Char('['));
+    assert!(app.view.listing);
+    assert_eq!(app.view.items.len(), 1, "the old rows show meanwhile");
+    wait_for_lists(&mut app).await;
+
+    assert_eq!(runs(&temp), 2, "once, however many actions ended");
+}
+
+#[tokio::test]
 async fn rows_made_stale_stay_so_when_the_same_news_lists_the_view_again() {
     let mut app = App::new(
         Config::with_views(INVALIDATING.0, INVALIDATING.1).unwrap(),
