@@ -172,32 +172,87 @@ stays a list) or as the text a command sees, and what an expression sees when
 there is no current item (`item` is `null` now, and an expression that reads it
 isn't run).
 
-### switch-var — An action that changes one of the view's vars
+### set-action — An action that changes what a view shows
 
-An action, so that it can have a key and is in the action picker, that moves a var
-to the next of a few values and lists again: files, directories, or both; hidden
-files or not; local branches or all. The list command reads the var, so Portal
-knows nothing of what it means. A sort with `vars` can do this now, but then it
-isn't a sort, and takes the place of one. One way to write it:
+An action, so that it can have a key and is in the action picker, that sets any
+of a view's vars, its sort, and the columns it shows. It is applied once and
+isn't a mode: what it doesn't mention stays as it is, and changing the sort
+afterwards is only that. A changed var lists again: files, directories, or both;
+hidden files or not; local branches or all. The list command reads the var, so
+Portal knows nothing of what it means. A sort with `vars` can do this now, but
+then it isn't a sort, and takes the place of one.
 
 ```toml
 [actions]
-show = { switch = "show", values = ["all", "files", "dirs"], help = "Files, directories, or both" }
+compact = { set = { columns = ["name", "branch"] }, help = "Just the branch" }
+files = { set = { vars = { show = "files" } }, help = "Only files" }
 ```
 
-Much is there already: rows listed for other vars are `outdated` and listed
-again (see `list-sort` under Done).
+Columns need names for this, which would also let `config.toml` change one
+without a copy of them all. Hiding a column saves room, not work: the details
+command still runs whole.
+
+Much is there already for vars: rows listed for other vars are `outdated` and
+listed again (see `list-sort` under Done).
 
 To decide:
 
+- How one key moves to the next of a few values, since `set` always sets the same
+  one: something like `values = ["all", "files", "dirs"]`, or left to `presets`.
+- How to get back to what the view started with.
 - How the value in effect is shown, since rows alone may not tell. The title bar
   is the likely place.
 - Whether history and views gone to get the value, as they do what a view was
   opened with, or not, as with a sort's vars.
 - What a sort that sets the same var does. Refusing it at load is simplest, as for
   `filter_var`.
-- Whether to pick a value from a list too, as `S` does for sorts, or only go to
-  the next.
+
+### presets — Name what a `set` action sets
+
+After `set-action`, once a view repeats the same `set` or wants to cycle through a
+few. A preset is a `set` with a name, and takes the same keys:
+
+```toml
+[presets.attention]
+label = "Needs attention"
+columns = ["name", "dirty", "ahead"]
+sort = "name"
+
+[actions]
+attention = { set = { preset = "attention" } }
+both = { set = { preset = "attention", vars = { show = "files" } } }
+```
+
+The preset is applied first, and what is written beside it wins. A preset can't
+name another, so that reading one says all it does. Names allow a key for the
+next one, in the order they are written, a `default_preset`, and overriding one
+in `config.toml`. This is instead of a second view file that repeats most of the
+first.
+
+A picker comes last, when some view has enough presets that the action picker
+isn't enough. It would offer the view's defaults too, and mark the last preset
+applied only while everything it set still holds.
+
+Showing only the rows whose details say something, such as repositories with
+changes, is not part of this: details load for the rows on screen, and it would
+need them for every row.
+
+### column-fit — Leave out columns by the terminal's width
+
+A narrow terminal leaves out the columns on the right, whichever they are. Let a
+column say how wide the terminal must be to show it, so that the least important
+go first and come back when it is resized:
+
+```toml
+[[table.columns]]
+header = "Stash"
+min_terminal_width = 100
+```
+
+This is apart from `set-action` and `presets`: those choose the columns, and the
+width decides which of them fit, so resizing never undoes a choice. A column
+shown only *below* some width would allow a shorter form of others; wait for a
+view that wants it.
 
 ### steady-rows — Don't move rows while a view first loads
 
@@ -278,14 +333,6 @@ them once. Don't build this for the title alone.
 
 Labels such as "search", "filter", and the hints are English in the code. Not
 needed yet; worth knowing before more text is added.
-
-### toggle-columns — Show and hide columns
-
-An unbound action (no default key) exposed through the action picker's **View**
-tab (see `action-picker-tabs`) that shows or hides a column for the view on
-screen, for the session, so a wide view can be narrowed to what you are looking
-at. It needs a way to name the column: a menu of the view's columns, or one
-action per column.
 
 ### narrow-terminals — Handle terminals too narrow to use
 
