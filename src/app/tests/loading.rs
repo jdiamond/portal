@@ -856,7 +856,7 @@ seq 9"#;
             press(&mut app, KeyCode::Esc);
             app.drain_status();
             // The rows are all there were, but for another filter.
-            assert_eq!(counts_of(&app), "9 outdated");
+            assert_eq!(counts_of(&app), "outdated │ 9");
             assert!(
                 !app.lists.shown().view().listing
                     && app.lists.shown().view().whole

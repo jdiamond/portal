@@ -174,7 +174,8 @@ the view's label, and what the view was opened with. The status bar, the bottom
 line, has on its left the filter, the search, messages, and what Portal is
 doing, and on its right the last error, as
 `⚠ portal: exited with 1 (2 total) · e to show`, then how many rows are
-[selected](#selecting-rows), and at the end where you are in the list.
+[selected](#selecting-rows), then `outdated` while the rows were listed for
+other vars than those in effect, and at the end where you are in the list.
 
 That position is as `168 of 257`: the current row's place among the rows shown,
 which with a filter are those it leaves, and how many those are. While Portal
@@ -182,8 +183,7 @@ filters the rows, it also says how many there are in all, as
 `3 of 12 · 32 total`, or `0 · 32 total` when nothing matches. An empty list is
 `0`, and with no rows while the list is loading it says nothing. A `+` follows
 each count for as long as there may be
-[more of the list](writing-views.md#refreshing) to come. It ends in `outdated`
-while the rows were listed for other vars than those in effect.
+[more of the list](writing-views.md#refreshing) to come.
 
 A dim line of hints shows what you can press, in whatever room the status bar
 has left. It reads your keys, so a rebound key shows as rebound. Hints that don't
@@ -203,15 +203,15 @@ When not everything fits, what matters least gives way first, shortening with
    filter or search it is only `⚠ 2`, since `e` is text there.
 4. How many rows are selected, which says that an action may run on more than
    the current one. It leaves out how many are hidden before it goes.
-5. The filter and search in effect. A long one keeps 20 columns before what is
+5. `outdated`, which warns that the rows are not those of the vars in effect.
+6. The filter and search in effect. A long one keeps 20 columns before what is
    below takes any.
-6. Loading, operations in progress, `✓ Done`, and sorting.
-7. The title and the sort. The title loses the start of what the view was opened
+7. Loading, operations in progress, `✓ Done`, and sorting.
+8. The title and the sort. The title loses the start of what the view was opened
    with, then the end of its label. A long one keeps 20 columns before the sort
    takes any.
-8. The position, which is never cut. It leaves out the total first, and then the
-   numbers, so that `outdated` alone is what's left of it.
-9. Hints.
+9. The position, which is never cut. It leaves out the total before it goes.
+10. Hints.
 
 `✓ Done` follows the background actions and details commands that ran together,
 from when the view had none running until it has none again, and only if all of

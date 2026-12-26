@@ -934,10 +934,11 @@ for each view that sends copies of its rows.
   for `with`. A list that is set has one entry, or none when set to nothing
 - `status-counts` — the counts, `outdated`, and how many rows are selected left
   the title, which is the view's label and what it was opened with, for the right
-  end of the status bar: `3 of 12 · 32 total outdated`, the total only while
-  Portal filters. The selected rows are a piece of their own that stays longer
-  than the position. Counts beside the filter, as `Filter: abc (12 of 32)`, were
-  turned down: two pieces saying `x of y` would mean different things
+  end of the status bar: `5 selected │ outdated │ 3 of 12 · 32 total`, the total
+  only while Portal filters. The selected rows and `outdated` are pieces of their
+  own that stay longer than the filter and the position, and `outdated` isn't
+  dimmed, being a warning. Counts beside the filter, as `Filter: abc (12 of 32)`,
+  were turned down: two pieces saying `x of y` would mean different things
 - `open-lists` — a step of `decompose-app`: `OpenLists` in `src/open_lists.rs`
   owns the view on screen, the others, the view files read, and `back` and
   `forward`, so the rules of opening, returning to, and letting go of views are

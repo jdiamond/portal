@@ -24,6 +24,8 @@ pub(crate) enum Slot {
     /// How many rows are selected, which says an action may run on more than
     /// the current one.
     Selected,
+    /// That the rows were listed for other vars than those in effect.
+    Outdated,
     Filter,
     Search,
     /// Loading, operations in progress, or done.
@@ -31,8 +33,7 @@ pub(crate) enum Slot {
     Sorting,
     Title,
     Sort,
-    /// Which of the rows shown the cursor is on, how many there are, and
-    /// whether they're outdated.
+    /// Which of the rows shown the cursor is on, and how many there are.
     Position,
     Hints,
 }
@@ -60,7 +61,7 @@ const STATUS_BAR: Bar = Bar {
         Slot::Sorting,
         Slot::Hints,
     ],
-    right: &[Slot::Errors, Slot::Selected, Slot::Position],
+    right: &[Slot::Errors, Slot::Selected, Slot::Outdated, Slot::Position],
 };
 
 /// The fewest cells between two pieces, which is what a separator takes.
@@ -359,6 +360,12 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
             forms.push(Form::whole(format!("{selected} selected")));
             all(forms)
         }
+        Slot::Outdated => {
+            if !app.lists.shown().view().outdated() || none_yet(app) {
+                return None;
+            }
+            all(vec![Form::whole("outdated")])
+        }
         Slot::Title => Piece::text(slot, USEFUL, title(app)),
         Slot::Sort => all(vec![Form::cut(
             "sort: ",
@@ -436,39 +443,36 @@ fn more(app: &App) -> &'static str {
     }
 }
 
-/// Where the cursor is among the rows shown, how many rows there are in all
-/// where the filter leaves some out, and whether they're outdated. Without room
-/// the total goes first, and `outdated`, which is a warning, outlasts the rest.
+/// Whether rows are on their way and none shows yet, so that there is nothing
+/// to say of them: the loading message is there.
+fn none_yet(app: &App) -> bool {
+    let list = app.lists.shown();
+    list.filtered_indices().is_empty() && list.loading()
+}
+
+/// Where the cursor is among the rows shown, and how many rows there are in all
+/// where the filter leaves some out, which goes first without room.
 fn position(app: &App) -> Option<Vec<Form>> {
+    if none_yet(app) {
+        return None;
+    }
     let list = app.lists.shown();
     let view = list.view();
     let shown = list.filtered_indices().len();
-    // While rows are on their way, none isn't known yet, and the loading
-    // message is there.
-    if shown == 0 && list.loading() {
-        return None;
-    }
     let more = more(app);
     let place = if shown == 0 {
         format!("0{more}")
     } else {
         format!("{}{more}", crate::ui::place(list.current_row()? + 1, shown))
     };
-    let outdated = view.outdated();
-    let warning = if outdated { " outdated" } else { "" };
     let mut forms = Vec::new();
     // Where the list command filters, there's nothing to count but what it
     // listed.
     if !list.filter_text().is_empty() && view.filter_var().is_none() && !view.items.is_empty() {
         let total = view.items.len();
-        forms.push(Form::whole(format!(
-            "{place} · {total}{more} total{warning}"
-        )));
+        forms.push(Form::whole(format!("{place} · {total}{more} total")));
     }
-    forms.push(Form::whole(format!("{place}{warning}")));
-    if outdated {
-        forms.push(Form::whole("outdated"));
-    }
+    forms.push(Form::whole(place));
     Some(forms)
 }
 
@@ -612,8 +616,8 @@ fn draw_piece(frame: &mut Frame, line: Rect, app: &App, placed: &Placed) {
     }
 }
 
-/// What the status bar says besides the filter, search, selection, position, and
-/// hints: each piece's preferred words, in the order shown.
+/// What the status bar says besides the filter, search, selection, `outdated`,
+/// position, and hints: each piece's preferred words, in the order shown.
 #[cfg(test)]
 pub(crate) fn messages(app: &App) -> Vec<String> {
     let slots = [STATUS_BAR.left, STATUS_BAR.right].concat();
@@ -622,7 +626,12 @@ pub(crate) fn messages(app: &App) -> Vec<String> {
         .filter(|p| {
             !matches!(
                 p.slot,
-                Slot::Filter | Slot::Search | Slot::Selected | Slot::Position | Slot::Hints
+                Slot::Filter
+                    | Slot::Search
+                    | Slot::Selected
+                    | Slot::Outdated
+                    | Slot::Position
+                    | Slot::Hints
             )
         })
         .filter_map(|p| p.within(usize::MAX).map(|(_, text)| text))
@@ -1063,15 +1072,16 @@ mod tests {
     }
 
     #[test]
-    fn outdated_rows_are_said_to_be_so_at_the_very_end_of_the_position() {
+    fn outdated_is_a_piece_of_its_own_for_as_long_as_the_rows_are() {
         let mut app = thirty_two();
+        assert_eq!(words(&app, Slot::Outdated), None);
         outdate(&mut app);
-        assert_eq!(position(&app), "1 of 32 outdated");
-        filter(&mut app, "abc");
-        app.put_cursor(2);
-        assert_eq!(position(&app), "3 of 12 · 32 total outdated");
+        assert_eq!(words(&app, Slot::Outdated).unwrap(), "outdated");
+        assert_eq!(position(&app), "1 of 32");
         filter(&mut app, "qqq");
-        assert_eq!(position(&app), "0 · 32 total outdated");
+        assert_eq!(words(&app, Slot::Outdated).unwrap(), "outdated");
+        assert_eq!(position(&app), "0 · 32 total");
+        assert_eq!(class(Slot::Outdated), "status");
     }
 
     #[test]
@@ -1087,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn the_position_gives_up_the_total_first_and_outdated_last() {
+    fn the_position_gives_up_the_total_first() {
         let mut app = thirty_two();
         filter(&mut app, "abc");
         app.put_cursor(2);
@@ -1099,11 +1109,6 @@ mod tests {
         assert_eq!(at(&app, 18), says("3 of 12 · 32 total"));
         assert_eq!(at(&app, 17), says("3 of 12"));
         assert_eq!(at(&app, 6), None);
-        outdate(&mut app);
-        assert_eq!(at(&app, 27), says("3 of 12 · 32 total outdated"));
-        assert_eq!(at(&app, 26), says("3 of 12 outdated"));
-        assert_eq!(at(&app, 15), says("outdated"));
-        assert_eq!(at(&app, 7), None);
     }
 
     #[test]
@@ -1146,14 +1151,23 @@ mod tests {
         // The selection says an action may run on more than the current row, so
         // it outlasts the filter and the position.
         assert_eq!(status(&app, 40), "  ⚠ x · e to show │ 5 selected, 2 hidden");
+    }
+
+    #[test]
+    fn outdated_stays_on_the_status_bar_where_the_position_goes() {
+        let mut app = thirty_two();
+        filter(&mut app, "abc");
+        app.put_cursor(2);
         outdate(&mut app);
+        select(&mut app, &["abc-00"]);
+
         assert_eq!(
             status(&app, 80),
-            "Filter: abc        ⚠ x: no · e to show │ 5 selected, 2 hidden │ 3 of 12 outdated"
+            "Filter: abc │ q quit                  1 selected │ outdated │ 3 of 12 · 32 total"
         );
-        app.errors.clear();
-        assert_eq!(status(&app, 40), "Filter: abc         5 selected, 2 hidden");
-        app.lists.shown_mut().view_mut().marked.clear();
-        assert_eq!(status(&app, 40), "Filter: abc │ q quit    3 of 12 outdated");
+        assert_eq!(status(&app, 40), "Filter: abc        1 selected │ outdated");
+        // Saying how many are hidden too leaves no room for the filter.
+        select(&mut app, &["xyz-12"]);
+        assert_eq!(status(&app, 40), "q quit   2 selected, 1 hidden │ outdated");
     }
 }

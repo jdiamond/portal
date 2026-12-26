@@ -87,7 +87,7 @@ async fn a_list_failing_at_the_filter_prompt_leaves_the_typing_alone() {
     assert!(app.error_log().is_none(), "no popup to take the next key");
     assert_eq!(app.errors.len(), 1);
     let line = status_line(&mut app);
-    // The rows are those from before, and saying so outlasts their numbers.
+    // The rows are those from before, and saying so takes the position's room.
     assert_eq!(line, "Filter: a                 ⚠ 1 │ outdated");
 
     unflag(&temp, "fail");

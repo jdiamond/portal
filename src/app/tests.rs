@@ -687,16 +687,17 @@ fn sort_by(app: &mut App, name: &str) {
         .apply_sort(Some(sort.expect("there is such a sort")));
 }
 
-/// What the status bar counts: the selected rows, and then the rows shown,
-/// without the cursor's place among them.
+/// What the status bar says of the rows: how many are selected, whether they're
+/// outdated, and then those shown, without the cursor's place among them.
 fn counts_of(app: &App) -> String {
     use ui::bar::{Slot, words};
     let position = words(app, Slot::Position).map(|position| match position.split_once(" of ") {
         Some((_, counts)) => counts.to_string(),
         None => position,
     });
-    let counts: Vec<String> = words(app, Slot::Selected)
+    let counts: Vec<String> = [Slot::Selected, Slot::Outdated]
         .into_iter()
+        .filter_map(|slot| words(app, slot))
         .chain(position)
         .collect();
     counts.join(" │ ")

@@ -175,7 +175,8 @@ are in [`config/themes/`](../config/themes/).
 
 The title bar, the top line, says what the view is, and what it was opened
 with, with the sort in use on the right, or nothing there when unsorted. A view
-sets its own words with `label`, and a sort with its own `label`. Without one, the name is shown:
+sets its own words with `label`, and a sort with its own `label`. Without one,
+the name is shown:
 
 ```toml
 label = "Repositories"

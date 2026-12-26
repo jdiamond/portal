@@ -423,7 +423,7 @@ async fn an_action_on_matching_rows_waits_for_the_filters_own() {
 
     // The old rows are still there, and can be used one by one.
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
-    assert_eq!(counts_of(&app), "1 selected │ 3 outdated");
+    assert_eq!(counts_of(&app), "1 selected │ outdated │ 3");
     run_named(&mut app, "each");
     assert_eq!(app.notice.as_ref().unwrap().0, ROWS_OUTDATED);
     assert!(app.lists.shown().view().actions_running.is_empty());

@@ -762,7 +762,7 @@ async fn rows_listed_for_other_vars_are_outdated_until_replaced() {
     sort_by(&mut app, "down");
 
     assert_eq!(shown(&app), ["bee", "ant", "cat"]);
-    assert_eq!(counts_of(&app), "3 outdated");
+    assert_eq!(counts_of(&app), "outdated │ 3");
     run_named(&mut app, "each");
     assert_eq!(app.notice.as_ref().unwrap().0, ROWS_OUTDATED);
     assert!(app.lists.shown().view().actions_running.is_empty());
@@ -783,7 +783,7 @@ async fn rows_listed_for_other_vars_are_outdated_until_replaced() {
     flag(&temp, "hold");
     sort_by(&mut app, "name");
     assert_eq!(shown(&app), ["ant", "bee", "cat"]);
-    assert_eq!(counts_of(&app), "3 outdated");
+    assert_eq!(counts_of(&app), "outdated │ 3");
     unflag(&temp, "hold");
     listed(&mut app).await;
     assert_eq!(counts_of(&app), "3");
@@ -798,7 +798,7 @@ async fn a_failed_listing_leaves_a_vars_sort_outdated() {
     listed(&mut app).await;
 
     assert_eq!(shown(&app), ["bee", "ant", "cat"]);
-    assert_eq!(counts_of(&app), "3 outdated");
+    assert_eq!(counts_of(&app), "outdated │ 3");
     assert!(app.errors[0].1.contains("broke"));
     run_named(&mut app, "each");
     assert!(app.lists.shown().view().actions_running.is_empty());
