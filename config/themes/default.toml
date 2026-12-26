@@ -15,8 +15,8 @@
 label = "Default"
 
 [themes.default.classes]
-# The screen. Unset, it's whatever your terminal uses.
-# body = "white on black"
+# The screen. Empty, it's whatever your terminal uses; try "white on black".
+body = ""
 
 # What Portal draws itself.
 # A background only, so each cell keeps its own color. Try "black on cyan bold"

@@ -105,6 +105,14 @@ impl Element {
         })
     }
 
+    /// The class, where it is written as text and not an expression.
+    pub fn literal_class(&self) -> Option<&str> {
+        match &self.class {
+            Some(Text::Literal(class)) => Some(class),
+            _ => None,
+        }
+    }
+
     /// Work out what the element shows for an item. Whatever goes wrong is
     /// passed to `report` with the path of the field, and shows as a marker
     /// where text was expected; this never fails.

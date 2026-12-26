@@ -5,6 +5,7 @@
 /// the earlier one.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
@@ -180,7 +181,25 @@ fn parse_toml<T: serde::de::DeserializeOwned>(contents: &str) -> Result<T> {
     })
 }
 
-/// Every color and style written in `themes`, which `origin` holds, must mean
+/// The classes there are: the ones the built-in `default` theme styles.
+static CLASSES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    let mut themes = builtin_themes();
+    let default = themes.remove(DEFAULT_THEME).expect("there is a default");
+    default.classes.into_keys().collect()
+});
+
+/// A class written somewhere must be one of them. `path` says where.
+fn check_class(class: &str, path: &str) -> Result<()> {
+    if !CLASSES.contains(class) {
+        anyhow::bail!(
+            "{path}: there is no class `{class}`; the classes are {}",
+            listed(CLASSES.iter())
+        );
+    }
+    Ok(())
+}
+
+/// Every class, color, and style written in `themes`, which `origin` holds, must mean
 /// something. A style may use the palette of the theme as `merged` from every
 /// place that defines it.
 fn check_styles(
@@ -197,6 +216,7 @@ fn check_styles(
             }
         }
         for (class, style) in &theme.classes {
+            check_class(class, &format!("{origin}: themes.{name}.classes.{class}"))?;
             parse_style(style, &merged[name].palette, true).map_err(|error| {
                 anyhow::anyhow!("{origin}: themes.{name}.classes.{class}: {error}")
             })?;
@@ -1163,13 +1183,9 @@ impl Config {
                 if let KeyBindingConfig::Action(name) = binding
                     && parse_action(binding, &view.actions).is_none()
                 {
-                    let actions: Vec<&str> = view.actions.keys().map(String::as_str).collect();
-                    let actions = match actions.is_empty() {
-                        true => "none".to_string(),
-                        false => actions.join(", "),
-                    };
                     anyhow::bail!(
-                        "{path}: there is no action named `{name}`; name a built-in action or one of the view's, which are {actions}"
+                        "{path}: there is no action named `{name}`; name a built-in action or one of the view's, which are {}",
+                        listed(view.actions.keys())
                     );
                 }
                 if let KeyBindingConfig::Shell(command) = binding {
@@ -1393,6 +1409,8 @@ fn build_views(layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
                     bound.retain(|key, _| !new.contains(&parse_key(key)));
                 }
             }
+            let existing = merged.get(&name).and_then(toml::Value::as_table);
+            check_changes(existing, &view, &format!("{}: views.{name}", layer.origin))?;
             origins
                 .entry(name.clone())
                 .or_default()
@@ -1431,6 +1449,40 @@ fn build_views(layers: Vec<Layer>) -> Result<Vec<ViewConfig>> {
             Ok(view)
         })
         .collect()
+}
+
+/// A layer can't remove an action or a sort that isn't there, and one that
+/// changes a view can't give it a var it doesn't declare: either would do
+/// nothing. `existing` is the view as the earlier layers have it.
+fn check_changes(existing: Option<&toml::Table>, view: &toml::Table, path: &str) -> Result<()> {
+    let section = |view: Option<&toml::Table>, name: &str| {
+        view.and_then(|view| view.get(name)?.as_table().cloned())
+            .unwrap_or_default()
+    };
+    for (name, kind) in [("actions", "action"), ("sorts", "sort")] {
+        let there = section(existing, name);
+        for (entry, value) in section(Some(view), name) {
+            if value == toml::Value::Boolean(false) && !there.contains_key(&entry) {
+                anyhow::bail!(
+                    "{path}.{name}.{entry}: there is no {kind} named `{entry}` to remove; the view's {name} are {}",
+                    listed(there.keys())
+                );
+            }
+        }
+    }
+    if existing.is_some() {
+        let declared = section(existing, "vars");
+        if let Some(var) = section(Some(view), "vars")
+            .keys()
+            .find(|var| !declared.contains_key(*var))
+        {
+            anyhow::bail!(
+                "{path}.vars.{var}: there is no var `{var}`; its vars are {}",
+                listed(declared.keys())
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Tables merge key by key; any other value replaces what was there.
@@ -1879,11 +1931,16 @@ fn validate_sort(sort: &SortConfig, view: &ViewConfig, path: &str) -> Result<()>
 
 /// The names of a view's vars, to say in an error.
 fn declared_vars(view: &ViewConfig) -> String {
-    if view.vars.is_empty() {
-        return "none".to_string();
+    listed(view.vars.keys())
+}
+
+/// Names to say in an error: what there is to choose from.
+fn listed<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
+    let names: Vec<&str> = names.into_iter().map(String::as_str).collect();
+    match names.is_empty() {
+        true => "none".to_string(),
+        false => names.join(", "),
     }
-    let names: Vec<&str> = view.vars.keys().map(String::as_str).collect();
-    names.join(", ")
 }
 
 fn validate_fields(fields: &[String], view_name: &str) -> Result<()> {
@@ -1900,6 +1957,19 @@ fn validate_fields(fields: &[String], view_name: &str) -> Result<()> {
 }
 
 fn validate_table(table: &TableConfig, name: &str) -> Result<()> {
+    for (index, column) in table.columns.iter().enumerate() {
+        for (number, element) in column.elements.iter().enumerate() {
+            // An expression's class isn't known until it runs, and `""` is none.
+            let Some(class) = element.literal_class().filter(|class| !class.is_empty()) else {
+                continue;
+            };
+            let mut path = format!("{name}.columns[{index}]");
+            if column.element_tables.is_some() {
+                path += &format!(".elements[{number}]");
+            }
+            check_class(class, &format!("{path}.class"))?;
+        }
+    }
     if table.show_header {
         for column in &table.columns {
             if column.header.as_deref().unwrap_or("").is_empty() {
@@ -2166,7 +2236,7 @@ value = "x""#,
         // The file as written is checked only with the config's tweaks on it.
         let load = |view: &str, tweak: &str| {
             let base = format!(
-                "[views.v]\n[views.v.vars]\nq = \"\"\n[views.v.list]\ncommand = \"true\"\n{view}"
+                "[views.v]\n[views.v.vars]\nq = \"\"\no = \"\"\n[views.v.list]\ncommand = \"true\"\n{view}"
             );
             let (_temp, path) = config_with(
                 &format!("view_files = [\"v.toml\"]\ndefault_view = \"v\"\n{tweak}"),
@@ -2178,13 +2248,7 @@ value = "x""#,
         let lazy = "lazy = true\nfilter_var = \"q\"\n";
 
         assert!(load(lazy, "").is_ok());
-        assert!(
-            load(
-                lazy,
-                "[views.v.vars]\no = \"\"\n[views.v.sorts.s]\nvars = { o = \"x\" }\n"
-            )
-            .is_ok()
-        );
+        assert!(load(lazy, "[views.v.sorts.s]\nvars = { o = \"x\" }\n").is_ok());
 
         // No filter of its own, written so or made lazy by a tweak.
         for (view, tweak) in [("lazy = true\n", ""), ("", "[views.v.list]\nlazy = true\n")] {
@@ -4403,6 +4467,31 @@ command = "true"
                 &["themes.mine.classes.error", "more than one background"],
             ),
             (
+                "[themes.mine.classes]\neror = 'red'",
+                &[
+                    "config.toml: themes.mine.classes.eror: there is no class `eror`",
+                    "the classes are accent, body, border, critical, current, error, header, info, muted, popup, search, stale, status, success, title, warning",
+                ],
+            ),
+            (
+                "[views.v.actions]\nlazygti = false",
+                &[
+                    "config.toml: views.v.actions.lazygti: there is no action named `lazygti` to remove",
+                    "the view's actions are none",
+                ],
+            ),
+            (
+                "[views.v.sorts]\nsiez = false",
+                &["views.v.sorts.siez: there is no sort named `siez` to remove"],
+            ),
+            (
+                "[views.v.vars]\nrootz = 'x'",
+                &[
+                    "config.toml: views.v.vars.rootz: there is no var `rootz`",
+                    "its vars are none",
+                ],
+            ),
+            (
                 "[themes.mine.palette]\nbase = '#zz'",
                 &["themes.mine.palette.base: `#zz` is not a color"],
             ),
@@ -4421,6 +4510,16 @@ command = "true"
             (
                 column("width = 1\nelements = [{ selector = 'name', clas = 'x' }]"),
                 &["views.v.table.columns[1].elements[0].clas", "unknown field"],
+            ),
+            (
+                column("selector = 'name'\nwidth = 1\nclass = 'eror'"),
+                &["views.v.table.columns[1].class: there is no class `eror`"],
+            ),
+            (
+                column(
+                    "width = 1\nelements = [{ selector = 'name' }, { selector = 'name', class = 'eror' }]",
+                ),
+                &["views.v.table.columns[1].elements[1].class: there is no class `eror`"],
             ),
             (
                 "[views.v.sorts]\ns = { field = '' }".into(),
@@ -4451,16 +4550,16 @@ command = "true"
                 &["views.v.keybindings.x", "requires `details`"],
             ),
             (
+                "[views.v.keybindings]\nx = 'next_match'".into(),
+                &["views.v.keybindings.x", "no action named `next_match`"],
+            ),
+            (
                 "[views.v.keybindings]\nx = 'quti'".into(),
                 &["views.v.keybindings.x", "no action named `quti`"],
             ),
             (
                 "[views.v.keybindings]\n'<Entr>' = false".into(),
                 &["views.v.keybindings.<Entr>", "is not a key"],
-            ),
-            (
-                "[views.v.keybindings]\nx = 'next_match'".into(),
-                &["views.v.keybindings.x", "no action named `next_match`"],
             ),
             (
                 "[views.v.keybindings]\n'<A-C-x>' = 'quit'\n'<C-A-x>' = 'help'".into(),
