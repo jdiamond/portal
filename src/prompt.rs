@@ -115,8 +115,20 @@ impl Prompt {
         // The text is compared because `input` doesn't report every change.
         let before = self.text().to_string();
         self.input.input(key);
+        self.changed_from(&before)
+    }
+
+    /// Take pasted text, which must be one line, at the text cursor.
+    pub(crate) fn paste(&mut self, text: &str) -> PromptOutcome {
+        let before = self.text().to_string();
+        self.input.insert_str(text);
+        self.changed_from(&before)
+    }
+
+    /// What the list is to do now that the text may differ from `before`.
+    fn changed_from(&self, before: &str) -> PromptOutcome {
         // Moving in a filter's text mustn't restart its debounce.
-        if search || self.text() != before {
+        if !self.is_filter() || self.text() != before {
             PromptOutcome::Follow(self.text().into())
         } else {
             PromptOutcome::Stay
@@ -160,6 +172,15 @@ impl Prompt {
             start.held = true;
         }
     }
+}
+
+/// Pasted text as one line, as a prompt and a picker's query take it: line
+/// breaks, tabs, and other control characters each part words, and are dropped
+/// at either end.
+pub(crate) fn one_line(text: &str) -> String {
+    let pieces = text.split(char::is_control);
+    let pieces: Vec<&str> = pieces.filter(|piece| !piece.is_empty()).collect();
+    pieces.join(" ")
 }
 
 /// Whether a key is `Enter` to a prompt: that, or one the text box would take
@@ -303,6 +324,35 @@ mod tests {
                 assert_eq!(prompt.key(key, None), entered, "{key:?}");
                 assert_eq!(prompt.widget().lines().len(), 1);
             }
+        }
+    }
+
+    #[test]
+    fn pasted_text_becomes_one_line() {
+        for (pasted, line) in [
+            ("apple", "apple"),
+            ("apple\n", "apple"),
+            ("apple\r", "apple"),
+            ("apple\r\n", "apple"),
+            ("apple\npie", "apple pie"),
+            ("apple\r\npie\r\n", "apple pie"),
+            ("\n\napple\n\n\tpie\u{1b}", "apple pie"),
+            (" two  spaces ", " two  spaces "),
+            ("\r\n\t", ""),
+            ("", ""),
+        ] {
+            assert_eq!(one_line(pasted), line, "{pasted:?}");
+        }
+    }
+
+    #[test]
+    fn a_paste_goes_in_at_the_text_cursor_in_place_of_a_selection() {
+        for mut prompt in [filter(""), search()] {
+            prompt.paste("ad");
+            press(&mut prompt, KeyCode::Left);
+            assert_eq!(prompt.paste("bc"), follow("abcd"));
+            prompt.key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT), None);
+            assert_eq!(prompt.paste("x y"), follow("abx yd"));
         }
     }
 

@@ -537,7 +537,7 @@ async fn a_view_opened_with_a_filter_follows_what_the_var_holds_now() {
 
 /// An app on a view of `ant`, `bee`, and `cat`, with these lines of
 /// `config.toml` and of the view.
-fn timed_app(global: &str, view: &str) -> App {
+pub(super) fn timed_app(global: &str, view: &str) -> App {
     let config = Config::from_str(&format!(
         "{global}\n{}\n[views.v]\n{view}\n[views.v.list]\ncommand = \"true\"\n",
         include_str!("../../../config/defaults.toml").replace("filter_on = \"change\"\n", ""),
@@ -554,7 +554,7 @@ fn timed_app(global: &str, view: &str) -> App {
 }
 
 /// Let this much time pass on the paused clock, handling what wakes.
-async fn pass(app: &mut App, milliseconds: u64) {
+pub(super) async fn pass(app: &mut App, milliseconds: u64) {
     let until = tokio::time::Instant::now() + Duration::from_millis(milliseconds);
     while tokio::time::timeout_at(until, app.wait_for_something(&mut no_events()))
         .await

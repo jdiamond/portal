@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,8 +13,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use crossterm::event::{
-    self, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEvent,
+    KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use futures_util::{Stream, StreamExt};
@@ -31,7 +33,7 @@ use crate::keymap::{self, Action, ActionConfig, CommandConfig, Key, Refresh, Run
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
 use crate::popups::{Confirm, Popup, Popups};
 use crate::process::{self, Foreground};
-use crate::prompt::{Prompt, PromptOutcome, SearchStart};
+use crate::prompt::{Prompt, PromptOutcome, SearchStart, one_line};
 use crate::rows::Rows;
 use crate::search::SearchDirection;
 use crate::ui;
@@ -355,6 +357,14 @@ impl App {
         }
 
         let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
+        // Before `ratatui::init`, whose panic hook restores what it set and then
+        // calls this one. The keyboard flags need nothing: they go with the
+        // alternate screen.
+        let hook = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            let _ = crossterm::execute!(io::stdout(), DisableBracketedPaste);
+            hook(info);
+        }));
         let mut terminal = open_terminal(enhanced);
         let result = self.run_event_loop(&mut terminal, enhanced).await;
         close_terminal(enhanced);
@@ -495,6 +505,7 @@ impl App {
     fn handle_event(&mut self, event: Event) {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
+            Event::Paste(text) => self.handle_paste(&text),
             Event::Resize(..) => self.redraw = true,
             _ => {}
         }
@@ -1558,6 +1569,36 @@ impl App {
         }
     }
 
+    /// Put pasted text where typed text would go: into the picker in front, or
+    /// with no popup, the prompt. Anywhere else it does nothing, as a paste is
+    /// never a key.
+    fn handle_paste(&mut self, text: &str) {
+        let text = one_line(text);
+        if text.is_empty() {
+            return;
+        }
+        match self.popups.close() {
+            Some(mut popup) => {
+                if let Popup::Menu(menu) = &mut popup {
+                    self.redraw = true;
+                    menu.add_to_query(&text);
+                    if self.theme_before_picker.is_some() {
+                        self.follow_theme_picker(menu, &MenuOutcome::Stay);
+                    }
+                }
+                self.popups.open(popup);
+            }
+            None => {
+                if let Some(prompt) = &mut self.prompt {
+                    self.redraw = true;
+                    let filter = prompt.is_filter();
+                    let outcome = prompt.paste(&text);
+                    self.follow_prompt(outcome, filter);
+                }
+            }
+        }
+    }
+
     /// Take a key while a prompt is open.
     fn handle_prompt_key(&mut self, key: KeyEvent) {
         let bound = self.action_for(key);
@@ -1565,9 +1606,15 @@ impl App {
             return;
         };
         let filter = prompt.is_filter();
+        let outcome = prompt.key(key, bound);
+        self.follow_prompt(outcome, filter);
+    }
+
+    /// Do what the open prompt, a filter's or a search's, says to.
+    fn follow_prompt(&mut self, outcome: PromptOutcome, filter: bool) {
         // `Enter` and clearing close a filter prompt before the filter changes,
         // so that a list which can't start may open the error log.
-        match prompt.key(key, bound) {
+        match outcome {
             PromptOutcome::Cancelled if filter => {
                 self.prompt = None;
                 self.clear_filter();
@@ -2913,6 +2960,8 @@ fn open_terminal(enhanced: bool) -> AppTerminal {
     drop(ratatui::init());
     let terminal = Terminal::new(CrosstermBackend::new(SyncWriter::new(std::io::stdout())))
         .expect("Failed to initialize terminal");
+    // So that pasted text arrives as text, not as keys that act.
+    let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
     if enhanced {
         let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
         let _ = crossterm::execute!(std::io::stdout(), PushKeyboardEnhancementFlags(flags));
@@ -2921,6 +2970,7 @@ fn open_terminal(enhanced: bool) -> AppTerminal {
 }
 
 fn close_terminal(enhanced: bool) {
+    let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
     if enhanced {
         let _ = crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
     }

@@ -213,13 +213,16 @@ impl ActionMenu {
                 self.query.pop();
                 self.selected = 0;
             }
-            KeyCode::Char(c) if !control => {
-                self.query.push(c);
-                self.selected = 0;
-            }
+            KeyCode::Char(c) if !control => self.add_to_query(c.encode_utf8(&mut [0; 4])),
             _ => {}
         }
         MenuOutcome::Stay
+    }
+
+    /// Take text that was typed or pasted.
+    pub(crate) fn add_to_query(&mut self, text: &str) {
+        self.query.push_str(text);
+        self.selected = 0;
     }
 
     /// Switch to the next or previous tab, wrapping around. The typed query

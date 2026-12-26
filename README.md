@@ -1369,6 +1369,10 @@ the list, as do `Ctrl+P` or `Ctrl+K` up and `Ctrl+N` or `Ctrl+J` down. `Esc` or
 and `clear_search` are also bindable if you want them cleared separately. `q`
 quits.
 
+Pasted text goes into the filter or search prompt, or a picker's query, as one
+line, and never acts as keys, so press `Enter` yourself. Anywhere else a paste
+does nothing. This needs a terminal with bracketed paste.
+
 ### When the filter applies
 
 The filter applies as you type. Two settings change that, at the top of

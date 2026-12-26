@@ -16,6 +16,7 @@ mod filtering;
 mod history;
 mod invalidating;
 mod loading;
+mod pasting;
 mod perf;
 mod popups;
 mod searching;

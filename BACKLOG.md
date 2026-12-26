@@ -369,6 +369,10 @@ list and four popups.
 
 ## Done
 
+- `paste` — Portal asks for bracketed paste, so pasted text is no longer keys: a
+  pasted line break closed the filter prompt and ran the rest as list keys. It
+  goes into the prompt or a picker's query as one line, and elsewhere is dropped.
+  Terminals without bracketed paste are as before
 - `filter-keys` — at the filter prompt, `Up` and `Down`, `Ctrl+P` and `Ctrl+N`,
   and `Ctrl+K` and `Ctrl+J` move through the list as they move through a picker,
   from one list of keys for both. So the text box's `Ctrl+K` and `Ctrl+J`, which
