@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use ratatui::layout::Constraint;
 
-use crate::expr::Element;
+use crate::expr::{Element, var_value};
 use crate::keymap::{
     ActionConfig, ActionKind, KeyBindingConfig, Refresh, check_keys, parse_action, parse_key,
 };
@@ -1816,14 +1816,17 @@ fn validate_sort(sort: &SortConfig, view: &ViewConfig, path: &str) -> Result<()>
         if view.list.filter_var.as_ref() == Some(var) {
             anyhow::bail!("{path}: `{var}` is the view's `filter_var`, which holds the filter");
         }
-        if !view.vars.contains_key(var) {
+        let Some(default) = view.vars.get(var) else {
             anyhow::bail!(
                 "{path}: there is no var `{var}`; its vars are {}",
                 declared_vars(view)
             );
-        }
+        };
         if value.contains(['\n', '\0']) {
             anyhow::bail!("{path}: must be a single-line value");
+        }
+        if let Err(message) = var_value(default, value) {
+            anyhow::bail!("{path}: {message}");
         }
     }
     Ok(())
@@ -2499,7 +2502,7 @@ drop = false
                 &[(
                     "v",
                     &format!(
-                        "[vars]\ndirection = \"\"\ngrep = \"\"\n[list]\ncommand = \"true\"\nfilter_var = \"grep\"\n[sorts.oldest]\n{sort}\n"
+                        "[vars]\ndirection = \"\"\ngrep = \"\"\nlimit = 5\n[list]\ncommand = \"true\"\nfilter_var = \"grep\"\n[sorts.oldest]\n{sort}\n"
                     ),
                 )],
             )
@@ -2556,6 +2559,11 @@ drop = false
                 "vars = { direction = 1 }",
                 "sorts.oldest.vars.direction",
                 "expected a string",
+            ),
+            (
+                "vars = { limit = \"all\" }",
+                "views.v.sorts.oldest.vars.limit: ",
+                "isn't a whole number",
             ),
         ] {
             let error = format!("{:#}", load(sort).unwrap_err());

@@ -68,6 +68,11 @@ Values are single-line strings, numbers, booleans, or lists of them. `PATH`,
 `HOME`, `IFS`, `ITEM`, `ITEM_NAME`, `PORTAL`, and `PORTAL_CONFIG_DIR` can't be
 used as names.
 
+A var keeps the type of its default. When an [action](actions.md#going-to-another-view)
+or a [sort](#letting-the-list-command-sort) sets it, a boolean must be set to `true`
+or `false`, and a number to a number, and an expression sees it as one. A list is
+set to a list of one. Commands always get text.
+
 Portal sets the last two for every view: the path of the running `portal`, and
 the folder of its config file.
 

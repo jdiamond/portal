@@ -473,18 +473,34 @@ impl Hash for Argument {
     }
 }
 
-/// A view's vars as a CEL map: a list stays a list, and what the view was
-/// opened with replaces the default as text.
+/// The value of a var that has been set to this text, which is of the type of the
+/// var's default. A list gets the text as its only entry, or none if it's empty.
+/// An error says what the text should have been.
+pub(crate) fn var_value(default: &toml::Value, text: &str) -> Result<Cel, String> {
+    let needs = |what: &str| format!("`{text}` isn't {what}, as the var's default is");
+    Ok(match default {
+        toml::Value::Boolean(_) => Cel::Bool(text.parse().map_err(|_| needs("`true` or `false`"))?),
+        toml::Value::Integer(_) => Cel::Int(text.parse().map_err(|_| needs("a whole number"))?),
+        toml::Value::Float(_) => Cel::Float(text.parse().map_err(|_| needs("a number"))?),
+        toml::Value::Array(_) if text.is_empty() => Cel::List(Arc::default()),
+        toml::Value::Array(_) => Cel::List(Arc::new(vec![Cel::String(Arc::new(text.to_string()))])),
+        _ => Cel::String(Arc::new(text.to_string())),
+    })
+}
+
+/// A view's vars as a CEL map. What has been set since replaces the default, and
+/// was checked to fit its type then.
 fn vars_map(vars: &toml::Table, args: &[(String, String)]) -> Cel {
     let mut map: HashMap<Key, Cel> = vars
         .iter()
         .map(|(name, value)| (Key::from(name.as_str()), toml_to_cel(value)))
         .collect();
-    for (name, value) in args {
-        map.insert(
-            Key::from(name.as_str()),
-            Cel::String(Arc::new(value.clone())),
-        );
+    for (name, text) in args {
+        let value = vars
+            .get(name)
+            .and_then(|default| var_value(default, text).ok())
+            .unwrap_or_else(|| Cel::String(Arc::new(text.clone())));
+        map.insert(Key::from(name.as_str()), value);
     }
     Cel::Map(Map { map: Arc::new(map) })
 }
@@ -1048,6 +1064,34 @@ mod tests {
             argument("{vars.root + \"/..\"}").evaluate(None, &vars, &args),
             Ok("/a/b/..".into())
         );
+    }
+
+    #[test]
+    fn a_var_that_is_set_keeps_the_type_of_its_default() {
+        let vars = vars("on = false\nlimit = 5\nratio = 0.5\nroots = [\"a\", \"b\"]\nid = \"1\"\n");
+        let evaluate = |source: &str, var: &str, text: &str| {
+            let args = [(var.to_string(), text.to_string())];
+            argument(source).evaluate(None, &vars, &args)
+        };
+        assert_eq!(evaluate("{!vars.on}", "on", "true"), Ok("false".into()));
+        assert_eq!(evaluate("{!vars.on}", "on", "false"), Ok("true".into()));
+        assert_eq!(evaluate("{vars.limit + 1}", "limit", "7"), Ok("8".into()));
+        assert_eq!(evaluate("{vars.ratio * 2.0}", "ratio", "2"), Ok("4".into()));
+        assert_eq!(evaluate("{vars.roots[0]}", "roots", "c"), Ok("c".into()));
+        assert_eq!(evaluate("{size(vars.roots)}", "roots", ""), Ok("0".into()));
+        assert_eq!(evaluate("{vars.id + \"0\"}", "id", "2"), Ok("20".into()));
+    }
+
+    #[test]
+    fn text_that_doesnt_fit_a_vars_type_says_what_would() {
+        for (default, text, what) in [
+            ("v = false", "yes", "`yes` isn't `true` or `false`"),
+            ("v = 5", "1.5", "`1.5` isn't a whole number"),
+            ("v = 0.5", "half", "`half` isn't a number"),
+        ] {
+            let error = var_value(&vars(default)["v"], text).unwrap_err();
+            assert!(error.contains(what), "{error}");
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ use crate::config::{
     Config, DEFAULT_THEME, DefaultMode, FilterOn, ViewEntry, ViewOrigin, ViewStartupAction,
     declared_vars,
 };
-use crate::expr::Argument;
+use crate::expr::{Argument, var_value};
 use crate::keymap::{
     self, Action, ActionConfig, ActionKind, CommandConfig, GotoConfig, RunOn, ShellMode,
 };
@@ -1467,10 +1467,13 @@ impl App {
                 Ok(Some(value)) if value.contains('\0') => {
                     "holds a NUL, which can't be passed on".to_string()
                 }
-                Ok(Some(value)) => {
-                    args.insert(var.clone(), value);
-                    continue;
-                }
+                Ok(Some(value)) => match var_value(&target.vars[var], &value) {
+                    Ok(_) => {
+                        args.insert(var.clone(), value);
+                        continue;
+                    }
+                    Err(message) => message,
+                },
                 Ok(None) => "gave no value (`null`)".to_string(),
                 Err(message) => message,
             };

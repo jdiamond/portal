@@ -167,10 +167,8 @@ they paste in, which is a safety property. Retiring them means handing item
 fields to commands some other way, such as environment variables as `vars` are;
 that is its own item.
 
-Also decide then: whether `vars` in an expression gives a var as written (a list
-stays a list) or as the text a command sees, and what an expression sees when
-there is no current item (`item` is `null` now, and an expression that reads it
-isn't run).
+Also decide then: what an expression sees when there is no current item (`item` is
+`null` now, and an expression that reads it isn't run).
 
 ### set-action — An action that changes the view's vars
 
@@ -192,12 +190,10 @@ changed one lists again. Rows listed for other vars are `outdated` already (see
 
 In order, each its own change:
 
-1. A var keeps the type of its default (see `cel-uniform`). Now a value from
-   `with` or a sort is text to an expression, so a toggle would fail the second
-   time, as `!` takes no text. A value that doesn't fit the type is an error.
-2. `status-counts`, so that the title is only text.
-3. `title-format`, so that a view can say what is in effect.
-4. `set` itself.
+1. `status-counts`, so that the title is only text.
+2. `title-format`, so that a view can say what is in effect.
+3. `set` itself. A var keeps the type of its default (see `typed-vars`), so a
+   toggle can use `!`.
 
 Decided:
 
@@ -955,6 +951,10 @@ for each view that sends copies of its rows.
   that can't be set back; each open view says when it's done, not held up by the
   one on screen loading; and an action's `select` moves the cursor even when it
   goes to the view it is in
+- `typed-vars` — a var that an action or a sort sets keeps the type of its
+  default, so `!vars.hidden` works however often it was set, where it was text
+  before. Text that doesn't fit is an error: at load for a sort, and in the log
+  for `with`. A list that is set has one entry, or none when set to nothing
 - `open-lists` — a step of `decompose-app`: `OpenLists` in `src/open_lists.rs`
   owns the view on screen, the others, the view files read, and `back` and
   `forward`, so the rules of opening, returning to, and letting go of views are

@@ -249,6 +249,28 @@ async fn a_goto_without_the_field_it_names_stays_put_and_says_so() {
 }
 
 #[tokio::test]
+async fn a_boolean_handed_over_is_one_to_the_next_expression_too() {
+    let view = "[vars]\non = false\n[list]\ncommand = \"true\"\n[actions]\n\
+                flip = { view = \"v\", with = { on = '{!vars.on}' } }\n\
+                bad = { view = \"v\", with = { on = \"yes\" } }\n";
+    let config = Config::with_views("", &[("v", view)]).unwrap();
+    let mut app = App::new(config, None, None);
+    for on in ["true", "false", "true"] {
+        run_named(&mut app, "flip");
+        assert_eq!(args(&app), [("on", on)]);
+        assert!(app.errors.is_empty(), "{:?}", app.errors);
+    }
+
+    run_named(&mut app, "bad");
+    assert_eq!(args(&app), [("on", "true")], "it stays put");
+    let (_, message) = app.errors.back().unwrap();
+    assert!(
+        message.starts_with("with.on: `yes` isn't `true` or `false`"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
 async fn a_goto_that_reads_the_item_needs_one() {
     let mut app = app_on_repos(&[]);
 
