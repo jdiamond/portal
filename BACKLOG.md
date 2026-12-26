@@ -140,11 +140,7 @@ history, where fzf and television are better.
 Each on its own, when someone needs it:
 
 - A way to set a view's vars from the command line for one run.
-- `when`, to say that an action doesn't apply to some rows.
 - Prompting for a value, typing a path to open, say (see `source-prompts`).
-
-`when` is CEL over `item`, `vars`, and `view`, like `with` (see `cel-uniform`),
-and a boolean, such as `'{item.remote == "gone"}'`.
 
 ### cel-uniform — Use CEL wherever Portal takes a value
 
@@ -154,7 +150,7 @@ language is one thing to learn. Elements read `item` and `value`; actions read
 and `view.name`; a title reads `vars`.
 The rest of Portal's values should follow, each its own change:
 
-- `when` on an action (see `goto-later`).
+- `when` on an action (see `when`).
 
 Already CEL: elements, a goto's `view`, `with`, and `select`, `set`, `copy`,
 `confirm`, `invalidates.item`, and `title`.
@@ -168,19 +164,49 @@ that is its own item.
 Also decide then: what an expression sees when there is no current item (`item` is
 `null` now, and an expression that reads it isn't run).
 
+### when — Say which rows an action applies to
+
+Before `file-system`, where `Enter` goes into a directory and edits a file:
+
+```toml
+[actions]
+into = { view = '{view.name}', with = { root = '{item.id}' }, when = '{item.kind == "directory"}' }
+edit = { run = '${VISUAL:-${EDITOR:-vi}} {{id}}', mode = "foreground", when = '{item.kind == "file"}' }
+
+[keybindings]
+"l" = "into"
+"<Enter>" = ["into", "edit"]
+```
+
+`when` is a boolean, worked out like a `with` value. The action picker leaves out
+an action that doesn't apply, and its key does nothing. An action on several rows
+runs on those it applies to, and `count` in its question counts only them.
+
+A key, and `default_action`, can list several actions, and the first that applies
+runs.
+
 ### file-system — Browse files and directories
 
-One view for looking around and for choosing a directory. It lists one
-directory, where Portal started unless told otherwise. Vars, set by
-keys, choose hidden entries, everything below rather than one level, and files,
-directories, or both. `l` and `h` go in and up, as in `dirs`. Actions could
-include opening an editor and moving to the trash after confirming, and columns
-the size and date.
+After `when`. One view for looking around and for choosing a directory. It lists
+one directory, where Portal started unless told otherwise, directories first,
+with columns for the name, size, and date, and a sort for each.
 
-`dirs` then extends it: every level, directories only, and `Enter` goes there in
-the shell. The name isn't `files`, which sounds as if it leaves directories out.
-What `Enter` does on a file and on a directory may need `when` (see
-`goto-later`).
+| Key | What it does |
+|---|---|
+| `l`, `h` | Go in, go up |
+| `Enter` | Go into a directory, or edit a file |
+| `c` | Leave Portal and `cd` there, or to the directory a file is in |
+| `.` | Show or hide hidden entries |
+| `L` | List everything below, or one level |
+| `f` | List everything, only files, or only directories, in turn |
+| `d` | Move the selected entries to the trash, after asking |
+
+The keys that change the list `set` vars, which `l` and `h` pass on. The trash is
+macOS's `trash` or Linux's `gio trash`; without either it is an error, never `rm`.
+
+`dirs` then extends it: every level, directories only, the most used first, and
+`Enter` goes there in the shell. It stays the default view. The name isn't
+`files`, which sounds as if it leaves directories out.
 
 ### sort-setting — An action that sets the sort and the columns
 
