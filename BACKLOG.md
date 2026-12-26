@@ -62,21 +62,25 @@ match in memory.
 - Maybe later: `values = ["open", "closed"]` on a filter, and a picker that
   offers them and types `state:open` into the prompt.
 
-### type-to-filter — Start by typing, as fzf does
+### filter-keys — Move through the list while typing a filter
 
-Low priority: an option for those who'd rather type first and use keys second,
-as in fzf and television. Portal is of two minds about it now. Letters in a list are
-keys, and `=` opens the filter prompt; letters in a picker are always text.
+After `Prompt` (see `decompose-modules`). At the filter prompt, `Up` and `Down`,
+`Ctrl+P` and `Ctrl+N`, and `Ctrl+K` and `Ctrl+J` move the cursor, as they do in
+the pickers. The text box's own `Ctrl+K` and `Ctrl+J`, which delete to either end,
+go. `Enter` still leaves the prompt and keeps the filter; it doesn't run anything.
 
-- A setting for all of Portal, not for a view: it's the user's taste, and it
-  shouldn't take changing every view. It would cover lists and pickers alike, so
-  that either can be made to act like the other.
-- The filter prompt has to do more first. In a picker, `Up` and `Down` move while
-  you type and `Enter` runs what is highlighted. In a list's prompt neither
-  moves, and `Enter` only leaves the prompt. Making the prompt act like a picker
-  may be worth it without the setting.
-- To decide: how to reach the keys for actions while typing. fzf uses `Ctrl` and
-  `Alt` keys only; `Esc` could leave the prompt with the filter kept, as in Vim.
+### type-to-filter — Start with the filter prompt open
+
+A setting for all of Portal, for those who'd rather type first, as in fzf. It
+only opens the prompt when a view does: `Enter` keeps the filter and gives the
+action keys back, and `Esc` clears it.
+
+Later, and only if `Enter` twice (once for the filter, once for the default
+action) turns out to bother: a setting for `Enter` at the prompt to run the
+default action on the current row, however many rows are left. Not only when one
+is left: that is one key doing two things, by a count that changes while rows are
+still coming. Typing would then have to move the cursor to the best match, as fzf
+does; now it stays on its row while that matches.
 
 ### simpler-selection — Keep only what a reload still shows
 
