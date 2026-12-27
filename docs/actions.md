@@ -97,7 +97,8 @@ Values arrive already shell-quoted, so don't put quotes around a placeholder,
 and a literal `}}` elsewhere in the command is rejected. Actions also get the
 variables `ITEM` (the `path` field, or else the item's ID) and `ITEM_NAME`.
 Details and actions run in the `path` directory when an item has one, except a
-handoff, which runs where your shell is.
+handoff, which runs where your shell is. If that directory doesn't exist, the
+command doesn't run, and the error log says so.
 
 | Option | Meaning |
 |---|---|

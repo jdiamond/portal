@@ -1392,6 +1392,14 @@ fn the_worktrees_view_marks_locked_and_missing_worktrees() {
     assert_eq!(rows["locked"]["prunable"], false);
     assert_eq!(rows["missing"]["locked"], false);
     assert_eq!(rows["missing"]["prunable"], true);
+    // With no directory to run in, its commands run where Portal is.
+    assert_eq!(rows["locked"]["path"], rows["locked"]["id"]);
+    assert!(rows["missing"]["path"].is_null());
+
+    let removed = act_on(&home, &repo, "remove", "missing");
+
+    assert!(removed.status.success());
+    assert!(!listed_worktrees(&home, &repo).contains_key("missing"));
 }
 
 #[test]
@@ -1417,7 +1425,8 @@ fn worktree_details_report_changes_that_are_not_committed() {
     std::fs::write(home.path("wip/new"), "x").unwrap();
     std::fs::write(home.path("merged/file"), "changed").unwrap();
     let details = |name: &str| {
-        let command = fill(&worktrees_view().details.unwrap().command, &home.path(name));
+        let item = json!({ "id": home.path(name) });
+        let command = fill_item(&worktrees_view().details.unwrap().command, &item);
         let output = home.run(&command);
         serde_json::from_str::<Value>(output.trim()).unwrap_or(Value::Null)
     };

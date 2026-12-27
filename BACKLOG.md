@@ -465,15 +465,6 @@ little. Turned down: messages with one update function, since the state would
 still be one struct; listing again on `back` in place of keeping views; and a task
 for each view that sends copies of its rows.
 
-### missing-directory — Don't run a command somewhere else when `path` is gone
-
-When an item's `path` isn't a directory, `process::shell` leaves it out, so a
-background action or a details command runs where Portal was started, and says
-nothing. In the foreground the same action fails with "No such file or directory".
-The docs say both run in `path`, and a command that deletes or changes files could
-reach the wrong ones. Make it an error in the background too. Check first whether
-any view's details count on a `path` that is a file.
-
 ### task-panics — End Portal when a background task panics
 
 The panic hook gives the terminal back, but Tokio catches a panic in a spawned
@@ -1102,6 +1093,10 @@ in December 2026.
   of `mimalloc`; Microsoft's other lints, which are mostly style and found no bugs;
   and splitting the crate, structured logging, and error types of our own, which
   suit libraries and services. Ratatui's patterns had nothing to add
+- `missing-directory` — a background action or details command doesn't run when the
+  item's `path` isn't a directory, as in the foreground, where it used to run where
+  Portal was started. `git-worktrees` counted on that to remove a worktree whose
+  directory is gone, so such a row now has no `path`, and its commands go by `id`
 
 ## Rejected (don't re-litigate)
 

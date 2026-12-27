@@ -66,12 +66,12 @@ fn kill(group: i32) {
     }
 }
 
-/// A script for `/bin/sh` with nothing to read, run in `cwd` if that is a
-/// directory.
+/// A script for `/bin/sh` with nothing to read, run in `cwd` if there is one. It
+/// can't be started if that isn't a directory, rather than run somewhere else.
 pub(crate) fn shell(script: &str, env: Vec<(String, String)>, cwd: Option<&Path>) -> Command {
     let mut command = Command::new("/bin/sh");
     command.arg("-c").arg(script).envs(env).stdin(Stdio::null());
-    if let Some(cwd) = cwd.filter(|path| path.is_dir()) {
+    if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
     command

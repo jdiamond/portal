@@ -250,3 +250,29 @@ async fn a_list_that_fails_off_screen_opens_the_log() {
     assert_eq!(names(&app), [("other", "broke")]);
     assert!(app.popups.error_log().is_some());
 }
+
+#[tokio::test]
+async fn nothing_runs_where_portal_is_when_an_items_directory_is_gone() {
+    let temp = tempfile::tempdir().unwrap();
+    let (ran, gone) = (temp.path().join("ran"), temp.path().join("gone"));
+    let run = format!("touch '{}'", ran.display());
+    let (mut app, _temp) = details_app_with(
+        "echo alpha",
+        &run,
+        None,
+        &format!(
+            "[views.listed.keybindings]\n\"m\" = \"touch\"\n\n[views.listed.actions.touch]\nrun = \"{run}\"\nmode = \"background\""
+        ),
+    );
+    finish_list(&mut app).await;
+    let path = serde_json::Value::String(gone.display().to_string());
+    app.lists.shown_mut().view_mut().items[0].set_value("path", path);
+
+    // First its details, then an action.
+    drain_until(&mut app, |app| app.errors.len() == 1).await;
+    app.handle_key(KeyEvent::from(KeyCode::Char('m')));
+    drain_until(&mut app, |app| app.errors.len() == 2).await;
+
+    assert!(app.errors.iter().all(|(name, _)| name == "alpha"));
+    assert!(!ran.exists());
+}

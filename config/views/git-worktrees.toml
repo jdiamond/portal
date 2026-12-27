@@ -28,6 +28,8 @@ repos_view = "git-repos"
 #   unpushed  commits that are on no remote branch at all. After a squash merge
 #             those are still counted, so `gone` is the surer sign.
 #   merged    its commit is already part of the default branch.
+#   path      its directory, where its commands run. None if that is missing, so
+#             that it can still be removed; `id` is the path either way.
 [list]
 format = "jsonl"
 key_field = "id"
@@ -96,8 +98,11 @@ END_COMMIT
       merged=false
     fi
   fi
+  directory=
+  if [ -d "$path" ]; then directory=$path; fi
   jq -cn \
-    --arg path "$path" \
+    --arg id "$path" \
+    --arg path "$directory" \
     --arg name "${path##*/}" \
     --arg branch "$branch" \
     --arg head "$(printf %.7s "$head")" \
@@ -111,7 +116,7 @@ END_COMMIT
     --argjson behind "${behind:-0}" \
     --argjson unpushed "${unpushed:-0}" \
     --arg merged "$merged" \
-    '{id: $path, path: $path, name: $name, branch: $branch, head: $head, remote: $remote,
+    '{id: $id, path: $path, name: $name, branch: $branch, head: $head, remote: $remote,
       age: $age, committed: ($committed | tonumber? // null), main: $main, locked: $locked,
       prunable: $prunable, ahead: $ahead, behind: $behind, unpushed: $unpushed,
       merged: (if $merged == "" then null else $merged == "true" end)}
@@ -153,7 +158,7 @@ field = "name"
 # screen. Reads the worktree itself, which can take a while in a big one.
 [details]
 command = '''
-worktree={{path}}
+worktree={{id}}
 # A worktree whose directory is gone has nothing to report.
 [ -d "$worktree" ] || exit 0
 
@@ -247,7 +252,7 @@ elements = [
 # the cursor on this one.
 up = { view = '{vars.repos_view}', select = '{absolute(vars.repo)}', help = "List the repositories" }
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
-open = { run = 'if command -v z >/dev/null; then z {{path}}; else cd -- {{path}}; fi', mode = "handoff", help = "Go to worktree" }
+open = { run = 'if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi', mode = "handoff", help = "Go to worktree" }
 # Asks first, and Git itself refuses a worktree with changes in it. The branch
 # stays. It runs in the background and lists again when it's done; what it
 # prints to stderr is the error to read if it fails (`e`). It changes the
@@ -257,7 +262,7 @@ if [ {{main}} = true ]; then
   echo 'That is the repository itself' >&2
   exit 1
 fi
-git -C "$repo" worktree remove {{path}}
+git -C "$repo" worktree remove {{id}}
 ''', mode = "background", refresh = "list", invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree" }
 # Also deletes its branch. `git branch -d` refuses one that isn't merged, which
 # a squash merge never looks like, so a branch whose remote is gone is deleted
@@ -272,13 +277,13 @@ if [ {{main}} = true ] || [ -z {{branch}} ]; then
 fi
 flag=-d
 [ {{remote}} = gone ] && flag=-D
-git -C "$repo" worktree remove {{path}} && git -C "$repo" branch "$flag" -- {{branch}}
+git -C "$repo" worktree remove {{id}} && git -C "$repo" branch "$flag" -- {{branch}}
 ''', mode = "background", refresh = "list", invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree and branch" }
 fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }
 # The branches as seen from this worktree, so switching there switches it.
-branches = { view = "git-branches", with = { repo = '{item.path}', repos_view = '{vars.repos_view}' }, help = "List its branches" }
+branches = { view = "git-branches", with = { repo = '{item.id}', repos_view = '{vars.repos_view}' }, help = "List its branches" }
 # The commits of this worktree's own `HEAD`, in the `git-commits` view.
-commits = { view = "git-commits", with = { repo = '{item.path}', repos_view = '{vars.repos_view}' }, help = "List its commits" }
+commits = { view = "git-commits", with = { repo = '{item.id}', repos_view = '{vars.repos_view}' }, help = "List its commits" }
 
 [keybindings]
 "h" = "up"

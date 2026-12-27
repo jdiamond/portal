@@ -4473,13 +4473,14 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         let named = |name: &str| config.open(name).unwrap();
         let view = named("git-branches");
 
-        for from in ["git-repos", "git-worktrees"] {
+        // A worktree's `path` is empty when its directory is missing; its ID isn't.
+        for (from, repo) in [("git-repos", "{item.path}"), ("git-worktrees", "{item.id}")] {
             let from_view = named(from);
             let ActionKind::Goto(goto) = &from_view.actions["branches"].kind else {
                 panic!("`branches` goes to a view");
             };
             assert_eq!(view_of(goto, &from_view), "git-branches", "{from}");
-            assert_eq!(goto.with["repo"].source(), "{item.path}", "{from}");
+            assert_eq!(goto.with["repo"].source(), repo, "{from}");
             assert!(matches!(
                 from_view.keybindings.get("b"),
                 Some(KeyBindingConfig::Named(names)) if names.0 == ["branches"]
@@ -4525,13 +4526,14 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         // `s` can't go back to unsorted, so both ends of the history are sorts.
         assert_eq!(view.default_sort.as_deref(), Some("newest"));
         assert_eq!(view.sorts.keys().collect::<Vec<_>>(), ["newest", "oldest"]);
-        for from in ["git-repos", "git-worktrees"] {
+        // A worktree's `path` is empty when its directory is missing; its ID isn't.
+        for (from, repo) in [("git-repos", "{item.path}"), ("git-worktrees", "{item.id}")] {
             let from_view = named(from);
             let ActionKind::Goto(goto) = &from_view.actions["commits"].kind else {
                 panic!("`commits` goes to a view");
             };
             assert_eq!(view_of(goto, &from_view), "git-commits", "{from}");
-            assert_eq!(goto.with["repo"].source(), "{item.path}", "{from}");
+            assert_eq!(goto.with["repo"].source(), repo, "{from}");
             assert!(matches!(
                 from_view.keybindings.get("c"),
                 Some(KeyBindingConfig::Named(names)) if names.0 == ["commits"]
