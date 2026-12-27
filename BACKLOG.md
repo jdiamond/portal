@@ -16,6 +16,143 @@ in this file's Git history.
 
 ## Open
 
+### clear-names — Say `select` only of the selection
+
+To do before `selection-bag`, on its own. "Select" means the rows selected to act
+on, so what puts the cursor somewhere or opens a picker needs another word:
+
+| Now | New |
+|---|---|
+| `select` on a `view` action | `cursor` |
+| `select_view` | `view_picker` |
+| `select_sort` | `sort_picker` |
+| `select_theme` | `theme_picker` |
+| `action_menu` | `action_picker` |
+
+`toggle_select` and `select_range` stay. So does what `cursor` does in a lazy
+view, which reads until the row turns up: going up from something far down a list
+should land on it.
+
+### selection-bag — A selection that no filter or reload touches
+
+A selected item stays selected until you say otherwise, as in fzf: select a row,
+filter for something else, select that too, and act on both. Now an action skips
+the selected rows that the filter hides, and a selection has to be found again
+among the rows, each of which may be hidden, not read yet, gone, or removed by an
+action.
+
+Portal keeps a copy of each selected item, so an action needs no row for it.
+Listing the item again updates the copy.
+
+- `run_on = "selected"` runs on every selected item, shown or not. With none it
+  does nothing and says `Nothing selected`. `"selected_or_current"` falls back to
+  the current row, as `"selected"` does now, and is what the built-in views would
+  use.
+- An action with `refresh = "list"` that runs on the selection empties it as it
+  starts, since its items may be gone after. Others leave it, so you can fetch
+  and then pull the same repositories.
+- `x` selects or unselects, as in Gmail, and so does `Space`. Neither moves the
+  cursor. `X` still extends to the cursor.
+- `Ctrl+X` clears the selection, with an action of its own. `clear` (`Esc`) no
+  longer does: a selection made over several filters is too easy to lose.
+- `*` is `show_selected`, a toggle that shows only the selected items in the same
+  table, in the order they were selected. The filter is set aside and comes back
+  with the search and the cursor. A row unselected there stays, without its mark,
+  until you leave, by `*` or `Esc`. It isn't a step in the history, the status bar
+  says `Selected only`, and `run_on = "matching"` means the rows still selected.
+- The status bar counts those out of sight, whatever the reason, as
+  `5 selected, 3 not shown · * to show`.
+- Portal adds the names of the items to a `confirm`, so no view has to.
+
+Each open view has a selection of its own, not one for all directories or
+repositories: actions also use the view's vars, so a branch selected in one
+repository could be deleted from another. A copy can be out of date, so a command
+that destroys something should check again when it runs.
+
+This removes reading a lazy list further for selected rows, `acted_on`, and the
+message about selected rows no longer listed. It leaves the rest of `lazy-limits`
+as it is. Maybe later: selecting every row shown, which could replace
+`run_on = "matching"`.
+
+### safer-deletes — Warn when deleting loses work
+
+`D` in `git-worktrees` and `d` in `git-branches` use `git branch -D` on a branch
+whose remote is `gone`, as if it had been merged. A pull request closed without
+merging looks the same. Counting unpushed commits doesn't tell them apart, since a
+squash merge leaves them too.
+
+Ask whether merging the branch into the default branch would change anything, for
+`gone` branches only. If it would, or it conflicts, the question says that work
+will be lost. `git merge-tree --write-tree` should be able to tell; not tried yet.
+
+Also, `d` and `D` ask about the main worktree and then fail. A `when` can leave it
+out.
+
+### refresh-keys — `R` lists again
+
+`r` and `R` run only details, so in a view without any, such as `file-system`,
+they do nothing and say nothing, and listing again has no key. Make `R` reload, as
+in a browser, which refreshes details on screen too. `r` still refreshes the
+current row, and says `This view has no details to refresh` where there are none.
+Refreshing the details of all matching rows stays as an action without a key,
+which `load = "manual"` needs.
+
+### search-feedback — Say when a search finds nothing
+
+In a whole list, a search without a match says nothing, on `Enter`, `n`, or `N`.
+Only a list not read to its end says `No match below in 200 loaded rows`.
+
+### startup-jump — `p NAME` seldom jumps in `dirs`
+
+`dirs` matches the whole path below you, so `gamma` matches `gamma/docs` too and
+the list opens. Of 35 directories in `~/code`, 4 names would jump, against 29 of
+31 repositories in `git-repos`. The README's `p stickr` says otherwise. Either
+start on another view, or let a view say what an exact match is, without Portal
+knowing about paths.
+
+### startup-settings — Fewer ways to turn the jump off
+
+Not decided. Keep the startup filter, the jump to a single match by
+`default_action`, and `--no-startup-actions`. Drop
+`startup_single_match_action`, in a view and globally, and
+`disable_startup_single_match_action`: five levels of precedence that no built-in
+view uses. They are there on purpose, so first decide whether anyone needs them.
+
+### filter-settings — Always filter as you type
+
+Not decided. Pickers filter as you type, and so does the list unless told
+otherwise. Waiting for `Enter` only makes sense where a view's list command is
+expensive, so make `filter_on` a setting of the view, and drop the global one and
+`toggle_filter_on`.
+
+### unsort-picker — Offer the listed order in the sort picker
+
+`unsort` has no key, so the order a view was listed in is hard to get back to,
+such as directories first in `file-system`. Add `As listed` to the sort picker.
+`s` stays as it is.
+
+### pull-all — Leave pulling everything to the user
+
+Remove `P` from `git-repos`, and show it in the docs as an action to add, with a
+`confirm` that gives the count.
+
+### dirs-files — Tell files from directories in `dirs`
+
+After `f`, files and directories look alike in `dirs`, whose column shows only
+the name. Mute the files, so that a list of directories looks as it does now.
+
+### view-hints — Show some of the view's own keys
+
+The hints and `?` show only keys that work everywhere, so `w`, `b`, and `c` in
+`git-repos` are found only in the action picker, among 38 entries. Show two or
+three of the view's actions in the hints, in place of ones like `t themes`. See
+`hint-config`, which this needn't wait for.
+
+### docs-search-key — `?` doesn't search
+
+`docs/writing-views.md` says incremental search is `/` and `?`. `?` is help, and
+searching backward has no key.
+
 ### mouse — Basic mouse support
 
 Low priority. Portal doesn't read the mouse today. Start small: click a row to make it current,
@@ -70,24 +207,6 @@ one is left: that is one key doing two things, by a count that changes while row
 are still coming. Typing would then have to move the cursor to the best match, as
 fzf does; now it stays on its row while that matches.
 
-### simpler-selection — Keep only what a reload still shows
-
-An idea to try only after using `lazy-limits` for a while. After a reload, keep
-the selected rows that are among the rows loaded, and drop the rest. That would
-remove reading further down for selected rows, rows that are selected but hidden
-because they haven't been read, and telling rows an action removed from rows that
-went away by themselves (`acted_on`). The worst case is an action on fewer rows
-than were selected, and the status bar counts them.
-
-Clearing the whole selection and going to the top, as a web page does, would be
-simpler still. But Portal also reloads by itself, after an action with `refresh =
-"list"`: an upgrade that finishes while you select packages would clear them, and
-deleting one row would lose your place.
-
-It would also settle a rare case that's left as it is: in a lazy view, selected
-rows deeper than a new filter's list has been read are unselected when an action
-with `refresh = "list"` on them finishes.
-
 ### select-option — Say whether a view's rows can be selected
 
 `Space` selects rows in every view, even one where no action uses the
@@ -95,7 +214,8 @@ selection. A view could say whether its rows can be selected. Not needed yet.
 
 The alternative is to work it out from whether any of the view's actions has
 `run_on = "selected"`, with nothing to set. Global and inline keybindings can use
-`run_on = "selected"` too, so they would have to count.
+`run_on = "selected"` too, so they would have to count. So would
+`"selected_or_current"` (see `selection-bag`).
 
 ### view-output — Show a command's output
 
@@ -183,6 +303,9 @@ need them for every row.
 
 ### column-fit — Leave out columns by the terminal's width
 
+First fix the widths of the built-in views, whose headers are cut at 80 columns,
+as `Ahead/Behi` in `git-repos` and `Unpushe` in `git-worktrees`.
+
 A narrow terminal leaves out the columns on the right, whichever they are. Let a
 column say how wide the terminal must be to show it, so that the least important
 go first and come back when it is resized:
@@ -238,10 +361,15 @@ a given field set, as a piece of a bar (see `bars`).
 ### title-fit — Choose how a long title fits
 
 A title too long is cut at its start (see `title-format` under Done), so at 40
-columns a path often leaves no room for what the view is. A function that writes
-the home directory as `~` would help most. Later, if wanted: which end to cut, or the room there is for the title as a variable of the
-expression, with functions to shorten text to it; and counts over the items (see
-`item-counts`).
+columns a path often leaves no room for what the view is.
+
+Do first: a function, beside `absolute`, that writes the home directory as `~`,
+only at the start of a path and only as a whole directory name. The built-in views'
+titles would use it.
+
+Later, if wanted: which end to cut, or the room there is for the title as a
+variable of the expression, with functions to shorten text to it; and counts over
+the items (see `item-counts`).
 
 ### translations — Portal's own words in other languages
 
