@@ -465,15 +465,37 @@ little. Turned down: messages with one update function, since the state would
 still be one struct; listing again on `back` in place of keeping views; and a task
 for each view that sends copies of its rows.
 
-### guidelines-review — Hold the code up to published Rust and Ratatui advice
+### missing-directory — Don't run a command somewhere else when `path` is gone
 
-Have an agent read
-[Microsoft's Rust guidelines](https://microsoft.github.io/rust-guidelines/) and
-[Ratatui's application patterns](https://ratatui.rs/concepts/application-patterns/),
-and report where Portal could be better for them. It changes nothing itself. Much
-of the first is for published libraries, and Portal is an app, so leave that out.
-Something turned down here comes back only with a new argument. Each finding names
-a place in the code and what a change would gain.
+When an item's `path` isn't a directory, `process::shell` leaves it out, so a
+background action or a details command runs where Portal was started, and says
+nothing. In the foreground the same action fails with "No such file or directory".
+The docs say both run in `path`, and a command that deletes or changes files could
+reach the wrong ones. Make it an error in the background too. Check first whether
+any view's details count on a `path` that is a file.
+
+### task-panics — End Portal when a background task panics
+
+The panic hook gives the terminal back, but Tokio catches a panic in a spawned
+task, so Portal goes on drawing on the normal screen with raw mode off, and what
+the task was doing never ends. Seen by making a details command panic; nothing is
+known to cause one now. Start tasks through one helper that hands a panic to the
+main loop, which ends Portal, as on the main thread (see `panic-guard`).
+`panic = "abort"` won't do: `panics::catch` needs unwinding.
+
+### no-terminal — An error, not a panic, without a terminal
+
+With no terminal to open, `open_terminal` panics with "Failed to set raw mode" and
+a note about backtraces. `App::run` returns a `Result`, so return an error that
+says what's wrong.
+
+### allocator — Maybe use `mimalloc`
+
+A possibility, and not one of much interest. On a Mac, `just perf` had searching
+10,000 rows go from about 100 ms to 36 ms, or from about 13 ms to 3.4 ms with their
+cells ready, and reading a million rows from about 820 ms to 445 ms. It takes a
+dependency that compiles C, and about 365 KB more in the binary. Linux wasn't
+tried. There would be one build with it, not a choice of two.
 
 ### config-tests — Divide the tests of `config.rs`
 
@@ -1074,6 +1096,12 @@ in December 2026.
   Files in `tests/` each allow `unwrap` themselves, since Clippy doesn't know their
   helpers for test code. Snapshot tests were considered and left out: the tests
   that draw already compare with the screen, written where it is read
+- `guidelines-review` — the code held up to Microsoft's Rust guidelines and
+  Ratatui's application patterns. It led to `missing-directory`, `task-panics`,
+  `no-terminal`, and `allocator`. Turned down: a faster hasher, a few percent on top
+  of `mimalloc`; Microsoft's other lints, which are mostly style and found no bugs;
+  and splitting the crate, structured logging, and error types of our own, which
+  suit libraries and services. Ratatui's patterns had nothing to add
 
 ## Rejected (don't re-litigate)
 
