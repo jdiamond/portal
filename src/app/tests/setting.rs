@@ -239,7 +239,7 @@ details = { command = 'printf "{\"seen\":\"%s\"}" "$hidden"' }
             label: None,
             by: crate::config::SortBy::Score {
                 command: r#"echo "$hidden" >> "$dir/scored""#.into(),
-                order: Default::default(),
+                order: crate::config::SortOrder::default(),
             },
         },
     );

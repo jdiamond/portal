@@ -1,6 +1,8 @@
 //! `Ctrl+C` while a command has the terminal, with Portal's real signal watcher.
 //! It is a test binary of its own, since getting this wrong kills the process.
 
+#![expect(clippy::unwrap_used, reason = "a test should fail loudly")]
+
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 use std::time::Duration;

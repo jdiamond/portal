@@ -443,9 +443,7 @@ async fn let_it_end(app: &mut App, temp: &tempfile::TempDir) {
 }
 
 fn list_runs(temp: &tempfile::TempDir) -> usize {
-    std::fs::read_to_string(temp.path().join("runs"))
-        .map(|log| log.lines().count())
-        .unwrap_or(0)
+    std::fs::read_to_string(temp.path().join("runs")).map_or(0, |log| log.lines().count())
 }
 
 #[tokio::test]

@@ -243,9 +243,7 @@ drop = {{ run = "{action}", mode = "background", refresh = "list", run_on = "mat
 }
 
 fn runs(temp: &tempfile::TempDir) -> usize {
-    std::fs::read_to_string(temp.path().join("runs"))
-        .map(|log| log.lines().count())
-        .unwrap_or(0)
+    std::fs::read_to_string(temp.path().join("runs")).map_or(0, |log| log.lines().count())
 }
 
 #[tokio::test]
@@ -399,7 +397,7 @@ async fn invalidating_a_view_reaches_those_that_extend_it() {
             app.lists.shown_mut().view_mut().stale.clear();
         }
 
-        app.invalidate(Invalidation {
+        app.invalidate(&Invalidation {
             view: invalidated.into(),
             items: Some(vec!["one".into()]),
         });
@@ -411,7 +409,7 @@ async fn invalidating_a_view_reaches_those_that_extend_it() {
             .filter(|view| view.stale.contains("one"))
             .map(|view| view.config.name.as_str())
             .collect();
-        stale.sort();
+        stale.sort_unstable();
         assert_eq!(stale, reached, "{invalidated}");
     }
 }

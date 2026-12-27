@@ -465,6 +465,28 @@ little. Turned down: messages with one update function, since the state would
 still be one struct; listing again on `back` in place of keeping views; and a task
 for each view that sends copies of its rows.
 
+### guidelines-review — Hold the code up to published Rust and Ratatui advice
+
+Have an agent read
+[Microsoft's Rust guidelines](https://microsoft.github.io/rust-guidelines/) and
+[Ratatui's application patterns](https://ratatui.rs/concepts/application-patterns/),
+and report where Portal could be better for them. It changes nothing itself. Much
+of the first is for published libraries, and Portal is an app, so leave that out.
+Something turned down here comes back only with a new argument. Each finding names
+a place in the code and what a change would gain.
+
+### config-tests — Divide the tests of `config.rs`
+
+About 3,050 of its 5,100 lines are tests in one module. Move them to
+`src/config/tests.rs` and `src/config/tests/*.rs`, as with `app` (see
+`split-tests`). The code above them stays as it is (see `decompose-app`).
+
+### ci — Run the checks on GitHub
+
+Later: with one developer the notifications aren't worth it yet. Run `just`, and
+`cargo audit`, which looks for known vulnerabilities in dependencies and found none
+in December 2026.
+
 ## Done
 
 - `docs-split` — the README is a short front door, and the reference moved, not
@@ -1046,6 +1068,12 @@ for each view that sends copies of its rows.
   the log. Found by `fixed(1.5, 70000)`, which ended Portal; `digits` now stops at
   100. Only expressions are guarded, since they run what a view wrote: elsewhere a
   panic is a bug that may leave things half done, and still ends Portal
+- `lints` — Clippy's `pedantic` rules, without those that are noisy or meant for
+  published libraries, and a few against shortcuts, such as `unwrap` outside tests
+  and a suppressed rule without a reason. The list started from Ratatui's own.
+  Files in `tests/` each allow `unwrap` themselves, since Clippy doesn't know their
+  helpers for test code. Snapshot tests were considered and left out: the tests
+  that draw already compare with the screen, written where it is read
 
 ## Rejected (don't re-litigate)
 

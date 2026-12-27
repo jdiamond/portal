@@ -224,7 +224,7 @@ async fn another_view_refreshes_only_the_manual_rows_that_were_asked_for() {
     fetched(&temp);
 
     let ids = ["a", "b", "c", "d"].map(str::to_string);
-    app.invalidate(Invalidation {
+    app.invalidate(&Invalidation {
         view: "v".into(),
         items: Some(ids.to_vec()),
     });

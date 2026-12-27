@@ -346,6 +346,8 @@ fn switching_view_picker_tabs_keeps_the_query_and_resets_selection() {
 
 #[test]
 fn the_view_picker_shows_its_source_and_stable_name_when_they_differ() {
+    use ratatui::Terminal;
+
     let (_temp, mut app) = picker_app(
         &[
             ("git", "label = \"Branches\"\n[list]\ncommand = \"true\"\n"),
@@ -371,7 +373,6 @@ fn the_view_picker_shows_its_source_and_stable_name_when_they_differ() {
     assert_eq!(notes("git-repos"), ["built-in", "git-repos"]);
     assert_eq!(notes("dirs"), ["built-in", "dirs", "(current)"]);
 
-    use ratatui::Terminal;
     let screen = |width: u16| {
         let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();

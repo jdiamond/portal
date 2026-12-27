@@ -15,8 +15,8 @@ async fn waiting_app() -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().display();
     std::fs::write(temp.path().join("list"), LIST).unwrap();
-    let config = Config::with_views(&format!(r#"{defaults}
-"#, defaults = include_str!("../../../config/defaults.toml")), &[("v", &format!(r#"
+    let config = Config::with_views(&format!(r"{defaults}
+", defaults = include_str!("../../../config/defaults.toml")), &[("v", &format!(r#"
 default_sort = "name"
 
 [list]

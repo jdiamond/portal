@@ -125,7 +125,7 @@ fn leaving_is_only_timed_while_actions_are_unfinished() {
 fn whatever_the_status_shows_that_ends_by_itself_wakes_the_app() {
     let states: [(&str, Step); 5] = [
         ("loading", |app| {
-            app.lists.shown_mut().view_mut().listing = true
+            app.lists.shown_mut().view_mut().listing = true;
         }),
         ("busy", |app| {
             app.lists

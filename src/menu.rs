@@ -168,7 +168,7 @@ impl ActionMenu {
                     MenuTarget::View(name) | MenuTarget::Theme(name) | MenuTarget::Sort(name) => {
                         Some(name)
                     }
-                    _ => None,
+                    MenuTarget::Action(_) => None,
                 };
                 if let Some(name) = name
                     && let Some(named) = score_text(name)

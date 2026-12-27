@@ -1003,7 +1003,7 @@ const OUT_OF_ORDER: &str =
     r#"echo c; echo a; while [ -e "$dir/hold" ]; do sleep 0.01; done; echo b"#;
 
 /// Prints all its rows out of order at once.
-const UNSORTED: &str = r#"printf 'c\na\nb\n'"#;
+const UNSORTED: &str = r"printf 'c\na\nb\n'";
 
 /// Sorts by name from the start.
 const BY_NAME: &str = r#"default_sort = "name"

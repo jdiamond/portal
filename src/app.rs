@@ -110,7 +110,7 @@ impl App {
         // without one the var's own value is the filter.
         let startup_filter = initial_filter.as_ref().is_some_and(|text| !text.is_empty());
         if let Some(text) = initial_filter {
-            lists.shown_mut().start_with_filter(text);
+            lists.shown_mut().start_with_filter(&text);
         }
         let mut app = Self {
             config,
@@ -141,6 +141,7 @@ impl App {
 
     /// Turn off running a startup single match's action for this run, as the
     /// `--no-startup-actions` flag does.
+    #[must_use]
     pub fn without_startup_actions(mut self) -> Self {
         self.no_startup_actions = true;
         self
@@ -372,8 +373,8 @@ impl App {
                 Some(event) => self.handle_event(event?),
                 None => return Ok(false),
             },
-            _ = self.wake_signal.wait() => {}
-            _ = sleep_for(deadline) => {}
+            () = self.wake_signal.wait() => {}
+            () = sleep_for(deadline) => {}
         }
         self.apply_due_filter();
         Ok(true)
@@ -511,7 +512,7 @@ impl App {
         }
         self.lists.shown_mut().refresh_after(ran.refresh, ran.ids);
         if let Some(invalidation) = ran.invalidation {
-            self.invalidate(invalidation);
+            self.invalidate(&invalidation);
         }
         if let Some(left) = ran.interrupted {
             let message = match left {
@@ -574,7 +575,7 @@ impl App {
     /// What the view on screen is doing, or has just done.
     pub(crate) fn activity(&self) -> Option<String> {
         if self.lists.shown().loading() {
-            let spinner = self.spinner_char();
+            let spinner = spinner_char();
             let loaded = self.lists.shown().view().loaded();
             // A reload's count would sit oddly under the rows already listed.
             Some(if self.lists.shown().view().items.len() > loaded {
@@ -591,7 +592,7 @@ impl App {
         } else if self.lists.shown().view().is_busy() {
             Some(format!(
                 "{} {} operation(s) in progress...",
-                self.spinner_char(),
+                spinner_char(),
                 self.lists.shown().view().busy_items()
             ))
         } else {
@@ -606,7 +607,7 @@ impl App {
             return None;
         }
         let name = self.lists.shown().view().scoring_name()?;
-        Some(format!("{} Sorting by {name}...", self.spinner_char()))
+        Some(format!("{} Sorting by {name}...", spinner_char()))
     }
 
     /// Refresh details without listing again, saying so where a filter
@@ -637,7 +638,7 @@ impl App {
         // Before what actions made stale, as listing again forgets that.
         self.lists.shown_mut().catch_up();
         for invalidation in news.invalidations {
-            self.invalidate(invalidation);
+            self.invalidate(&invalidation);
         }
         // Where the cursors are now, and what has been found, say how far to
         // read.
@@ -648,9 +649,9 @@ impl App {
 
     /// Make stale what an action changed in a view, wherever it is open. A view
     /// that isn't open has nothing stale, so its file isn't read.
-    fn invalidate(&mut self, invalidation: Invalidation) {
+    fn invalidate(&mut self, invalidation: &Invalidation) {
         for list in self.lists.all_mut() {
-            list.invalidate(&invalidation);
+            list.invalidate(invalidation);
         }
         self.lists.shown_mut().catch_up();
     }
@@ -696,14 +697,6 @@ impl App {
                 }
             }
         }
-    }
-
-    fn spinner_char(&self) -> char {
-        const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-        let dur = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default();
-        SPINNER[(dur.as_millis() as u64 / SPINNER_STEP_MS) as usize % SPINNER.len()]
     }
 
     /// Apply a filter, dropping any debounce.
@@ -817,7 +810,7 @@ impl App {
             return;
         };
         let filter = prompt.is_filter();
-        let outcome = prompt.key(key, bound);
+        let outcome = prompt.key(key, bound.as_ref());
         self.follow_prompt(outcome, filter);
     }
 
@@ -1078,7 +1071,7 @@ impl App {
     }
 
     fn report_when(&mut self, (name, message): Failure) {
-        self.report(name, anyhow::anyhow!("when: {message}"));
+        self.report(name, &anyhow::anyhow!("when: {message}"));
     }
 
     /// Do what an action says, on the rows it `applies` to. A command asks
@@ -1108,7 +1101,7 @@ impl App {
         let text = match value.evaluate(&view.scope(Some(&item), &view.current_args())) {
             Ok(text) => text,
             Err(message) => {
-                return self.report(name, anyhow::anyhow!("copy: {message}"));
+                return self.report(name, &anyhow::anyhow!("copy: {message}"));
             }
         };
         match self.clipboard.copy(&text) {
@@ -1117,7 +1110,7 @@ impl App {
                 self.redraw = true;
             }
             Err(error) => {
-                self.report(name, anyhow::anyhow!("copy: {error}"));
+                self.report(name, &anyhow::anyhow!("copy: {error}"));
             }
         }
     }
@@ -1136,7 +1129,7 @@ impl App {
             Ok(values) => self.lists.shown_mut().set_vars(values),
             Err(message) => {
                 let name = view.config.name.clone();
-                self.report(name, anyhow::anyhow!("set.{message}"));
+                self.report(name, &anyhow::anyhow!("set.{message}"));
             }
         }
     }
@@ -1162,7 +1155,7 @@ impl App {
                     || self.lists.shown().view().config.name.clone(),
                     |item| item.display_name().into(),
                 );
-                self.report(name, anyhow::anyhow!("confirm: {message}"));
+                self.report(name, &anyhow::anyhow!("confirm: {message}"));
             }
         }
     }
@@ -1227,7 +1220,7 @@ impl App {
                 continue;
             }
             if let Some(group) = *group {
-                entries.push(self.builtin_entry(&keymap, action.clone(), group));
+                entries.push(builtin_entry(&keymap, action.clone(), group));
             }
         }
         let mut menu = ActionMenu::new(heading, entries);
@@ -1325,22 +1318,6 @@ impl App {
         entries
     }
 
-    /// A built-in action as an action-picker entry, with the keys bound to it.
-    fn builtin_entry(
-        &self,
-        keymap: &HashMap<Key, Action>,
-        action: Action,
-        group: MenuGroup,
-    ) -> MenuEntry {
-        MenuEntry {
-            label: action.desc(),
-            keys: keymap::keys_for(keymap, |bound| *bound == action),
-            target: MenuTarget::Action(action),
-            group: Some(group),
-            hidden: false,
-        }
-    }
-
     /// Take a key while a picker is up, and say whether it stays up. What is
     /// picked may open another.
     fn handle_menu_key(&mut self, menu: &mut ActionMenu, key: KeyEvent) -> bool {
@@ -1379,7 +1356,7 @@ impl App {
                 .into_iter()
                 .map(|entry| (entry.name.clone(), entry))
                 .collect(),
-            Err(error) => return self.report("views".into(), error),
+            Err(error) => return self.report("views".into(), &error),
         };
         // A view already read is shown as it was read, and one opened by its
         // path is listed too, to get back to it.
@@ -1528,7 +1505,7 @@ impl App {
                             if before.as_deref() != Some(name.as_str()) {
                                 self.theme_from_cli = false;
                             }
-                            self.report("theme".into(), error);
+                            self.report("theme".into(), &error);
                         }
                     }
                 }
@@ -1548,7 +1525,7 @@ impl App {
     /// Show a view, as chosen in the picker.
     fn open_view(&mut self, name: &str) {
         if let Err(error) = self.lists.view_config(name, &self.config) {
-            return self.report(name.into(), error);
+            return self.report(name.into(), &error);
         }
         let target = Location {
             view: name.to_string(),
@@ -1574,25 +1551,28 @@ impl App {
         let name = match name {
             Ok(name) => name,
             Err(message) => {
-                return self.report(here.config.name.clone(), anyhow::anyhow!("view: {message}"));
+                return self.report(
+                    here.config.name.clone(),
+                    &anyhow::anyhow!("view: {message}"),
+                );
             }
         };
         let target = match self.lists.view_config(&name, &self.config) {
             Ok(target) => target,
-            Err(error) => return self.report(name, error),
+            Err(error) => return self.report(name, &error),
         };
         if let Some(var) = with.keys().find(|var| !target.vars.contains_key(*var)) {
             let vars = declared_vars(&target);
             let error = anyhow::anyhow!(
                 "with.{var}: view `{name}` has no var `{var}`; its vars are {vars}"
             );
-            return self.report(name, error);
+            return self.report(name, &error);
         }
         let scope = self.lists.shown().view().scope(item.as_ref(), &current);
         let args = match var_values(with, &target.vars, &scope) {
             Ok(args) => args,
             Err(message) => {
-                return self.report(name, anyhow::anyhow!("with.{message}"));
+                return self.report(name, &anyhow::anyhow!("with.{message}"));
             }
         };
         // A cursor with nowhere to go is no reason to stay put.
@@ -1600,7 +1580,7 @@ impl App {
         let select = match select.as_ref().map(value).transpose() {
             Ok(select) => select.flatten(),
             Err(message) => {
-                return self.report(name, anyhow::anyhow!("select: {message}"));
+                return self.report(name, &anyhow::anyhow!("select: {message}"));
             }
         };
         let target = Location { view: name, args };
@@ -1642,7 +1622,7 @@ impl App {
         self.prompt = None;
     }
 
-    fn report(&mut self, name: String, error: anyhow::Error) {
+    fn report(&mut self, name: String, error: &anyhow::Error) {
         self.push_error(name, format!("{error:#}"));
         self.open_errors();
     }
@@ -1757,6 +1737,25 @@ fn leaves_unasked(action: &ActionConfig) -> bool {
         if command.mode == ShellMode::Handoff && command.confirm.is_none())
 }
 
+/// A built-in action as an action-picker entry, with the keys bound to it.
+fn builtin_entry(keymap: &HashMap<Key, Action>, action: Action, group: MenuGroup) -> MenuEntry {
+    MenuEntry {
+        label: action.desc(),
+        keys: keymap::keys_for(keymap, |bound| *bound == action),
+        target: MenuTarget::Action(action),
+        group: Some(group),
+        hidden: false,
+    }
+}
+
+fn spinner_char() -> char {
+    const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    let dur = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    SPINNER[(dur.as_millis() as u64 / SPINNER_STEP_MS) as usize % SPINNER.len()]
+}
+
 /// Whether a key closes the error log and the help whatever is bound: `Esc` or
 /// `Ctrl+C`.
 fn closes_popup(key: KeyEvent) -> bool {
@@ -1773,4 +1772,8 @@ async fn sleep_for(wait: Option<Duration>) {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::unchecked_time_subtraction,
+    reason = "a test may look back a few seconds"
+)]
 mod tests;

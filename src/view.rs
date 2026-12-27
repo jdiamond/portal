@@ -614,7 +614,7 @@ impl View {
     }
 
     /// Order two items under the sort in effect, if there is one.
-    pub(crate) fn compare(&self, a: &Option<SortKey>, b: &Option<SortKey>) -> std::cmp::Ordering {
+    pub(crate) fn compare(&self, a: Option<&SortKey>, b: Option<&SortKey>) -> std::cmp::Ordering {
         match self.active_sort_by() {
             Some(by) => sort::compare(by, a, b),
             None => std::cmp::Ordering::Equal,
@@ -644,7 +644,7 @@ impl View {
         let (command, env, tx) = (command.clone(), self.env(), tx.clone());
         let task = tokio::spawn(async move {
             let result = tokio::select! {
-                _ = tx.closed() => return,
+                () = tx.closed() => return,
                 result = run_scores(&command, env) => result,
             };
             let result = result.map_err(|error| format!("{error:#}"));
@@ -691,7 +691,7 @@ impl View {
         tokio::spawn(async move {
             // Once the view stops listening, dropping the reader kills the command.
             tokio::select! {
-                _ = tx.closed() => {}
+                () = tx.closed() => {}
                 result = read_list(running, stdout, &format, allowed, &tx) => {
                     let error = result.err().map(|error| format!("{error:#}"));
                     let _ = tx.send(StatusUpdate::ListFinished { error });
@@ -753,7 +753,7 @@ impl View {
                     .iter()
                     .map(|element| {
                         element.evaluate_in(&mut row, &mut |path, message| {
-                            reports.report(path, message)
+                            reports.report(path, message);
                         })
                     })
                     .collect()
@@ -1074,9 +1074,10 @@ impl View {
                         Ok(None) => {}
                         Err(message) => {
                             self.operation_failed();
-                            let name = index
-                                .map(|index| self.items[index].display_name().to_string())
-                                .unwrap_or_else(|| id.clone());
+                            let name = index.map_or_else(
+                                || id.clone(),
+                                |index| self.items[index].display_name().to_string(),
+                            );
                             outcome.errors.push((name, message));
                         }
                     }
@@ -1215,9 +1216,8 @@ fn finish(running: &mut HashMap<String, usize>, id: &str) {
 /// Read a line the list command printed as an item. A blank one is none.
 fn parse_line(line: &str, format: &ListFormat) -> Result<Option<Item>> {
     match format {
-        ListFormat::Lines if line.is_empty() => Ok(None),
+        ListFormat::Lines | ListFormat::Tsv { .. } if line.is_empty() => Ok(None),
         ListFormat::Lines => Ok(Some(named_after_id(line))),
-        ListFormat::Tsv { .. } if line.is_empty() => Ok(None),
         ListFormat::Tsv {
             fields,
             key,

@@ -72,7 +72,7 @@ impl Prompt {
     }
 
     /// Take a key, where `bound` is what it does in the list.
-    pub(crate) fn key(&mut self, key: KeyEvent, bound: Option<Action>) -> PromptOutcome {
+    pub(crate) fn key(&mut self, key: KeyEvent, bound: Option<&Action>) -> PromptOutcome {
         let search = !self.is_filter();
         // Typed characters are text, so only other keys can clear.
         let text = matches!(key.code, KeyCode::Char(_))
@@ -215,7 +215,7 @@ mod tests {
             let entered = PromptOutcome::Entered("a".into());
             assert_eq!(press(&mut prompt, KeyCode::Enter), entered);
             let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-            let outcome = prompt.key(enter, Some(Action::Clear));
+            let outcome = prompt.key(enter, Some(&Action::Clear));
             assert_eq!(outcome, PromptOutcome::Cancelled);
         }
     }
@@ -336,7 +336,7 @@ mod tests {
             (u, Some(Action::Clear), false, false),
         ] {
             for (mut prompt, cancels) in [(filter(""), filtering), (search(), searching)] {
-                let outcome = prompt.key(key, bound.clone());
+                let outcome = prompt.key(key, bound.as_ref());
                 assert_eq!(
                     outcome == PromptOutcome::Cancelled,
                     cancels,

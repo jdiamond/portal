@@ -1,5 +1,6 @@
 //! Style the text elements worked out.
 
+use ratatui::style::Style;
 use ratatui::text::Span;
 
 use crate::expr::Rendered;
@@ -12,7 +13,7 @@ pub fn element_spans(rendered: &Rendered, theme: &Theme) -> Vec<Span<'static>> {
         return Vec::new();
     }
     let style = if rendered.class.is_empty() {
-        Default::default()
+        Style::default()
     } else {
         theme.style(&rendered.class)
     };

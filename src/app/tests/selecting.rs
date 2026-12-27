@@ -266,8 +266,8 @@ fn a_reload_keeps_the_selection_of_the_rows_still_listed() {
 async fn each_view_has_its_own_selection_and_keeps_it() {
     let config = Config::with_views(
         &format!(
-            r#"{defaults}
-"#,
+            r"{defaults}
+",
             defaults = include_str!("../../../config/defaults.toml")
         ),
         &[
@@ -375,8 +375,8 @@ fn ctrl_c_stops_the_rest_even_when_the_command_carries_on() {
 fn details_are_refreshed_for_the_rows_that_ran() {
     let config = Config::with_views(
         &format!(
-            r#"{defaults}
-"#,
+            r"{defaults}
+",
             defaults = include_str!("../../../config/defaults.toml")
         ),
         &[(
@@ -415,8 +415,8 @@ up = { run = "[ {{name}} != b ] || kill -INT $$", run_on = "selected", refresh =
 fn a_command_whose_reader_quit_counts_as_a_success() {
     let temp = tempfile::tempdir().unwrap();
     let log = temp.path().join("log").display().to_string();
-    let config = Config::with_views(&format!(r#"{defaults}
-"#, defaults = include_str!("../../../config/defaults.toml")), &[("v", &format!(r#"
+    let config = Config::with_views(&format!(r"{defaults}
+", defaults = include_str!("../../../config/defaults.toml")), &[("v", &format!(r#"
 [list]
 command = "true"
 [details]

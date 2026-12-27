@@ -8,6 +8,7 @@ pub enum SearchDirection {
 }
 
 impl SearchDirection {
+    #[must_use]
     pub fn opposite(self) -> Self {
         match self {
             Self::Forward => Self::Backward,

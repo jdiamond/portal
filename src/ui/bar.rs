@@ -425,7 +425,7 @@ fn errors(app: &App) -> Option<Piece> {
             // Without room for the message, which item it was.
             Form {
                 head: "⚠ ".into(),
-                tail: how.clone(),
+                tail: how,
                 ..Form::message(name.as_str())
             },
             Form::whole(short),
@@ -813,7 +813,7 @@ mod tests {
         // then takes the rest ahead of them too.
         assert_eq!(line(&left, &[], 20), "f: aaaaaaaaa…...busy");
         // It gives way to what is above it.
-        let above = [filter.clone(), errors];
+        let above = [filter, errors];
         assert_eq!(line(&above, &[], 16), "f: aaaa…...error");
         // Hints get only what is left, a whole one at a time.
         let below = [said(Slot::Activity, "busy"), hints];

@@ -405,8 +405,8 @@ async fn help_app() -> App {
     let defaults = include_str!("../../config/defaults.toml");
     let config = Config::with_views(
         &format!(
-            r#"{defaults}
-"#
+            r"{defaults}
+"
         ),
         &[(
             "v",
@@ -879,8 +879,8 @@ fn selecting_app(names: &[&str]) -> (App, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     let log = temp.path().join("log").display().to_string();
     let listed = temp.path().join("listed").display().to_string();
-    let config = Config::with_views(&format!(r#"{defaults}
-"#, defaults = include_str!("../../config/defaults.toml")), &[("v", &format!(r#"
+    let config = Config::with_views(&format!(r"{defaults}
+", defaults = include_str!("../../config/defaults.toml")), &[("v", &format!(r#"
 default_sort = "name"
 
 [list]

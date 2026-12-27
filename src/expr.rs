@@ -505,9 +505,13 @@ impl Hash for Argument {
 pub(crate) fn var_value(default: &toml::Value, text: &str) -> Result<Cel, String> {
     let needs = |what: &str| format!("`{text}` isn't {what}, as the var's default is");
     Ok(match default {
-        toml::Value::Boolean(_) => Cel::Bool(text.parse().map_err(|_| needs("`true` or `false`"))?),
-        toml::Value::Integer(_) => Cel::Int(text.parse().map_err(|_| needs("a whole number"))?),
-        toml::Value::Float(_) => Cel::Float(text.parse().map_err(|_| needs("a number"))?),
+        toml::Value::Boolean(_) => {
+            Cel::Bool(text.parse().map_err(|_error| needs("`true` or `false`"))?)
+        }
+        toml::Value::Integer(_) => {
+            Cel::Int(text.parse().map_err(|_error| needs("a whole number"))?)
+        }
+        toml::Value::Float(_) => Cel::Float(text.parse().map_err(|_error| needs("a number"))?),
         toml::Value::Array(_) if text.is_empty() => Cel::List(Arc::default()),
         toml::Value::Array(_) => Cel::List(Arc::new(vec![Cel::String(Arc::new(text.to_string()))])),
         _ => Cel::String(Arc::new(text.to_string())),
@@ -626,8 +630,7 @@ fn natural(value: &Cel) -> String {
         Cel::Bytes(bytes) => String::from_utf8_lossy(bytes).into_owned(),
         other => other
             .json()
-            .map(|json| json.to_string())
-            .unwrap_or_else(|_| format!("{other:?}")),
+            .map_or_else(|_| format!("{other:?}"), |json| json.to_string()),
     }
 }
 
@@ -777,7 +780,7 @@ mod tests {
     fn render(element: &Element, item: &Item) -> (Rendered, Vec<(String, String)>) {
         let mut reports = Vec::new();
         let rendered = element.evaluate(item, &mut |path, message| {
-            reports.push((path.to_string(), message.to_string()))
+            reports.push((path.to_string(), message.to_string()));
         });
         (rendered, reports)
     }

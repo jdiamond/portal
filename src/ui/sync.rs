@@ -36,16 +36,16 @@ impl<W: Write> Write for SyncWriter<W> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if !moves_cursor(&self.frame) {
-            self.inner.write_all(&self.frame)?;
-            self.frame.clear();
-        } else {
+        if moves_cursor(&self.frame) {
             let mut out = Vec::with_capacity(BEGIN.len() + self.frame.len() + END.len());
             out.extend_from_slice(BEGIN);
             out.extend_from_slice(&self.frame);
             out.extend_from_slice(END);
             self.frame.clear();
             self.inner.write_all(&out)?;
+        } else {
+            self.inner.write_all(&self.frame)?;
+            self.frame.clear();
         }
         self.inner.flush()
     }

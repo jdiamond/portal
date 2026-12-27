@@ -33,7 +33,7 @@ pub fn key<'a>(
 
 /// Compare two items under a sort by their keys. Items with nothing to sort by
 /// go last, whichever the order.
-pub fn compare(sort: &SortBy, a: &Option<SortKey>, b: &Option<SortKey>) -> Ordering {
+pub fn compare(sort: &SortBy, a: Option<&SortKey>, b: Option<&SortKey>) -> Ordering {
     match (a, b) {
         (Some(a), Some(b)) => {
             let order = a.partial_cmp(b).unwrap_or(Ordering::Equal);
@@ -111,7 +111,7 @@ mod tests {
         let mut items = items.to_vec();
         items.sort_by(|a, b| {
             let (a, b) = (key(sort, Some(&scores), a), key(sort, Some(&scores), b));
-            compare(sort, &a, &b)
+            compare(sort, a.as_ref(), b.as_ref())
         });
         items.into_iter().map(|item| item.id).collect()
     }

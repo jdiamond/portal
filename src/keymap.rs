@@ -1057,8 +1057,7 @@ mod tests {
             assert_eq!(
                 parse_action(&cfg, &no_actions()),
                 Some(expected),
-                "mismatch for '{}'",
-                name
+                "mismatch for '{name}'"
             );
         }
     }

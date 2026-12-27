@@ -96,9 +96,9 @@ fn nearest_indexed(r: u8, g: u8, b: u8) -> u8 {
     (16..=255)
         .min_by_key(|&index| {
             let (ir, ig, ib) = indexed_rgb(index);
-            let dr = ir as i32 - r as i32;
-            let dg = ig as i32 - g as i32;
-            let db = ib as i32 - b as i32;
+            let dr = i32::from(ir) - i32::from(r);
+            let dg = i32::from(ig) - i32::from(g);
+            let db = i32::from(ib) - i32::from(b);
             dr * dr + dg * dg + db * db
         })
         .expect("the color palette is not empty")

@@ -224,7 +224,7 @@ pub(crate) fn spawn_details(view: &mut View, indices: Vec<usize>) -> Vec<(String
     if !targets.is_empty() {
         view.operation_started();
     }
-    workers::spawn_details_workers(targets, tx, workers::DETAILS_CONCURRENCY);
+    workers::spawn_details_workers(targets, &tx, workers::DETAILS_CONCURRENCY);
     errors
 }
 
@@ -239,14 +239,12 @@ fn item_target(item: &Item) -> &str {
 fn interpolate_command(command: &str, item: &Item) -> Result<String> {
     let mut expanded = String::new();
     let mut remaining = command;
-    while let Some(open) = remaining.find("{{") {
-        let (prefix, rest) = remaining.split_at(open);
+    while let Some((prefix, rest)) = remaining.split_once("{{") {
         expanded.push_str(prefix);
-        let placeholder = &rest[2..];
-        let Some(close) = placeholder.find("}}") else {
+        let Some((placeholder, after)) = rest.split_once("}}") else {
             anyhow::bail!("unclosed item field placeholder");
         };
-        let field = placeholder[..close].trim();
+        let field = placeholder.trim();
         if field.is_empty() {
             anyhow::bail!("item field placeholder cannot be empty");
         }
@@ -256,7 +254,7 @@ fn interpolate_command(command: &str, item: &Item) -> Result<String> {
             template_value(field, item.field(field))?
         };
         expanded.push_str(&shell_quote(&value));
-        remaining = &placeholder[close + 2..];
+        remaining = after;
     }
     if remaining.contains("}}") {
         anyhow::bail!("unmatched closing item field placeholder");
@@ -268,11 +266,10 @@ fn interpolate_command(command: &str, item: &Item) -> Result<String> {
 fn template_value(field: &str, value: Option<&FieldValue>) -> Result<String> {
     match value {
         None => anyhow::bail!("item has no field `{field}`"),
-        Some(FieldValue::Empty) => Ok(String::new()),
+        Some(FieldValue::Empty | FieldValue::Value(serde_json::Value::Null)) => Ok(String::new()),
         Some(FieldValue::Value(serde_json::Value::String(value))) => Ok(value.clone()),
         Some(FieldValue::Value(serde_json::Value::Number(value))) => Ok(value.to_string()),
         Some(FieldValue::Value(serde_json::Value::Bool(value))) => Ok(value.to_string()),
-        Some(FieldValue::Value(serde_json::Value::Null)) => Ok(String::new()),
         Some(FieldValue::Value(
             value @ (serde_json::Value::Array(_) | serde_json::Value::Object(_)),
         )) => Ok(value.to_string()),

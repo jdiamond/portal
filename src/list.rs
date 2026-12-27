@@ -443,7 +443,7 @@ impl List {
             items,
             self.matcher.scores(view),
             |index| view.sort_key(index),
-            |a, b| view.compare(a, b),
+            |a, b| view.compare(a.as_ref(), b.as_ref()),
         );
         if !stayed {
             self.widths.get_mut().clear();
@@ -562,8 +562,8 @@ impl List {
     }
 
     /// Have a filter in effect from the start, before anything is listed.
-    pub(crate) fn start_with_filter(&mut self, text: String) {
-        self.view.set_filter(&text);
+    pub(crate) fn start_with_filter(&mut self, text: &str) {
+        self.view.set_filter(text);
     }
 
     /// Put a filter in effect. Where the list command filters, that's a new
@@ -679,7 +679,7 @@ impl List {
             return false;
         };
         let (origin, held) = (self.shown_row(start.origin.as_deref()), start.held);
-        let from = origin.unwrap_or(self.rows.cursor());
+        let from = origin.unwrap_or_else(|| self.rows.cursor());
         let found = self.find_search_match(from, true, self.direction);
         match found {
             Some(found) => self.rows.go_to(found),

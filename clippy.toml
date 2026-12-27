@@ -1,3 +1,6 @@
 # `Action` is used in sets and as a key. Its `BackgroundLimit` holds a semaphore,
 # which neither equality nor the hash looks at.
 ignore-interior-mutability = ["portal::keymap::BackgroundLimit"]
+
+# A test should fail loudly. This misses helpers in `tests/`, whose files say so.
+allow-unwrap-in-tests = true

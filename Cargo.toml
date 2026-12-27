@@ -12,6 +12,44 @@ license = "MIT"
 [lints.rust]
 unsafe_code = "forbid"
 
+# `pedantic` without what is noisy or meant for published libraries, and a few
+# rules against shortcuts. Fix what they find; where one is wrong, use
+# `#[expect(clippy::NAME, reason = "...")]` as close to it as possible.
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+implicit_hasher = "allow"
+match_bool = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"
+# These would make the code longer or harder to read, for little.
+assigning_clones = "allow"
+format_collect = "allow"
+format_push_string = "allow"
+redundant_closure_for_method_calls = "allow"
+struct_field_names = "allow"
+# Shortcuts.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+map_err_ignore = "warn"
+or_fun_call = "warn"
+print_stderr = "warn"
+redundant_clone = "warn"
+string_slice = "warn"
+todo = "warn"
+unimplemented = "warn"
+unused_result_ok = "warn"
+unwrap_used = "warn"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"

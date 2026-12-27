@@ -652,6 +652,8 @@ fn on_enter_nothing_follows_the_typed_text_until_enter() {
 
 #[test]
 fn each_level_of_settings_overrides_the_ones_below() {
+    use FilterOn::{Change, Enter};
+
     let timing = |global: &str, file: &str, overlay: &str| {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("views")).unwrap();
@@ -666,7 +668,6 @@ fn each_level_of_settings_overrides_the_ones_below() {
         let app = App::new(config, None, None);
         (app.filter_on(), app.filter_debounce().as_millis())
     };
-    use FilterOn::{Change, Enter};
     let enter = "filter_on = \"enter\"";
     let change = "filter_on = \"change\"";
     assert_eq!(timing("", "", ""), (Change, 0));
@@ -1244,7 +1245,7 @@ const BEST_LAST: &str =
 #[tokio::test]
 async fn a_list_filtered_from_the_start_shows_no_rows_until_it_has_ended() {
     let (mut app, temp) = list_app_with(BEST_LAST, "", "");
-    app.lists.shown_mut().start_with_filter("ab".into());
+    app.lists.shown_mut().start_with_filter("ab");
     app.lists.shown_mut().load();
     loaded(&mut app, 2).await;
     assert!(shown(&app).is_empty());
@@ -1263,7 +1264,7 @@ async fn a_list_filtered_from_the_start_shows_no_rows_until_it_has_ended() {
 #[tokio::test]
 async fn clearing_the_filter_of_an_unsorted_list_shows_what_has_come() {
     let (mut app, _temp) = list_app_with(BEST_LAST, "", "");
-    app.lists.shown_mut().start_with_filter("ab".into());
+    app.lists.shown_mut().start_with_filter("ab");
     app.lists.shown_mut().load();
     loaded(&mut app, 2).await;
 

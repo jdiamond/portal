@@ -97,7 +97,7 @@ pub(crate) struct DetailsTarget {
 /// Commands are abandoned once the view stops listening.
 pub(crate) fn spawn_details_workers(
     targets: Vec<DetailsTarget>,
-    tx: UpdateSender,
+    tx: &UpdateSender,
     concurrency: usize,
 ) {
     let semaphore = Arc::new(Semaphore::new(concurrency));
@@ -114,7 +114,7 @@ pub(crate) fn spawn_details_workers(
             }
             let id = target.item_id.clone();
             let result = tokio::select! {
-                _ = tx.closed() => return,
+                () = tx.closed() => return,
                 result = run_details(target) => result,
             };
             let result = result.map_err(|error| format!("{error:#}"));

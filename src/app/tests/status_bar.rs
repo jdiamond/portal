@@ -276,7 +276,7 @@ fn an_open_prompt_keeps_its_width_and_scrolls_as_it_is_typed_in() {
     press(&mut app, KeyCode::Char('='));
     let (empty, cursor) = draw(&mut app);
     assert_eq!(cursor, Some(8), "after the label: {empty}");
-    let beside = |line: &str| line[line.find(" │ ").unwrap()..].to_string();
+    let beside = |line: &str| line.split_once(" │ ").unwrap().1.to_string();
 
     type_keys(&mut app, "abc");
     let (short, cursor) = draw(&mut app);

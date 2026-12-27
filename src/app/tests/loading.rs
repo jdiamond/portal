@@ -318,7 +318,7 @@ each = {{ run = 'true', mode = "background", run_on = "matching" }}
 }
 
 /// The numbers from 1 on, which never end.
-const ENDLESS: &str = r#"awk 'BEGIN { while (1) print ++i }'"#;
+const ENDLESS: &str = r"awk 'BEGIN { while (1) print ++i }'";
 
 /// The same, from a command that also starts a child, and says what processes
 /// the two are. The child ends with the command, however that ends: when it's

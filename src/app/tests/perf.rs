@@ -180,7 +180,7 @@ fn rows() {
         results.push(search(&mut app));
 
         app.lists.shown().view().forget_cells();
-        let (fill, _) = time(|| {
+        let (fill, ()) = time(|| {
             for item in &app.lists.shown().view().items {
                 app.lists.shown().cells(item);
             }
@@ -230,7 +230,7 @@ field = "author"
             app.apply_filter("part9");
         }),
         ("field sort", |app| {
-            app.lists.shown_mut().apply_sort(Some(0))
+            app.lists.shown_mut().apply_sort(Some(0));
         }),
         ("field sort, off screen", |app| {
             app.lists.shown_mut().apply_sort(Some(0));

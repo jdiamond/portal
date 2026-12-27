@@ -3,6 +3,8 @@
 //! against files there, and those of `ssh` against real ssh reading a temporary
 //! config.
 
+#![expect(clippy::unwrap_used, reason = "a test should fail loudly")]
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -724,7 +726,7 @@ fn the_file_system_view_says_how_big_and_how_old_each_entry_is() {
         let mut items: Vec<Item> = rows.iter().map(item_of).collect();
         items.sort_by(|a, b| {
             let (a, b) = (sort::key(sort, None, a), sort::key(sort, None, b));
-            sort::compare(sort, &a, &b)
+            sort::compare(sort, a.as_ref(), b.as_ref())
         });
         let names = items.iter().map(|item| item.id.rsplit('/').next().unwrap());
         names.map(str::to_string).collect::<Vec<_>>()
@@ -1119,7 +1121,7 @@ fn frecency_scores_are_zoxide_output_or_nothing() {
     assert!(without.is_empty(), "got: {without}");
     let mut scores = HashMap::new();
     portal::sort::parse_score_line(with.trim_end(), 1, &mut scores).unwrap();
-    assert_eq!(scores["/a dir"], 12.5);
+    assert!((scores["/a dir"] - 12.5).abs() < f64::EPSILON);
 }
 
 #[test]

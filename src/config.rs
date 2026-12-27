@@ -142,7 +142,7 @@ impl ThemeDef {
     /// The label to show in the picker; the theme's name when it has none or
     /// its label is blank.
     pub fn display_label<'a>(&'a self, name: &'a str) -> &'a str {
-        label_or(&self.label, name)
+        label_or(self.label.as_deref(), name)
     }
 
     /// Lay another definition of the same theme over this one.
@@ -393,7 +393,7 @@ impl<'de> Deserialize<'de> for ViewStartupAction {
     {
         struct StartupActionVisitor;
 
-        impl<'de> serde::de::Visitor<'de> for StartupActionVisitor {
+        impl serde::de::Visitor<'_> for StartupActionVisitor {
             type Value = ViewStartupAction;
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -602,7 +602,7 @@ impl SortConfig {
     /// The label to show for this sort; its name when it has none or its label
     /// is blank.
     pub fn display_label<'a>(&'a self, name: &'a str) -> &'a str {
-        label_or(&self.label, name)
+        label_or(self.label.as_deref(), name)
     }
 
     /// Whether Portal puts the rows in order, and not the list command.
@@ -613,9 +613,8 @@ impl SortConfig {
 
 /// A label as written, or the name that stands in for one that is missing or
 /// blank.
-fn label_or<'a>(label: &'a Option<String>, name: &'a str) -> &'a str {
+fn label_or<'a>(label: Option<&'a str>, name: &'a str) -> &'a str {
     label
-        .as_deref()
         .filter(|label| !label.trim().is_empty())
         .unwrap_or(name)
 }
@@ -1046,7 +1045,7 @@ impl Config {
         }
         let entries = user.view_files.take();
         let default_view = user.default_view.take();
-        let directory = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        let directory = path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
         let mut written = Vec::new();
         for file in expand_glob(&directory.join(THEME_FILES))? {
             let contents = std::fs::read_to_string(&file)
@@ -1502,6 +1501,10 @@ impl Library {
 }
 
 /// Whether a view is named by a path to its file rather than by its name.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "only `.toml` files are looked for"
+)]
 fn is_path(view: &str) -> bool {
     view.contains('/') || view.ends_with(".toml")
 }
@@ -1644,7 +1647,7 @@ fn merge_tables(base: &mut toml::Table, patch: toml::Table) {
     for (key, value) in patch {
         match (base.get_mut(&key), value) {
             (Some(toml::Value::Table(base)), toml::Value::Table(patch)) => {
-                merge_tables(base, patch)
+                merge_tables(base, patch);
             }
             (_, value) => {
                 base.insert(key, value);
@@ -1720,7 +1723,7 @@ impl ViewConfig {
     /// What a person sees the view called; its name when it has no label or a
     /// blank one.
     pub fn display_label(&self) -> &str {
-        label_or(&self.label, &self.name)
+        label_or(self.label.as_deref(), &self.name)
     }
 
     /// Which items get their details without being asked.
@@ -1866,9 +1869,9 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
     else {
         return false;
     };
-    pieces.iter().all(|piece| match rest.find(piece) {
-        Some(at) => {
-            rest = &rest[at + piece.len()..];
+    pieces.iter().all(|piece| match rest.split_once(piece) {
+        Some((_, after)) => {
+            rest = after;
             true
         }
         None => false,
@@ -2631,7 +2634,7 @@ drop = false
                 &format!("view_files = [\"base.toml\"]\ndefault_view = \"base\"\n{patch}"),
                 &[("base.toml", base.clone())],
             );
-            Config::load(Some(path)).map(|config| config.active_view().clone())
+            Config::load(Some(path)).map(|config| config.active_view())
         };
         let names = |view: &ViewConfig, key: &str| match view.keybindings.get(key) {
             Some(KeyBindingConfig::Named(names)) => names.0.clone(),
@@ -3237,7 +3240,7 @@ drop = false
     #[test]
     fn a_theme_that_does_not_exist_is_an_error() {
         let (_temp, path) = config_with("theme = \"nope\"\n", &[]);
-        let error = format!("{:#}", Config::load(Some(path.clone())).unwrap_err());
+        let error = format!("{:#}", Config::load(Some(path)).unwrap_err());
         assert!(error.contains("there is no theme `nope`"), "{error}");
         assert!(error.contains("catppuccin-mocha"), "{error}");
 
@@ -4068,16 +4071,16 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
             .map_err(|error| format!("{error:#}"))
         };
 
-        assert!(error(r#"{ copy = '{item.branch}' }"#).is_ok());
+        assert!(error(r"{ copy = '{item.branch}' }").is_ok());
         assert!(error(r#"{ copy = "a literal" }"#).is_ok());
 
-        let broken = error(r#"{ copy = '{item.branch +}' }"#).unwrap_err();
+        let broken = error(r"{ copy = '{item.branch +}' }").unwrap_err();
         assert!(
             broken.contains("views.v.actions.copy_branch.copy"),
             "{broken}"
         );
 
-        let unknown = error(r#"{ copy = '{row.branch}' }"#).unwrap_err();
+        let unknown = error(r"{ copy = '{row.branch}' }").unwrap_err();
         assert!(
             unknown.contains("views.v.actions.copy_branch.copy"),
             "{unknown}"

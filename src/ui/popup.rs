@@ -238,7 +238,7 @@ fn error_list(area: Rect, errors: &VecDeque<(String, String)>) -> (Rect, Vec<Lin
     let mut lines = Vec::new();
     for (i, (name, msg)) in errors.iter().rev().enumerate() {
         let num = errors.len() - i;
-        let prefix = format!("  {}. {}: ", num, name);
+        let prefix = format!("  {num}. {name}: ");
         lines.extend(wrap_hanging(&prefix, msg, inner_width));
     }
 
@@ -672,23 +672,22 @@ mod tests {
             .filter(|line| !line.is_empty())
             .collect();
 
-        assert!(shown[0].starts_with("  1. alpha: one"), "got: {:?}", shown);
+        assert!(shown[0].starts_with("  1. alpha: one"), "got: {shown:?}");
         // "  1. alpha: " is 12 columns, so continuation lines start at 12.
-        assert!(shown.len() > 1, "the message wrapped: {:?}", shown);
+        assert!(shown.len() > 1, "the message wrapped: {shown:?}");
         for line in &shown[1..] {
             assert!(
                 line.starts_with(&" ".repeat(12)),
-                "continuation not aligned: {:?}",
-                line
+                "continuation not aligned: {line:?}"
             );
-            assert!(!line.trim().is_empty(), "empty continuation: {:?}", shown);
+            assert!(!line.trim().is_empty(), "empty continuation: {shown:?}");
         }
         let text = shown.join(" ");
         for word in "one two three four five six seven eight nine ten".split(' ') {
-            assert!(text.contains(word), "{word} missing from {:?}", shown);
+            assert!(text.contains(word), "{word} missing from {shown:?}");
         }
         for line in &shown {
-            assert!(line.chars().count() <= 36, "clipped line: {:?}", line);
+            assert!(line.chars().count() <= 36, "clipped line: {line:?}");
         }
     }
 
@@ -727,7 +726,7 @@ mod tests {
             .filter(|line| !line.is_empty())
             .collect();
 
-        assert!(shown[0].starts_with("  12. v: "), "got: {:?}", shown);
+        assert!(shown[0].starts_with("  12. v: "), "got: {shown:?}");
         // "  12. v: " is 9 columns.
         let indent = " ".repeat(9);
         let first_entry: Vec<&str> = shown[1..]
@@ -735,17 +734,16 @@ mod tests {
             .take_while(|line| !line.starts_with("  ") || line.starts_with(&indent))
             .copied()
             .collect();
-        assert!(!first_entry.is_empty(), "the message wrapped: {:?}", shown);
+        assert!(!first_entry.is_empty(), "the message wrapped: {shown:?}");
         for line in first_entry {
             assert!(
                 line.starts_with(&indent),
-                "continuation not aligned: {:?}",
-                line
+                "continuation not aligned: {line:?}"
             );
             assert!(!line.trim().is_empty());
         }
         for line in &shown {
-            assert!(line.chars().count() <= 36, "clipped line: {:?}", line);
+            assert!(line.chars().count() <= 36, "clipped line: {line:?}");
         }
     }
 
@@ -753,7 +751,7 @@ mod tests {
     fn long_prefix_starts_the_message_on_the_next_line_without_losing_text() {
         // "  1. " and ": " around 29 columns of name are exactly the 36-column
         // inner width of a 40-column popup.
-        let name = "1234567890".repeat(3)[..29].to_string();
+        let name = format!("{}123456789", "1234567890".repeat(2));
         let exact = [(name.clone(), "hello world".to_string())];
         let shown: Vec<String> = error_body(&exact, 40, 20)
             .into_iter()
@@ -768,8 +766,8 @@ mod tests {
             .into_iter()
             .filter(|line| !line.is_empty())
             .collect();
-        assert!(shown[0].ends_with('…'), "got: {:?}", shown);
-        assert!(cells(&shown[0]) <= 36, "clipped row: {:?}", shown);
+        assert!(shown[0].ends_with('…'), "got: {shown:?}");
+        assert!(cells(&shown[0]) <= 36, "clipped row: {shown:?}");
         assert_eq!(shown[1], "  hello world");
     }
 
@@ -788,16 +786,15 @@ mod tests {
         assert_eq!(lines[0], "  1. 123456789012:");
         assert!(lines.len() > 2);
         for line in &lines[1..] {
-            assert!(line.starts_with("  "), "bad indent: {:?}", lines);
+            assert!(line.starts_with("  "), "bad indent: {lines:?}");
             assert!(
                 !line.starts_with("   "),
-                "still using hanging indent: {:?}",
-                lines
+                "still using hanging indent: {lines:?}"
             );
-            assert!(cells(line) <= 20, "clipped line: {:?}", lines);
+            assert!(cells(line) <= 20, "clipped line: {lines:?}");
         }
         let text: String = lines[1..].iter().map(|line| line.trim_start()).collect();
-        assert_eq!(text, message, "the wide text was clipped: {:?}", lines);
+        assert_eq!(text, message, "the wide text was clipped: {lines:?}");
     }
 
     #[test]

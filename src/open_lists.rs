@@ -163,15 +163,14 @@ impl OpenLists {
         if self.shown.view().location() == *target {
             return false;
         }
-        let other = match self.position(target) {
-            Some(other) => other,
-            None => {
-                let Some(list) = self.instantiate(target, config) else {
-                    return false;
-                };
-                self.others.push(list);
-                self.others.len() - 1
-            }
+        let other = if let Some(other) = self.position(target) {
+            other
+        } else {
+            let Some(list) = self.instantiate(target, config) else {
+                return false;
+            };
+            self.others.push(list);
+            self.others.len() - 1
         };
         let next = self.others.remove(other);
         let left = std::mem::replace(&mut self.shown, next);

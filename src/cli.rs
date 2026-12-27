@@ -98,7 +98,7 @@ pub fn run_list(config: &config::Config, query: &str) -> Result<Vec<String>> {
 pub fn run_init(shell: &str) -> Result<&'static str> {
     match shell {
         "zsh" => Ok(ZSH_INIT),
-        other => anyhow::bail!("unsupported shell: {}. Supported: zsh", other),
+        other => anyhow::bail!("unsupported shell: {other}. Supported: zsh"),
     }
 }
 
