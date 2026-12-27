@@ -9,6 +9,7 @@ pub mod keymap;
 mod list;
 pub mod menu;
 mod open_lists;
+pub mod panics;
 mod popups;
 pub mod process;
 mod prompt;

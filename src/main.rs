@@ -5,10 +5,13 @@ use clap::Parser;
 use portal::app;
 use portal::cli::{Args, print_all, run_init, run_list};
 use portal::config;
+use portal::panics;
 use portal::process;
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    // So that a panic Portal catches prints nothing.
+    panics::on_panic(|| {});
 
     if let Some(query) = &args.list {
         let config = config::Config::load_view(args.config, args.view.as_deref())?;

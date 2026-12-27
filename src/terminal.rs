@@ -7,7 +7,7 @@ use crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use crossterm::terminal::{EnterAlternateScreen, disable_raw_mode, enable_raw_mode};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use rustix::termios::{QueueSelector, tcflush};
@@ -20,8 +20,10 @@ pub(crate) type AppTerminal = Terminal<CrosstermBackend<SyncWriter<std::io::Stdo
 /// Start the TUI, asking the terminal to report keys such as Shift+Enter
 /// distinctly if it can.
 pub(crate) fn open_terminal(enhanced: bool) -> AppTerminal {
-    // Raw mode, the alternate screen, and restoring both if Portal panics.
-    drop(ratatui::init());
+    // Not `ratatui::init`, which would add a panic hook each time.
+    enable_raw_mode().expect("Failed to set raw mode");
+    crossterm::execute!(std::io::stdout(), EnterAlternateScreen)
+        .expect("Failed to open the alternate screen");
     let terminal = Terminal::new(CrosstermBackend::new(SyncWriter::new(std::io::stdout())))
         .expect("Failed to initialize terminal");
     // So that pasted text arrives as text, not as keys that act.

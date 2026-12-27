@@ -20,9 +20,14 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::item::{FieldValue, Item};
+use crate::panics;
 
 /// The functions Portal adds to CEL's own, since CEL has no `printf`.
 const HELPERS: [&str; 3] = ["fixed", "truncate", "absolute"];
+
+/// The most decimals `fixed` gives. Rust panics at some number of them, and
+/// nobody reads this many.
+const MAX_DIGITS: usize = 100;
 
 /// What a row shows in place of text it couldn't work out.
 pub const ERROR_MARKER: &str = "⚠";
@@ -204,7 +209,8 @@ impl Expression {
         if source.trim().is_empty() {
             anyhow::bail!("the expression between the curlies is empty");
         }
-        let program = Program::compile(source)
+        let program = panics::catch(|| Program::compile(source))
+            .map_err(anyhow::Error::msg)?
             .map_err(|error| anyhow::anyhow!("{}", error.to_string().trim()))?;
         let references = program.references();
         for variable in references.variables() {
@@ -238,10 +244,14 @@ impl Expression {
         if let Some(value) = value {
             context.add_variable_from_value("value", value.clone());
         }
-        self.program
-            .execute(context)
-            .map_err(|error| error.to_string())
+        execute(&self.program, context)
     }
+}
+
+/// What a program comes to. A panic, in a helper or in CEL, is an error like any
+/// other: a mistake in one expression shouldn't end Portal.
+fn execute(program: &Program, context: &Context) -> Result<Cel, String> {
+    panics::catch(|| program.execute(context))?.map_err(|error| error.to_string())
 }
 
 /// An item prepared for evaluating all of a row's elements. What an expression
@@ -464,10 +474,7 @@ impl Argument {
                 Cel::Int(i64::try_from(count).unwrap_or(i64::MAX)),
             );
         }
-        expression
-            .program
-            .execute(&context)
-            .map_err(|error| error.to_string())
+        execute(&expression.program, &context)
     }
 }
 
@@ -640,9 +647,15 @@ fn add_helpers(context: &mut Context) {
                         ));
                     }
                 };
-                let digits = usize::try_from(digits).map_err(|_| {
-                    ExecutionError::function_error("fixed", "digits cannot be negative")
-                })?;
+                let digits = usize::try_from(digits)
+                    .ok()
+                    .filter(|digits| *digits <= MAX_DIGITS)
+                    .ok_or_else(|| {
+                        ExecutionError::function_error(
+                            "fixed",
+                            format!("digits must be from 0 to {MAX_DIGITS}, not {digits}"),
+                        )
+                    })?;
                 Ok(Cel::String(Arc::new(format!("{number:.digits$}"))))
             },
         )
@@ -1011,6 +1024,39 @@ mod tests {
             text(&element("{truncate(item.name, 20)}", None, None), &item),
             "abcdefgh"
         );
+    }
+
+    #[test]
+    fn fixed_says_how_many_digits_it_can_give() {
+        let item = item(&[]);
+        assert_eq!(
+            text(&element("{fixed(1, 100)}", None, None), &item).len(),
+            102
+        );
+        for digits in ["-1", "101", "70000"] {
+            let source = format!("{{fixed(1.5, {digits})}}");
+            let (rendered, reports) = render(&element(&source, None, None), &item);
+            assert_eq!(rendered.text, ERROR_MARKER);
+            assert!(
+                reports[0].1.contains("digits must be from 0 to 100"),
+                "{reports:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_function_that_panics_is_an_error() {
+        let mut context = Context::with_env(ENV.clone());
+        context
+            .add_function("broken", |_: i64| -> i64 { panic!("oh no") })
+            .unwrap();
+        let program = Program::compile("broken(1)").unwrap();
+        let error = execute(&program, &context).unwrap_err();
+        assert_eq!(error, "panicked, which is a bug: oh no");
+
+        // What it was given still works.
+        let program = Program::compile("1 + 1").unwrap();
+        assert_eq!(execute(&program, &context), Ok(Cel::Int(2)));
     }
 
     #[test]

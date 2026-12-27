@@ -582,12 +582,12 @@ or missing flag is not `false`, so write `value == true`) and joining a number
 to text needs `string(value)`. Arithmetic needs both sides to be the same
 type, so `item.size * 2` fails when `size` is a decimal such as `1.5`: write
 `item.size * 2.0`, or convert with `double(...)` or `int(...)`. Comparisons mix
-them freely. JSON whole numbers are ints. Portal adds two functions, since CEL has no
+them freely. JSON whole numbers are ints. Portal adds three functions, since CEL has no
 `printf`:
 
 | Function | Result |
 |---|---|
-| `fixed(number, digits)` | The number with that many decimals: `fixed(1.5, 2)` is `"1.50"` |
+| `fixed(number, digits)` | The number with that many decimals: `fixed(1.5, 2)` is `"1.50"`. `digits` is from 0 to 100 |
 | `truncate(text, max)` | The text cut to `max` characters, ending in `…` if it was cut |
 | `absolute(path)` | The path from the root, with `.` and `..` worked out as text, without looking at the disk. A relative one starts where Portal did: `absolute("./..")` is the directory above |
 

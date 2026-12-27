@@ -1041,6 +1041,11 @@ for each view that sends copies of its rows.
   trash. It trashes with `trash` or `gio trash`, never `rm`. `dirs` extends it
   with other vars and stays the default. The name isn't `files`, which sounds as
   if it leaves directories out
+- `panic-guard` — a panic while an expression is compiled or evaluated, in one of
+  Portal's functions or in CEL, is an error like any other: a marker and a line in
+  the log. Found by `fixed(1.5, 70000)`, which ended Portal; `digits` now stops at
+  100. Only expressions are guarded, since they run what a view wrote: elsewhere a
+  panic is a bug that may leave things half done, and still ends Portal
 
 ## Rejected (don't re-litigate)
 

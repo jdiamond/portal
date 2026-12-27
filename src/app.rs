@@ -3,16 +3,12 @@
 //! Orchestrates: list → details → render → input.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io;
-use std::panic;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
-use crossterm::event::{
-    self, DisableBracketedPaste, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-};
+use crossterm::event::{self, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use futures_util::{Stream, StreamExt};
 use ratatui::backend::Backend;
 use ratatui::{Frame, Terminal};
@@ -31,6 +27,7 @@ use crate::keymap::{
 use crate::list::{Look, News, ROWS_OUTDATED, ROWS_PARTIAL};
 use crate::menu::{ActionMenu, MenuEntry, MenuGroup, MenuOutcome, MenuTab, MenuTarget};
 use crate::open_lists::{OpenLists, Visit};
+use crate::panics;
 use crate::popups::{Confirm, Popup, Popups};
 use crate::process::Foreground;
 use crate::prompt::{Prompt, PromptOutcome, one_line};
@@ -245,14 +242,7 @@ impl App {
         self.lists.shown_mut().hold_back();
 
         let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
-        // Before `ratatui::init`, whose panic hook restores what it set and then
-        // calls this one. The keyboard flags need nothing: they go with the
-        // alternate screen.
-        let hook = panic::take_hook();
-        panic::set_hook(Box::new(move |info| {
-            let _ = crossterm::execute!(io::stdout(), DisableBracketedPaste);
-            hook(info);
-        }));
+        panics::on_panic(move || close_terminal(enhanced));
         let mut terminal = open_terminal(enhanced);
         let result = self.run_event_loop(&mut terminal, enhanced).await;
         close_terminal(enhanced);
