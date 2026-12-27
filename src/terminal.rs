@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 
+use crossterm::cursor;
 use crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -35,12 +36,17 @@ pub(crate) fn open_terminal(enhanced: bool) -> AppTerminal {
     terminal
 }
 
+/// Undo what `open_terminal` did, and show the cursor, for whatever has the
+/// terminal next.
 pub(crate) fn close_terminal(enhanced: bool) {
     let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
     if enhanced {
         let _ = crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
     }
     ratatui::restore();
+    // Ratatui hid it to draw, and shows it only when the `Terminal` is dropped,
+    // which is too late for a foreground command.
+    let _ = crossterm::execute!(std::io::stdout(), cursor::Show);
 }
 
 /// Keep what commands printed on screen until `Enter` or `Ctrl+C`. This reads
