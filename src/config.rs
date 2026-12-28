@@ -472,7 +472,7 @@ pub struct ViewConfig {
     /// The milliseconds typing pauses before a filter applies here.
     #[serde(default)]
     pub filter_debounce: Option<u64>,
-    /// In the order written, which is the order the action menu lists them.
+    /// In the order written, which is the order the action picker lists them.
     #[serde(default)]
     pub actions: IndexMap<String, Arc<ActionConfig>>,
     /// The action that `<Enter>` runs, or the first of these that applies.
@@ -3862,14 +3862,16 @@ act = {action}
         };
         let error = |action| format!("{:#}", config(action).unwrap_err());
 
-        for run_on in ["current", "selected", "matching"] {
+        for run_on in ["current", "selected", "selected_or_current", "matching"] {
             for mode in ["foreground", "background"] {
                 let action = format!(r#"{{ run = "x", mode = "{mode}", run_on = "{run_on}" }}"#);
                 assert!(config(&action).is_ok(), "{action}");
             }
         }
         assert!(config(r#"{ run = "x", mode = "handoff", run_on = "current" }"#).is_ok());
-        for run_on in ["selected", "matching"] {
+        assert!(config(r#"{ run = "x", unselect = true }"#).is_ok());
+        assert!(error(r#"{ run = "x", unselect = "yes" }"#).contains("unselect"));
+        for run_on in ["selected", "selected_or_current", "matching"] {
             let action = format!(r#"{{ run = "x", mode = "handoff", run_on = "{run_on}" }}"#);
             let error = format!("{:#}", config(&action).unwrap_err());
             assert!(error.contains("takes one row"), "{error}");
@@ -4121,9 +4123,10 @@ copy_with_vars = { copy = '{vars.prefix + item.id}' }
             r#"refresh = "list""#,
             r#"run_on = "current""#,
             r#"confirm = "Sure?""#,
+            "unselect = true",
             r#"invalidates = { view = "v" }"#,
             r#"with = { x = "y" }"#,
-            r#"select = "x""#,
+            r#"cursor = "x""#,
         ] {
             let message = error(&format!(r#"{{ copy = "x", {option} }}"#)).unwrap_err();
             let setting = option.split(' ').next().unwrap();
@@ -4240,7 +4243,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
     }
 
     #[test]
-    fn what_a_goto_passes_and_selects_must_compile() {
+    fn what_a_goto_passes_and_puts_the_cursor_on_must_compile() {
         let error = |view: &str| {
             format!(
                 "{:#}",
@@ -4265,12 +4268,12 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         let broken = error(&GOTO.replace("{item.path}", "{item.path +}"));
         assert!(broken.contains("with.repo"), "{broken}");
 
-        let select = error(&GOTO.replace("with = {", "select = '{row.name}', with = {"));
+        let cursor = error(&GOTO.replace("with = {", "cursor = '{row.name}', with = {"));
         assert!(
-            select.contains("views.repos.actions.branches.select"),
-            "{select}"
+            cursor.contains("views.repos.actions.branches.cursor"),
+            "{cursor}"
         );
-        assert!(select.contains("no variable `row`"), "{select}");
+        assert!(cursor.contains("no variable `row`"), "{cursor}");
     }
 
     #[test]
@@ -4445,7 +4448,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
         assert_eq!(up.view.source(), "{vars.repos_view}");
         assert_eq!(view_of(up, &view), "git-repos");
         assert!(up.with.is_empty(), "repos has vars of its own");
-        assert!(up.select.is_some(), "it lands on the repository it left");
+        assert!(up.cursor.is_some(), "it lands on the repository it left");
         assert!(matches!(
             view.keybindings.get("h"),
             Some(KeyBindingConfig::Named(names)) if names.0 == ["up"]
@@ -4503,7 +4506,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             assert_eq!(command.mode, ShellMode::Background, "{name}");
             assert_eq!(command.refresh, Refresh::List, "{name}");
             let run_on = match name {
-                "delete" => RunOn::Selected,
+                "delete" => RunOn::SelectedOrCurrent,
                 _ => RunOn::Current,
             };
             assert_eq!(command.run_on, run_on, "{name}");
@@ -4543,7 +4546,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             panic!("`up` goes to a view");
         };
         assert_eq!(view_of(up, &view), "git-repos");
-        assert!(up.select.is_some(), "it lands on the repository it left");
+        assert!(up.cursor.is_some(), "it lands on the repository it left");
         assert_eq!(view.default_action.0, ["show"]);
         assert_eq!(shell(&view.actions["show"]).mode, ShellMode::Foreground);
         assert_eq!(shell(&view.actions["show"]).refresh, Refresh::None);
@@ -4624,11 +4627,11 @@ open = {{ run = "true", mode = "handoff" }}
         assert!(default.contains("no action named `quit`"), "{default}");
         let startup = format!(
             "{:#}",
-            config("startup_single_match_action = \"action_menu\"").unwrap_err()
+            config("startup_single_match_action = \"action_picker\"").unwrap_err()
         );
         assert!(startup.contains("startup_single_match_action"), "{startup}");
         assert!(
-            startup.contains("no action named `action_menu`"),
+            startup.contains("no action named `action_picker`"),
             "{startup}"
         );
     }

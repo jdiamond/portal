@@ -122,7 +122,7 @@ async fn longer_keys_stay_whole_at_40_columns() {
 async fn the_short_help_shows_the_keys_bound_now_and_leaves_out_the_rest() {
     let mut app = help_app().await;
     rebind(&mut app, Action::Filter, "F");
-    for unbound in [Action::NavigateUp, Action::SelectView, Action::Quit] {
+    for unbound in [Action::NavigateUp, Action::ViewPicker, Action::Quit] {
         app.lists
             .shown_mut()
             .keymap_mut()
@@ -168,7 +168,7 @@ async fn only_the_keys_it_shows_do_anything_from_the_short_help() {
         assert_eq!(app.lists.shown().list_selected(), cursor, "{code:?} moved");
     }
     assert!(app.pending_spawn.is_none());
-    assert!(app.lists.shown().view().marked.is_empty());
+    assert!(app.lists.shown().view().selected.is_empty());
     assert!(app.menu().is_none());
 
     press(&mut app, KeyCode::Char('a'));
@@ -235,7 +235,7 @@ async fn closing_the_short_help_clears_nothing() {
         }));
         assert!(app.help().is_none(), "{close}");
         assert_eq!(app.lists.shown().filter_text(), "bet", "{close}");
-        assert_eq!(app.lists.shown().view().marked.len(), 1, "{close}");
+        assert_eq!(app.lists.shown().view().selected.len(), 1, "{close}");
     }
 }
 
@@ -341,7 +341,7 @@ async fn only_the_closing_keys_close_the_error_log_and_none_quits() {
     assert_eq!(place_at(&app, 40, 12), place);
     assert!(app.menu().is_none() && app.help().is_none() && app.pending_spawn.is_none());
     assert!(app.prompt.is_none());
-    assert!(app.lists.shown().view().marked.is_empty());
+    assert!(app.lists.shown().view().selected.is_empty());
     assert_eq!(app.lists.shown().list_selected(), cursor);
 
     for close in [

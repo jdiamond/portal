@@ -16,64 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### clear-names — Say `select` only of the selection
-
-To do before `selection-bag`, on its own. "Select" means the rows selected to act
-on, so what puts the cursor somewhere or opens a picker needs another word:
-
-| Now | New |
-|---|---|
-| `select` on a `view` action | `cursor` |
-| `select_view` | `view_picker` |
-| `select_sort` | `sort_picker` |
-| `select_theme` | `theme_picker` |
-| `action_menu` | `action_picker` |
-
-`toggle_select` and `select_range` stay. So does what `cursor` does in a lazy
-view, which reads until the row turns up: going up from something far down a list
-should land on it.
-
-### selection-bag — A selection that no filter or reload touches
-
-A selected item stays selected until you say otherwise, as in fzf: select a row,
-filter for something else, select that too, and act on both. Now an action skips
-the selected rows that the filter hides, and a selection has to be found again
-among the rows, each of which may be hidden, not read yet, gone, or removed by an
-action.
-
-Portal keeps a copy of each selected item, so an action needs no row for it.
-Listing the item again updates the copy.
-
-- `run_on = "selected"` runs on every selected item, shown or not. With none it
-  does nothing and says `Nothing selected`. `"selected_or_current"` falls back to
-  the current row, as `"selected"` does now, and is what the built-in views would
-  use.
-- An action with `refresh = "list"` that runs on the selection empties it as it
-  starts, since its items may be gone after. Others leave it, so you can fetch
-  and then pull the same repositories.
-- `x` selects or unselects, as in Gmail, and so does `Space`. Neither moves the
-  cursor. `X` still extends to the cursor.
-- `Ctrl+X` clears the selection, with an action of its own. `clear` (`Esc`) no
-  longer does: a selection made over several filters is too easy to lose.
-- `*` is `show_selected`, a toggle that shows only the selected items in the same
-  table, in the order they were selected. The filter is set aside and comes back
-  with the search and the cursor. A row unselected there stays, without its mark,
-  until you leave, by `*` or `Esc`. It isn't a step in the history, the status bar
-  says `Selected only`, and `run_on = "matching"` means the rows still selected.
-- The status bar counts those out of sight, whatever the reason, as
-  `5 selected, 3 not shown · * to show`.
-- Portal adds the names of the items to a `confirm`, so no view has to.
-
-Each open view has a selection of its own, not one for all directories or
-repositories: actions also use the view's vars, so a branch selected in one
-repository could be deleted from another. A copy can be out of date, so a command
-that destroys something should check again when it runs.
-
-This removes reading a lazy list further for selected rows, `acted_on`, and the
-message about selected rows no longer listed. It leaves the rest of `lazy-limits`
-as it is. Maybe later: selecting every row shown, which could replace
-`run_on = "matching"`.
-
 ### safer-deletes — Warn when deleting loses work
 
 `D` in `git-worktrees` and `d` in `git-branches` use `git branch -D` on a branch
@@ -86,7 +28,9 @@ Ask whether merging the branch into the default branch would change anything, fo
 will be lost. `git merge-tree --write-tree` should be able to tell; not tried yet.
 
 Also, `d` and `D` ask about the main worktree and then fail. A `when` can leave it
-out.
+out. A destructive action should also revalidate the item state it acts on
+against the selected snapshot at run time, since a saved copy can be out of
+date.
 
 ### refresh-keys — `R` lists again
 
@@ -215,7 +159,7 @@ selection. A view could say whether its rows can be selected. Not needed yet.
 The alternative is to work it out from whether any of the view's actions has
 `run_on = "selected"`, with nothing to set. Global and inline keybindings can use
 `run_on = "selected"` too, so they would have to count. So would
-`"selected_or_current"` (see `selection-bag`).
+`"selected_or_current"` (see `selection-bag` under Done).
 
 ### view-output — Show a command's output
 
@@ -502,6 +446,24 @@ in December 2026.
 
 ## Done
 
+- `selection-bag` — a selection is a bag of item copies in the order selected:
+  hidden, unlisted, or gone items stay selected, and actions run on the copies,
+  which are updated when the item is listed or detailed. `x` and `Space` toggle,
+  `X` still extends, `Ctrl+X` clears (`clear` leaves the selection), and `*`
+  (`show_selected`) shows only the selected items in that order, setting the
+  filter and search aside until `*` or `Esc` restores them and the cursor. The
+  status bar counts unseen items as `5 selected, 3 not shown · * to show` and
+  says `Selected only` while showing them. `run_on` gained
+  `selected_or_current`, and `unselect = true` removes eligible targets when a
+  command starts (built-in deletes, removes, trashes, and upgrades set it;
+  fetch/pull don't, and `refresh = "list"` no longer clears). Confirms on several
+  items list all their names automatically. Reading a lazy list further for
+  selected rows, `acted_on`, and the lost-selection message are gone
+- `clear-names` — action names say picker or cursor, not select: `select_view`
+  became `view_picker`, `select_sort` became `sort_picker`, `select_theme`
+  became `theme_picker`, and `action_menu` became `action_picker`; `select` on a
+  `view` action became `cursor`, and still reads a lazy view until its row turns
+  up. `toggle_select` and `select_range` stay
 - `docs-split` — the README is a short front door, and the reference moved, not
   rewritten, to `docs/`: built-in views, using Portal, writing views, actions,
   and configuration. The animated demo is now `demo`

@@ -692,7 +692,7 @@ async fn a_search_of_an_ordinary_list_waits_for_no_rows_either() {
 }
 
 #[tokio::test]
-async fn a_row_to_select_is_read_for_and_no_further() {
+async fn a_row_for_the_cursor_is_read_for_and_no_further() {
     let (mut app, _temp) = lazy_app(ENDLESS).await;
     run_named(&mut app, "away");
     listed(&mut app).await;
@@ -704,7 +704,7 @@ async fn a_row_to_select_is_read_for_and_no_further() {
 }
 
 #[tokio::test]
-async fn moving_the_cursor_or_escape_gives_up_on_a_row_to_select() {
+async fn moving_the_cursor_or_escape_gives_up_on_a_row_for_the_cursor() {
     // One that waits for good after the rows the screen wants.
     let list = r#"seq 200; while [ -e "$dir/runs" ]; do sleep 0.01; done"#;
     for key in [KeyCode::Char('j'), KeyCode::Char('g'), KeyCode::Esc] {
@@ -765,11 +765,13 @@ async fn escape_stops_a_list_before_its_first_screen_and_does_no_more() {
     read_ahead(&mut app).await;
     assert_eq!(counts_of(&app), "1 selected │ 40+");
 
-    // With nothing loading, it clears as it did.
+    // With nothing loading, it clears the search but not the selection.
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.lists.shown().search_text(), "");
     press(&mut app, KeyCode::Esc);
-    assert!(app.lists.shown().view().marked.is_empty());
+    assert_eq!(marked(&app), ["1"]);
+    app.dispatch_action(Action::ClearSelection);
+    assert!(app.lists.shown().view().selected.is_empty());
 }
 
 #[tokio::test]
@@ -948,7 +950,7 @@ async fn the_cursor_goes_back_to_its_row_when_a_new_list_reaches_it() {
     filter_by(&mut app, "x");
     loaded(&mut app, 1).await;
     assert_eq!(cursor(&app), "1");
-    assert_eq!(counts_of(&app), "1 selected, 1 hidden │ 1+");
+    assert_eq!(counts_of(&app), "1 selected, 1 not shown │ 1+");
     unflag(&temp, "hold");
     listed(&mut app).await;
     assert_eq!(cursor(&app), "5");
@@ -1154,7 +1156,7 @@ async fn a_row_a_list_ends_without_is_not_gone_back_to() {
 }
 
 #[tokio::test]
-async fn selected_rows_being_acted_on_stay_until_a_new_list_reaches_them() {
+async fn selected_rows_stay_while_an_action_and_a_new_list_run() {
     let (mut app, temp) = lazy_app_with(REST_LATER, "");
     app.lists.shown_mut().load();
     read_ahead(&mut app).await;
@@ -1174,15 +1176,15 @@ async fn selected_rows_being_acted_on_stay_until_a_new_list_reaches_them() {
 }
 
 #[tokio::test]
-async fn rows_an_action_removed_leave_the_selection_of_a_list_read_in_part() {
+async fn rows_an_action_removed_stay_selected_without_unselect() {
     let list = r#"touch "$dir/gone"; seq 200 | grep -vxF -f "$dir/gone""#;
     let (mut app, _temp) = lazy_app(list).await;
     toggle(&mut app, &["4", "5"]);
     run_named(&mut app, "remove");
     finish_operations(&mut app).await;
     read_ahead(&mut app).await;
-    assert_eq!(counts_of(&app), "40+");
-    assert!(marked(&app).is_empty());
+    assert_eq!(counts_of(&app), "2 selected, 2 not shown │ 40+");
+    assert_eq!(marked(&app), ["4", "5"]);
 }
 
 #[tokio::test]
@@ -1312,7 +1314,7 @@ async fn a_reload_of_a_lazy_list_swaps_in_as_much_as_is_wanted() {
 }
 
 #[tokio::test]
-async fn a_reload_reads_as_far_as_the_selected_rows_were() {
+async fn a_reload_does_not_read_further_for_selected_rows() {
     let (mut app, _temp) = lazy_app(ENDLESS).await;
     app.lists.shown_mut().step(400);
     app.lists.shown_mut().step(400);
@@ -1322,26 +1324,22 @@ async fn a_reload_reads_as_far_as_the_selected_rows_were() {
     press(&mut app, KeyCode::Char('g'));
     app.dispatch_action(Action::Reload);
     read_ahead(&mut app).await;
-    // Row 70's screen and three more.
+    // Only the top screen and the few more that are always read.
     assert!(
-        app.lists.shown().view().loaded() >= 100,
+        app.lists.shown().view().loaded() < 100,
         "{}",
         app.lists.shown().view().loaded()
     );
-    assert_eq!(app.lists.shown().hidden_selected(), 0);
-    assert!(app.lost_selected().is_none());
+    assert_eq!(marked(&app), ["70"]);
+    assert_eq!(app.lists.shown().hidden_selected(), 1);
 }
 
 #[tokio::test]
-async fn selected_rows_a_reload_hasnt_reached_stay_selected_and_hidden() {
+async fn selected_rows_a_reload_hasnt_reached_stay_selected_and_not_shown() {
     // From the second run on, the first rows come after a thousand others.
     let list = r#"if [ -e "$dir/again" ]; then seq 1001 2000; fi; seq 1000"#;
     let (mut app, temp) = lazy_app(list).await;
-    app.lists
-        .shown_mut()
-        .view_mut()
-        .marked
-        .insert("no such row".into());
+    select(&mut app, &["no such row"]);
     toggle(&mut app, &["5"]);
     flag(&temp, "again");
     app.dispatch_action(Action::Reload);
@@ -1353,22 +1351,21 @@ async fn selected_rows_a_reload_hasnt_reached_stay_selected_and_hidden() {
     );
     let counts = counts_of(&app);
     assert!(
-        counts.starts_with("2 selected, 2 hidden │ ") && counts.ends_with('+'),
+        counts.starts_with("2 selected, 2 not shown │ ") && counts.ends_with('+'),
         "{counts}"
     );
-    assert!(app.lost_selected().is_none());
 
-    // They turn up, or the whole list says they are gone.
+    // They turn up, or stay selected with the copy they have.
     while app.lists.shown().view().listing {
         press(&mut app, KeyCode::Char('G'));
         read_ahead(&mut app).await;
     }
-    assert_eq!(counts_of(&app), "1 selected │ 2000");
-    assert_eq!(app.lost_selected(), Some(1));
+    assert_eq!(counts_of(&app), "2 selected, 1 not shown │ 2000");
+    assert_eq!(marked(&app), ["5", "no such row"]);
 }
 
 #[tokio::test]
-async fn rows_an_action_removed_leave_the_selection_without_a_word() {
+async fn rows_an_action_removed_stay_selected_without_a_word() {
     let (mut app, temp) = lazy_app_with(
         r#"touch "$dir/gone"; awk 'BEGIN { while (1) print ++i }' | grep --line-buffered -vxFf "$dir/gone""#,
         "",
@@ -1384,8 +1381,8 @@ async fn rows_an_action_removed_leave_the_selection_without_a_word() {
     .await;
     read_ahead(&mut app).await;
     assert!(app.lists.shown().view().index_of("2").is_none());
-    assert_eq!(counts_of(&app), "70+");
-    assert!(app.lists.shown().view().marked.is_empty() && app.lost_selected().is_none());
+    assert_eq!(counts_of(&app), "2 selected, 2 not shown │ 40+");
+    assert_eq!(marked(&app), ["2", "33"]);
     assert_eq!(filters(&temp).len(), 2);
 }
 

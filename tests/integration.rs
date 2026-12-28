@@ -830,8 +830,8 @@ fn going_in_and_up_in_the_file_system_view_passes_on_what_was_set() {
         .map(|(var, value)| (var, value.to_string()));
         assert_eq!(with, HashMap::from(expected), "{action}");
         if action == "up" {
-            let select = goto.select.as_ref().expect("it puts the cursor somewhere");
-            assert_eq!(select.evaluate(&opened).unwrap(), "/x");
+            let cursor = goto.cursor.as_ref().expect("it puts the cursor somewhere");
+            assert_eq!(cursor.evaluate(&opened).unwrap(), "/x");
             assert!(!view.actions[action].needs_item());
         }
     }
@@ -979,7 +979,7 @@ fn trashing_asks_about_one_by_name_and_about_many_by_number() {
     let ActionKind::Run(command) = &view.actions["trash"].kind else {
         panic!("it runs a command");
     };
-    assert_eq!(command.run_on, RunOn::Selected);
+    assert_eq!(command.run_on, RunOn::SelectedOrCurrent);
     let question = command.confirm.as_ref().expect("it asks");
     let ask = |kind: &str, count| {
         let item = item_of(&json!({ "id": "/x/y", "name": "y", "kind": kind }));
@@ -988,7 +988,7 @@ fn trashing_asks_about_one_by_name_and_about_many_by_number() {
 
     assert_eq!(ask("file", 1), "Move y to the trash?");
     assert_eq!(ask("directory", 1), "Move y/ to the trash?");
-    assert_eq!(ask("file", 3), "Move 3 entries to the trash?");
+    assert_eq!(ask("file", 3), "Move these entries to the trash?");
 }
 
 #[test]
@@ -1877,7 +1877,7 @@ fn deleting_a_branch_asks_and_says_when_it_forces() {
     );
     assert_eq!(
         ask("merged", 3),
-        "Delete 3 branches, if they are merged, forcing those whose remote is gone?"
+        "Delete branches, if they are merged, forcing those whose remote is gone?"
     );
 }
 
@@ -1955,31 +1955,71 @@ fn list_views_omits_hidden_files_and_builtins() {
 }
 
 #[test]
-fn only_fetch_pull_upgrade_and_deleting_branches_run_on_selected_rows() {
+fn built_in_actions_use_selected_or_current_and_unselect_when_they_remove_or_upgrade() {
     let temp = tempfile::tempdir().unwrap();
     let config_path = temp.path().join("config.toml");
     std::fs::write(&config_path, "").unwrap();
     let config = Config::load_view(Some(config_path), None).unwrap();
-    let selected = |name: &str| {
-        let view = config.open(name).unwrap();
+    let running_on = |run_on: RunOn| {
         let mut names: Vec<String> = Vec::new();
-        for (name, action) in &view.actions {
-            if matches!(&action.kind, ActionKind::Run(command) if command.run_on == RunOn::Selected)
-            {
-                names.push(format!("{}.{name}", view.name));
+        for name in [
+            "git-repos",
+            "git-branches",
+            "git-worktrees",
+            "git-commits",
+            "brew",
+            "npm-global",
+            "dirs",
+            "file-system",
+        ] {
+            let view = config.open(name).unwrap();
+            for (action, config) in &view.actions {
+                if matches!(&config.kind, ActionKind::Run(command) if command.run_on == run_on) {
+                    names.push(format!("{}.{action}", view.name));
+                }
             }
         }
         names.sort();
         names
     };
-    assert_eq!(selected("git-repos"), ["git-repos.fetch", "git-repos.pull"]);
-    assert_eq!(selected("git-branches"), ["git-branches.delete"]);
-    assert!(selected("git-worktrees").is_empty());
-    assert!(selected("git-commits").is_empty());
-    assert_eq!(selected("brew"), ["brew.upgrade"]);
-    assert_eq!(selected("npm-global"), ["npm-global.upgrade"]);
-    assert_eq!(selected("dirs"), ["dirs.trash"]);
-    assert_eq!(selected("file-system"), ["file-system.trash"]);
+    assert_eq!(
+        running_on(RunOn::SelectedOrCurrent),
+        [
+            "brew.upgrade",
+            "dirs.trash",
+            "file-system.trash",
+            "git-branches.delete",
+            "git-repos.fetch",
+            "git-repos.pull",
+            "npm-global.upgrade",
+        ]
+    );
+    assert!(running_on(RunOn::Selected).is_empty());
+
+    let unselecting = |name: &str| {
+        let view = config.open(name).unwrap();
+        let mut names: Vec<String> = view
+            .actions
+            .iter()
+            .filter(
+                |(_, action)| matches!(&action.kind, ActionKind::Run(command) if command.unselect),
+            )
+            .map(|(name, _)| format!("{}.{name}", view.name))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(unselecting("git-branches"), ["git-branches.delete"]);
+    assert_eq!(
+        unselecting("git-worktrees"),
+        ["git-worktrees.remove", "git-worktrees.remove_branch"]
+    );
+    assert_eq!(unselecting("file-system"), ["file-system.trash"]);
+    assert_eq!(unselecting("dirs"), ["dirs.trash"]);
+    assert_eq!(unselecting("brew"), ["brew.upgrade"]);
+    assert_eq!(unselecting("npm-global"), ["npm-global.upgrade"]);
+    assert!(unselecting("git-repos").is_empty());
+    assert!(unselecting("git-commits").is_empty());
 }
 
 /// Add a commit that changes nothing to the repository at `repo`.

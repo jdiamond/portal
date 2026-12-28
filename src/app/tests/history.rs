@@ -67,7 +67,7 @@ const REPOS: (&str, &[(&str, &str)]) = (
 "j" = "navigate_down"
 "[" = "back"
 "]" = "forward"
-"a" = "action_menu"
+"a" = "action_picker"
 "#,
     &[
         (
@@ -546,11 +546,11 @@ const LETTERS: (&str, &[(&str, &str)]) = (
 [list]
 command = "true"
 [actions]
-at_c = { view = "letters", select = "c" }
-at_item = { view = "letters", select = '{item.path}' }
-at_none = { view = "letters", select = '{item.nothing}' }
-at_nowhere = { view = "letters", select = "zzz" }
-at_root = { view = "letters", select = '{absolute(vars.where)}' }
+at_c = { view = "letters", cursor = "c" }
+at_item = { view = "letters", cursor = '{item.path}' }
+at_none = { view = "letters", cursor = '{item.nothing}' }
+at_nowhere = { view = "letters", cursor = "zzz" }
+at_root = { view = "letters", cursor = '{absolute(vars.where)}' }
 [vars]
 where = "/a/b/../c"
 [keybindings]
@@ -571,7 +571,7 @@ command = "printf 'a\\nb\\nc\\nd\\n/a/c\\n'"
     ],
 );
 
-/// An app on `LETTERS`, with one repository to select from.
+/// An app on `LETTERS`, with one repository to put the cursor on.
 fn app_on_letters() -> App {
     let mut app = App::new(
         Config::with_views(LETTERS.0, LETTERS.1).unwrap(),
@@ -586,7 +586,7 @@ fn app_on_letters() -> App {
 }
 
 #[tokio::test]
-async fn a_goto_puts_the_cursor_on_the_item_it_selects_once_the_list_has_it() {
+async fn a_goto_puts_the_cursor_on_the_item_it_names_once_the_list_has_it() {
     let mut app = app_on_letters();
 
     press(&mut app, KeyCode::Char('c'));
@@ -597,7 +597,7 @@ async fn a_goto_puts_the_cursor_on_the_item_it_selects_once_the_list_has_it() {
     );
     wait_for_lists(&mut app).await;
 
-    assert_eq!(selected_id(&app), Some("c"));
+    assert_eq!(current_id(&app), Some("c"));
     assert!(app.lists.shown().rows().is_held());
     assert!(
         app.lists.shown().view().sought.is_none(),
@@ -606,21 +606,21 @@ async fn a_goto_puts_the_cursor_on_the_item_it_selects_once_the_list_has_it() {
 }
 
 #[tokio::test]
-async fn what_a_goto_selects_can_come_from_the_item_or_the_vars() {
+async fn what_a_goto_puts_the_cursor_on_can_come_from_the_item_or_the_vars() {
     let mut app = app_on_letters();
     press(&mut app, KeyCode::Char('i'));
     wait_for_lists(&mut app).await;
-    assert_eq!(selected_id(&app), Some("d"));
+    assert_eq!(current_id(&app), Some("d"));
 
     // `absolute` works out `..`, and where Portal is for a relative path.
     let mut app = app_on_letters();
     press(&mut app, KeyCode::Char('r'));
     wait_for_lists(&mut app).await;
-    assert_eq!(selected_id(&app), Some("/a/c"));
+    assert_eq!(current_id(&app), Some("/a/c"));
 }
 
 #[tokio::test]
-async fn a_selection_nothing_matches_leaves_the_cursor_at_the_top() {
+async fn a_cursor_that_matches_nothing_leaves_the_cursor_at_the_top() {
     for key in ['z', 'n'] {
         let mut app = app_on_letters();
 
@@ -632,7 +632,7 @@ async fn a_selection_nothing_matches_leaves_the_cursor_at_the_top() {
             "letters",
             "{key}: it still went there"
         );
-        assert_eq!(selected_id(&app), Some("a"), "{key}");
+        assert_eq!(current_id(&app), Some("a"), "{key}");
         assert!(!app.lists.shown().rows().is_held(), "{key}");
         assert!(
             app.lists.shown().view().sought.is_none(),
@@ -696,7 +696,7 @@ async fn history_past_its_limit_drops_the_oldest_place() {
 }
 
 #[tokio::test]
-async fn the_action_menu_lists_a_goto_with_its_help_and_key() {
+async fn the_action_picker_lists_a_goto_with_its_help_and_key() {
     let mut app = app_on_repos(&["/code/one"]);
     press(&mut app, KeyCode::Char('a'));
 
@@ -786,14 +786,14 @@ async fn a_goto_to_the_view_on_screen_moves_the_cursor_without_listing_again() {
     press(&mut app, KeyCode::Char('j'));
     let runs = filters(&temp).len();
 
-    select_here(&mut app, "4");
+    cursor_here(&mut app, "4");
     app.drain_status();
-    assert_eq!(selected_id(&app), Some("4"));
+    assert_eq!(current_id(&app), Some("4"));
     assert_eq!(app.lists.back().len(), 0, "it went nowhere");
 
-    select_here(&mut app, "zzz");
+    cursor_here(&mut app, "zzz");
     app.drain_status();
-    assert_eq!(selected_id(&app), Some("4"), "no such row");
+    assert_eq!(current_id(&app), Some("4"), "no such row");
     assert!(app.lists.shown().view().sought.is_none());
     assert!(!app.lists.shown().view().listing);
     assert_eq!(filters(&temp).len(), runs);
@@ -811,9 +811,9 @@ async fn a_goto_to_the_view_on_screen_reads_on_for_a_row_still_to_come() {
     // A cursor moved before it was asked for doesn't count against it.
     press(&mut app, KeyCode::Char('j'));
 
-    select_here(&mut app, "500");
+    cursor_here(&mut app, "500");
     drain_until(&mut app, |app| app.lists.shown().view().sought.is_none()).await;
-    assert_eq!(selected_id(&app), Some("500"));
+    assert_eq!(current_id(&app), Some("500"));
 }
 
 #[tokio::test]
@@ -822,7 +822,7 @@ async fn a_goto_that_puts_a_filter_back_moves_the_cursor_too() {
     app.lists.shown_mut().load();
     listed(&mut app).await;
     let with_q =
-        |select: &str| goto_here(&format!("with = {{ q = \"a\" }}, select = \"{select}\""));
+        |cursor: &str| goto_here(&format!("with = {{ q = \"a\" }}, cursor = \"{cursor}\""));
     app.goto(&with_q("2"));
     listed(&mut app).await;
     app.apply_filter("b");
@@ -831,7 +831,7 @@ async fn a_goto_that_puts_a_filter_back_moves_the_cursor_too() {
     app.goto(&with_q("4"));
     listed(&mut app).await;
     assert_eq!(app.lists.shown().view().filter(), "a");
-    assert_eq!(selected_id(&app), Some("4"));
+    assert_eq!(current_id(&app), Some("4"));
 }
 
 /// A `goto` to view `v` with these other keys.
@@ -844,6 +844,6 @@ fn goto_here(keys: &str) -> GotoConfig {
     }
 }
 
-fn select_here(app: &mut App, id: &str) {
-    app.goto(&goto_here(&format!("select = \"{id}\"")));
+fn cursor_here(app: &mut App, id: &str) {
+    app.goto(&goto_here(&format!("cursor = \"{id}\"")));
 }

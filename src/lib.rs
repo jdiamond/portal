@@ -15,6 +15,7 @@ pub mod process;
 mod prompt;
 mod rows;
 pub mod search;
+mod selection;
 pub mod sort;
 mod terminal;
 pub mod ui;

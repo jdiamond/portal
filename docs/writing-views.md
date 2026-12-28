@@ -262,10 +262,9 @@ Only moving through the list reads more of it:
   which reads a few screens more. That isn't the end of the list, and `G` again
   goes on.
 - A [search](using-portal.md#searching-and-filtering) looks only through the rows read.
-- A reload reads as far as the cursor and any selected rows were, and a few
-  screens more.
+- A reload reads as far as the cursor was, and a few screens more.
 
-The one exception is the [`select`](actions.md#going-to-another-view) of an action that
+The one exception is the [`cursor`](actions.md#going-to-another-view) of an action that
 opened the view, which reads until its row turns up. Moving the cursor or `Esc`
 gives up on it.
 
@@ -316,9 +315,9 @@ those rows were listed for makes them current again.
 The cursor stays on its row if that is among the first new ones. Otherwise it
 goes to the top, and returns to its row if that turns up later, unless by then
 you have moved it, or copied from or run an action on the row it's on. Portal
-reads no further to find it. As on a reload, rows no longer listed leave the
-selection, so a new filter can drop selected rows, and
-the status bar says how many. A
+reads no further to find it. Rows no longer listed don't leave the selection:
+Portal keeps a copy of each selected item, updated when it is listed again or
+its details change. A
 [sort that sets vars](#letting-the-list-command-sort) lists again in the same
 way, and leaves rows outdated in the same way, as does a
 [`set` action](actions.md#setting-the-views-vars).
@@ -413,8 +412,7 @@ A reload of rows that aren't `outdated` keeps the rows and cursor in place until
 the new list is complete, and keeps the old list if the list command fails.
 Running actions carry on. A
 [lazy list](#reading-a-long-list-as-you-scroll) takes the old one's place once
-it has been read as far as the cursor and any selected rows were, and a few
-screens more.
+it has been read as far as the cursor was, and a few screens more.
 
 An action that changes the list of a view you've left, with `refresh = "list"` or
 with [`invalidates`](actions.md#invalidating-another-view) and no `item`,
@@ -529,8 +527,7 @@ to other views.
 The list command runs only when a var's value changes, so switching between two
 `field` sorts runs nothing, while leaving a `vars` sort for one lists again. A
 view whose `default_sort` has `vars` uses them from its first listing, as does
-`portal --list`. Switching stops a run still going, and rows, cursor, and
-selection behave as with a
+`portal --list`. Switching stops a run still going, and rows and cursor behave as with a
 [list command that filters](#letting-the-list-command-filter): the status bar
 says `outdated` until the rows are the ones listed for the sort in effect.
 

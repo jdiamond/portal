@@ -34,7 +34,7 @@ field = "name"
 order = "desc"
 
 [actions]
-each = {{ run = "true", mode = "background", run_on = "selected" }}
+each = {{ run = "true", mode = "background", run_on = "selected_or_current" }}
 away = {{ view = "w" }}
 
 [keybindings]
@@ -402,7 +402,7 @@ async fn rows_that_arrive_off_screen_are_placed_once_the_view_is_shown() {
     assert!(!app.lists.shown().rows().is_held());
 }
 
-/// A view that goes to another with `c` to be selected. That one lists once
+/// A view that goes to another, with the cursor on `c`. That one lists once
 /// there is no file named `hold`, and goes on running while there is one named
 /// `end`. `touch` makes it stale.
 fn going_to_c() -> (App, tempfile::TempDir) {
@@ -419,7 +419,7 @@ fn going_to_c() -> (App, tempfile::TempDir) {
 command = "echo x"
 
 [actions]
-go = { view = "v", select = "c" }
+go = { view = "v", cursor = "c" }
 touch = { run = "true", mode = "background", invalidates = { view = "v" } }
 
 [keybindings]
@@ -458,7 +458,7 @@ async fn a_filter_typed_before_c_came_and_cleared(app: &mut App, temp: &tempfile
 }
 
 #[tokio::test]
-async fn clearing_the_filter_that_hid_a_row_to_select_goes_to_it() {
+async fn clearing_the_filter_that_hid_a_row_for_the_cursor_goes_to_it() {
     let (mut app, temp) = going_to_c();
     a_filter_typed_before_c_came_and_cleared(&mut app, &temp).await;
     app.drain_status();
@@ -467,7 +467,7 @@ async fn clearing_the_filter_that_hid_a_row_to_select_goes_to_it() {
 }
 
 #[tokio::test]
-async fn coming_back_goes_to_a_row_to_select_that_a_filter_hid() {
+async fn coming_back_goes_to_a_row_for_the_cursor_that_a_filter_hid() {
     let (mut app, temp) = going_to_c();
     a_filter_typed_before_c_came_and_cleared(&mut app, &temp).await;
     // Left before another turn, and the list ends with no more rows.
@@ -479,7 +479,7 @@ async fn coming_back_goes_to_a_row_to_select_that_a_filter_hid() {
 }
 
 #[tokio::test]
-async fn a_reload_on_return_still_looks_for_the_row_to_select() {
+async fn a_reload_on_return_still_looks_for_the_row_for_the_cursor() {
     let (mut app, temp) = going_to_c();
     open(&mut app).await;
     std::fs::write(temp.path().join("list"), "a\nb\n").unwrap();

@@ -17,7 +17,7 @@ const MARK: &str = "✓";
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let border = app.border();
-    let selecting = !app.lists.shown().view().marked.is_empty();
+    let selecting = !app.lists.shown().view().selected.is_empty();
     let padding = padding(border, selecting);
     let block = frame_block(border)
         .border_style(theme.style("border"))
@@ -45,11 +45,16 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     // Phase 1: pre-compute cell lines for the rows in the window, highlighting
     // search matches in each cell.
-    let search = app.lists.shown().search_text();
+    let list = app.lists.shown();
+    let search = if list.showing_selected() {
+        ""
+    } else {
+        list.search_text()
+    };
     let highlight = app.theme().style("search");
     let cell_lines: Vec<Vec<ratatui::text::Line>> = window
         .iter()
-        .filter_map(|&i| app.lists.shown().view().items.get(i))
+        .filter_map(|&i| list.item_at(i))
         .map(|item| {
             columns
                 .iter()
@@ -121,13 +126,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         {
             buffer.set_style(Rect::new(left, y, padding.left, 1), theme.style("current"));
         }
-        let marked = app
-            .lists
-            .shown()
-            .view()
-            .items
-            .get(index)
-            .is_some_and(|item| app.lists.shown().view().marked.contains(&item.id));
+        let list = app.lists.shown();
+        let marked = list
+            .item_at(index)
+            .is_some_and(|item| list.view().selected.contains(&item.id));
         if marked && let Some(cell) = buffer.cell_mut((left, y)) {
             cell.set_symbol(MARK)
                 .set_style(theme.style("accent").add_modifier(Modifier::BOLD));
@@ -555,11 +557,18 @@ width = "auto"
 
     /// Select these rows of an app's view.
     fn mark(app: &mut App, ids: &[&str]) {
-        app.lists
-            .shown_mut()
-            .view_mut()
-            .marked
-            .extend(ids.iter().map(|id| id.to_string()));
+        for id in ids {
+            let item = app
+                .lists
+                .shown()
+                .view()
+                .items
+                .iter()
+                .find(|item| item.id == *id)
+                .cloned()
+                .unwrap_or_else(|| crate::item::Item::new(*id));
+            app.lists.shown_mut().view_mut().selected.select(&item);
+        }
     }
 
     #[test]

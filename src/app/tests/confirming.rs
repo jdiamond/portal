@@ -46,7 +46,7 @@ async fn an_action_on_many_items_asks_once_with_how_many() {
     let mut app = asking_app(&["alpha", "beta", "gamma"]);
 
     press(&mut app, KeyCode::Char('s'));
-    assert_eq!(question(&app), Some("Sweep 3 items?"));
+    assert_eq!(question(&app), Some("Sweep 3 items?\nalpha\nbeta\ngamma"));
     press(&mut app, KeyCode::Char('n'));
     assert!(
         app.lists.shown().view().actions_running.is_empty(),
@@ -114,4 +114,106 @@ fn the_question_is_drawn_over_the_list_with_how_to_answer() {
     assert!(screen.contains("Confirm"), "{screen}");
     assert!(screen.contains("Drop alpha?"), "{screen}");
     assert!(screen.contains("Enter or y: yes"), "{screen}");
+}
+
+fn naming_app() -> App {
+    let config = Config::with_views(
+        "",
+        &[(
+            "v",
+            r#"
+[list]
+command = "true"
+
+[actions]
+only = { run = "true", run_on = "selected", confirm = "One?" }
+many = { run = "true", run_on = "selected", confirm = "Many?" }
+pick = { run = "true", run_on = "selected_or_current", confirm = "Pick?" }
+every = { run = "true", run_on = "matching", confirm = "Every?" }
+files = { run = "true", run_on = "selected", when = '{item.kind == "file"}', confirm = "Files?" }
+"#,
+        )],
+    )
+    .unwrap();
+    let mut app = App::new(config, None, None);
+    for (id, name, kind) in [
+        ("id-only", None, "file"),
+        ("named", Some("Alpha"), "file"),
+        ("bee", Some("Bee"), "directory"),
+    ] {
+        let mut item = Item::new(id);
+        if let Some(name) = name {
+            item.set_value("name", serde_json::Value::String(name.into()));
+        }
+        item.set_value("kind", serde_json::Value::String(kind.into()));
+        app.lists.shown_mut().view_mut().upsert_item(item);
+    }
+    app.lists.shown_mut().recompute_cache();
+    app.lists.shown_mut().rows_mut().go_to_top();
+    app
+}
+
+fn ask(app: &mut App, action: &str) -> String {
+    run_named(app, action);
+    let question = question(app).expect("a question").to_string();
+    press(app, KeyCode::Esc);
+    question
+}
+
+#[test]
+fn a_confirm_names_the_targets_when_there_is_more_than_one() {
+    let mut app = naming_app();
+    select(&mut app, &["named"]);
+    assert_eq!(ask(&mut app, "only"), "One?");
+    assert_eq!(ask(&mut app, "many"), "Many?");
+
+    app.lists.shown_mut().clear_selection();
+    select(&mut app, &["id-only", "named"]);
+    assert_eq!(ask(&mut app, "many"), "Many?\nid-only\nAlpha");
+
+    // Only the targets that pass `when` are named.
+    select(&mut app, &["bee"]);
+    assert_eq!(ask(&mut app, "files"), "Files?\nid-only\nAlpha");
+
+    app.lists.shown_mut().clear_selection();
+    assert_eq!(ask(&mut app, "every"), "Every?\nid-only\nAlpha\nBee");
+
+    // `selected_or_current` names them only when it resolves to several.
+    cursor_on(&mut app, "id-only");
+    assert_eq!(ask(&mut app, "pick"), "Pick?");
+    select(&mut app, &["id-only", "named"]);
+    cursor_on(&mut app, "bee");
+    assert_eq!(ask(&mut app, "pick"), "Pick?\nid-only\nAlpha");
+}
+
+#[test]
+fn a_confirm_lists_every_target_name_however_many() {
+    let config = Config::with_views(
+        "",
+        &[(
+            "v",
+            r#"
+[list]
+command = "true"
+
+[actions]
+every = { run = "true", run_on = "matching", confirm = "All?" }
+"#,
+        )],
+    )
+    .unwrap();
+    let mut app = App::new(config, None, None);
+    for i in 0..30 {
+        let mut item = Item::new(format!("id-{i}"));
+        item.set_value("name", serde_json::Value::String(format!("name-{i}")));
+        app.lists.shown_mut().view_mut().upsert_item(item);
+    }
+    app.lists.shown_mut().recompute_cache();
+    run_named(&mut app, "every");
+    let question = question(&app).unwrap();
+    let lines: Vec<&str> = question.lines().collect();
+    assert_eq!(lines.len(), 31);
+    assert_eq!(lines[0], "All?");
+    assert_eq!(lines[1], "name-0");
+    assert_eq!(lines[30], "name-29");
 }

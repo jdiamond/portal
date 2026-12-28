@@ -5,7 +5,7 @@ fn copy_app() -> (App, Arc<std::sync::Mutex<Vec<String>>>) {
         r#"
 [keybindings]
 "<Enter>" = "default_action"
-"a" = "action_menu"
+"a" = "action_picker"
 "?" = "help"
 "#,
         &[(

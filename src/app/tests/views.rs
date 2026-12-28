@@ -253,7 +253,7 @@ async fn what_an_action_works_out_can_read_the_name_of_its_view() {
     let ActionKind::Run(touch) = &view.config.actions["touch"].kind else {
         panic!("`touch` runs a command");
     };
-    let commands = crate::commands::row_commands(view, touch, &[0]);
+    let commands = crate::commands::row_commands(view, touch, &view.items);
     let invalidation = commands.rows[0].1.as_ref().unwrap();
     assert_eq!(invalidation.items, Some(vec!["first".to_string()]));
 

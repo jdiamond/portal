@@ -48,9 +48,10 @@ pub enum RunOn {
     /// The row under the cursor.
     #[default]
     Current,
-    /// The selected rows the filter leaves, or the row under the cursor when
-    /// none are selected.
+    /// Every selected item, shown or hidden.
     Selected,
+    /// The selected items, or the row under the cursor when none are selected.
+    SelectedOrCurrent,
     /// Every row the filter leaves.
     Matching,
 }
@@ -87,7 +88,7 @@ pub enum Action {
     JumpTop,
     JumpBottom,
     Quit,
-    /// Clear the filter and any active search, or else the selection.
+    /// Clear the filter and any active search.
     Clear,
     ClearFilter,
     ClearSearch,
@@ -109,6 +110,10 @@ pub enum Action {
     ToggleSelect,
     /// Select every row from the last one toggled to the cursor.
     SelectRange,
+    /// Clear the selection.
+    ClearSelection,
+    /// Show only the selected items, or leave showing only them.
+    ShowSelected,
     /// Refresh the current item's details.
     RefreshCurrent,
     /// Refresh details for the filtered rows, or all items without a filter.
@@ -118,19 +123,19 @@ pub enum Action {
     ShowErrors,
     NextSort,
     /// Choose a sort from the view's sorts.
-    SelectSort,
+    SortPicker,
     /// Clear the active sort.
     Unsort,
     /// Switch between filtering as you type and on `Enter`, for every view
     /// until Portal exits.
     ToggleFilterOn,
-    SelectView,
+    ViewPicker,
     /// Choose a theme, seen as you move through them.
-    SelectTheme,
+    ThemePicker,
     /// Run whatever the view names as its default.
     DefaultAction,
     /// List the actions for the current item.
-    ActionMenu,
+    ActionPicker,
     /// What the config defines: an action of the view, or one written where its
     /// key is bound.
     Custom(Arc<ActionConfig>),
@@ -221,6 +226,8 @@ pub struct CommandConfig {
     /// A question to answer before it runs, as text or an expression. `{count}`
     /// is how many items it will run on.
     pub confirm: Option<Argument>,
+    /// Whether to unselect the items it runs on when it starts.
+    pub unselect: bool,
     /// Whether to wait for `Enter` once it has run, while what it printed is
     /// still on screen. No effect outside the foreground.
     pub foreground_pause: bool,
@@ -243,7 +250,7 @@ pub struct GotoConfig {
     /// The ID of the item of the view to put the cursor on, as text or an
     /// expression like a `with` value. Nothing happens if the view has no such
     /// item.
-    pub select: Option<Argument>,
+    pub cursor: Option<Argument>,
 }
 
 impl GotoConfig {
@@ -252,7 +259,7 @@ impl GotoConfig {
     pub fn needs_item(&self) -> bool {
         std::iter::once(&self.view)
             .chain(self.with.values())
-            .chain(&self.select)
+            .chain(&self.cursor)
             .any(Argument::needs_item)
     }
 }
@@ -376,6 +383,7 @@ struct RawAction {
     refresh: Option<Refresh>,
     run_on: Option<RunOn>,
     confirm: Option<Question>,
+    unselect: Option<bool>,
     foreground_pause: Option<bool>,
     background_limit: Option<BackgroundLimit>,
     invalidates: Option<Invalidates>,
@@ -383,7 +391,7 @@ struct RawAction {
     when: Option<Argument>,
     view: Option<Argument>,
     with: Option<BTreeMap<String, Argument>>,
-    select: Option<Argument>,
+    cursor: Option<Argument>,
     copy: Option<Argument>,
     set: Option<BTreeMap<String, Argument>>,
 }
@@ -398,6 +406,7 @@ impl TryFrom<RawAction> for ActionConfig {
             refresh,
             run_on,
             confirm,
+            unselect,
             foreground_pause,
             background_limit,
             invalidates,
@@ -405,7 +414,7 @@ impl TryFrom<RawAction> for ActionConfig {
             when,
             view,
             with,
-            select,
+            cursor,
             copy,
             set,
         } = raw;
@@ -414,11 +423,12 @@ impl TryFrom<RawAction> for ActionConfig {
             ("refresh", refresh.is_some()),
             ("run_on", run_on.is_some()),
             ("confirm", confirm.is_some()),
+            ("unselect", unselect.is_some()),
             ("foreground_pause", foreground_pause.is_some()),
             ("background_limit", background_limit.is_some()),
             ("invalidates", invalidates.is_some()),
         ];
-        let for_views = [("with", with.is_some()), ("select", select.is_some())];
+        let for_views = [("with", with.is_some()), ("cursor", cursor.is_some())];
         let refuse =
             |settings: &[(&str, bool)], what: &str| match settings.iter().find(|(_, set)| *set) {
                 Some((setting, _)) => Err(format!("`{setting}` is for an action that {what}")),
@@ -434,6 +444,7 @@ impl TryFrom<RawAction> for ActionConfig {
                         refresh: refresh.unwrap_or_default(),
                         run_on: run_on.unwrap_or_default(),
                         confirm: confirm.unwrap_or_default().0,
+                        unselect: unselect.unwrap_or_default(),
                         foreground_pause: foreground_pause.unwrap_or_default(),
                         background_limit: background_limit.unwrap_or_default(),
                         invalidates,
@@ -446,7 +457,7 @@ impl TryFrom<RawAction> for ActionConfig {
                 ActionKind::Goto(GotoConfig {
                     view,
                     with: with.unwrap_or_default(),
-                    select,
+                    cursor,
                 })
             }
             (None, None, Some(copy), None) => {
@@ -736,10 +747,12 @@ pub const BUILTINS: &[(&str, Action, Option<MenuGroup>)] = &[
     ("refresh", Action::Refresh, VIEW),
     ("refresh_current", Action::RefreshCurrent, VIEW),
     ("next_sort", Action::NextSort, VIEW),
-    ("select_sort", Action::SelectSort, VIEW),
+    ("sort_picker", Action::SortPicker, VIEW),
     ("unsort", Action::Unsort, VIEW),
     ("toggle_select", Action::ToggleSelect, VIEW),
     ("select_range", Action::SelectRange, VIEW),
+    ("show_selected", Action::ShowSelected, VIEW),
+    ("clear_selection", Action::ClearSelection, VIEW),
     ("search", Action::Search, VIEW),
     ("search_backward", Action::SearchBackward, VIEW),
     ("search_next", Action::SearchNext, VIEW),
@@ -752,18 +765,18 @@ pub const BUILTINS: &[(&str, Action, Option<MenuGroup>)] = &[
     ("navigate_up", Action::NavigateUp, VIEW),
     ("jump_top", Action::JumpTop, VIEW),
     ("jump_bottom", Action::JumpBottom, VIEW),
-    ("select_view", Action::SelectView, GLOBAL),
+    ("view_picker", Action::ViewPicker, GLOBAL),
     ("back", Action::Back, GLOBAL),
     ("forward", Action::Forward, GLOBAL),
-    ("select_theme", Action::SelectTheme, GLOBAL),
+    ("theme_picker", Action::ThemePicker, GLOBAL),
     ("toggle_filter_on", Action::ToggleFilterOn, GLOBAL),
     ("help", Action::Help, GLOBAL),
     ("show_errors", Action::ShowErrors, GLOBAL),
     ("quit", Action::Quit, GLOBAL),
     // The default action's keys show on the view's own action, and the picker
-    // is what `action_menu` opens.
+    // is what `action_picker` opens.
     ("default_action", Action::DefaultAction, None),
-    ("action_menu", Action::ActionMenu, None),
+    ("action_picker", Action::ActionPicker, None),
 ];
 
 /// The built-in action of this name, or else the one of the view's `actions`.
@@ -824,7 +837,7 @@ impl Action {
             Action::JumpBottom => "Jump to bottom".into(),
 
             Action::Quit => "Quit".into(),
-            Action::Clear => "Clear filter, search, selection".into(),
+            Action::Clear => "Clear filter and search".into(),
             Action::ClearFilter => "Clear the filter".into(),
             Action::ClearSearch => "Clear the search".into(),
             Action::Back => "Back to the last view".into(),
@@ -838,17 +851,19 @@ impl Action {
             Action::SearchPrevious => "Previous match".into(),
             Action::ToggleSelect => "Toggle selection".into(),
             Action::SelectRange => "Select a range".into(),
+            Action::ClearSelection => "Clear the selection".into(),
+            Action::ShowSelected => "Show selected only".into(),
             Action::RefreshCurrent => "Refresh this item".into(),
             Action::Refresh => "Refresh details".into(),
             Action::Reload => "Reload everything".into(),
             Action::ShowErrors => "Show error log".into(),
             Action::NextSort => "Next sort".into(),
-            Action::SelectSort => "Choose sort".into(),
+            Action::SortPicker => "Choose sort".into(),
             Action::Unsort => "Clear the sort".into(),
-            Action::SelectView => "Choose view".into(),
-            Action::SelectTheme => "Choose theme".into(),
+            Action::ViewPicker => "Choose view".into(),
+            Action::ThemePicker => "Choose theme".into(),
             Action::DefaultAction => "Run the default action".into(),
-            Action::ActionMenu => "Choose an action".into(),
+            Action::ActionPicker => "Choose an action".into(),
             Action::Custom(action) => action.desc(),
             Action::FirstOf(_) => "Run the first that applies".into(),
         }
@@ -899,17 +914,26 @@ pub fn bound_actions(keymap: &HashMap<Key, Action>) -> Vec<(&Arc<ActionConfig>, 
 /// with no key is left out. Those at the end are the first to go where there's
 /// no room, so `help`, which leads to the rest, is first.
 pub fn hints(keymap: &HashMap<Key, Action>) -> Vec<(String, &'static str)> {
-    let shown: [(Action, &str); 7] = [
+    hints_where(keymap, |_| true)
+}
+
+/// The same, for only the actions `shown` accepts.
+pub fn hints_where(
+    keymap: &HashMap<Key, Action>,
+    shown: impl Fn(&Action) -> bool,
+) -> Vec<(String, &'static str)> {
+    let hints: [(Action, &str); 7] = [
         (Action::Help, "help"),
         (Action::Search, "search"),
         (Action::Filter, "filter"),
-        (Action::ActionMenu, "actions"),
-        (Action::SelectView, "views"),
-        (Action::SelectTheme, "themes"),
+        (Action::ActionPicker, "actions"),
+        (Action::ViewPicker, "views"),
+        (Action::ThemePicker, "themes"),
         (Action::Quit, "quit"),
     ];
-    shown
+    hints
         .into_iter()
+        .filter(|(action, _)| shown(action))
         .filter_map(|(action, label)| Some((key_for(keymap, &action)?, label)))
         .collect()
 }
@@ -1041,12 +1065,14 @@ mod tests {
             ("search_next", Action::SearchNext),
             ("search_previous", Action::SearchPrevious),
             ("next_sort", Action::NextSort),
-            ("select_sort", Action::SelectSort),
+            ("sort_picker", Action::SortPicker),
             ("unsort", Action::Unsort),
-            ("select_view", Action::SelectView),
-            ("select_theme", Action::SelectTheme),
+            ("view_picker", Action::ViewPicker),
+            ("theme_picker", Action::ThemePicker),
             ("toggle_select", Action::ToggleSelect),
             ("select_range", Action::SelectRange),
+            ("show_selected", Action::ShowSelected),
+            ("clear_selection", Action::ClearSelection),
             ("refresh_current", Action::RefreshCurrent),
             ("refresh", Action::Refresh),
             ("reload", Action::Reload),
@@ -1182,7 +1208,7 @@ mod tests {
         );
         assert_eq!(
             map.get(&Key::from(KeyCode::Char('S'))),
-            Some(&Action::SelectSort)
+            Some(&Action::SortPicker)
         );
         assert_eq!(
             map.values()
@@ -1234,7 +1260,7 @@ mod tests {
         assert_eq!(map.get(&KeyCode::Char('q').into()), Some(&Action::Quit));
         assert_eq!(
             map.get(&KeyCode::Char('v').into()),
-            Some(&Action::SelectView)
+            Some(&Action::ViewPicker)
         );
     }
 
@@ -1336,7 +1362,7 @@ mod tests {
         };
         assert_eq!(goto.view.literal(), Some("branches"));
         assert_eq!(goto.with["repo"].source(), "{item.path}");
-        assert_eq!(goto.select, None);
+        assert_eq!(goto.cursor, None);
     }
 
     #[test]
@@ -1414,8 +1440,8 @@ mod tests {
         assert!(both.to_string().contains("exclusive"), "{both}");
         let neither = action("help = \"x\"\n").unwrap_err();
         assert!(neither.to_string().contains("needs `run`"), "{neither}");
-        let select = action("run = \"ls\"\nselect = \"b\"\n").unwrap_err();
-        assert!(select.to_string().contains("`select`"), "{select}");
+        let cursor = action("run = \"ls\"\ncursor = \"b\"\n").unwrap_err();
+        assert!(cursor.to_string().contains("`cursor`"), "{cursor}");
         let with = action("run = \"ls\"\nwith = { a = \"b\" }\n").unwrap_err();
         assert!(with.to_string().contains("`with`"), "{with}");
         let mode = action("view = \"x\"\nmode = \"background\"\n").unwrap_err();
@@ -1442,11 +1468,12 @@ mod tests {
             ("refresh = \"list\"", "`refresh`"),
             ("run_on = \"matching\"", "`run_on`"),
             ("confirm = \"Sure?\"", "`confirm`"),
+            ("unselect = true", "`unselect`"),
             ("foreground_pause = true", "`foreground_pause`"),
             ("background_limit = 2", "`background_limit`"),
             ("invalidates = { view = \"a\" }", "`invalidates`"),
             ("with = { a = \"b\" }", "`with`"),
-            ("select = \"b\"", "`select`"),
+            ("cursor = \"b\"", "`cursor`"),
         ] {
             let text = format!("set = {{ a = \"b\" }}\n{option}\n");
             let error = action(&text).unwrap_err().to_string();
@@ -1464,10 +1491,31 @@ mod tests {
         assert_eq!(Some(shifted('X')), parse_key("X"));
 
         let keys = default_keymap();
+        assert_eq!(keys[&parse_key("x").unwrap()], Action::ToggleSelect);
         assert_eq!(keys[&parse_key("<Space>").unwrap()], Action::ToggleSelect);
         assert_eq!(keys[&parse_key("X").unwrap()], Action::SelectRange);
         assert_eq!(keys[&parse_key("<S-Space>").unwrap()], Action::SelectRange);
+        assert_eq!(keys[&parse_key("<C-x>").unwrap()], Action::ClearSelection);
+        assert_eq!(keys[&parse_key("*").unwrap()], Action::ShowSelected);
         assert_eq!(key_for(&keys, &Action::SelectRange).as_deref(), Some("X"));
+        assert_eq!(key_for(&keys, &Action::ShowSelected).as_deref(), Some("*"));
+    }
+
+    #[test]
+    fn selected_or_current_and_unselect_are_read_for_commands() {
+        let parsed = command("run = \"x\"\nrun_on = \"selected_or_current\"\nunselect = true\n");
+        assert_eq!(parsed.run_on, RunOn::SelectedOrCurrent);
+        assert!(parsed.unselect);
+        assert!(!command("run = \"x\"\n").unselect);
+
+        for (kind, text) in [
+            ("view", "view = \"a\"\nunselect = true"),
+            ("copy", "copy = \"x\"\nunselect = true"),
+            ("set", "set = { a = \"b\" }\nunselect = true"),
+        ] {
+            let error = action(text).unwrap_err().to_string();
+            assert!(error.contains("`unselect`"), "{kind}: {error}");
+        }
     }
 
     // ── lists of actions and `when` ──────────────────────────────────

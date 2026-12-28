@@ -52,12 +52,11 @@ then `n` again. `n` looks below the cursor, so after `G` loads more rows, press
 Press `=` to filter the active view's search fields, and `Enter` to keep the
 filter; it runs nothing. While the prompt is open, `Up` and `Down` move through
 the list, as do `Ctrl+P` or `Ctrl+K` up and `Ctrl+N` or `Ctrl+J` down. With no
-prompt open, `Esc` or `Ctrl+C` clears the filter and any active search, and with
-neither left, the
-[selection](#selecting-rows), but while a list is
+prompt open, `Esc` or `Ctrl+C` clears the filter and any active search, but not
+the selection; while a list is
 [loading](#stopping-a-list-thats-loading), it stops that instead. `clear_filter`
-and `clear_search` are also bindable if you want them cleared separately. `q`
-quits.
+and `clear_search` are also bindable if you want them cleared separately, and
+`Ctrl+X` clears the [selection](#selecting-rows). `q` quits.
 
 Pasted text goes into the filter or search prompt, or a picker's query, as one
 line, and never acts as keys, so press `Enter` yourself. Anywhere else a paste
@@ -100,40 +99,69 @@ Enter** from the `a` picker's **Global** tab.
 
 ## Selecting rows
 
-`Space` selects the current row, or unselects it, without moving. `X` selects
-everything from the row you last toggled to the cursor, in the order on screen;
-`Shift+Space` does the same in terminals that can tell it apart from `Space`,
-which many can't. A selected row has a `✓` beside it, and the status bar counts
-them, as `5 selected`.
+`x` or `Space` selects the current row, or unselects it, without moving, as in
+Gmail. `X` selects everything from the row you last toggled to the cursor, in
+the order on screen; `Shift+Space` does the same in terminals that can tell it
+apart from `Space`, which many can't. `Ctrl+X` clears the selection, and `Esc`
+(`clear`) doesn't: a selection made over several filters is too easy to lose. A
+selected row has a `✓` beside it.
 
-An action with `run_on = "selected"` runs once for each selected row, in the
-order shown, or on the current row when none are selected:
+Portal keeps a copy of each selected item, in the order it was selected. It stays
+selected through filtering, sorting, reloading, and running actions, even when
+it is hidden or no longer listed. Whenever the item is listed again, its listed
+fields update the copy while fields the listing leaves out are kept, including
+details already loaded; a field listed as `null` or an empty TSV column clears
+it. Its details update the fields they report. Otherwise the copy is kept as it
+was. Each open
+view has its own selection, and actions use that view's vars and the saved copy,
+so a branch selected in one repository can't be acted on in another. The action
+picker, `copy`, and `view` actions still use the current row. `[` and `]`
+return to a view with its selection while history still leads to it, and a
+`view` action that lists a view afresh at the same location keeps its
+selection; a different location starts with none. A view opened with values
+that history no longer leads to is let go, with its selection.
+
+A location is a view's name and the vars it was explicitly opened with, not its
+defaults. A startup or default view is opened with none, so the first `view`
+action that opens the view with an explicit value, such as an `up` action
+passing a `root`, can count as a different location and starts with no
+selection. The original view is still in history: `[` returns to it with its
+selection.
+
+The status bar counts selected items that aren't shown, whatever the reason, as
+`5 selected, 3 not shown · * to show`, with your key for `show_selected`.
+
+`*` (`show_selected`) shows only the selected items, in the same table and in
+the order they were selected. The filter and search are set aside and don't
+change while it is on; pressing their keys says so and does nothing, and the
+hints leave them out. A row unselected there stays visible, without its mark,
+until you leave. `*` or `Esc` leaves and puts the filter and search back as they
+were; the cursor is the list's own, which has kept up with any reload or cursor
+it was given meanwhile. It isn't a step in the view history, and the status bar
+says `Selected only`.
+
+An action says which items to run on with `run_on`:
+
+- `"selected"` runs once for each selected item, shown or hidden, in the order
+  selected. With none selected it does nothing and says `Nothing selected`.
+- `"selected_or_current"` does the same, falling back to the current row when
+  none are selected. The built-in views use this where they act on a selection.
+- `"matching"` runs on every row the filter leaves; while showing selected
+  only, that means the rows still selected.
 
 ```toml
 [actions]
-upgrade = { run = "brew upgrade {{name}}", run_on = "selected", refresh = "list" }
+upgrade = { run = "brew upgrade {{name}}", run_on = "selected_or_current", unselect = true, refresh = "list" }
 ```
 
-Of the built-in views' actions, fetch and pull in `git-repos` (`f` and `p`),
-deleting in `git-branches`, and upgrading in `brew` and `npm-global` (`u`) work
-this way. `F` and `P` in `git-repos` are `"matching"` actions. The rest, and `copy` and
-`view` actions, use the current row.
-
-- The selection stays through sorting, filtering, reloading, and running an
-  action. A row that is no longer listed is dropped from it, and the status bar
-  says so, as `3 selected rows no longer listed`, since with none left a
-  `"selected"` action runs on the current row. Rows that an action with
-  `refresh = "list"` ran on aren't counted: removing them may be what it's for.
-- An action runs only on the selected rows the filter shows. The status bar
-  counts the others, as `5 selected, 2 hidden`, and clearing the filter brings
-  them back. Selected rows that a [lazy](writing-views.md#reading-a-long-list-as-you-scroll),
-  [stopped](#stopping-a-list-thats-loading), or still loading list hasn't come to
-  count as hidden too, until they turn up or the list ends without them. With all
-  of them hidden, the action does nothing.
-- `clear` (`Esc` or `Ctrl+C`) clears the selection once there is no filter or
-  search left to clear, and nothing [loading](#stopping-a-list-thats-loading) to
-  stop.
-- Each view has its own selection, which `[` and `]` bring back with it.
+`refresh = "list"` doesn't clear the selection. An action that wants to
+clear what it acted on says `unselect = true`: when it actually starts, after a
+`when` picks the eligible items and after any `confirm` is accepted, those items
+are unselected at once. An item whose command couldn't be worked out stays
+selected, since it didn't run. If nothing is eligible, or you decline the
+question, the selection stays. The built-in delete, remove, trash, and upgrade
+actions set it;
+fetch and pull don't, so you can fetch and then pull the same repositories.
 
 ## While a view first loads
 
@@ -147,7 +175,8 @@ they came would move them under you as better ones arrived. The status bar says
 ## Stopping a list that's loading
 
 While the status bar says Portal is loading, `Esc` (`clear`) stops it, and does
-nothing else. This is so in any view, lazy or not: think of a `git log --grep`
+nothing else, except while showing selected only, where `Esc` leaves that first.
+This is so in any view, lazy or not: think of a `git log --grep`
 that has found three matches and keeps looking. What happens to the rows depends
 on whether the new ones have taken their place yet:
 
@@ -176,8 +205,9 @@ the built-in views that are about a directory or a repository do to show its
 path. The status bar, the bottom line, has on its left the filter, the search,
 messages, and what Portal is doing, and on its right the last error, as
 `⚠ portal: exited with 1 (2 total) · e to show`, then how many rows are
-[selected](#selecting-rows), then `outdated` while the rows were listed for
-other vars than those in effect, and at the end where you are in the list.
+[selected](#selecting-rows), as `5 selected` or `5 selected, 3 not shown · * to show`,
+or `Selected only`, then `outdated` while the rows were listed for other vars than
+those in effect, and at the end where you are in the list.
 
 That position is as `168 of 257`: the current row's place among the rows shown,
 which with a filter are those it leaves, and how many those are. While Portal
@@ -204,7 +234,8 @@ When not everything fits, what matters least gives way first, shortening with
    which shortens too; then `⚠ 2 · e to show`, then `⚠ 2`. While you're typing a
    filter or search it is only `⚠ 2`, since `e` is text there.
 4. How many rows are selected, which says that an action may run on more than
-   the current one. It leaves out how many are hidden before it goes.
+   the current one. It gives up the `* to show` key hint first, then how many
+   are hidden, leaving `5 selected`, before it goes.
 5. `outdated`, which warns that the rows are not those of the vars in effect.
 6. The filter and search in effect. A long one keeps 20 columns before what is
    below takes any.

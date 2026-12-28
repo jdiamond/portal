@@ -154,7 +154,7 @@ class = "info"
 width = "pct:10"
 
 [actions]
-up = { view = '{vars.repos_view}', select = '{absolute(vars.repo)}', help = "List the repositories" }
+up = { view = '{vars.repos_view}', cursor = '{absolute(vars.repo)}', help = "List the repositories" }
 # Git refuses where changes would be lost or another worktree has the branch,
 # and what it says is the error to read (`e`). `--no-guess` keeps a name that is
 # gone from being made again from a remote's.
@@ -163,14 +163,14 @@ switch = { run = 'git -C "$repo" switch --quiet --no-guess -- {{name}}', mode = 
 # `HEAD` without one. A squash merge never looks merged, so a branch whose
 # remote is gone is deleted with `-D` instead. Leave `background_limit` unset:
 # each writes `.git/config`, and Git fails rather than wait while another does.
-delete = { confirm = '''{count > 1
-  ? "Delete " + string(count) + " branches, if they are merged, forcing those whose remote is gone?"
-  : "Delete branch " + item.name
-    + (item.remote == "gone" ? ", forcing it, since its remote is gone?" : ", if it is merged?")}''', run = '''
+delete = { confirm = '''{count == 1
+  ? "Delete branch " + item.name
+    + (item.remote == "gone" ? ", forcing it, since its remote is gone?" : ", if it is merged?")
+  : "Delete branches, if they are merged, forcing those whose remote is gone?"}''', run = '''
 flag=-d
 [ {{remote}} = gone ] && flag=-D
 git -C "$repo" branch --quiet "$flag" -- {{name}}
-''', mode = "background", run_on = "selected", refresh = "list", help = "Delete selected branches" }
+''', mode = "background", run_on = "selected_or_current", refresh = "list", unselect = true, help = "Delete selected branches" }
 fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }
 # The full name of the branch, so that a tag of the same name isn't taken.
 commits = { view = "git-commits", with = { repo = '{vars.repo}', rev = '{item.id}', rev_name = '{item.name}', repos_view = '{vars.repos_view}' }, help = "List its commits" }

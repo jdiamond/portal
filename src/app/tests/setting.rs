@@ -18,12 +18,12 @@ fn setting_app(view: &str, list: &str) -> (App, tempfile::TempDir) {
     let keys = r#"
 [keybindings]
 "<Enter>" = "default_action"
-"a" = "action_menu"
+"a" = "action_picker"
 "[" = "back"
 "]" = "forward"
 "=" = "filter"
 "s" = "next_sort"
-"v" = "select_view"
+"v" = "view_picker"
 "j" = "navigate_down"
 "1" = { set = { nope = "x" } }
 "2" = { set = { q = "x" } }
@@ -69,7 +69,7 @@ ask = {{ run = "true", confirm = '{{string(vars.hidden)}}' }}
 env = {{ run = 'echo "$hidden $count" >> "$dir/ran"', mode = "background" }}
 again = {{ view = "v" }}
 shown = {{ view = "v", with = {{ hidden = "false" }} }}
-there = {{ view = "v", with = {{ hidden = "false", q = "a" }}, select = "cat" }}
+there = {{ view = "v", with = {{ hidden = "false", q = "a" }}, cursor = "cat" }}
 away = {{ view = "w", with = {{ got = "{{vars.hidden}}" }} }}
 "#
     );
@@ -334,7 +334,7 @@ async fn going_to_the_view_on_screen_puts_back_what_it_names_and_keeps_the_rest(
         ("false".into(), "a".into(), "2".into())
     );
     assert_eq!(runs(&temp)[before..], ["false 2 [a]"], "in one listing");
-    assert_eq!(selected_id(&app), Some("cat"), "`select` still applies");
+    assert_eq!(current_id(&app), Some("cat"), "`cursor` still applies");
     assert_eq!(app.lists.back().len(), 1);
 }
 
@@ -389,18 +389,18 @@ async fn portals_filter_and_the_cursor_stay_through_a_set() {
     let (mut app, temp) = listed_app("", "").await;
     app.apply_filter("a");
     press(&mut app, KeyCode::Char('j'));
-    let current = selected_id(&app).map(str::to_string);
+    let current = current_id(&app).map(str::to_string);
     select(&mut app, &["ant"]);
     app.lists.shown_mut().set_search_text("c");
 
     run(&mut app, "on").await;
 
-    assert!(app.lists.shown().view().marked.contains("ant"));
+    assert!(app.lists.shown().view().selected.contains("ant"));
     assert_eq!(app.lists.shown().search_text(), "c");
 
     assert_eq!(app.lists.shown().filter_text(), "a");
     assert_eq!(shown(&app), ["ant", "cat"]);
-    assert_eq!(selected_id(&app), current.as_deref());
+    assert_eq!(current_id(&app), current.as_deref());
     assert_eq!(runs(&temp).len(), 2);
 }
 

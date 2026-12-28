@@ -37,7 +37,7 @@ pub(crate) struct Ran {
     pub errors: Vec<(String, String)>,
 }
 
-/// An action's command for each of a view's rows.
+/// An action's command for each of these items.
 pub(crate) struct RowCommands {
     pub rows: Vec<RowCommand>,
     /// Whether a row has no command and was left out.
@@ -46,15 +46,12 @@ pub(crate) struct RowCommands {
     pub errors: Vec<(String, String)>,
 }
 
-/// Work out an action's command for each of these rows.
-pub(crate) fn row_commands(view: &View, action: &CommandConfig, indices: &[usize]) -> RowCommands {
+/// Work out an action's command for each of these items.
+pub(crate) fn row_commands(view: &View, action: &CommandConfig, items: &[Item]) -> RowCommands {
     let mut rows = Vec::new();
     let mut errors = Vec::new();
     let mut left_out = false;
-    for &index in indices {
-        let Some(item) = view.items.get(index) else {
-            continue;
-        };
+    for item in items {
         let name = item.display_name().to_string();
         let invalidation = invalidation(view, action, item).unwrap_or_else(|error| {
             errors.push((name.clone(), error));
@@ -373,7 +370,7 @@ mod tests {
         view.upsert_item(named);
         view.upsert_item(Item::new("two"));
 
-        let made = row_commands(&view, &action, &[0, 1]);
+        let made = row_commands(&view, &action, &view.items);
 
         let commands: Vec<_> = made.rows.iter().map(|(row, _)| &row.command).collect();
         assert_eq!(commands, ["echo 'main'"]);

@@ -18,8 +18,6 @@ pub(crate) enum Slot {
     Leaving,
     /// What answers a key, for a moment.
     Notice,
-    /// That a new list dropped selected rows.
-    LostRows,
     Errors,
     /// How many rows are selected, which says an action may run on more than
     /// the current one.
@@ -56,7 +54,6 @@ const STATUS_BAR: Bar = Bar {
         Slot::Search,
         Slot::Leaving,
         Slot::Notice,
-        Slot::LostRows,
         Slot::Activity,
         Slot::Sorting,
         Slot::Hints,
@@ -321,15 +318,8 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
             ])
         }
         Slot::Notice => all(vec![Form::message(app.live_notice()?)]),
-        Slot::LostRows => {
-            let count = app.lost_selected()?;
-            let rows = if count == 1 { "row" } else { "rows" };
-            all(vec![
-                Form::whole(format!("{count} selected {rows} no longer listed")),
-                Form::message(format!("{count} selected gone")),
-            ])
-        }
         Slot::Errors => errors(app)?,
+        Slot::Filter | Slot::Search if app.lists.shown().showing_selected() => return None,
         Slot::Filter if app.filtering() => Piece::prompt(slot, "Filter: "),
         Slot::Filter => {
             let filter = Some(app.lists.shown().filter_text()).filter(|text| !text.is_empty())?;
@@ -348,20 +338,40 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
         Slot::Activity => all(vec![Form::message(app.activity()?)]),
         Slot::Sorting => all(vec![Form::message(app.sorting()?)]),
         Slot::Selected => {
-            let selected = app.lists.shown().view().marked.len();
+            let list = app.lists.shown();
+            if list.showing_selected() {
+                return Some(all(vec![Form::whole("Selected only")]));
+            }
+            let selected = list.view().selected.len();
             if selected == 0 {
                 return None;
             }
-            let hidden = app.lists.shown().hidden_selected();
+            let hidden = list.hidden_selected();
+            let count = if hidden > 0 {
+                format!("{selected} selected, {hidden} not shown")
+            } else {
+                format!("{selected} selected")
+            };
+            let holds = cells(&count);
             let mut forms = Vec::new();
             if hidden > 0 {
-                forms.push(Form::whole(format!("{selected} selected, {hidden} hidden")));
+                // At a prompt the keys are text.
+                if app.prompt().is_none()
+                    && let Some(key) = keymap::key_for(list.keymap(), &Action::ShowSelected)
+                {
+                    forms.push(Form::whole(format!("{count} · {key} to show")));
+                }
+                forms.push(Form::whole(count));
             }
             forms.push(Form::whole(format!("{selected} selected")));
-            all(forms)
+            // Lower priorities get their room before the `to show` hint does.
+            Piece::text(slot, holds, forms)
         }
         Slot::Outdated => {
-            if !app.lists.shown().view().outdated() || none_yet(app) {
+            if app.lists.shown().showing_selected()
+                || !app.lists.shown().view().outdated()
+                || none_yet(app)
+            {
                 return None;
             }
             all(vec![Form::whole("outdated")])
@@ -377,10 +387,14 @@ fn piece(app: &App, slot: Slot) -> Option<Piece> {
             if app.prompt().is_some() {
                 return None;
             }
-            let hints: Vec<String> = keymap::hints(app.lists.shown().keymap())
-                .iter()
-                .map(|(key, what)| format!("{key} {what}"))
-                .collect();
+            let list = app.lists.shown();
+            let selected_only = list.showing_selected();
+            let hints: Vec<String> = keymap::hints_where(list.keymap(), |action| {
+                !selected_only || !matches!(action, Action::Filter | Action::Search)
+            })
+            .iter()
+            .map(|(key, what)| format!("{key} {what}"))
+            .collect();
             // Fewer of them as room runs out, and only the room left over.
             let forms = (1..=hints.len())
                 .rev()
@@ -436,7 +450,8 @@ fn errors(app: &App) -> Option<Piece> {
 
 /// `+` after a count of rows for as long as there may be more to come.
 fn more(app: &App) -> &'static str {
-    if app.lists.shown().view().whole {
+    let list = app.lists.shown();
+    if list.showing_selected() || list.view().whole {
         ""
     } else {
         "+"
@@ -447,7 +462,7 @@ fn more(app: &App) -> &'static str {
 /// to say of them: the loading message is there.
 fn none_yet(app: &App) -> bool {
     let list = app.lists.shown();
-    list.filtered_indices().is_empty() && list.loading()
+    !list.showing_selected() && list.filtered_indices().is_empty() && list.loading()
 }
 
 /// Where the cursor is among the rows shown, and how many rows there are in all
@@ -468,7 +483,11 @@ fn position(app: &App) -> Option<Vec<Form>> {
     let mut forms = Vec::new();
     // Where the list command filters, there's nothing to count but what it
     // listed.
-    if !list.filter_text().is_empty() && view.filter_var().is_none() && !view.items.is_empty() {
+    if !list.showing_selected()
+        && !list.filter_text().is_empty()
+        && view.filter_var().is_none()
+        && !view.items.is_empty()
+    {
         let total = view.items.len();
         forms.push(Form::whole(format!("{place} · {total}{more} total")));
     }
@@ -981,7 +1000,7 @@ mod tests {
     /// showing the errors.
     fn listing(names: impl IntoIterator<Item = String>) -> App {
         let config = Config::with_views(
-            "[keybindings]\n\"e\" = \"show_errors\"\n\"q\" = \"quit\"\n",
+            "[keybindings]\n\"e\" = \"show_errors\"\n\"q\" = \"quit\"\n\"*\" = \"show_selected\"\n",
             &[(
                 "v",
                 "[vars]\norder = \"\"\n[list]\ncommand = \"true\"\n[sorts.newest]\nvars = { order = \"new\" }\n",
@@ -1013,8 +1032,18 @@ mod tests {
     }
 
     fn select(app: &mut App, names: &[&str]) {
-        let marked = &mut app.lists.shown_mut().view_mut().marked;
-        marked.extend(names.iter().map(|name| name.to_string()));
+        for name in names {
+            let item = app
+                .lists
+                .shown()
+                .view()
+                .items
+                .iter()
+                .find(|item| item.id == *name)
+                .cloned()
+                .unwrap_or_else(|| crate::item::Item::new(*name));
+            app.lists.shown_mut().view_mut().selected.select(&item);
+        }
     }
 
     fn position(app: &App) -> String {
@@ -1105,10 +1134,48 @@ mod tests {
         filter(&mut app, "abc");
         let selected = piece(&app, Slot::Selected).unwrap();
         let at = |width| selected.within(width).map(|(_, text)| text);
-        assert_eq!(at(20).as_deref(), Some("5 selected, 2 hidden"));
-        assert_eq!(at(19).as_deref(), Some("5 selected"));
+        assert_eq!(
+            at(35).as_deref(),
+            Some("5 selected, 2 not shown · * to show")
+        );
+        assert_eq!(at(34).as_deref(), Some("5 selected, 2 not shown"));
+        assert_eq!(at(23).as_deref(), Some("5 selected, 2 not shown"));
+        assert_eq!(at(22).as_deref(), Some("5 selected"));
         assert_eq!(at(9), None);
         assert_eq!(class(Slot::Selected), "status");
+    }
+
+    #[test]
+    fn the_selection_count_says_the_live_key_to_show_selected() {
+        let mut app = thirty_two();
+        select(
+            &mut app,
+            &["abc-00", "abc-01", "abc-02", "xyz-12", "xyz-13"],
+        );
+        filter(&mut app, "abc");
+        assert_eq!(
+            words(&app, Slot::Selected).unwrap(),
+            "5 selected, 2 not shown · * to show"
+        );
+
+        let show = keymap::parse_key("<C-s>").unwrap();
+        app.lists.shown_mut().keymap_mut().remove(&show);
+        let keymap = app.lists.shown_mut().keymap_mut();
+        keymap.retain(|_, action| *action != Action::ShowSelected);
+        keymap.insert(show, Action::ShowSelected);
+        assert_eq!(
+            words(&app, Slot::Selected).unwrap(),
+            "5 selected, 2 not shown · <C-s> to show"
+        );
+
+        app.lists
+            .shown_mut()
+            .keymap_mut()
+            .retain(|_, action| *action != Action::ShowSelected);
+        assert_eq!(
+            words(&app, Slot::Selected).unwrap(),
+            "5 selected, 2 not shown"
+        );
     }
 
     #[test]
@@ -1123,16 +1190,21 @@ mod tests {
         app.errors.push_back(("x".into(), "no".into()));
 
         assert_eq!(
+            status(&app, 120),
+            "Filter: abc │ q quit            ⚠ x: no (1 total) · e to show │ 5 selected, 2 not shown · * to show │ 3 of 12 · 32 total"
+        );
+        // With less room, the selection keeps its count before its key hint.
+        assert_eq!(
             status(&app, 100),
-            "Filter: abc │ q quit       ⚠ x: no (1 total) · e to show │ 5 selected, 2 hidden │ 3 of 12 · 32 total"
+            "Filter: abc │ q quit    ⚠ x: no (1 total) · e to show │ 5 selected, 2 not shown │ 3 of 12 · 32 total"
         );
         assert_eq!(
             status(&app, 80),
-            "Filter: abc      ⚠ x: no · e to show │ 5 selected, 2 hidden │ 3 of 12 · 32 total"
+            "Filter: abc   ⚠ x: no · e to show │ 5 selected, 2 not shown │ 3 of 12 · 32 total"
         );
         // The selection says an action may run on more than the current row, so
-        // it outlasts the filter and the position.
-        assert_eq!(status(&app, 40), "  ⚠ x · e to show │ 5 selected, 2 hidden");
+        // it outlasts the filter and the position, keeping the short count.
+        assert_eq!(status(&app, 40), "  ⚠ x · e to show │ 5 selected │ 3 of 12");
     }
 
     #[test]
@@ -1148,8 +1220,9 @@ mod tests {
             "Filter: abc │ q quit                  1 selected │ outdated │ 3 of 12 · 32 total"
         );
         assert_eq!(status(&app, 40), "Filter: abc        1 selected │ outdated");
-        // Saying how many are hidden too leaves no room for the filter.
+        // Saying how many are hidden too keeps the count and `outdated`, with
+        // no room for the key hint or the filter.
         select(&mut app, &["xyz-12"]);
-        assert_eq!(status(&app, 40), "q quit   2 selected, 1 hidden │ outdated");
+        assert_eq!(status(&app, 40), "      2 selected, 1 not shown │ outdated");
     }
 }

@@ -60,7 +60,7 @@ selector = "latest"
 width = "auto"
 
 [actions]
-upgrade = { run = "npm install --global {{name}}@latest", mode = "foreground", foreground_pause = true, run_on = "selected", refresh = "list", help = "Upgrade to latest" }
+upgrade = { run = "npm install --global {{name}}@latest", mode = "foreground", foreground_pause = true, run_on = "selected_or_current", refresh = "list", unselect = true, help = "Upgrade to latest" }
 
 [keybindings]
 "u" = "upgrade"

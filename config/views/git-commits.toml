@@ -100,7 +100,7 @@ class = "muted"
 width = "pct:16"
 
 [actions]
-up = { view = '{vars.repos_view}', select = '{absolute(vars.repo)}', help = "List the repositories" }
+up = { view = '{vars.repos_view}', cursor = '{absolute(vars.repo)}', help = "List the repositories" }
 # In your pager. Git's default one, and delta, quit where the commit fits on the
 # screen; this tells `less` not to. A pager you set up to do that still does.
 show = { run = 'LESS="${LESS-R} -+F" DELTA_PAGER="${DELTA_PAGER-less -R -+F}" git -C "$repo" show {{id}} --', mode = "foreground", help = "Show commit" }

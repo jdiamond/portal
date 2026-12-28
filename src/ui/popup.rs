@@ -38,8 +38,8 @@ const HELP: &[&[&[HelpCell]]] = &[
     ],
     &[
         &[(Some(Action::DefaultAction), "act on this row")],
-        &[(Some(Action::ActionMenu), "all actions, and their keys")],
-        &[(Some(Action::SelectView), "other things to look at")],
+        &[(Some(Action::ActionPicker), "all actions, and their keys")],
+        &[(Some(Action::ViewPicker), "other things to look at")],
         &[(Some(Action::ShowErrors), "what went wrong")],
     ],
     &[&[(None, "close"), (Some(Action::Quit), "quit")]],
@@ -423,7 +423,7 @@ pub fn confirm(frame: &mut Frame, area: Rect, question: &str, scroll: &Scroll, t
 }
 
 /// Show a menu, with its tabs if it has any and a line for what's been typed.
-pub fn action_menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &Theme) {
+pub fn menu(frame: &mut Frame, area: Rect, menu: &ActionMenu, theme: &Theme) {
     let entries = menu.visible();
     let entry_lines: Vec<Line> = entries
         .iter()

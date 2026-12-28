@@ -105,7 +105,9 @@ fn line_width(line: &Line) -> usize {
 pub(crate) fn draw_empty_state(frame: &mut Frame, area: Rect, app: &crate::app::App) {
     let name = &app.lists.shown().view().config.name;
     let filter = app.lists.shown().filter_text();
-    let message = if app.lists.shown().loading() {
+    let message = if app.lists.shown().showing_selected() {
+        "Nothing selected".to_string()
+    } else if app.lists.shown().loading() {
         format!("Loading {name}...")
     } else if app.lists.shown().view().list_failed {
         // Not the same as a list with nothing in it.

@@ -181,7 +181,7 @@ into = { view = '{view.name}', with = { root = '{item.id}', hidden = '{vars.hidd
 # The same view again, above the directory it lists, with the cursor on the one
 # you came from. It needs no current item, so it works in a directory with
 # nothing in it, and `absolute` works out `..` so that `root` stays a plain path.
-up = { view = '{view.name}', with = { root = '{absolute(vars.root + "/..")}', hidden = '{vars.hidden}', deep = '{vars.deep}', show = '{vars.show}' }, select = '{absolute(vars.root)}', help = "List the directories above" }
+up = { view = '{view.name}', with = { root = '{absolute(vars.root + "/..")}', hidden = '{vars.hidden}', deep = '{vars.deep}', show = '{vars.show}' }, cursor = '{absolute(vars.root)}', help = "List the directories above" }
 
 edit = { run = '${VISUAL:-${EDITOR:-vi}} {{id}}', mode = "foreground", refresh = "list", when = '{item.kind == "file"}', help = "Edit file" }
 # Goes to the directory, or to the one a file is in. Uses zoxide's `z` if your
@@ -203,12 +203,13 @@ next_show = { set = { show = '{vars.show == "all" ? "files" : vars.show == "file
 # so none can be taken for an option.
 [actions.trash]
 help = "Move to the trash"
-run_on = "selected"
+run_on = "selected_or_current"
+unselect = true
 mode = "background"
 refresh = "list"
 confirm = '''{count == 1
   ? "Move " + item.name + (item.kind == "directory" ? "/" : "") + " to the trash?"
-  : "Move " + string(count) + " entries to the trash?"}'''
+  : "Move these entries to the trash?"}'''
 run = '''
 if command -v trash >/dev/null 2>&1; then
   trash {{id}}

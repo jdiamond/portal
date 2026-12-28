@@ -421,11 +421,6 @@ impl App {
         {
             by(left);
         }
-        if let Some((_, Some(since))) = &self.lists.shown().view().lost_selected
-            && let Some(left) = self.notice_duration().checked_sub(since.elapsed())
-        {
-            by(left);
-        }
         if self.unfinished_actions() > 0
             && let Some(at) = self.leave_warned
             && let Some(left) = LEAVE_CONFIRM.checked_sub(at.elapsed())
@@ -447,8 +442,6 @@ impl App {
     /// compared; every other change comes from a key, a resize, an update from
     /// a command, or an error, each of which says so.
     fn take_redraw(&mut self) -> bool {
-        // A notice of rows lost has its time from when its view is on screen.
-        self.lists.shown_mut().see_lost_selected();
         let bars = ui::bar::contents(self);
         let changed = std::mem::take(&mut self.redraw) || bars != self.drawn_bars;
         self.drawn_bars = bars;
@@ -495,10 +488,10 @@ impl App {
         true
     }
 
-    /// An action's command for each of these rows. What can't be worked out
+    /// An action's command for each of these items. What can't be worked out
     /// is reported.
-    fn row_commands(&mut self, action: &CommandConfig, indices: &[usize]) -> commands::RowCommands {
-        let mut made = self.lists.shown_mut().row_commands(action, indices);
+    fn row_commands(&mut self, action: &CommandConfig, items: &[Item]) -> commands::RowCommands {
+        let mut made = self.lists.shown_mut().row_commands(action, items);
         for (name, message) in std::mem::take(&mut made.errors) {
             self.push_error(name, message);
         }
@@ -510,7 +503,7 @@ impl App {
         for (name, message) in ran.errors {
             self.push_error(name, message);
         }
-        self.lists.shown_mut().refresh_after(ran.refresh, ran.ids);
+        self.lists.shown_mut().refresh_after(ran.refresh, &ran.ids);
         if let Some(invalidation) = ran.invalidation {
             self.invalidate(&invalidation);
         }
@@ -546,14 +539,6 @@ impl App {
         let explains = [ROWS_OUTDATED, ROWS_PARTIAL].contains(&message.as_str());
         let answered = explains && self.lists.shown().rows_unsure().is_none();
         (since.elapsed() < self.notice_duration() && !answered).then_some(message.as_str())
-    }
-
-    /// How many selected rows a new list dropped, while that's to be said.
-    pub(crate) fn lost_selected(&self) -> Option<usize> {
-        let (count, since) = self.lists.shown().view().lost_selected?;
-        since
-            .is_none_or(|at| at.elapsed() < self.notice_duration())
-            .then_some(count)
     }
 
     /// How many background actions are running or waiting for a turn, in any
@@ -688,7 +673,7 @@ impl App {
                 Popup::Errors(scroll) => {
                     ui::popup::errors(frame, area, &self.errors, scroll, &self.theme);
                 }
-                Popup::Menu(menu) => ui::popup::action_menu(frame, area, menu, &self.theme),
+                Popup::Menu(menu) => ui::popup::menu(frame, area, menu, &self.theme),
                 Popup::Confirm(confirm) => {
                     let Confirm {
                         question, scroll, ..
@@ -908,7 +893,8 @@ impl App {
 
     /// A view has just been opened, rather than gone back to.
     fn prompt_for_opened_view(&mut self) {
-        if self.config.default_mode == DefaultMode::Filter {
+        if self.config.default_mode == DefaultMode::Filter && !self.lists.shown().showing_selected()
+        {
             self.open_filter_prompt();
         }
     }
@@ -923,14 +909,21 @@ impl App {
                     self.running = false;
                 }
             }
+            Action::Clear if self.lists.shown().showing_selected() => {
+                self.lists.shown_mut().leave_selected_only();
+            }
             Action::Clear if self.lists.shown().loading() => self.lists.shown_mut().stop_loading(),
             Action::Clear => self.lists.shown_mut().clear(),
             Action::ClearFilter => {
-                if !self.lists.shown().filter_text().is_empty() {
+                if !self.block_in_selected_only() && !self.lists.shown().filter_text().is_empty() {
                     self.lists.shown_mut().clear_filter();
                 }
             }
-            Action::ClearSearch => self.lists.shown_mut().clear_search(),
+            Action::ClearSearch => {
+                if !self.block_in_selected_only() {
+                    self.lists.shown_mut().clear_search();
+                }
+            }
             Action::Back => self.go_back(),
             Action::Forward => self.go_forward(),
             Action::NavigateDown => self.lists.shown_mut().step(1),
@@ -940,19 +933,41 @@ impl App {
 
             Action::Help => self.popups.open(Popup::Help(Scroll::default())),
             Action::ShowErrors => self.open_errors(),
-            Action::Filter => self.open_filter_prompt(),
+            Action::Filter => {
+                if !self.block_in_selected_only() {
+                    self.open_filter_prompt();
+                }
+            }
             Action::ToggleFilterOn => self.toggle_filter_on(),
-            Action::Search => self.start_search(SearchDirection::Forward),
-            Action::SearchBackward => self.start_search(SearchDirection::Backward),
-            Action::SearchNext => self.step_search(false),
-            Action::SearchPrevious => self.step_search(true),
+            Action::Search => {
+                if !self.block_in_selected_only() {
+                    self.start_search(SearchDirection::Forward);
+                }
+            }
+            Action::SearchBackward => {
+                if !self.block_in_selected_only() {
+                    self.start_search(SearchDirection::Backward);
+                }
+            }
+            Action::SearchNext => {
+                if !self.block_in_selected_only() {
+                    self.step_search(false);
+                }
+            }
+            Action::SearchPrevious => {
+                if !self.block_in_selected_only() {
+                    self.step_search(true);
+                }
+            }
             Action::NextSort => self.next_sort(),
-            Action::SelectSort => self.open_sort_picker(),
+            Action::SortPicker => self.open_sort_picker(),
             Action::Unsort => self.unsort(),
-            Action::SelectView => self.open_view_picker(),
-            Action::SelectTheme => self.open_theme_picker(),
+            Action::ViewPicker => self.open_view_picker(),
+            Action::ThemePicker => self.open_theme_picker(),
             Action::ToggleSelect => self.lists.shown_mut().toggle_select(),
             Action::SelectRange => self.lists.shown_mut().select_range(),
+            Action::ClearSelection => self.lists.shown_mut().clear_selection(),
+            Action::ShowSelected => self.lists.shown_mut().toggle_show_selected(),
             Action::RefreshCurrent => self.lists.shown_mut().refresh_current(),
             Action::Refresh => self.refresh(),
             Action::Reload => self.lists.shown_mut().load(),
@@ -962,12 +977,22 @@ impl App {
                     self.run_first(&actions);
                 } else if !self.lists.shown().view().config.actions.is_empty() {
                     // Only where there is something to act with.
-                    self.open_action_menu();
+                    self.open_action_picker();
                 }
             }
-            Action::ActionMenu => self.open_action_menu(),
+            Action::ActionPicker => self.open_action_picker(),
             Action::Custom(_) => self.run_first(std::slice::from_ref(&action)),
             Action::FirstOf(actions) => self.run_first(&actions),
+        }
+    }
+
+    /// Say that filtering and searching are off, if showing selected items only.
+    fn block_in_selected_only(&mut self) -> bool {
+        if self.lists.shown().showing_selected() {
+            self.notice = Some(("Not while showing selected only".into(), Instant::now()));
+            true
+        } else {
+            false
         }
     }
 
@@ -988,7 +1013,8 @@ impl App {
     /// Where an action applies now. Running, choosing from a list of actions,
     /// and the action picker all ask here, so they agree. A `using` one tries
     /// every row it would run on; a look at what there is leaves all that match
-    /// to be tried then.
+    /// to be tried then. A `selected` action with nothing selected doesn't
+    /// apply, so a list moves on to the next action.
     fn applies(&self, action: &ActionConfig, using: bool) -> Result<Applies, Failure> {
         let list = self.lists.shown();
         let view = list.view();
@@ -1011,50 +1037,67 @@ impl App {
                 false => Applies::No,
             });
         };
+        if command.run_on == RunOn::Selected && view.selected.is_empty() {
+            return Ok(match using {
+                true => Applies::NothingSelected,
+                false => Applies::No,
+            });
+        }
         if command.run_on == RunOn::Matching
+            && !list.showing_selected()
             && let Some(reason) = list.rows_unsure()
         {
             return Ok(Applies::Stopped(reason));
         }
-        let mut rows = list.targets(command.run_on);
-        if rows.is_empty() {
-            // Never the current row instead of a selection that doesn't show.
-            return Ok(match command.run_on {
-                RunOn::Selected if !view.marked.is_empty() => {
-                    Applies::Stopped("Selected rows are hidden")
-                }
-                _ => Applies::No,
+        if !using && command.run_on == RunOn::Matching {
+            return Ok(match list.has_matching() {
+                true => Applies::Yes(Vec::new()),
+                false => Applies::No,
             });
         }
+        let mut items = list.targets(command.run_on);
+        if items.is_empty() {
+            return Ok(Applies::No);
+        }
         if using || command.run_on != RunOn::Matching {
-            let mut held = Vec::with_capacity(rows.len());
-            for row in rows {
-                if holds(Some(&view.items[row]))? {
-                    held.push(row);
+            let mut held = Vec::with_capacity(items.len());
+            for item in items {
+                if holds(Some(&item))? {
+                    held.push(item);
                 }
             }
-            rows = held;
+            items = held;
         }
-        Ok(match rows.is_empty() {
+        Ok(match items.is_empty() {
             true => Applies::No,
-            false => Applies::Yes(rows),
+            false => Applies::Yes(items),
         })
     }
 
     /// The first of these that applies, or whose `when` fails, with what
-    /// `applies` said of it. A built-in one always applies.
+    /// `applies` said of it. An action with nothing selected is passed over
+    /// for later ones, and reported only if none applies. A built-in one
+    /// always applies.
     fn first_of<'a>(
         &self,
         actions: &'a [Action],
         using: bool,
     ) -> Option<(&'a Action, Result<Applies, Failure>)> {
-        actions.iter().find_map(|action| {
+        let mut nothing_selected = None;
+        for action in actions {
             let applies = match action {
                 Action::Custom(action) => self.applies(action, using),
                 _ => Ok(Applies::Yes(Vec::new())),
             };
-            (!matches!(applies, Ok(Applies::No))).then_some((action, applies))
-        })
+            match applies {
+                Ok(Applies::No) => {}
+                Ok(Applies::NothingSelected) => {
+                    nothing_selected.get_or_insert((action, Ok(Applies::NothingSelected)));
+                }
+                applies => return Some((action, applies)),
+            }
+        }
+        nothing_selected
     }
 
     /// Run the first of these that applies, if any does.
@@ -1063,6 +1106,9 @@ impl App {
             Some((_, Err(failure))) => self.report_when(failure),
             Some((_, Ok(Applies::Stopped(reason)))) => {
                 self.notice = Some((reason.into(), Instant::now()));
+            }
+            Some((_, Ok(Applies::NothingSelected))) => {
+                self.notice = Some(("Nothing selected".into(), Instant::now()));
             }
             Some((Action::Custom(action), Ok(Applies::Yes(rows)))) => self.perform(action, rows),
             Some((builtin, _)) => self.dispatch_action(builtin.clone()),
@@ -1074,13 +1120,13 @@ impl App {
         self.report(name, &anyhow::anyhow!("when: {message}"));
     }
 
-    /// Do what an action says, on the rows it `applies` to. A command asks
+    /// Do what an action says, on the items it `applies` to. A command asks
     /// first if it says to.
-    fn perform(&mut self, action: &ActionConfig, rows: Vec<usize>) {
+    fn perform(&mut self, action: &ActionConfig, targets: Vec<Item>) {
         match &action.kind {
             ActionKind::Run(command) => match &command.confirm {
-                Some(question) => self.ask(question, command, rows),
-                None => self.run_confirmed(command, &rows),
+                Some(question) => self.ask(question, command, targets),
+                None => self.run_confirmed(command, &targets),
             },
             ActionKind::Goto(goto) => self.goto(goto),
             ActionKind::Copy(value) => self.copy_value(value),
@@ -1134,14 +1180,37 @@ impl App {
         }
     }
 
-    /// Put the question an action asks about these rows on screen. The answer
+    /// Put the question an action asks about these items on screen. The answer
     /// decides whether it runs.
-    fn ask(&mut self, question: &Argument, action: &CommandConfig, targets: Vec<usize>) {
-        let item = self.lists.shown().item_asked_about(&targets).cloned();
-        let view = self.lists.shown().view();
-        let args = view.current_args();
-        match question.ask(&view.scope(item.as_ref(), &args), targets.len()) {
-            Ok(question) => {
+    fn ask(&mut self, question: &Argument, action: &CommandConfig, targets: Vec<Item>) {
+        let current = self
+            .lists
+            .shown()
+            .current_item()
+            .map(|item| item.id.clone());
+        let item = targets
+            .iter()
+            .find(|item| Some(&item.id) == current.as_ref())
+            .or_else(|| targets.first())
+            .cloned();
+        let name = item.as_ref().map_or_else(
+            || self.lists.shown().view().config.name.clone(),
+            |item| item.display_name().to_string(),
+        );
+        let asked = {
+            let view = self.lists.shown().view();
+            let args = view.current_args();
+            question.ask(&view.scope(item.as_ref(), &args), targets.len())
+        };
+        match asked {
+            Ok(mut question) => {
+                // The names of what it runs on, when there is more than one.
+                if targets.len() >= 2 && action.run_on != RunOn::Current {
+                    for item in &targets {
+                        question.push('\n');
+                        question.push_str(item.display_name());
+                    }
+                }
                 // What it runs on is decided now, whatever the answer takes.
                 self.popups.open(Popup::Confirm(Confirm {
                     question,
@@ -1151,10 +1220,6 @@ impl App {
                 }));
             }
             Err(message) => {
-                let name = item.map_or_else(
-                    || self.lists.shown().view().config.name.clone(),
-                    |item| item.display_name().into(),
-                );
                 self.report(name, &anyhow::anyhow!("confirm: {message}"));
             }
         }
@@ -1179,11 +1244,14 @@ impl App {
         false
     }
 
-    /// Run a command against these rows.
-    fn run_confirmed(&mut self, action: &CommandConfig, targets: &[usize]) {
+    /// Run a command against these items.
+    fn run_confirmed(&mut self, action: &CommandConfig, targets: &[Item]) {
         self.lists.shown_mut().acting_on(action.run_on, targets);
         let made = self.row_commands(action, targets);
         if action.mode == ShellMode::Background {
+            if action.unselect {
+                self.lists.shown_mut().unselect(&made.rows);
+            }
             self.lists.shown_mut().run_in_background(action, made.rows);
             return;
         }
@@ -1193,21 +1261,29 @@ impl App {
         }
         if action.mode == ShellMode::Handoff {
             // A handoff runs on the current row alone.
+            if action.unselect && !rows.is_empty() {
+                self.lists.shown_mut().unselect(&rows[..1]);
+            }
             if let Some((target, _)) = rows.into_iter().next() {
                 self.handoff(&target.item_id, &target.item_name, &target.command);
             }
-        } else if !rows.is_empty() {
-            self.pending_spawn = Some(PendingSpawn {
-                rows,
-                refresh: action.refresh,
-                foreground_pause: action.foreground_pause,
-            });
+        } else {
+            if action.unselect {
+                self.lists.shown_mut().unselect(&rows);
+            }
+            if !rows.is_empty() {
+                self.pending_spawn = Some(PendingSpawn {
+                    rows,
+                    refresh: action.refresh,
+                    foreground_pause: action.foreground_pause,
+                });
+            }
         }
     }
 
     /// Offer everything there is to do, with its keys, in tabs: on the current
     /// item, for the view or session, and app-wide. All of them show first.
-    fn open_action_menu(&mut self) {
+    fn open_action_picker(&mut self) {
         let heading = self.lists.shown().current_item().map_or_else(
             || self.lists.shown().view().config.display_label().to_string(),
             |item| item.display_name().to_string(),
@@ -1265,8 +1341,8 @@ impl App {
 
     /// The action-picker entries for the current item: the view's actions that
     /// apply, the default one first, then those written where a key is bound.
-    /// With no item, only the `view` and `set` actions that read none can do
-    /// anything.
+    /// With no item, other actions can still apply: those that read none and
+    /// `run` actions whose `run_on` takes the selection.
     fn item_entries(&self, keymap: &HashMap<Key, Action>) -> Vec<MenuEntry> {
         let entry = |label: String, keys: String, action: Action| MenuEntry {
             label,
@@ -1276,9 +1352,17 @@ impl App {
             hidden: false,
         };
         let has_item = self.lists.shown().current_item().is_some();
+        let has_selection = !self.lists.shown().view().selected.is_empty();
+        let takes_selection = |action: &ActionConfig| match &action.kind {
+            ActionKind::Run(command) => {
+                has_selection
+                    && matches!(command.run_on, RunOn::Selected | RunOn::SelectedOrCurrent)
+            }
+            _ => false,
+        };
         // One whose `when` fails is listed, so choosing it says what's wrong.
         let offered = |action: &ActionConfig| {
-            (has_item || !action.needs_item())
+            (has_item || !action.needs_item() || takes_selection(action))
                 && !matches!(self.applies(action, false), Ok(Applies::No))
         };
         let view = &self.lists.shown().view().config;
@@ -1535,10 +1619,10 @@ impl App {
     }
 
     /// Open another view, with its name and values worked out from the current
-    /// item and this view's vars and name, and the cursor on the item `select`
+    /// item and this view's vars and name, and the cursor on the item `cursor`
     /// names.
     fn goto(&mut self, goto: &GotoConfig) {
-        let GotoConfig { view, with, select } = goto;
+        let GotoConfig { view, with, cursor } = goto;
         let item = self.lists.shown().current_item().cloned();
         let here = self.lists.shown().view();
         let current = here.current_args();
@@ -1577,20 +1661,20 @@ impl App {
         };
         // A cursor with nowhere to go is no reason to stay put.
         let value = |argument: &Argument| argument.evaluate_optional(&scope);
-        let select = match select.as_ref().map(value).transpose() {
-            Ok(select) => select.flatten(),
+        let cursor = match cursor.as_ref().map(value).transpose() {
+            Ok(cursor) => cursor.flatten(),
             Err(message) => {
-                return self.report(name, &anyhow::anyhow!("select: {message}"));
+                return self.report(name, &anyhow::anyhow!("cursor: {message}"));
             }
         };
         let target = Location { view: name, args };
         // Going somewhere lists it afresh; going back shows what was left.
-        self.visit(target, true, select);
+        self.visit(target, true, cursor);
     }
 
-    /// Go to a view, with the cursor on the item `select` names, even if the
+    /// Go to a view, with the cursor on the item `cursor` names, even if the
     /// view is on screen already.
-    fn visit(&mut self, target: Location, fresh: bool, select: Option<String>) {
+    fn visit(&mut self, target: Location, fresh: bool, cursor: Option<String>) {
         match self.lists.visit(target, fresh, &self.config) {
             Visit::Stayed(asked) => self.lists.shown_mut().set_vars(asked),
             Visit::Moved => {
@@ -1598,8 +1682,8 @@ impl App {
                 self.prompt_for_opened_view();
             }
         }
-        if let Some(id) = select {
-            self.lists.shown_mut().select(id);
+        if let Some(id) = cursor {
+            self.lists.shown_mut().place_cursor(id);
         }
     }
 
@@ -1720,10 +1804,13 @@ impl App {
 enum Applies {
     /// Nowhere: its key does nothing.
     No,
+    /// It would run, but the selection is empty, so later actions in a list
+    /// may still apply; on its own it says so.
+    NothingSelected,
     /// It would run, but something stops it, which this says.
     Stopped(&'static str),
-    /// Here: a command on these rows, and any other action on the current item.
-    Yes(Vec<usize>),
+    /// Here: a command on these items, and any other action on the current item.
+    Yes(Vec<Item>),
 }
 
 /// An action's `when` that couldn't be worked out: what it was being worked out

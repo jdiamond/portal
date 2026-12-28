@@ -190,7 +190,6 @@ fn the_warning_about_unfinished_actions_is_whole_at_40_columns() {
         .set_search_text("something searched for");
     app.push_error("v".into(), "broke".into());
     app.notice = Some(("Copied".into(), Instant::now()));
-    app.lists.shown_mut().view_mut().lost_selected = Some((2, None));
     app.lists.shown_mut().view_mut().listing = true;
     for unfinished in [1, 12, 999] {
         run_actions(&mut app, unfinished);
@@ -379,12 +378,9 @@ fn notice_duration_says_how_long_notices_and_done_show() {
         let mut app = barred_app(setting);
         for (ago, shown) in [(lasts - 50, true), (lasts + 50, false)] {
             app.notice = Some(("Copied".into(), Instant::now() - millis(ago)));
-            app.lists.shown_mut().view_mut().lost_selected =
-                Some((1, Some(Instant::now() - millis(ago))));
             app.lists.shown_mut().view_mut().operations_done_at =
                 Some(Instant::now() - millis(ago));
             assert_eq!(app.live_notice().is_some(), shown, "{setting}");
-            assert_eq!(app.lost_selected().is_some(), shown, "{setting}");
             assert_eq!(app.activity().is_some(), shown, "{setting}");
             let wake = app.next_wake();
             assert_eq!(wake.is_some(), shown, "{setting} {wake:?}");
@@ -398,7 +394,6 @@ fn a_notice_duration_of_zero_shows_none_and_wakes_for_none() {
     let mut app = barred_app("notice_duration = 0");
     app.take_redraw();
     app.notice = Some(("Copied".into(), Instant::now()));
-    app.lists.shown_mut().view_mut().lost_selected = Some((1, None));
     app.lists.shown_mut().view_mut().operations_done_at = Some(Instant::now());
     app.take_redraw();
     std::thread::sleep(Duration::from_millis(2));
@@ -424,136 +419,6 @@ fn a_notice_duration_that_isnt_milliseconds_is_refused() {
     std::fs::write(&path, "notice_duration = 5\n").unwrap();
     let config = Config::load_view(Some(path), None).unwrap();
     assert_eq!(config.notice_duration, Some(5));
-}
-
-#[tokio::test]
-async fn a_new_list_says_how_many_selected_rows_it_dropped() {
-    let (mut app, temp) = file_app("ant\nbee\ncat\ndog\n");
-    finish_list(&mut app).await;
-    select(&mut app, &["ant", "bee", "cat"]);
-    reload_with(&mut app, &temp, "cat\ndog\n").await;
-    assert_eq!(
-        app.footer_text().unwrap(),
-        "2 selected rows no longer listed"
-    );
-    // Ahead of a filter long enough to push it off the line.
-    filter_by(&mut app, &"c".repeat(30));
-    let line = status_line(&mut app);
-    assert!(
-        line.starts_with("2 selected rows no longer listed"),
-        "{line}"
-    );
-
-    filter_by(&mut app, "");
-    reload_with(&mut app, &temp, "dog\n").await;
-    assert_eq!(
-        app.footer_text().unwrap(),
-        "1 selected row no longer listed"
-    );
-
-    // Losing none says nothing.
-    app.lists.shown_mut().view_mut().lost_selected = None;
-    reload_with(&mut app, &temp, "elk\n").await;
-    assert_eq!(app.footer_text(), None);
-}
-
-#[tokio::test]
-async fn a_loss_at_a_prompt_or_in_another_view_is_told_when_it_can_be_seen() {
-    let (mut app, temp) = filtering_app("filter_debounce = 0", "", None);
-    open(&mut app).await;
-    select(&mut app, &["bee"]);
-    type_keys(&mut app, "=a");
-    listed(&mut app).await;
-    let line = status_line(&mut app);
-    assert!(
-        line.contains("1 selected gone"),
-        "beside the prompt: {line}"
-    );
-    assert!(
-        matches!(app.lists.shown().view().lost_selected, Some((1, Some(_)))),
-        "it can be seen, so its time has started"
-    );
-    press(&mut app, KeyCode::Enter);
-    let line = status_line(&mut app);
-    assert!(line.contains("1 selected row no longer listed"), "{line}");
-
-    app.lists.shown_mut().view_mut().lost_selected = None;
-    select(&mut app, &["ant"]);
-    flag(&temp, "hold");
-    filter_by(&mut app, "b");
-    run_named(&mut app, "away");
-    unflag(&temp, "hold");
-    drain_until(&mut app, |app| {
-        app.lists.others().iter().all(|list| !list.view().listing)
-    })
-    .await;
-    assert!(!status_line(&mut app).contains("selected"), "another view");
-    app.go_back();
-    let line = status_line(&mut app);
-    assert!(
-        line.starts_with("1 selected row no longer listed"),
-        "{line}"
-    );
-}
-
-#[tokio::test]
-async fn rows_an_action_removed_are_not_said_to_be_lost() {
-    let temp = tempfile::tempdir().unwrap();
-    let list = temp.path().join("list");
-    std::fs::write(&list, "ant\nbee\ncat\ndog\n").unwrap();
-    let dir = temp.path().display();
-    let config = Config::with_views(
-        "",
-        &[(
-            "v",
-            &format!(
-                r#"
-[list]
-command = "cat '{dir}/list'"
-
-[actions.remove]
-run = """cd '{dir}' && grep -vx "$ITEM" list > "$ITEM" && mv "$ITEM" list"""
-mode = "background"
-run_on = "selected"
-refresh = "list"
-"#
-            ),
-        )],
-    )
-    .unwrap();
-    let mut app = App::new(config, None, None);
-    finish_list(&mut app).await;
-    // One row at a time, so they don't write over each other.
-    for id in ["ant", "bee"] {
-        select(&mut app, &[id]);
-        run_named(&mut app, "remove");
-        drain_until(&mut app, |app| {
-            app.lists.shown().view().index_of(id).is_none() && !app.lists.shown().view().listing
-        })
-        .await;
-    }
-    assert!(app.lists.shown().view().lost_selected.is_none());
-
-    // A row that goes some other way still counts.
-    select(&mut app, &["cat"]);
-    reload_with(&mut app, &temp, "dog\n").await;
-    assert_eq!(app.lost_selected(), Some(1));
-
-    // Nor does one a foreground action removed.
-    app.lists.shown_mut().view_mut().lost_selected = None;
-    select(&mut app, &["dog"]);
-    std::fs::write(&list, "elk\n").unwrap();
-    app.after_foreground(Ran {
-        refresh: Refresh::List,
-        ids: vec!["dog".into()],
-        invalidation: None,
-        interrupted: None,
-        foreground_pause: false,
-        errors: Vec::new(),
-    });
-    listed(&mut app).await;
-    assert!(app.lists.shown().view().index_of("elk").is_some());
-    assert!(app.lists.shown().view().lost_selected.is_none());
 }
 
 #[tokio::test]
@@ -689,20 +554,18 @@ async fn a_long_filter_gives_way_to_a_notice() {
     open(&mut app).await;
     flag(&temp, "hold");
     filter_by(&mut app, &"a".repeat(30));
-    app.lists.shown_mut().view_mut().lost_selected = Some((2, None));
     run_named(&mut app, "each");
 
     let line = status_line(&mut app);
     assert!(line.starts_with(ROWS_OUTDATED), "{line}");
-    let footer = app.footer_text().unwrap();
     assert!(
-        footer.starts_with("Rows outdated, nothing ran │ 2 selected rows"),
-        "{footer}"
+        app.footer_text().unwrap().starts_with(ROWS_OUTDATED),
+        "{:?}",
+        app.footer_text()
     );
 
     // Any notice does.
     app.notice = Some(("Copied".into(), Instant::now()));
-    app.lists.shown_mut().view_mut().lost_selected = None;
     let line = status_line(&mut app);
     assert!(line.contains("… │ Copied"), "{line}");
     unflag(&temp, "hold");

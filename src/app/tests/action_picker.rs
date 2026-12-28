@@ -41,7 +41,7 @@ async fn a_view_without_actions_opens_the_action_picker_on_all_with_reload_in_vi
         r#"
 [keybindings]
 "<Enter>" = "default_action"
-"a" = "action_menu"
+"a" = "action_picker"
 "#,
         &[(
             "v",
@@ -95,6 +95,8 @@ command = "echo alpha"
             ("Clear the sort".into(), String::new()),
             ("Toggle selection".into(), String::new()),
             ("Select a range".into(), String::new()),
+            ("Show selected only".into(), String::new()),
+            ("Clear the selection".into(), String::new()),
             ("Search forward".into(), String::new()),
             ("Search backward".into(), String::new()),
             ("Next match".into(), String::new()),
@@ -102,7 +104,7 @@ command = "echo alpha"
             ("Clear the search".into(), String::new()),
             ("Filter items".into(), String::new()),
             ("Clear the filter".into(), String::new()),
-            ("Clear filter, search, selection".into(), String::new()),
+            ("Clear filter and search".into(), String::new()),
             ("Navigate down".into(), String::new()),
             ("Navigate up".into(), String::new()),
             ("Jump to top".into(), String::new()),
@@ -155,6 +157,8 @@ async fn the_action_picker_tabs_split_item_view_global_and_all_in_order() {
         ("Clear the sort", ""),
         ("Toggle selection", ""),
         ("Select a range", ""),
+        ("Show selected only", ""),
+        ("Clear the selection", ""),
         ("Search forward", ""),
         ("Search backward", ""),
         ("Next match", ""),
@@ -162,7 +166,7 @@ async fn the_action_picker_tabs_split_item_view_global_and_all_in_order() {
         ("Clear the search", ""),
         ("Filter items", ""),
         ("Clear the filter", ""),
-        ("Clear filter, search, selection", ""),
+        ("Clear filter and search", ""),
         ("Navigate down", ""),
         ("Navigate up", ""),
         ("Jump to top", ""),
@@ -193,7 +197,7 @@ fn the_action_picker_keeps_the_refresh_key_hint_at_40_columns() {
     let config = Config::with_views(
         r#"
 [keybindings]
-"a" = "action_menu"
+"a" = "action_picker"
 "R" = "refresh"
 "#,
         &[(
@@ -262,7 +266,7 @@ async fn the_view_tab_hides_refresh_entries_without_details_and_shows_them_with_
         let config = Config::with_views(
             r#"
 [keybindings]
-"a" = "action_menu"
+"a" = "action_picker"
 "r" = "refresh_current"
 "R" = "refresh"
 "#,
@@ -312,7 +316,7 @@ async fn an_empty_list_opens_the_action_picker_on_all_without_item_actions() {
     let config = Config::with_views(
         r#"
 [keybindings]
-"a" = "action_menu"
+"a" = "action_picker"
 "l" = { run = "lazygit" }
 "#,
         &[(
@@ -393,9 +397,9 @@ async fn unsort_is_offered_in_view_with_no_key_and_runs_from_the_picker() {
     let config = Config::with_views(
         r#"
 [keybindings]
-"a" = "action_menu"
+"a" = "action_picker"
 "s" = "next_sort"
-"S" = "select_sort"
+"S" = "sort_picker"
 "#,
         &[(
             "v",
@@ -444,13 +448,13 @@ fn built_in_action_picker_entries_show_keys_from_the_live_keymap() {
     let config = Config::with_views(
         r#"
 [keybindings]
-"a" = "action_menu"
-"v" = "select_view"
-"t" = "select_theme"
+"a" = "action_picker"
+"v" = "view_picker"
+"t" = "theme_picker"
 "?" = "help"
 "q" = "quit"
 "s" = "next_sort"
-"S" = "select_sort"
+"S" = "sort_picker"
 "r" = "refresh_current"
 "R" = "refresh"
 "#,
@@ -485,6 +489,8 @@ command = "true"
             ("Clear the sort".into(), String::new()),
             ("Toggle selection".into(), String::new()),
             ("Select a range".into(), String::new()),
+            ("Show selected only".into(), String::new()),
+            ("Clear the selection".into(), String::new()),
             ("Search forward".into(), String::new()),
             ("Search backward".into(), String::new()),
             ("Next match".into(), String::new()),
@@ -492,7 +498,7 @@ command = "true"
             ("Clear the search".into(), String::new()),
             ("Filter items".into(), String::new()),
             ("Clear the filter".into(), String::new()),
-            ("Clear filter, search, selection".into(), String::new()),
+            ("Clear filter and search".into(), String::new()),
             ("Navigate down".into(), String::new()),
             ("Navigate up".into(), String::new()),
             ("Jump to top".into(), String::new()),
@@ -524,7 +530,7 @@ async fn reload_in_the_view_tab_runs_from_the_picker() {
     let config = Config::with_views(
         r#"
 [keybindings]
-"a" = "action_menu"
+"a" = "action_picker"
 "#,
         &[(
             "v",
@@ -573,10 +579,10 @@ async fn another_picker_opened_from_the_action_picker_replaces_it_cleanly() {
     let config = Config::with_views(
         r#"
 [keybindings]
-"a" = "action_menu"
-"v" = "select_view"
-"t" = "select_theme"
-"S" = "select_sort"
+"a" = "action_picker"
+"v" = "view_picker"
+"t" = "theme_picker"
+"S" = "sort_picker"
 "#,
         &[(
             "v",
@@ -692,7 +698,7 @@ command = "true"
     .unwrap();
     let mut app = App::new(config, None, None);
     finish_list(&mut app).await;
-    app.open_action_menu();
+    app.open_action_picker();
 
     let menu = app.menu().unwrap();
     for (name, action, group) in keymap::BUILTINS {
@@ -708,7 +714,7 @@ command = "true"
         .filter(|(.., group)| group.is_none())
         .map(|(name, ..)| *name)
         .collect();
-    assert_eq!(left_out, ["default_action", "action_menu"]);
+    assert_eq!(left_out, ["default_action", "action_picker"]);
 }
 
 /// The default keys, with commands bound straight to more of them, and a
@@ -719,7 +725,7 @@ fn every_kind_of_key(default: &str) -> App {
         &format!(
             r#"
 {defaults}
-"x" = "open"
+"z" = "open"
 "l" = {{ run = "lazygit" }}
 "O" = {{ run = "open .", mode = "background" }}
 "<C-o>" = {{ run = "open .", mode = "background" }}
@@ -775,7 +781,7 @@ fn keys_not_in_picker(app: &mut App) -> std::collections::BTreeSet<String> {
         .keys()
         .map(keymap::key_display)
         .collect();
-    app.open_action_menu();
+    app.open_action_picker();
     for (_, keys) in offered(app) {
         for key in keys.split(" / ") {
             missing.remove(key);
@@ -796,7 +802,7 @@ async fn every_bound_key_is_in_the_picker_and_each_thing_is_listed_once() {
     );
     cycle_to_tab(&mut app, "Item");
     let item = [
-        ("open", "o / q / x / <Enter>"),
+        ("open", "o / q / z / <Enter>"),
         ("Go up", "h"),
         ("echo one echo two", "m"),
         ("echo view", "s"),
@@ -825,7 +831,7 @@ async fn moving_searching_and_filtering_run_from_the_picker() {
     let (mut app, _temp) = file_app("alpha\nbeta\ngamma\n");
     finish_list(&mut app).await;
     let choose = |app: &mut App, label: &str| {
-        app.open_action_menu();
+        app.open_action_picker();
         type_keys(app, label);
         press(app, KeyCode::Enter);
         assert!(app.menu().is_none(), "{label}");
@@ -876,8 +882,8 @@ command = """cat '{}'"""
 open = {{ run = "true" }}
 name = {{ copy = "text" }}
 into = {{ view = "w", with = {{ of = "{{item.id}}" }} }}
-find = {{ view = "w", select = "{{item.id}}" }}
-up = {{ view = "w", with = {{ of = "{{vars.at}}" }}, select = "x", help = "Go up" }}
+find = {{ view = "w", cursor = "{{item.id}}" }}
+up = {{ view = "w", with = {{ of = "{{vars.at}}" }}, cursor = "x", help = "Go up" }}
 
 [keybindings]
 "h" = "up"
@@ -906,7 +912,7 @@ async fn an_empty_list_offers_and_runs_the_view_actions_that_need_no_item() {
     let (mut app, _temp) = going_app();
     finish_list(&mut app).await;
 
-    app.open_action_menu();
+    app.open_action_picker();
     cycle_to_tab(&mut app, "Item");
     assert_eq!(offered(&app), [("Go up".into(), "h / <Enter>".into())]);
     press(&mut app, KeyCode::Enter);

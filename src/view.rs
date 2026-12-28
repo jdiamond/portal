@@ -19,6 +19,7 @@ use crate::config::{DetailsLoad, ListFormat, SortBy, ViewConfig, set_var};
 use crate::expr::{Element, Rendered, Reports, Row, Scope};
 use crate::item::Item;
 use crate::process::{self, Running};
+use crate::selection::Selection;
 use crate::sort::{self, SortKey};
 use crate::updates::{self, UpdateSender, WakeSignal};
 
@@ -144,17 +145,10 @@ pub struct View {
     /// command is to run again once it's on screen, which is at once for the one
     /// that is.
     pub(crate) reload_on_return: bool,
-    /// The IDs of the rows the user has selected. All of them are listed, but
-    /// for any a new list hasn't come to yet.
-    pub(crate) marked: HashSet<String>,
+    /// The selected items, as copies, in the order selected.
+    pub(crate) selected: Selection,
     /// The ID of the row toggled last, where a range selection starts.
     pub(crate) anchor: Option<String>,
-    /// The IDs of rows that an action which lists again was run on: their going
-    /// is its own doing.
-    pub(crate) acted_on: HashSet<String>,
-    /// How many selected rows a new list dropped, still to be told, and when
-    /// that was first on screen.
-    pub(crate) lost_selected: Option<(usize, Option<Instant>)>,
     /// The view as its file defines it.
     pub config: Arc<ViewConfig>,
     /// The environment the view's commands get as it was opened, before what
@@ -388,10 +382,8 @@ impl View {
             set: Vec::new(),
             sought: None,
             reload_on_return: false,
-            marked: HashSet::new(),
+            selected: Selection::default(),
             anchor: None,
-            acted_on: HashSet::new(),
-            lost_selected: None,
             config,
             stale: HashSet::new(),
             asked: HashSet::new(),
@@ -424,7 +416,6 @@ impl View {
         self.action_tx = old.action_tx;
         self.action_rx = old.action_rx;
         self.actions_running = old.actions_running;
-        self.acted_on = old.acted_on;
         self.run_failed = old.run_failed;
     }
 
@@ -719,9 +710,12 @@ impl View {
         bail!("list command stopped before finishing")
     }
 
-    /// Merge a list update into its item, or add it. Returns the item's index.
+    /// Merge a list update into its item, or add it, and keep any selected copy
+    /// of it up to date. Returns the item's index.
     pub fn upsert_item(&mut self, patch: Item) -> usize {
-        upsert(&mut self.items, &mut self.item_indices, patch)
+        let index = upsert(&mut self.items, &mut self.item_indices, patch);
+        self.selected.update(&self.items[index]);
+        index
     }
 
     /// What each of the item's elements shows, for each column. They are worked
@@ -929,7 +923,6 @@ impl View {
             self.swap(succeeded);
         } else if succeeded {
             self.whole = true;
-            self.settle_marks();
         } else if self.is_relisting() {
             self.keep_rows();
         }
@@ -971,11 +964,6 @@ impl View {
         let new = incoming.items.into_iter();
         self.items = new.map(|item| self.recall(item)).collect();
         self.item_indices = incoming.indices;
-        // Rows listed for the same vars are read about as far again, so what
-        // isn't among them by now is taken to be gone. A selected row deeper
-        // than a lazy list had read when an action on it finished is too,
-        // though it may yet come.
-        let current = !self.outdated();
         self.rows_env = self.env();
         self.whole = whole;
         let (listed, replaced) = (&self.item_indices, &self.replaced);
@@ -984,39 +972,8 @@ impl View {
             .retain(|id, _| listed.contains_key(id));
         self.asked
             .retain(|id| listed.contains_key(id) || replaced.contains_key(id));
+        self.selected.update_all(&self.items, &self.item_indices);
         self.mark_outdated(0..self.items.len());
-        if whole || current {
-            self.settle_marks();
-        }
-    }
-
-    /// Unselect the rows that are no longer listed: those the whole list didn't
-    /// have, and those taken to be gone by an action's doing. Any others may
-    /// yet come.
-    fn settle_marks(&mut self) {
-        let (listed, acted_on) = (&self.item_indices, &self.acted_on);
-        // A range selection starts nowhere once its row is known to be gone.
-        if self.whole {
-            self.anchor.take_if(|id| !listed.contains_key(id));
-        }
-        let mut lost = 0;
-        self.marked.retain(|id| {
-            let gone = !listed.contains_key(id) && (self.whole || acted_on.contains(id));
-            lost += usize::from(gone && !acted_on.contains(id));
-            !gone
-        });
-        if lost > 0 {
-            // Added to what has yet to be seen.
-            let unseen = match self.lost_selected {
-                Some((count, None)) => count,
-                _ => 0,
-            };
-            self.lost_selected = Some((unseen + lost, None));
-        }
-        // This list shows what finished actions did, so only a row still being
-        // acted on may yet go by it.
-        self.acted_on
-            .retain(|id| self.actions_running.contains_key(id));
     }
 
     /// Take in everything the view's commands have sent, without waiting, and
@@ -1068,6 +1025,7 @@ impl View {
                         Ok(Some(patch)) => {
                             if let Some(index) = index {
                                 self.items[index].merge_fields_from(patch);
+                                self.selected.update(&self.items[index]);
                                 outcome.changed.push(index);
                             }
                         }

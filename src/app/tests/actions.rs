@@ -523,7 +523,7 @@ delete = {{ run = "echo {{{{id}}}} >> {}; [ {{{{id}}}} != c ] || {{ echo refused
     }
 
     press(&mut app, KeyCode::Char('d'));
-    assert_eq!(app.take_question(), "3 rows?");
+    assert_eq!(app.take_question(), "3 rows?\nc\na\nb");
     press(&mut app, KeyCode::Char('d'));
     press(&mut app, KeyCode::Char('y'));
 
@@ -540,10 +540,10 @@ fn a_view_turns_off_a_global_key_for_itself_alone() {
 "j" = "navigate_down"
 "q" = "quit"
 "?" = "help"
-"a" = "action_menu"
+"a" = "action_picker"
 "r" = "reload"
 "<Enter>" = "default_action"
-"<S-Enter>" = "action_menu"
+"<S-Enter>" = "action_picker"
 "#,
         &[(
             "v",

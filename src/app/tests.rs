@@ -30,6 +30,7 @@ mod popups;
 mod searching;
 mod selecting;
 mod setting;
+mod show_selected;
 mod sorting;
 mod startup;
 mod status_bar;
@@ -151,7 +152,7 @@ fn sorted_app(extra: &str) -> App {
         r#"
 [keybindings]
 "s" = "next_sort"
-"S" = "select_sort"
+"S" = "sort_picker"
 "u" = "unsort"
 "#,
         &[(
@@ -332,8 +333,8 @@ fn menu_app(default: &str) -> (App, tempfile::TempDir) {
         r#"
 [keybindings]
 "<Enter>" = "default_action"
-"a" = "action_menu"
-"<S-Enter>" = "action_menu"
+"a" = "action_picker"
+"<S-Enter>" = "action_picker"
 "#,
         &[(
             "pkgs",
@@ -643,7 +644,7 @@ fn go_to(app: &mut App, view: &str, with: &[(&str, &str)]) {
     app.goto(&GotoConfig {
         view: Argument::compile(view).unwrap(),
         with: with.collect(),
-        select: None,
+        cursor: None,
     });
 }
 
@@ -667,7 +668,7 @@ async fn ran(app: &mut App, temp: &tempfile::TempDir) -> Vec<String> {
 }
 
 /// The ID of the item under the cursor, if any.
-fn selected_id(app: &App) -> Option<&str> {
+fn current_id(app: &App) -> Option<&str> {
     app.lists
         .shown()
         .current_item()
@@ -767,7 +768,7 @@ away = {{ view = "w" }}
 command = "echo w"
 
 [actions]
-back = { view = "v", select = "300" }
+back = { view = "v", cursor = "300" }
 "#)])
         .unwrap();
     let app = App::new(config, None, None);
@@ -781,9 +782,26 @@ async fn loaded(app: &mut App, rows: usize) {
     drain_until(app, |app| app.lists.shown().view().loaded() == rows).await;
 }
 
-/// Select these rows, which the view must list.
+/// Select these rows, as the user would. A row the view doesn't list yet is
+/// selected as a copy of an item with just its ID for a name.
 fn select(app: &mut App, ids: &[&str]) {
-    app.lists.shown_mut().view_mut().marked = ids.iter().map(|id| id.to_string()).collect();
+    for id in ids {
+        let mut item = app
+            .lists
+            .shown()
+            .view()
+            .items
+            .iter()
+            .find(|item| item.id == *id)
+            .cloned()
+            .unwrap_or_else(|| {
+                let mut item = Item::new(*id);
+                item.set_value("name", serde_json::Value::String((*id).into()));
+                item
+            });
+        item.set_value("name", item.display_name().to_string().into());
+        app.lists.shown_mut().view_mut().selected.select(&item);
+    }
 }
 
 /// What a terminal 40 columns wide shows.
@@ -931,9 +949,16 @@ quits = {{ run = "[ {{{{name}}}} != bravo ] || kill -INT $$", run_on = "selected
 
 const FOUR: [&str; 4] = ["alpha", "bravo", "charlie", "delta"];
 
-/// The selected rows, by name.
+/// The selected rows, by ID, sorted.
 fn marked(app: &App) -> Vec<String> {
-    let mut ids: Vec<String> = app.lists.shown().view().marked.iter().cloned().collect();
+    let mut ids: Vec<String> = app
+        .lists
+        .shown()
+        .view()
+        .selected
+        .items()
+        .map(|item| item.id.clone())
+        .collect();
     ids.sort();
     ids
 }

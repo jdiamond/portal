@@ -93,7 +93,7 @@ fn a_paste_in_the_list_does_nothing() {
         ),
         (0, "")
     );
-    assert!(app.lists.shown().view().marked.is_empty());
+    assert!(app.lists.shown().view().selected.is_empty());
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn a_paste_is_added_to_a_pickers_query_and_runs_nothing() {
     item.set_value("name", serde_json::Value::String("alpha".into()));
     app.lists.shown_mut().view_mut().upsert_item(item);
     app.lists.shown_mut().recompute_cache();
-    app.dispatch_action(Action::ActionMenu);
+    app.dispatch_action(Action::ActionPicker);
     press(&mut app, KeyCode::Down);
     paste(&mut app, "re\nmove\r\n");
     let menu = app.menu().expect("still open");
@@ -145,7 +145,7 @@ fn a_paste_in_the_theme_picker_shows_the_theme_it_reaches() {
 fn a_popup_over_a_prompt_takes_the_paste_from_it() {
     let mut app = searchable_app(&["ant"]);
     type_keys(&mut app, "=a");
-    app.dispatch_action(Action::SelectTheme);
+    app.dispatch_action(Action::ThemePicker);
     paste(&mut app, "mo");
     assert_eq!(app.menu().unwrap().query, "mo");
     assert_eq!(app.typed(), Some("a"));

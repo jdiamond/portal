@@ -6,7 +6,7 @@ use super::*;
 const GLOBAL: &str = r#"
 [keybindings]
 "<Enter>" = "default_action"
-"a" = "action_menu"
+"a" = "action_picker"
 "<Space>" = "toggle_select"
 "x" = ["not_here", "name"]
 "y" = ["not_here", "nor_this"]
@@ -111,7 +111,15 @@ fn last_error(app: &App) -> (&str, &str) {
 #[tokio::test]
 async fn each_kind_of_action_does_nothing_where_it_does_not_apply() {
     let (mut app, copied) = app();
-    for c in ['e', 'n', 's', 'k'] {
+    for c in ['e', 'k'] {
+        key(&mut app, c);
+        assert_eq!(
+            app.notice.as_ref().map(|(notice, _)| notice.as_str()),
+            Some("Nothing selected")
+        );
+        app.notice = None;
+    }
+    for c in ['n', 's'] {
         key(&mut app, c);
     }
     assert!(running(&mut app).is_empty());
@@ -124,6 +132,7 @@ async fn each_kind_of_action_does_nothing_where_it_does_not_apply() {
     assert_eq!(app.lists.shown().view().config.name, "v");
     quiet(&app);
 
+    toggle(&mut app, &["a"]);
     key(&mut app, 'e');
     assert_eq!(running(&mut app), ["a"]);
     key(&mut app, 'n');
@@ -144,12 +153,12 @@ async fn selected_rows_are_those_it_applies_to() {
     // The cursor's row is one of them, so the question is about it.
     cursor_on(&mut app, "b");
     key(&mut app, 'k');
-    assert_eq!(app.take_question(), "2 b");
+    assert_eq!(app.take_question(), "2 b\na\nb");
 
     // It isn't, so the question is about the first.
     cursor_on(&mut app, "src");
     key(&mut app, 'k');
-    assert_eq!(question(&app), Some("2 a"));
+    assert_eq!(question(&app), Some("2 a\na\nb"));
     press(&mut app, KeyCode::Enter);
     assert_eq!(running(&mut app), ["a", "b"]);
 
@@ -167,16 +176,13 @@ async fn selected_rows_are_those_it_applies_to() {
 }
 
 #[tokio::test]
-async fn hidden_selected_rows_are_still_said_to_be_hidden() {
+async fn hidden_selected_rows_still_apply() {
     let (mut app, _) = app();
-    toggle(&mut app, &["src"]);
-    app.lists.shown_mut().apply_filter("a");
+    toggle(&mut app, &["a"]);
+    app.lists.shown_mut().apply_filter("src");
     key(&mut app, 'e');
-    assert_eq!(
-        app.notice.as_ref().map(|(notice, _)| notice.as_str()),
-        Some("Selected rows are hidden")
-    );
-    assert!(running(&mut app).is_empty());
+    assert_eq!(running(&mut app), ["a"]);
+    quiet(&app);
 }
 
 #[tokio::test]
@@ -202,10 +208,16 @@ async fn without_a_current_item_only_a_when_that_reads_none_is_tried() {
     let config = Config::with_views(GLOBAL, &[("v", VIEW), ("other", OTHER)]).unwrap();
     let mut app = App::new(config, None, None);
 
-    // Reading `item`, they don't apply.
-    for c in ['i', 'e', 'n', 's', 't', 'u', 'm'] {
+    // Reading `item`, they don't apply. `selected` with none selected says so.
+    for c in ['i', 'n', 's', 't', 'u', 'm'] {
         key(&mut app, c);
     }
+    key(&mut app, 'e');
+    assert_eq!(
+        app.notice.as_ref().map(|(notice, _)| notice.as_str()),
+        Some("Nothing selected")
+    );
+    app.notice = None;
     quiet(&app);
     assert!(running(&mut app).is_empty());
 
@@ -319,22 +331,32 @@ async fn the_picker_leaves_out_what_does_not_apply() {
         .collect();
     // The one `Enter` would run is first. Those whose `when` fails are listed,
     // and a key with a list is beside what it would run now.
+    // `selected` actions have nothing selected to apply to.
     assert_eq!(
         labels,
         [
             ("one", "<Enter>"),
-            ("edit", "e"),
-            ("ask", "k"),
             ("every", "m"),
             ("name", "n / o / x"),
             ("flip", "s"),
             ("free", "r"),
             ("text", "g / t"),
             ("null", "u"),
-            ("big", "b"),
         ]
     );
     press(&mut app, KeyCode::Esc);
+
+    // With a file selected, they are listed.
+    toggle(&mut app, &["a"]);
+    cursor_on(&mut app, "src");
+    key(&mut app, 'a');
+    cycle_to_tab(&mut app, "Item");
+    let labels = offered(&app);
+    for shown in ["edit", "ask", "big"] {
+        assert!(labels.iter().any(|(label, _)| label == shown), "{shown}");
+    }
+    press(&mut app, KeyCode::Esc);
+    app.lists.shown_mut().clear_selection();
 
     cursor_on(&mut app, "src");
     key(&mut app, 'a');

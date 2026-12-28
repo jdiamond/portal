@@ -208,7 +208,7 @@ async fn choosing_the_sort_in_effect_does_not_rerun_its_score_command() {
     let config = Config::with_views(
         r#"
 [keybindings]
-"S" = "select_sort"
+"S" = "sort_picker"
 "#,
         &[(
             "v",
@@ -260,7 +260,7 @@ async fn unsort_clears_the_sort_cancels_scores_and_restores_the_listed_order() {
         r#"
 [keybindings]
 "s" = "next_sort"
-"S" = "select_sort"
+"S" = "sort_picker"
 "u" = "unsort"
 "j" = "navigate_down"
 "#,
@@ -330,7 +330,7 @@ async fn blank_sort_labels_fall_back_to_the_stable_name() {
     let config = Config::with_views(
         r#"
 [keybindings]
-"S" = "select_sort"
+"S" = "sort_picker"
 "#,
         &[(
             "v",
@@ -378,7 +378,7 @@ async fn the_sort_picker_chooses_by_stable_name_when_labels_are_the_same() {
     let config = Config::with_views(
         r#"
 [keybindings]
-"S" = "select_sort"
+"S" = "sort_picker"
 "#,
         &[(
             "v",
@@ -423,7 +423,7 @@ async fn s_and_capital_s_with_no_sorts_say_so_and_do_nothing() {
         r#"
 [keybindings]
 "s" = "next_sort"
-"S" = "select_sort"
+"S" = "sort_picker"
 "#,
         &[(
             "v",
@@ -508,7 +508,7 @@ fn sorting_app(view: &str, list: &str) -> (App, tempfile::TempDir) {
         r#"
 [keybindings]
 "s" = "next_sort"
-"S" = "select_sort"
+"S" = "sort_picker"
 "u" = "unsort"
 "=" = "filter"
 "<Esc>" = "clear"
@@ -917,14 +917,14 @@ async fn the_cursor_and_selection_follow_a_vars_sort_as_they_do_a_reload() {
     sort_by(&mut app, "up");
     listed(&mut app).await;
     assert_eq!(app.lists.shown().current_item().unwrap().id, "bee");
-    assert!(app.lists.shown().view().marked.contains("bee"));
+    assert!(app.lists.shown().view().selected.contains("bee"));
 
-    // and what isn't listed any more leaves the selection.
+    // and what isn't listed any more stays selected, with the copy it has.
     flag(&temp, "short");
     sort_by(&mut app, "down");
     listed(&mut app).await;
-    assert!(app.lists.shown().view().marked.is_empty());
-    assert_eq!(app.lost_selected(), Some(1));
+    assert!(app.lists.shown().view().selected.contains("bee"));
+    assert_eq!(app.lists.shown().hidden_selected(), 1);
 }
 
 #[tokio::test]
@@ -1158,10 +1158,10 @@ async fn a_sorted_list_that_fails_part_way_shows_what_it_printed() {
 }
 
 #[tokio::test]
-async fn a_row_to_select_is_kept_while_scores_are_awaited() {
+async fn a_row_to_put_the_cursor_on_is_kept_while_scores_are_awaited() {
     let (mut app, temp) = list_app_with(UNSORTED, BY_SCORE, "");
     flag(&temp, "scores");
-    app.lists.shown_mut().select("c".into());
+    app.lists.shown_mut().place_cursor("c".into());
     app.lists.shown_mut().load();
     listed(&mut app).await;
 

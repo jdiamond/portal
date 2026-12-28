@@ -437,7 +437,7 @@ async fn an_action_on_matching_rows_waits_for_the_filters_own() {
     listed(&mut app).await;
     let footer = app.footer_text().unwrap_or_default();
     assert!(!footer.contains(ROWS_OUTDATED), "{footer}");
-    assert_eq!(counts_of(&app), "2");
+    assert_eq!(counts_of(&app), "1 selected, 1 not shown │ 2");
     run_named(&mut app, "each");
     assert_eq!(ran(&mut app, &temp).await, ["ant", "cat"]);
 }

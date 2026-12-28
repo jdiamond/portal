@@ -15,9 +15,9 @@ folders) for Git repositories. To start on it every time, set
 |---|---|
 | `Enter` | Go to the directory (with zoxide's `z` if your shell has it) |
 | `a` | Choose an action from the picker |
-| `Space` / `X` | [Select](using-portal.md#selecting-rows) a repo / a range of repos |
-| `f` / `F` | Fetch the selected repos / all visible repos |
-| `p` / `P` | Pull (fast-forward only) the selected repos / all visible repos |
+| `x` / `Space`, `X` | [Select or unselect](using-portal.md#selecting-rows) a repo, or select a range of repos |
+| `f` / `F` | Fetch the selected repos, or this one / all visible repos |
+| `p` / `P` | Pull (fast-forward only) the selected repos, or this one / all visible repos |
 | `r` | Refresh the current repo's status |
 | `R` | Refresh the status of all repos, or only matching repos while filtering |
 | `l` | Open Lazygit |
@@ -88,7 +88,7 @@ Names with a line break in them are left out.
 | `.` | Show or hide hidden entries, those whose names start with a dot |
 | `L` | List everything below, or one level |
 | `f` | List everything, only files, or only directories, in turn |
-| `d` | Move the [selected entries](using-portal.md#selecting-rows), or this one, to the trash, after asking |
+| `d` | Move the [selected entries](using-portal.md#selecting-rows), or this one, to the trash, after asking. Unselects what it moves |
 
 `d` runs `trash`, which recent macOS has, or else `gio trash`, as on many Linux
 desktops. Without either it fails; nothing is ever deleted.
@@ -212,7 +212,7 @@ A narrow terminal leaves out the columns on the right.
 | Key | Action in `git-branches` |
 |---|---|
 | `Enter` | Switch to the branch. Git refuses if changes would be lost or another worktree has it; `e` shows what it said |
-| `d` | Delete the [selected branches](using-portal.md#selecting-rows), or this one, after asking, one at a time. One that Git refuses doesn't stop the others. A branch whose remote is `gone` is deleted with `-D`; any other with `-d`, which refuses one that isn't merged into its upstream, or into `HEAD` if it has none, whatever the Merged column says |
+| `d` | Delete the [selected branches](using-portal.md#selecting-rows), or this one, after asking, one at a time. One that Git refuses doesn't stop the others. Unselects what it deletes. A branch whose remote is `gone` is deleted with `-D`; any other with `-d`, which refuses one that isn't merged into its upstream, or into `HEAD` if it has none, whatever the Merged column says |
 | `f` | Fetch, dropping the branches that were deleted on the remote |
 | `c` | Go to the branch's [commits](#git-commits) |
 | `w` | Go to the [worktrees](#git-worktrees) |

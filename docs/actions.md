@@ -23,7 +23,7 @@ press `Enter` to run one. The picker has tabs by scope:
 | Tab | Shows |
 |---|---|
 | **Item** | The view's actions that [apply](#when-an-action-applies) to the current item, with the default action `Enter` would run first, then those [written where a key is bound](config.md#keybindings) |
-| **View** | Actions for the current view or session: reload, refresh details, refresh the current item's details, next sort, choose sort, clear the sort, toggle the current row's selection, and select a range; then searching, filtering, clearing, and moving. Refresh entries are hidden when the view has no details |
+| **View** | Actions for the current view or session: reload, refresh details, refresh the current item's details, next sort, choose sort, clear the sort, toggle the current row's selection, select a range, show selected only, and clear the selection; then searching, filtering, clearing, and moving. Refresh entries are hidden when the view has no details |
 | **Global** | App-wide actions: choose view, back, forward, choose theme, toggle filtering on Enter, toggle help, show error log, and quit |
 | **All** | Item, then View, then Global |
 
@@ -34,9 +34,11 @@ the selection to the top match. Keys shown beside actions come from your keymap,
 and unbound actions such as `unsort` appear with no key hint. A key that
 [lists several actions](config.md#keybindings) is shown beside the one it would
 run now. Choosing an action does what its key does. With no current item, such as
-in an empty list, the **Item** tab holds only the [`view`](#going-to-another-view) and
+in an empty list or when the filter matches nothing, the **Item** tab holds only
+what can still act: [`view`](#going-to-another-view) and
 [`set`](#setting-the-views-vars) actions that read none, such as the one that
-goes up from a directory. The keys that open the picker aren't listed in it, and
+goes up from a directory, and `run` actions whose `run_on` takes the selection
+(`"selected"`, or `"selected_or_current"`, with something selected). The keys that open the picker aren't listed in it, and
 nor is `default_action`'s `Enter` in a view with no default, where it opens the
 picker too. `Shift+Enter` opens the same picker in terminals that can tell it
 apart from `Enter`, such as Ghostty, kitty, and WezTerm; tmux needs
@@ -105,8 +107,9 @@ command doesn't run, and the error log says so.
 | `mode` | See [shell modes](#shell-modes) |
 | `foreground_pause = true` | Wait for `Enter` before returning from a [foreground](#shell-modes) command (default `false`) |
 | `background_limit` | How many of the action's commands run at once in the background (default `1`, as with `xargs`, which is safe whatever the command does; never `0`). The limit holds however many times the action is run, for as long as Portal runs. With `1`, one run's rows go in the order listed |
-| `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, the [selected rows](using-portal.md#selecting-rows); or `"matching"`, every row the filter leaves, once [the whole list](writing-views.md#refreshing) is there. A handoff takes only `"current"` |
-| `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on. If you've left the view by then, it runs when the view is next shown |
+| `run_on` | Which rows to run on: `"current"` (default), the row under the cursor; `"selected"`, every [selected item](using-portal.md#selecting-rows), shown or hidden, in the order selected; `"selected_or_current"`, those or the current row when none are selected; or `"matching"`, every row the filter leaves, once [the whole list](writing-views.md#refreshing) is there. A handoff takes only `"current"` |
+| `unselect = true` | Unselect the items it runs on when it starts, after `when` picks them and any `confirm` is accepted; an item whose command couldn't be worked out stays selected (default `false`) |
+| `refresh = "list"` | Run the view's list command again afterwards (not for a handoff), once, after the last item it ran on. If you've left the view by then, it runs when the view is next shown. This doesn't clear the selection; use `unselect` for that |
 | `refresh = "details"` | Run details for the items it ran on |
 | `refresh = false` | Refresh nothing (default) |
 | `invalidates` | Make rows of another view stale; see [below](#invalidating-another-view) |
@@ -119,7 +122,7 @@ See [`config/views/npm-global.toml`](../config/views/npm-global.toml) for a comp
 
 ## Shell modes
 
-- `"foreground"` — suspend the TUI, run the command (for [each selected row](using-portal.md#selecting-rows), if it says to), then return. `Ctrl+C` stops the command without quitting Portal. Good for `lazygit`, `nvim`, `git log`.
+- `"foreground"` — suspend the TUI, run the command (for [each selected item](using-portal.md#selecting-rows), if it says to), then return. `Ctrl+C` stops the command without quitting Portal. Good for `lazygit`, `nvim`, `git log`.
 
   With `foreground_pause = true`, on an action or an inline keybinding, Portal returns only after `Press Enter to go back to Portal` is answered, so the output can be read. It asks once, after the last row, whether the commands succeeded or failed, but not after `Ctrl+C` stopped them. `Ctrl+C` at the question goes back too. Upgrading in `brew` and `npm-global` does this.
 - `"background"` — the TUI stays active; a failure is reported against its item, with what the command printed to stderr, in the status bar, with a hint for the errors log (`e`). Good for `git fetch`, `open .`.
@@ -221,13 +224,19 @@ remove = { run = 'git worktree remove {{path}}', confirm = '{"Remove worktree " 
 
 The question is literal text or one expression in curlies, like an element's
 fields. It sees what a `with` value does, and `count`,
-how many rows the action will run on. It asks once, however many that is, so say
-what the action will do, such as `'{"Delete " + string(count) + " files?"}'`.
-`item` is the current item if the action will run on it, and otherwise the first
-row it will run on. Those rows are fixed when the question is asked: the list
+how many items the action will run on. `item` is the current item if the action
+will run on it, and otherwise the first item it will run on. Those items are
+fixed when the question is asked: the list
 [holds still](writing-views.md#refreshing) until you answer. Nothing is asked when
 there is nothing to run on. A question that fails, such as one that comes to `null`, is
 reported and the action doesn't run.
+
+When the action runs on more than one item — with `selected`, `matching`, or
+`selected_or_current` when it resolves to several — Portal lists their names
+under the question, one per line, using each item's `name` field or its ID if it
+has none. Say what the action will do, such as `'{"Delete these files?"}'`; the
+names are all listed, and the question popup scrolls when they don't fit. A
+question for one item stays exactly as written.
 
 A tweak in `config.toml` turns a question off for an action that has one:
 
@@ -298,15 +307,15 @@ Without `help`, the action picker calls a `view` expression `Go to another view`
 The result of a `with` value must be a single value: a `null`, such as `item.path` for an item
 without one, or a list or map, is an error, and you stay where you are.
 
-`select` puts the cursor on an item of the view you go to, once it's listed: the
-ID of the item, as text or an expression like a `with` value. Going up from a
+`cursor` is the ID of an item of the view you go to, to put the cursor on once
+it's listed: as text or an expression like a `with` value. Going up from a
 directory lands on the directory you left:
 
 ```toml
-up = { view = "dirs", with = { root = '{absolute(vars.root + "/..")}' }, select = '{absolute(vars.root)}' }
+up = { view = "dirs", with = { root = '{absolute(vars.root + "/..")}' }, cursor = '{absolute(vars.root)}' }
 ```
 
-An item the view doesn't list, or a `select` that comes to `null`, only leaves
+An item the view doesn't list, or a `cursor` that comes to `null`, only leaves
 the cursor at the top. Moving the cursor before the item arrives keeps it where
 you put it. If you are in that view already, opened with the same values, the
 cursor moves to the item without the view being listed again.
@@ -318,9 +327,15 @@ that the expressions compile. A view isn't read until you go to it, so what
 in `with` are checked then. If not, the
 [error log](using-portal.md#the-error-log) says why, and you stay where you are.
 
-- The view is listed afresh each time. `[` goes back to where you were, with
-  your filter, search, and cursor, and `]` forward again, and neither runs
-  anything.
+- The view is listed afresh each time, keeping its selection when the location
+  is the same as the one it had: the same view name and the same explicit `with`
+  values. A startup or default view is opened with none, so the first `view`
+  action that opens it with an explicit value, such as an `up` action passing a
+  `root`, counts as a different location and starts with no selection. `[` goes
+  back to where you were, with your filter, search, cursor, and selection,
+  including the original view and its selection, while history still leads to
+  it; `]` forward again, and neither runs anything. A view opened with values
+  that history no longer leads to is let go, with its selection.
 - The title bar doesn't say by itself what a view was opened with. Two views of
   the same file opened with different values look alike there unless its
   [`title`](writing-views.md#the-title) tells them apart, as

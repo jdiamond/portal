@@ -112,7 +112,7 @@ Read a view before you use it: it's a shell script with a few columns around it.
 | [`git-repos`](config/views/git-repos.toml) | Repositories and their Git status, `w` goes to a repository's worktrees, `b` to its branches, and `c` to its commits | `git`, `jq`. Optional: `zoxide` for frecency order, `lazygit` for `l`, `yazi` for `y` |
 | [`git-worktrees`](config/views/git-worktrees.toml), [`git-branches`](config/views/git-branches.toml), [`git-commits`](config/views/git-commits.toml) | A repository's worktrees, branches, and history, reached from `git-repos`. Hidden from the view picker | `git` |
 | [`npm-global`](config/views/npm-global.toml) | Outdated global npm packages, upgraded with `u` | `npm`, `jq` |
-| [`brew`](config/views/brew.toml) | Outdated Homebrew formulae and casks: `u` upgrades the selected ones, `U` all, `o` opens release notes | `brew`, `jq` |
+| [`brew`](config/views/brew.toml) | Outdated Homebrew formulae and casks: `u` upgrades the selected or current ones, `U` all, `o` opens release notes | `brew`, `jq` |
 | [`ssh`](config/views/ssh.toml) | Hosts named in your SSH config and the files it includes: `Enter` connects, `y` copies the name. No host is contacted before that | `ssh`, `jq` |
 
 ## Documentation

@@ -35,6 +35,8 @@ pub(crate) struct List {
     /// arrives would slow the one being looked at, and until the view is no
     /// longer `waiting`.
     unplaced: Vec<usize>,
+    /// Showing only the selected items, when toggled on.
+    selected_only: Option<SelectedOnly>,
     /// The committed or being-previewed incremental search query.
     search: String,
     /// Which way that search runs, for repeating it.
@@ -50,6 +52,18 @@ pub(crate) struct List {
     /// title.
     reports: Reports,
     matcher: FilterMatcher,
+}
+
+/// What showing the selected items only puts in place of the list while it is
+/// on.
+struct SelectedOnly {
+    /// The rows shown, in order: the selected items as they were when this
+    /// started, and any unselected there since.
+    items: Vec<Item>,
+    /// Where each of those items is, by ID.
+    positions: HashMap<String, usize>,
+    /// The cursor among them.
+    rows: Rows,
 }
 
 /// How things were when a search prompt opened: where the search looks from,
@@ -113,6 +127,7 @@ impl List {
             view,
             rows: Rows::default(),
             unplaced: Vec::new(),
+            selected_only: None,
             search: String::new(),
             direction: SearchDirection::Forward,
             search_start: None,
@@ -156,7 +171,11 @@ impl List {
     /// listed is listed now.
     pub(crate) fn show_in_place_of(&mut self, left: &List) {
         // How many rows fit is for the screen to say, until this one is drawn.
-        self.rows.fit_as(&left.rows);
+        let screen = left.active_rows();
+        self.rows.fit_as(screen);
+        if let Some(only) = &mut self.selected_only {
+            only.rows.fit_as(screen);
+        }
         if self.view.status_tx.is_none() {
             self.load();
         } else {
@@ -164,8 +183,10 @@ impl List {
         }
     }
 
-    /// Take over the actions still running in the list this one replaces.
-    pub(crate) fn take_over_actions(&mut self, old: List) {
+    /// Take over the actions still running and the selection of the list this
+    /// one replaces.
+    pub(crate) fn take_over_actions(&mut self, mut old: List) {
+        self.view.selected = std::mem::take(&mut old.view.selected);
         self.view.take_over_actions(old.view);
     }
 
@@ -194,10 +215,10 @@ impl List {
     }
 
     /// Work out how many rows are wanted: all of them if the view isn't lazy or
-    /// is looking for a row to select, or else a few screens past the cursor.
-    /// It goes by whole screens, so that not every step reads.
+    /// is looking for a row to put the cursor on, or else a few screens past
+    /// the cursor. It goes by whole screens, so that not every step reads.
     fn want_rows(&mut self) {
-        // Moving the cursor gives up on a row to select, or to go back to.
+        // Moving the cursor gives up on a row to put it on, or to go back to.
         if self.rows.is_held() {
             self.view.sought = None;
         }
@@ -210,20 +231,14 @@ impl List {
         };
     }
 
-    /// How many rows down the cursor is, or in a reload the furthest down of it
-    /// and the selected rows. Places among rows listed for other vars say
-    /// nothing about the ones to come, so then it's the top.
+    /// How many rows down the cursor is, for a lazy list to read around. Places
+    /// among rows listed for other vars say nothing about the ones to come, so
+    /// then it's the top.
     fn depth(&self) -> usize {
-        let view = &self.view;
-        if view.outdated() {
+        if self.view.outdated() {
             return 0;
         }
-        // Only rows that stay on screen through a reload have an old place.
-        let selected = view.is_relisting().then_some(&view.marked);
-        let places = selected.into_iter().flatten();
-        places
-            .filter_map(|id| view.index_of(id))
-            .fold(self.cursor_row(), usize::max)
+        self.rows.cursor_row().unwrap_or_default()
     }
 
     /// Whether the rows are held back, to be placed all at once. Rows placed as
@@ -250,9 +265,9 @@ impl List {
         self.waiting() || view.is_reading() && waited_for
     }
 
-    /// Stop the loading the status bar reports, and give up on a row to select.
-    /// Rows that were held back show what has come, without the scores if those
-    /// are still to come.
+    /// Stop the loading the status bar reports, and give up on a row to put
+    /// the cursor on. Rows that were held back show what has come, without the
+    /// scores if those are still to come.
     pub(crate) fn stop_loading(&mut self) {
         self.view.sought.take_if(|sought| sought.read);
         let waiting = self.waiting();
@@ -265,8 +280,12 @@ impl List {
     }
 
     /// Why the rows shown can't be taken for all that match, if they can't:
-    /// they were listed for other vars, or are only part of a list.
+    /// they were listed for other vars, or are only part of a list. Showing
+    /// selected items only shows the copies kept of them, which are all of them.
     pub(crate) fn rows_unsure(&self) -> Option<&'static str> {
+        if self.showing_selected() {
+            return None;
+        }
         if self.view.outdated() {
             Some(ROWS_OUTDATED)
         } else if !self.view.whole {
@@ -285,7 +304,7 @@ impl List {
         // Where the cursor is, in case a reload reorders or drops rows.
         let item = self.view.items.get(self.rows.cursor());
         let cursor_id = item.map(|item| item.id.clone());
-        let row = self.cursor_row();
+        let row = self.rows.cursor_row().unwrap_or_default();
         let outdated = self.view.outdated();
         // A key since may have changed how many rows are enough.
         self.want_rows();
@@ -300,6 +319,7 @@ impl List {
             errors,
             invalidations,
         } = self.view.take_updates();
+        self.sync_selected_only();
         self.unplaced.extend(changed);
         // A list may name the same item over and over, which mustn't pile up
         // while it goes unplaced.
@@ -321,7 +341,7 @@ impl List {
                 row,
                 outdated,
             }));
-            self.apply_select();
+            self.apply_cursor();
         }
         self.view.reload_on_return |= reload;
         News {
@@ -333,14 +353,14 @@ impl List {
     }
 
     /// Do what waits for the list to be on screen: place the rows that have
-    /// come, go to a row that's to be selected, and run the list command again
-    /// if an action asked for that.
+    /// come, put the cursor on the row it is to go to, and run the list command
+    /// again if an action asked for that.
     pub(crate) fn catch_up(&mut self) {
         if !self.waiting() {
             self.place_unplaced();
         }
         // Even with no rows to place, as clearing a filter may show the row.
-        self.apply_select();
+        self.apply_cursor();
         if self.view.reload_on_return {
             self.load();
         }
@@ -388,9 +408,9 @@ impl List {
     }
 
     /// Have the cursor go to this row, reading the list until it turns up.
-    pub(crate) fn select(&mut self, id: String) {
+    pub(crate) fn place_cursor(&mut self, id: String) {
         self.view.sought = Some(Sought { id, read: true });
-        self.apply_select();
+        self.apply_cursor();
         // Only a move from now on gives up on a row still to come. One made
         // before, in a view that was on screen already, doesn't.
         if self.view.sought.is_some() && self.view.listing {
@@ -400,7 +420,7 @@ impl List {
 
     /// Put the cursor on the row it's to be put on, as soon as the list has it.
     /// Where the cursor has been moved since it stays.
-    fn apply_select(&mut self) {
+    fn apply_cursor(&mut self) {
         let Some(sought) = &self.view.sought else {
             return;
         };
@@ -418,6 +438,67 @@ impl List {
     }
 
     // ── rows ──
+
+    /// Whether only the selected items are being shown.
+    pub(crate) fn showing_selected(&self) -> bool {
+        self.selected_only.is_some()
+    }
+
+    /// The cursor and rows in effect: those of the selected-only view or the
+    /// list's own.
+    fn active_rows(&self) -> &Rows {
+        match &self.selected_only {
+            Some(only) => &only.rows,
+            None => &self.rows,
+        }
+    }
+
+    fn active_rows_mut(&mut self) -> &mut Rows {
+        match &mut self.selected_only {
+            Some(only) => &mut only.rows,
+            None => &mut self.rows,
+        }
+    }
+
+    /// The item a row index names in what is shown now.
+    pub(crate) fn item_at(&self, index: usize) -> Option<&Item> {
+        if let Some(only) = &self.selected_only {
+            only.items.get(index)
+        } else {
+            self.view.items.get(index)
+        }
+    }
+
+    /// Where an item is among the rows shown now, by ID.
+    fn position_of(&self, id: &str) -> Option<usize> {
+        if let Some(only) = &self.selected_only {
+            let index = *only.positions.get(id)?;
+            only.rows.position(index)
+        } else {
+            let index = self.view.index_of(id)?;
+            self.rows.position(index)
+        }
+    }
+
+    /// Keep the copies shown for selected-only in step with the listed or
+    /// selected copies of the same items.
+    fn sync_selected_only(&mut self) {
+        let Some(only) = &mut self.selected_only else {
+            return;
+        };
+        for item in &mut only.items {
+            let source = self.view.selected.get(&item.id).or_else(|| {
+                self.view
+                    .index_of(&item.id)
+                    .map(|index| &self.view.items[index])
+            });
+            if let Some(source) = source
+                && source.revision() != item.revision()
+            {
+                *item = source.clone();
+            }
+        }
+    }
 
     /// Work out from scratch which rows to show, for a new filter, sort, or list.
     pub(crate) fn recompute_cache(&mut self) {
@@ -451,39 +532,39 @@ impl List {
     }
 
     /// The items matching the current filter, best matches first and otherwise
-    /// in the view's sort order.
+    /// in the view's sort order, or the selected items in the order selected
+    /// while showing only them.
     pub(crate) fn filtered_indices(&self) -> &[usize] {
-        self.rows.indices()
+        self.active_rows().indices()
     }
 
     /// The list index of the current item.
     pub(crate) fn list_selected(&self) -> usize {
-        self.rows.cursor()
+        self.active_rows().cursor()
     }
 
     /// The row the cursor is on, if its item is among those shown.
     pub(crate) fn current_row(&self) -> Option<usize> {
-        self.rows.cursor_row()
-    }
-
-    /// Which of the rows shown the cursor is on.
-    fn cursor_row(&self) -> usize {
-        self.current_row().unwrap_or_default()
+        self.active_rows().cursor_row()
     }
 
     /// The item under the cursor, if it is one of those shown.
     pub(crate) fn current_item(&self) -> Option<&Item> {
-        self.view.items.get(self.rows.current()?)
+        let index = self.active_rows().current()?;
+        self.item_at(index)
     }
 
     /// The items of the rows on screen, by index.
     pub(crate) fn window(&self) -> &[usize] {
-        self.rows.on_screen()
+        self.active_rows().on_screen()
     }
 
     /// Say how many rows fit, as the list does while it draws.
     pub(crate) fn set_rows_on_screen(&self, rows: usize) {
         self.rows.set_rows_on_screen(rows);
+        if let Some(only) = &self.selected_only {
+            only.rows.set_rows_on_screen(rows);
+        }
     }
 
     /// The list index of the row with this ID, if it's one of those shown.
@@ -521,13 +602,17 @@ impl List {
 
     /// Move up or down, as far as there are rows.
     pub(crate) fn step(&mut self, delta: isize) {
-        self.rows.step(delta);
+        self.active_rows_mut().step(delta);
     }
 
     /// Go to the top, and follow the top row again.
     pub(crate) fn go_to_top(&mut self) {
-        self.view.sought = None;
-        self.rows.go_to_top();
+        if self.showing_selected() {
+            self.active_rows_mut().go_to_top();
+        } else {
+            self.view.sought = None;
+            self.rows.go_to_top();
+        }
     }
 
     /// Put the cursor on the last row loaded. Going there asks for more, so a
@@ -535,6 +620,12 @@ impl List {
     /// outdated with no command to go on from, as after a dropped new list, are
     /// listed again.
     pub(crate) fn jump_bottom(&mut self) {
+        if self.showing_selected() {
+            if let Some(&last) = self.active_rows().indices().last() {
+                self.active_rows_mut().go_to(last);
+            }
+            return;
+        }
         self.view.stopped = false;
         if let Some(&last) = self.rows.indices().last() {
             self.rows.go_to(last);
@@ -546,12 +637,12 @@ impl List {
 
     /// Put the cursor on the top row, without that holding it there.
     pub(crate) fn put_on_first_row(&mut self) {
-        self.rows.put_on_row(0);
+        self.active_rows_mut().put_on_row(0);
     }
 
     /// The cursor's row was used where it is, so the cursor stays with it.
     pub(crate) fn hold(&mut self) {
-        self.rows.hold();
+        self.active_rows_mut().hold();
     }
 
     // ── filter ──
@@ -595,13 +686,14 @@ impl List {
         }
     }
 
-    /// Clear the search and the filter, or with neither, the selection, which
-    /// goes only once there is nothing else to clear.
+    /// Leave showing selected items only, or clear the search and the filter.
     pub(crate) fn clear(&mut self) {
+        if self.showing_selected() {
+            self.leave_selected_only();
+            return;
+        }
         let filtered = !self.filter_text().is_empty();
         if !filtered && self.search.is_empty() {
-            self.view.marked.clear();
-            self.view.anchor = None;
             return;
         }
         self.clear_search();
@@ -809,14 +901,12 @@ impl List {
 
     /// Select the current row, or unselect it, without moving.
     pub(crate) fn toggle_select(&mut self) {
-        let Some(id) = self.current_item().map(|item| item.id.clone()) else {
+        let Some(item) = self.current_item().cloned() else {
             return;
         };
-        if !self.view.marked.remove(&id) {
-            self.view.marked.insert(id.clone());
-        }
-        self.view.anchor = Some(id);
-        self.rows.hold();
+        self.view.anchor = Some(item.id.clone());
+        self.view.selected.toggle(&item);
+        self.active_rows_mut().hold();
     }
 
     /// Select the rows shown from the last one toggled to the cursor, or only
@@ -829,75 +919,156 @@ impl List {
             .view
             .anchor
             .as_deref()
-            .and_then(|id| self.view.index_of(id))
-            .and_then(|anchor| self.rows.position(anchor))
+            .and_then(|id| self.position_of(id))
             .unwrap_or(to);
-        for &index in &self.rows.indices()[from.min(to)..=from.max(to)] {
-            self.view.marked.insert(self.view.items[index].id.clone());
+        let picked: Vec<Item> = match &self.selected_only {
+            Some(only) => only.rows.indices()[from.min(to)..=from.max(to)]
+                .iter()
+                .filter_map(|&index| only.items.get(index).cloned())
+                .collect(),
+            None => self.rows.indices()[from.min(to)..=from.max(to)]
+                .iter()
+                .filter_map(|&index| self.view.items.get(index).cloned())
+                .collect(),
+        };
+        for item in &picked {
+            self.view.selected.select(item);
         }
-        self.rows.hold();
+        self.active_rows_mut().hold();
     }
 
-    /// How many selected rows aren't shown: the filter hides them, or a new list
-    /// hasn't come to them yet.
+    /// Unselect everything.
+    pub(crate) fn clear_selection(&mut self) {
+        self.view.selected.clear();
+        self.view.anchor = None;
+    }
+
+    /// Show only the selected items, in the order selected, or stop showing
+    /// only them and keep the filter, search, and list's own cursor.
+    pub(crate) fn toggle_show_selected(&mut self) {
+        if self.showing_selected() {
+            self.leave_selected_only();
+            return;
+        }
+        let items: Vec<Item> = self.view.selected.items().cloned().collect();
+        let positions = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.id.clone(), index))
+            .collect();
+        let mut rows = Rows::default();
+        rows.fit_as(&self.rows);
+        if !items.is_empty() {
+            let all: Vec<usize> = (0..items.len()).collect();
+            rows.place(&all, |_| Some(0), |index| index, |a, b| a.cmp(b));
+            rows.go_to_top();
+        }
+        self.selected_only = Some(SelectedOnly {
+            items,
+            positions,
+            rows,
+        });
+    }
+
+    /// Leave showing selected items only, keeping the list's own rows and
+    /// cursor as they are.
+    pub(crate) fn leave_selected_only(&mut self) {
+        self.selected_only = None;
+    }
+
+    /// How many selected items aren't shown now: the filter hides them, a new
+    /// list hasn't come to them yet, or they are gone.
     pub(crate) fn hidden_selected(&self) -> usize {
-        let marked = self.view.marked.iter();
-        marked
-            .filter(|&id| self.shown_row(Some(id)).is_none())
+        if let Some(only) = &self.selected_only {
+            return self
+                .view
+                .selected
+                .items()
+                .filter(|item| !only.positions.contains_key(&item.id))
+                .count();
+        }
+        self.view
+            .selected
+            .items()
+            .filter(|item| self.shown_row(Some(&item.id)).is_none())
             .count()
     }
 
     // ── actions ──
 
-    /// The rows an action would run on now, in the order shown. There are none
-    /// when rows are selected and the filter hides them all.
-    pub(crate) fn targets(&self, run_on: RunOn) -> Vec<usize> {
+    /// The items an action would run on now, as copies in order. Selected items
+    /// come in the order selected, whether or not they are shown; matching
+    /// items in the order shown, and while showing selected items only, only
+    /// those rows still selected.
+    pub(crate) fn targets(&self, run_on: RunOn) -> Vec<Item> {
         match run_on {
-            RunOn::Matching => self.rows.indices().to_vec(),
-            RunOn::Selected if !self.view.marked.is_empty() => self
+            RunOn::Current => self.current_item().cloned().into_iter().collect(),
+            RunOn::Matching => self.matching_items(),
+            RunOn::SelectedOrCurrent if self.view.selected.is_empty() => {
+                self.current_item().cloned().into_iter().collect()
+            }
+            RunOn::Selected | RunOn::SelectedOrCurrent => {
+                self.view.selected.items().cloned().collect()
+            }
+        }
+    }
+
+    /// Whether any row is among the matching items now, without making copies
+    /// of them all.
+    pub(crate) fn has_matching(&self) -> bool {
+        if let Some(only) = &self.selected_only {
+            return only.rows.indices().iter().any(|&index| {
+                only.items
+                    .get(index)
+                    .is_some_and(|item| self.view.selected.contains(&item.id))
+            });
+        }
+        !self.rows.indices().is_empty()
+    }
+
+    fn matching_items(&self) -> Vec<Item> {
+        if let Some(only) = &self.selected_only {
+            return only
                 .rows
                 .indices()
                 .iter()
-                .copied()
-                .filter(|&index| self.view.marked.contains(&self.view.items[index].id))
-                .collect(),
-            RunOn::Current | RunOn::Selected => self
-                .current_item()
-                .map(|_| self.rows.cursor())
-                .into_iter()
-                .collect(),
+                .filter_map(|&index| only.items.get(index))
+                .filter(|item| self.view.selected.contains(&item.id))
+                .cloned()
+                .collect();
         }
+        self.rows
+            .indices()
+            .iter()
+            .filter_map(|&index| self.view.items.get(index).cloned())
+            .collect()
     }
 
-    /// The item a question about these rows is about: the current one if it is
-    /// among them, or else the first.
-    pub(crate) fn item_asked_about(&self, targets: &[usize]) -> Option<&Item> {
-        let cursor = self.rows.cursor();
-        let about = if targets.contains(&cursor) {
-            Some(cursor)
-        } else {
-            targets.first().copied()
-        };
-        self.view.items.get(about?)
-    }
-
-    /// An action is about to run on these rows. A cursor whose row is one of
+    /// An action is about to run on these items. A cursor whose item is one of
     /// them stays with it, but an action on all that match is about no row in
     /// particular.
-    pub(crate) fn acting_on(&mut self, run_on: RunOn, targets: &[usize]) {
-        if run_on != RunOn::Matching && targets.contains(&self.rows.cursor()) {
-            self.rows.hold();
+    pub(crate) fn acting_on(&mut self, run_on: RunOn, targets: &[Item]) {
+        if run_on == RunOn::Matching {
+            return;
+        }
+        let current = self.current_item().map(|item| item.id.clone());
+        if current.is_some_and(|id| targets.iter().any(|item| item.id == id)) {
+            self.active_rows_mut().hold();
         }
     }
 
-    /// An action's command for each of these rows. A row with none is left out,
-    /// and what couldn't be worked out counts as a failure.
-    pub(crate) fn row_commands(
-        &mut self,
-        action: &CommandConfig,
-        indices: &[usize],
-    ) -> RowCommands {
-        let made = commands::row_commands(&self.view, action, indices);
+    /// Unselect the items whose commands were worked out, when an action that
+    /// says `unselect` starts. Items with no command stay selected.
+    pub(crate) fn unselect(&mut self, rows: &[RowCommand]) {
+        for (target, _) in rows {
+            self.view.selected.remove(&target.id);
+        }
+    }
+
+    /// An action's command for each of these items. An item with no command is
+    /// left out, and what couldn't be worked out counts as a failure.
+    pub(crate) fn row_commands(&mut self, action: &CommandConfig, items: &[Item]) -> RowCommands {
+        let made = commands::row_commands(&self.view, action, items);
         if !made.errors.is_empty() {
             self.view.operation_failed();
         }
@@ -914,10 +1085,6 @@ impl List {
                 target
             })
             .collect();
-        if action.refresh == Refresh::List {
-            let ids = targets.iter().map(|target| target.id.clone());
-            self.view.acted_on.extend(ids);
-        }
         for target in &targets {
             *self
                 .view
@@ -937,15 +1104,12 @@ impl List {
     }
 
     /// Refresh what a foreground action on these rows says it changed.
-    pub(crate) fn refresh_after(&mut self, refresh: Refresh, ids: Vec<String>) {
+    pub(crate) fn refresh_after(&mut self, refresh: Refresh, ids: &[String]) {
         if ids.is_empty() {
             return;
         }
         match refresh {
-            Refresh::List => {
-                self.view.acted_on.extend(ids);
-                self.load();
-            }
+            Refresh::List => self.load(),
             Refresh::Details => {
                 let indices: Vec<usize> =
                     ids.iter().filter_map(|id| self.view.index_of(id)).collect();
@@ -981,13 +1145,6 @@ impl List {
         }
     }
 
-    /// A notice of rows lost has its time from when it can be seen.
-    pub(crate) fn see_lost_selected(&mut self) {
-        if let Some((_, since @ None)) = &mut self.view.lost_selected {
-            *since = Some(std::time::Instant::now());
-        }
-    }
-
     // ── details ──
 
     /// Start details commands for the rows the view wants that are out of date,
@@ -1017,13 +1174,20 @@ impl List {
         Some(spawn_details(&mut self.view, wanted))
     }
 
-    /// The items the view's load setting asks for, most urgent first.
+    /// The listed items the view's load setting asks for, most urgent first.
     fn wanted_details(&self) -> Vec<usize> {
+        let active: Vec<usize> = self
+            .active_rows()
+            .on_screen()
+            .iter()
+            .filter_map(|&index| self.item_at(index))
+            .filter_map(|item| self.view.index_of(&item.id))
+            .collect();
         match self.view.config.details_load() {
             // A manual view differs only in which rows are marked stale.
-            DetailsLoad::Visible | DetailsLoad::Manual => self.rows.on_screen().to_vec(),
+            DetailsLoad::Visible | DetailsLoad::Manual => active,
             DetailsLoad::All => {
-                let mut indices = self.rows.on_screen().to_vec();
+                let mut indices = active;
                 indices.extend(0..self.view.items.len());
                 indices
             }
@@ -1033,7 +1197,10 @@ impl List {
     /// Refresh the details of the item under the cursor. Without details there
     /// is nothing to refresh, so this does nothing.
     pub(crate) fn refresh_current(&mut self) {
-        self.view.ask_for_details(self.rows.current());
+        let index = self
+            .current_item()
+            .and_then(|item| self.view.index_of(&item.id));
+        self.view.ask_for_details(index);
     }
 
     /// Refresh details of the filtered items, or of all items when no filter is
@@ -1041,10 +1208,16 @@ impl List {
     /// so this does nothing. Returns what to say where a filter narrowed it.
     pub(crate) fn refresh(&mut self) -> Option<String> {
         self.view.config.details.as_ref()?;
-        let matching = self.rows.indices().to_vec();
-        let count = matching.len();
+        let matching: Vec<usize> = self
+            .active_rows()
+            .indices()
+            .iter()
+            .filter_map(|&index| self.item_at(index))
+            .filter_map(|item| self.view.index_of(&item.id))
+            .collect();
+        let count = self.active_rows().indices().len();
         self.view.ask_for_details(matching);
-        if self.filter_text().is_empty() {
+        if self.showing_selected() || self.filter_text().is_empty() {
             return None;
         }
         let matching = match self.rows_unsure() {

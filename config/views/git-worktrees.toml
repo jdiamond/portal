@@ -250,7 +250,7 @@ elements = [
 [actions]
 # Back to the list of repositories, listed afresh so counts are current, with
 # the cursor on this one.
-up = { view = '{vars.repos_view}', select = '{absolute(vars.repo)}', help = "List the repositories" }
+up = { view = '{vars.repos_view}', cursor = '{absolute(vars.repo)}', help = "List the repositories" }
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi', mode = "handoff", help = "Go to worktree" }
 # Asks first, and Git itself refuses a worktree with changes in it. The branch
@@ -263,7 +263,7 @@ if [ {{main}} = true ]; then
   exit 1
 fi
 git -C "$repo" worktree remove {{id}}
-''', mode = "background", refresh = "list", invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree" }
+''', mode = "background", refresh = "list", unselect = true, invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree" }
 # Also deletes its branch. `git branch -d` refuses one that isn't merged, which
 # a squash merge never looks like, so a branch whose remote is gone is deleted
 # with `-D` instead.
@@ -278,7 +278,7 @@ fi
 flag=-d
 [ {{remote}} = gone ] && flag=-D
 git -C "$repo" worktree remove {{id}} && git -C "$repo" branch "$flag" -- {{branch}}
-''', mode = "background", refresh = "list", invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree and branch" }
+''', mode = "background", refresh = "list", unselect = true, invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree and branch" }
 fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }
 # The branches as seen from this worktree, so switching there switches it.
 branches = { view = "git-branches", with = { repo = '{item.id}', repos_view = '{vars.repos_view}' }, help = "List its branches" }

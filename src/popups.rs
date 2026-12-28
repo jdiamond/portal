@@ -1,5 +1,6 @@
 //! What is open over the list, and in what order.
 
+use crate::item::Item;
 use crate::keymap::CommandConfig;
 use crate::menu::ActionMenu;
 use crate::ui::scroll::Scroll;
@@ -11,8 +12,8 @@ pub(crate) struct Confirm {
     pub scroll: Scroll,
     /// What to run on a yes, with no question left to ask.
     pub action: CommandConfig,
-    /// The rows it was asked about, by index, in the order to run them.
-    pub targets: Vec<usize>,
+    /// The items it was asked about, in the order to run them.
+    pub targets: Vec<Item>,
 }
 
 pub(crate) enum Popup {
@@ -102,6 +103,7 @@ mod tests {
                     refresh: Refresh::default(),
                     run_on: RunOn::default(),
                     confirm: None,
+                    unselect: false,
                     foreground_pause: false,
                     background_limit: BackgroundLimit::default(),
                     invalidates: None,

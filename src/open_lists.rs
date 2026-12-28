@@ -180,7 +180,8 @@ impl OpenLists {
     }
 
     /// Put a new view in place of the one open off screen at `target`, if there
-    /// is one, which takes over the actions still running in it.
+    /// is one, which takes over the actions still running in it and its
+    /// selection.
     fn open_afresh(&mut self, target: &Location, config: &Config) {
         let Some(old) = self.position(target) else {
             return;

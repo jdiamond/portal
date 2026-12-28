@@ -88,6 +88,76 @@ async fn a_view_picked_has_the_prompt() {
 }
 
 #[tokio::test]
+async fn a_view_switched_back_to_showing_selected_only_opens_no_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(temp.path().join("views")).unwrap();
+    std::fs::write(
+        temp.path().join("views/first.toml"),
+        "[list]\ncommand = \"printf 'ant\\nbee\\ncat\\n'\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("views/second.toml"),
+        "[list]\ncommand = \"echo bee\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "default_view = \"first\"\ndefault_mode = \"filter\"\n",
+    )
+    .unwrap();
+    let config = Config::load(Some(temp.path().join("config.toml"))).unwrap();
+    let mut app = App::new(config, None, None);
+    finish_list(&mut app).await;
+    leave_prompt(&mut app);
+    let displayed = |app: &App| -> Vec<String> {
+        app.lists
+            .shown()
+            .filtered_indices()
+            .iter()
+            .filter_map(|&index| app.lists.shown().item_at(index))
+            .map(|item| item.id.clone())
+            .collect()
+    };
+    toggle(&mut app, &["ant", "cat"]);
+    app.apply_filter("a");
+    press(&mut app, KeyCode::Char('*'));
+    assert!(app.lists.shown().showing_selected());
+    assert_eq!(app.lists.shown().filter_text(), "a");
+
+    // Switch to the other view with the picker, where the prompt opens.
+    press(&mut app, KeyCode::Char('v'));
+    type_keys(&mut app, "second");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.lists.shown().view().config.name, "second");
+    leave_prompt(&mut app);
+
+    // Switching back returns to selected-only with no prompt.
+    press(&mut app, KeyCode::Char('v'));
+    type_keys(&mut app, "first");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.lists.shown().view().config.name, "first");
+    assert!(app.lists.shown().showing_selected());
+    assert!(
+        app.prompt().is_none(),
+        "no invisible prompt while selected only"
+    );
+
+    // Typing and Enter don't change the hidden filter, and Esc leaves
+    // selected-only with the filter as it was.
+    type_keys(&mut app, "fz");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.prompt().is_none());
+    assert_eq!(app.lists.shown().filter_text(), "a");
+    assert_eq!(displayed(&app), ["ant", "cat"]);
+
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.lists.shown().showing_selected());
+    assert_eq!(app.lists.shown().filter_text(), "a");
+    assert_eq!(displayed(&app), ["ant", "cat"]);
+}
+
+#[tokio::test]
 async fn nothing_opens_for_the_view_on_screen_or_a_reload() {
     let (mut app, _temp) = filtering_app(FILTER, "", None);
     open(&mut app).await;
