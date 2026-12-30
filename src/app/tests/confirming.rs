@@ -131,6 +131,7 @@ many = { run = "true", run_on = "selected", confirm = "Many?" }
 pick = { run = "true", run_on = "selected_or_current", confirm = "Pick?" }
 every = { run = "true", run_on = "matching", confirm = "Every?" }
 files = { run = "true", run_on = "selected", when = '{item.kind == "file"}', confirm = "Files?" }
+risky = { run = "true", run_on = "selected", confirm = '{items.exists(i, i.kind == "directory") ? "Has directory" : "No directory"}' }
 "#,
         )],
     )
@@ -184,6 +185,14 @@ fn a_confirm_names_the_targets_when_there_is_more_than_one() {
     select(&mut app, &["id-only", "named"]);
     cursor_on(&mut app, "bee");
     assert_eq!(ask(&mut app, "pick"), "Pick?\nid-only\nAlpha");
+
+    // A question's `items` are every target, not just the one it names.
+    app.lists.shown_mut().clear_selection();
+    select(&mut app, &["named", "bee"]);
+    assert_eq!(ask(&mut app, "risky"), "Has directory\nAlpha\nBee");
+    app.lists.shown_mut().clear_selection();
+    select(&mut app, &["id-only", "named"]);
+    assert_eq!(ask(&mut app, "risky"), "No directory\nid-only\nAlpha");
 }
 
 #[test]

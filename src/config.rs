@@ -4297,7 +4297,7 @@ into = { view = "dirs", with = { root = '{item.id}' } }
             "{unknown}"
         );
         assert!(
-            unknown.contains("use `item`, `vars`, `view` and `count`"),
+            unknown.contains("use `item`, `vars`, `view`, `count` and `items`"),
             "{unknown}"
         );
         assert!(error("{item.name +}").unwrap_err().contains("confirm"));

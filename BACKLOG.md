@@ -16,22 +16,6 @@ in this file's Git history.
 
 ## Open
 
-### safer-deletes — Warn when deleting loses work
-
-`D` in `git-worktrees` and `d` in `git-branches` use `git branch -D` on a branch
-whose remote is `gone`, as if it had been merged. A pull request closed without
-merging looks the same. Counting unpushed commits doesn't tell them apart, since a
-squash merge leaves them too.
-
-Ask whether merging the branch into the default branch would change anything, for
-`gone` branches only. If it would, or it conflicts, the question says that work
-will be lost. `git merge-tree --write-tree` should be able to tell; not tried yet.
-
-Also, `d` and `D` ask about the main worktree and then fail. A `when` can leave it
-out. A destructive action should also revalidate the item state it acts on
-against the selected snapshot at run time, since a saved copy can be out of
-date.
-
 ### refresh-keys — `R` lists again
 
 `r` and `R` run only details, so in a view without any, such as `file-system`,
@@ -446,6 +430,14 @@ in December 2026.
 
 ## Done
 
+- `safer-deletes` — `d` and `D` warn when deleting a `gone` branch would lose
+  work: the list asks whether merging it into the default branch changes
+  anything or conflicts with `git merge-tree --write-tree`, and warns when it
+  would or when that cannot be checked; work already merged or squashed in
+  keeps the ordinary question. The main worktree is left out of `d`/`D` with
+  `when`. Destructive actions re-check their target at run time against the
+  listed commit, path, branch, and HEAD, refusing a stale row. Confirm
+  expressions gained `items`, so a multi-selection question can see every target
 - `selection-bag` — a selection is a bag of item copies in the order selected:
   hidden, unlisted, or gone items stay selected, and actions run on the copies,
   which are updated when the item is listed or detailed. `x` and `Space` toggle,

@@ -72,6 +72,9 @@ struct Expression {
     program: Arc<Program>,
     /// The item fields it names, which read as `null` when the item lacks them.
     fields: Vec<String>,
+    /// Every field it selects from a map, including from an `items` element,
+    /// so each item in `items` has the same keys.
+    all_fields: Vec<String>,
 }
 
 /// The text and class an element works out for an item.
@@ -233,9 +236,11 @@ impl Expression {
             }
         }
         let fields = item_fields(&program.expression().expr);
+        let all_fields = all_fields(&program.expression().expr);
         Ok(Self {
             program: Arc::new(program),
             fields,
+            all_fields,
         })
     }
 
@@ -343,9 +348,10 @@ impl Argument {
 
     /// Compile a question to ask before an action runs. As well as what any
     /// action's value sees, it sees `count`, how many items the action will run
-    /// on.
+    /// on, and `items`, those items as a list of maps with the same fields as
+    /// `item`.
     pub fn question(source: &str) -> Result<Self> {
-        Self::seeing(source, &["item", "vars", "view", "count"])
+        Self::seeing(source, &["item", "vars", "view", "count", "items"])
     }
 
     /// Compile a view's title, which is about the view and not an item, so it
@@ -396,18 +402,28 @@ impl Argument {
 
     /// As `evaluate`, but `null` is no value and not an error.
     pub fn evaluate_optional(&self, scope: &Scope) -> Result<Option<String>, String> {
-        self.evaluate_counting(scope, None)
+        self.evaluate_counting(scope, None, &[])
     }
 
     /// The text of a question, with `count` items to act on.
     pub fn ask(&self, scope: &Scope, count: usize) -> Result<String, String> {
-        self.evaluate_counting(scope, Some(count))?
+        self.ask_with_items(scope, count, &[])
+    }
+
+    /// The text of a question, with the items the action will run on.
+    pub fn ask_with_items(
+        &self,
+        scope: &Scope,
+        count: usize,
+        items: &[Item],
+    ) -> Result<String, String> {
+        self.evaluate_counting(scope, Some(count), items)?
             .ok_or_else(|| "gave no text (`null`)".to_string())
     }
 
     /// Whether it comes to `true`. Anything but `true` or `false` is an error.
     pub fn holds(&self, scope: &Scope) -> Result<bool, String> {
-        match self.value(scope, None)? {
+        match self.value(scope, None, &[])? {
             Cel::Bool(holds) => Ok(holds),
             _ => Err("must give true or false".into()),
         }
@@ -416,7 +432,7 @@ impl Argument {
     /// The IDs it comes to: none for `null`, those of a list, or the one a text
     /// or number is. Whatever else a list holds is an error.
     pub fn evaluate_ids(&self, scope: &Scope) -> Result<Vec<String>, String> {
-        match self.value(scope, None)? {
+        match self.value(scope, None, &[])? {
             Cel::Null => Ok(Vec::new()),
             Cel::List(list) => list
                 .iter()
@@ -436,8 +452,9 @@ impl Argument {
         &self,
         scope: &Scope,
         count: Option<usize>,
+        items: &[Item],
     ) -> Result<Option<String>, String> {
-        match self.value(scope, count)? {
+        match self.value(scope, count, items)? {
             Cel::Null => Ok(None),
             Cel::List(_) | Cel::Map(_) => {
                 Err("must give text or a number, not a list or a map".into())
@@ -447,7 +464,7 @@ impl Argument {
     }
 
     /// What it comes to, as CEL has it.
-    fn value(&self, scope: &Scope, count: Option<usize>) -> Result<Cel, String> {
+    fn value(&self, scope: &Scope, count: Option<usize>, items: &[Item]) -> Result<Cel, String> {
         let expression = match &self.text {
             Text::Literal(text) => return Ok(Cel::String(Arc::new(text.clone()))),
             Text::Expression(expression) => expression,
@@ -455,6 +472,14 @@ impl Argument {
         let mut context = Context::with_env(ENV.clone());
         add_helpers(&mut context);
         let named: Vec<&str> = expression.fields.iter().map(String::as_str).collect();
+        let mut item_names: Vec<&str> = expression.all_fields.iter().map(String::as_str).collect();
+        for item in items {
+            for (name, _) in item.fields() {
+                if !item_names.contains(&name) {
+                    item_names.push(name);
+                }
+            }
+        }
         context.add_variable_from_value(
             "item",
             scope.item.map_or(Cel::Null, |item| item_map(item, &named)),
@@ -473,6 +498,11 @@ impl Argument {
                 "count",
                 Cel::Int(i64::try_from(count).unwrap_or(i64::MAX)),
             );
+            let list: Vec<Cel> = items
+                .iter()
+                .map(|item| item_map(item, &item_names))
+                .collect();
+            context.add_variable_from_value("items", Cel::List(Arc::new(list)));
         }
         execute(&expression.program, &context)
     }
@@ -710,13 +740,25 @@ fn absolute_path(path: &str) -> Result<String, String> {
 }
 
 /// The fields an expression reads off `item`, as `item.name` or `item["name"]`.
+fn is_item(expression: &Expr) -> bool {
+    matches!(expression, Expr::Ident(name) if name == "item")
+}
+
 fn item_fields(expression: &Expr) -> Vec<String> {
+    fields_selected(expression, true)
+}
+
+fn all_fields(expression: &Expr) -> Vec<String> {
+    fields_selected(expression, false)
+}
+
+fn fields_selected(expression: &Expr, only_item: bool) -> Vec<String> {
     let mut fields = Vec::new();
     let mut waiting = vec![expression];
     while let Some(expression) = waiting.pop() {
         match expression {
             Expr::Select(select) => {
-                if is_item(&select.operand.expr) {
+                if !only_item || is_item(&select.operand.expr) {
                     fields.push(select.field.clone());
                 }
                 waiting.push(&select.operand.expr);
@@ -724,7 +766,7 @@ fn item_fields(expression: &Expr) -> Vec<String> {
             Expr::Call(call) => {
                 if let [of, index] = &call.args[..]
                     && call.func_name == operators::INDEX
-                    && is_item(&of.expr)
+                    && (!only_item || is_item(&of.expr))
                     && let Expr::Literal(LiteralValue::String(name)) = &index.expr
                 {
                     fields.push(name.inner().to_string());
@@ -747,10 +789,6 @@ fn item_fields(expression: &Expr) -> Vec<String> {
         }
     }
     fields
-}
-
-fn is_item(expression: &Expr) -> bool {
-    matches!(expression, Expr::Ident(name) if name == "item")
 }
 
 /// What an entry of a map or a struct is worked out from.
@@ -1316,6 +1354,37 @@ mod tests {
         // `count` is for questions, and a `with` has no use for it.
         let error = Argument::compile("{count}").unwrap_err();
         assert!(error.to_string().contains("no variable `count`"), "{error}");
+    }
+
+    #[test]
+    fn a_question_sees_all_the_items_it_is_about() {
+        let first = item(&[
+            ("name", Value::from("alpha")),
+            ("risk", Value::from("safe")),
+        ]);
+        let second = item(&[
+            ("name", Value::from("beta")),
+            ("risk", Value::from("changes")),
+        ]);
+        let vars = vars("");
+        let question = Argument::question(
+            "{items.exists(i, i.risk == \"changes\") ? string(count) + \" risky\" : \"safe\"}",
+        )
+        .unwrap();
+
+        assert_eq!(
+            question
+                .ask_with_items(&scope(Some(&first), &vars), 2, &[first.clone(), second])
+                .unwrap(),
+            "2 risky"
+        );
+        assert_eq!(
+            question.ask_with_items(&scope(Some(&first), &vars), 1, std::slice::from_ref(&first)),
+            Ok("safe".into())
+        );
+        // A `with` still sees no `items`.
+        let error = Argument::compile("{items}").unwrap_err();
+        assert!(error.to_string().contains("no variable `items`"), "{error}");
     }
 
     #[test]

@@ -177,8 +177,12 @@ which branches were deleted on the remote.
 |---|---|
 | `Enter` | Go to the worktree's directory |
 | `h` | Go up to the list of repositories, listed afresh, with the cursor on this one |
-| `d` | Remove the worktree, after asking. Git refuses one with changes in it, and the branch stays |
-| `D` | Remove the worktree and delete its branch, after asking. A branch whose remote is `gone` is deleted with `-D`, since a squash merge never looks merged to `-d`; any other with `-d`, which refuses an unmerged one |
+| `d` | Remove the worktree, after asking. Git refuses one with changes in it, and the branch stays. The repository's own worktree is left out |
+| `D` | Remove the worktree and delete its branch, after asking. The repository's own worktree is left out. A branch whose remote is `gone` is deleted with `-D`, since a squash merge never looks merged to `-d`; if merging it into the default branch would change anything or conflict, the question says its work will be lost, and if that cannot be checked it says the work may be lost. Any other branch is deleted with `-d`, which refuses an unmerged one |
+
+Before removing, `d` and `D` check that the worktree is still at the path,
+branch, and commit that were listed, and `D` also checks that its branch still
+exists at that commit. If not, they refuse and change nothing.
 | `f` | Fetch, dropping the branches that were deleted on the remote |
 | `b` | Go to the [branches](#git-branches), as seen from this worktree |
 | `c` | Go to the worktree's [commits](#git-commits), from its own `HEAD` |
@@ -212,7 +216,7 @@ A narrow terminal leaves out the columns on the right.
 | Key | Action in `git-branches` |
 |---|---|
 | `Enter` | Switch to the branch. Git refuses if changes would be lost or another worktree has it; `e` shows what it said |
-| `d` | Delete the [selected branches](using-portal.md#selecting-rows), or this one, after asking, one at a time. One that Git refuses doesn't stop the others. Unselects what it deletes. A branch whose remote is `gone` is deleted with `-D`; any other with `-d`, which refuses one that isn't merged into its upstream, or into `HEAD` if it has none, whatever the Merged column says |
+| `d` | Delete the [selected branches](using-portal.md#selecting-rows), or this one, after asking, one at a time. One that Git refuses doesn't stop the others. Unselects what it deletes. A branch whose remote is `gone` is deleted with `-D`; if merging it into the default branch would change anything or conflict, the question says its work will be lost, and if that cannot be checked it says the work may be lost. Any other branch is deleted with `-d`, which refuses one that isn't merged into its upstream, or into `HEAD` if it has none, whatever the Merged column says. With several selected, the question warns if any of them would lose work. Before deleting, each branch is checked to still exist at the commit that was listed; one that moved or is gone is refused and stays |
 | `f` | Fetch, dropping the branches that were deleted on the remote |
 | `c` | Go to the branch's [commits](#git-commits) |
 | `w` | Go to the [worktrees](#git-worktrees) |

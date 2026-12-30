@@ -225,8 +225,11 @@ remove = { run = 'git worktree remove {{path}}', confirm = '{"Remove worktree " 
 The question is literal text or one expression in curlies, like an element's
 fields. It sees what a `with` value does, and `count`,
 how many items the action will run on. `item` is the current item if the action
-will run on it, and otherwise the first item it will run on. Those items are
-fixed when the question is asked: the list
+will run on it, and otherwise the first item it will run on. `items` is every
+item the action will run on, in order, each a map with the same fields as
+`item`, so a question about several items can look at all of them, as
+`items.exists(i, i.risk == "changes")` does. Those items are fixed when the
+question is asked: the list
 [holds still](writing-views.md#refreshing) until you answer. Nothing is asked when
 there is nothing to run on. A question that fails, such as one that comes to `null`, is
 reported and the action doesn't run.

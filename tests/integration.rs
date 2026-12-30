@@ -1460,6 +1460,13 @@ fn act_on(home: &Home, repo: &Path, action: &str, name: &str) -> std::process::O
     home.act(&fill_item(&command, &rows[name]), repo)
 }
 
+/// Run one of the `worktrees` view's actions on a specific listed row, even if
+/// the list has changed since.
+fn act_on_worktree_row(home: &Home, repo: &Path, action: &str, row: &Value) -> Output {
+    let command = script(&worktrees_view().actions[action]).to_string();
+    home.act(&fill_item(&command, row), repo)
+}
+
 fn branches(home: &Home, repo: &Path) -> Vec<String> {
     home.run(&format!(
         "git -C '{}' branch --format='%(refname:short)'",
@@ -1862,10 +1869,7 @@ fn deleting_a_branch_asks_and_says_when_it_forces() {
         panic!("`delete` runs a command");
     };
     let ask = |name: &str, count: usize| {
-        let mut item = Item::new(rows[name]["id"].as_str().unwrap());
-        for (field, value) in rows[name].as_object().unwrap() {
-            item.set_value(field, value.clone());
-        }
+        let item = item_of(&rows[name]);
         let question = command.confirm.as_ref().expect("it asks");
         question.ask(&scope(&view, Some(&item)), count).unwrap()
     };
@@ -1879,6 +1883,338 @@ fn deleting_a_branch_asks_and_says_when_it_forces() {
         ask("merged", 3),
         "Delete branches, if they are merged, forcing those whose remote is gone?"
     );
+}
+
+/// A clone with gone branches for every way merging into the default branch can
+/// go: `gone-clean` has work not in `main`, `gone-conflict` conflicts with it,
+/// `gone-merged` was merged, `gone-squash` has the same work already squashed
+/// onto `main`, and `wip` is local and unmerged.
+fn repo_with_gone_work(home: &Home) -> PathBuf {
+    let repo = home.repo_with_remote();
+    home.run(
+        "cd code/local \
+         && git switch -q -c gone-clean main && echo clean > gone-clean-file && git add gone-clean-file \
+         && git commit -qm clean && git push -q -u origin gone-clean \
+         && git switch -q -c gone-conflict main && echo branch > file && git commit -qam conflict \
+         && git push -q -u origin gone-conflict \
+         && git switch -q -c gone-merged main && echo merged > merged-file && git add merged-file \
+         && git commit -qm merged && git push -q -u origin gone-merged \
+         && git switch -q -c gone-squash main && echo squash > squash-file && git add squash-file \
+         && git commit -qm squash && git push -q -u origin gone-squash \
+         && git switch -q -c wip main && echo wip > wip-file && git add wip-file \
+         && git commit -qm wip \
+         && git switch -q main \
+         && echo main > file && git commit -qam main \
+         && echo squash > squash-file && git add squash-file && git commit -qm squash-on-main \
+         && git merge -q --no-edit gone-merged \
+         && git push -q origin main gone-merged \
+         && git -C ../../remote.git update-ref -d refs/heads/gone-clean \
+         && git -C ../../remote.git update-ref -d refs/heads/gone-conflict \
+         && git -C ../../remote.git update-ref -d refs/heads/gone-merged \
+         && git -C ../../remote.git update-ref -d refs/heads/gone-squash \
+         && git fetch -q --prune",
+    );
+    repo
+}
+
+#[test]
+fn gone_branches_warn_when_their_work_would_be_lost() {
+    let home = Home::new();
+    let repo = repo_with_gone_work(&home);
+    let rows = listed_branches(&home, &repo);
+    let view = branches_view();
+    let ActionKind::Run(command) = &view.actions["delete"].kind else {
+        panic!("`delete` runs a command");
+    };
+    let question = command.confirm.as_ref().expect("it asks");
+    let ask = |name: &str| {
+        let item = item_of(&rows[name]);
+        question.ask(&scope(&view, Some(&item)), 1).unwrap()
+    };
+
+    assert_eq!(
+        rows["gone-clean"]["risk"], "changes",
+        "{}",
+        rows["gone-clean"]
+    );
+    assert_eq!(rows["gone-conflict"]["risk"], "conflict");
+    assert!(rows["gone-merged"]["risk"].is_null());
+    assert!(rows["gone-squash"]["risk"].is_null());
+    assert!(rows["wip"]["risk"].is_null());
+    assert_eq!(rows["gone-clean"]["base"], "origin/main");
+    assert_eq!(rows["gone-clean"]["commit"].as_str().unwrap().len(), 40);
+
+    // A clean merge with work not in the default branch says work will be lost.
+    let clean = ask("gone-clean");
+    assert!(clean.contains("work will be lost"), "{clean}");
+    assert!(clean.contains("origin/main"), "{clean}");
+    // A conflicting branch says so too.
+    let conflict = ask("gone-conflict");
+    assert!(conflict.contains("work will be lost"), "{conflict}");
+    assert!(conflict.contains("conflicts"), "{conflict}");
+    // Already merged, squashed same content, and non-gone branches keep the
+    // ordinary questions.
+    assert!(
+        !ask("gone-merged").contains("lost"),
+        "{}",
+        ask("gone-merged")
+    );
+    assert!(
+        !ask("gone-squash").contains("lost"),
+        "{}",
+        ask("gone-squash")
+    );
+    assert_eq!(ask("wip"), "Delete branch wip, if it is merged?");
+
+    // The warning for several rows looks at all of them, not only the one the
+    // question names.
+    let safe = item_of(&rows["gone-merged"]);
+    let risky = item_of(&rows["gone-clean"]);
+    let multiple = question
+        .ask_with_items(&scope(&view, Some(&safe)), 2, &[safe.clone(), risky])
+        .unwrap();
+    assert!(multiple.contains("work will be lost"), "{multiple}");
+    let safe_other = item_of(&rows["gone-squash"]);
+    let all_safe = question
+        .ask_with_items(&scope(&view, Some(&safe)), 2, &[safe.clone(), safe_other])
+        .unwrap();
+    assert!(!all_safe.contains("lost"), "{all_safe}");
+
+    // Both kinds are still deleted as before.
+    assert!(
+        act_on_branch(&home, &repo, "delete", &rows["gone-clean"])
+            .status
+            .success()
+    );
+    assert!(!branches(&home, &repo).contains(&"gone-clean".to_string()));
+    assert!(
+        act_on_branch(&home, &repo, "delete", &rows["gone-squash"])
+            .status
+            .success()
+    );
+    assert!(!branches(&home, &repo).contains(&"gone-squash".to_string()));
+}
+
+#[test]
+fn a_gone_branch_with_no_default_branch_says_it_could_not_check() {
+    let home = Home::new();
+    home.repo("seed");
+    home.run(
+        "git clone -q --bare seed remote.git && git clone -q remote.git code/local \
+         && git -C code/local branch -m trunk \
+         && git -C remote.git branch -m main trunk \
+         && git -C code/local fetch -q --prune \
+         && git -C code/local switch -q -c gone trunk \
+         && echo work > code/local/work && git -C code/local add work \
+         && git -C code/local commit -qm gone \
+         && git -C code/local push -q -u origin gone \
+         && git -C remote.git update-ref -d refs/heads/gone \
+         && git -C code/local fetch -q --prune \
+         && git -C code/local symbolic-ref -d refs/remotes/origin/HEAD",
+    );
+    let repo = home.path("code/local");
+    let rows = listed_branches(&home, &repo);
+
+    assert_eq!(rows["gone"]["remote"], "gone");
+    assert!(rows["gone"]["base"].is_null());
+    assert_eq!(rows["gone"]["risk"], "unknown");
+    let view = branches_view();
+    let ActionKind::Run(command) = &view.actions["delete"].kind else {
+        panic!("`delete` runs a command");
+    };
+    let item = item_of(&rows["gone"]);
+    let asked = command
+        .confirm
+        .as_ref()
+        .unwrap()
+        .ask(&scope(&view, Some(&item)), 1)
+        .unwrap();
+    assert!(asked.contains("could not check"), "{asked}");
+    assert!(asked.contains("may be lost"), "{asked}");
+    assert!(!asked.contains("work will be lost"), "{asked}");
+}
+
+#[test]
+fn deleting_stale_selected_branch_rows_is_refused() {
+    let home = Home::new();
+    let repo = repo_with_branches(&home);
+    let rows = listed_branches(&home, &repo);
+    let stale_merged = &rows["merged"];
+
+    // The branch moved after it was listed.
+    home.run("cd code/local && git commit -q --allow-empty -m moved && git branch -f merged HEAD");
+    let moved = act_on_branch(&home, &repo, "delete", stale_merged);
+    assert!(!moved.status.success());
+    assert!(
+        String::from_utf8_lossy(&moved.stderr).contains("has moved since it was listed"),
+        "{}",
+        String::from_utf8_lossy(&moved.stderr)
+    );
+    assert!(branches(&home, &repo).contains(&"merged".to_string()));
+
+    // The branch disappeared after it was listed.
+    let stale_gone = &rows["gone"];
+    home.run("git -C code/local update-ref -d refs/heads/gone");
+    let missing = act_on_branch(&home, &repo, "delete", stale_gone);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("no longer exists"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+
+    // A branch recreated at a different commit also doesn't match the snapshot.
+    home.run("git -C code/local branch gone HEAD");
+    let recreated = act_on_branch(&home, &repo, "delete", stale_gone);
+    assert!(!recreated.status.success());
+    assert!(
+        String::from_utf8_lossy(&recreated.stderr).contains("has moved since it was listed"),
+        "{}",
+        String::from_utf8_lossy(&recreated.stderr)
+    );
+    assert!(branches(&home, &repo).contains(&"gone".to_string()));
+}
+
+#[test]
+fn stale_worktree_rows_are_refused() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+    let rows = listed_worktrees(&home, &repo);
+    let stale_branch = &rows["merged"];
+    let stale_head = &rows["wip"];
+
+    // Switching a worktree to another branch leaves its HEAD the same.
+    home.run("git -C merged switch -q -c moved-branch");
+    let changed_branch = act_on_worktree_row(&home, &repo, "remove", stale_branch);
+    assert!(!changed_branch.status.success());
+    assert!(
+        String::from_utf8_lossy(&changed_branch.stderr)
+            .contains("has a different branch since it was listed"),
+        "{}",
+        String::from_utf8_lossy(&changed_branch.stderr)
+    );
+    assert!(home.path("merged").exists());
+
+    // A new commit in a worktree changes its HEAD.
+    home.run("git -C wip commit -q --allow-empty -m moved");
+    let moved = act_on_worktree_row(&home, &repo, "remove_branch", stale_head);
+    assert!(!moved.status.success());
+    assert!(
+        String::from_utf8_lossy(&moved.stderr).contains("has a different HEAD since it was listed"),
+        "{}",
+        String::from_utf8_lossy(&moved.stderr)
+    );
+    assert!(home.path("wip").exists());
+    assert!(branches(&home, &repo).contains(&"wip".to_string()));
+
+    // A worktree removed since it was listed no longer matches the path.
+    let stale_missing = &listed_worktrees(&home, &repo)["detached"];
+    home.run(&format!(
+        "git -C code/local worktree remove '{}'",
+        home.path("detached").display()
+    ));
+    let removed = act_on_worktree_row(&home, &repo, "remove", stale_missing);
+    assert!(!removed.status.success());
+    assert!(
+        String::from_utf8_lossy(&removed.stderr).contains("is no longer listed"),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+}
+
+#[test]
+fn the_main_worktree_is_left_out_of_destructive_actions() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+    let rows = listed_worktrees(&home, &repo);
+    let view = worktrees_view();
+    let main = item_of(&rows["local"]);
+    let linked = item_of(&rows["merged"]);
+
+    for action in ["remove", "remove_branch"] {
+        let when = view.actions[action].when.as_ref().expect("it has a when");
+        assert_eq!(
+            when.holds(&scope(&view, Some(&main))),
+            Ok(false),
+            "{action}"
+        );
+        assert_eq!(
+            when.holds(&scope(&view, Some(&linked))),
+            Ok(true),
+            "{action}"
+        );
+    }
+    // The main row's other actions still apply.
+    for action in ["open", "branches", "commits"] {
+        assert!(view.actions[action].when.is_none(), "{action}");
+    }
+}
+
+#[test]
+fn removing_a_worktree_with_gone_branch_work_warns_it_will_be_lost() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+    home.run(
+        "cd code/local \
+         && git worktree add -q ../../gone-work -b gone-work \
+         && echo work > ../../gone-work/work && git -C ../../gone-work add work \
+         && git -C ../../gone-work commit -qm work \
+         && git -C ../../gone-work push -q -u origin gone-work \
+         && git -C ../../remote.git update-ref -d refs/heads/gone-work \
+         && git fetch -q --prune",
+    );
+    let rows = listed_worktrees(&home, &repo);
+    assert_eq!(rows["gone-work"]["risk"], "changes");
+    assert_eq!(rows["gone-work"]["base"], "origin/main");
+    assert_eq!(rows["gone-work"]["head_full"].as_str().unwrap().len(), 40);
+    assert!(rows["gone"]["risk"].is_null());
+
+    let view = worktrees_view();
+    let ask = |action: &str, name: &str| {
+        let ActionKind::Run(command) = &view.actions[action].kind else {
+            panic!("`{action}` runs a command");
+        };
+        let item = item_of(&rows[name]);
+        command
+            .confirm
+            .as_ref()
+            .unwrap()
+            .ask(&scope(&view, Some(&item)), 1)
+            .unwrap()
+    };
+    let warned = ask("remove_branch", "gone-work");
+    assert!(warned.contains("work will be lost"), "{warned}");
+    assert!(warned.contains("origin/main"), "{warned}");
+    assert_eq!(ask("remove", "gone-work"), "Remove worktree gone-work?");
+    assert!(
+        ask("remove_branch", "gone").contains("forcing it, since its remote is gone"),
+        "already-merged gone branch keeps the ordinary question"
+    );
+
+    // A conflicting gone branch also warns.
+    home.run(
+        "cd code/local \
+         && git worktree add -q ../../conflict -b conflict \
+         && echo branch > ../../conflict/file && git -C ../../conflict commit -qam conflict \
+         && git -C ../../conflict push -q -u origin conflict \
+         && git -C ../../remote.git update-ref -d refs/heads/conflict \
+         && echo main > file && git commit -qam main && git push -q origin main \
+         && git fetch -q --prune",
+    );
+    let rows = listed_worktrees(&home, &repo);
+    assert_eq!(rows["conflict"]["risk"], "conflict");
+    let ActionKind::Run(command) = &view.actions["remove_branch"].kind else {
+        panic!("`remove_branch` runs a command");
+    };
+    let item = item_of(&rows["conflict"]);
+    let conflict = command
+        .confirm
+        .as_ref()
+        .unwrap()
+        .ask(&scope(&view, Some(&item)), 1)
+        .unwrap();
+    assert!(conflict.contains("work will be lost"), "{conflict}");
+    assert!(conflict.contains("conflicts"), "{conflict}");
 }
 
 #[test]

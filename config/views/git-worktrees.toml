@@ -28,8 +28,12 @@ repos_view = "git-repos"
 #   unpushed  commits that are on no remote branch at all. After a squash merge
 #             those are still counted, so `gone` is the surer sign.
 #   merged    its commit is already part of the default branch.
+#   risk      for a `gone` branch, whether merging it into the default branch
+#             would `changes` or `conflict`; unset when already merged or not
+#             checked, and `unknown` when Git cannot tell.
 #   path      its directory, where its commands run. None if that is missing, so
 #             that it can still be removed; `id` is the path either way.
+#   head_full the full HEAD commit, for re-checking before removing.
 [list]
 format = "jsonl"
 key_field = "id"
@@ -53,6 +57,13 @@ fi
 # Fields are split at this, which `IFS` treats as a delimiter even when a field
 # between two is empty, as it doesn't a tab.
 sep=$(printf '\037')
+
+base_ok=false
+base_tree=
+if [ -n "$base" ] && git -C "$repo" rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1; then
+  base_ok=true
+  base_tree=$(git -C "$repo" rev-parse -q --verify "$base^{tree}" 2>/dev/null) || base_ok=false
+fi
 
 # Each local branch with its upstream, whether that's gone, and its last commit,
 # and the names of the branches that exist on remotes.
@@ -98,6 +109,31 @@ END_COMMIT
       merged=false
     fi
   fi
+  # Whether deleting a gone branch would lose work: merging it into the default
+  # branch changes nothing, changes the tree, conflicts, or cannot be checked.
+  risk=
+  if [ "$remote" = gone ]; then
+    if [ "$base_ok" != true ]; then
+      risk=unknown
+    elif git -C "$repo" merge-base --is-ancestor "$rev" "$base" 2>/dev/null; then
+      :
+    else
+      out=$(git -C "$repo" merge-tree --write-tree "$base" "$rev" 2>/dev/null)
+      status=$?
+      if [ "$status" -eq 0 ]; then
+        tree=$(printf '%s\n' "$out" | head -n 1)
+        if [ -z "$tree" ]; then
+          risk=unknown
+        elif [ "$tree" != "$base_tree" ]; then
+          risk=changes
+        fi
+      elif [ "$status" -eq 1 ]; then
+        risk=conflict
+      else
+        risk=unknown
+      fi
+    fi
+  fi
   directory=
   if [ -d "$path" ]; then directory=$path; fi
   jq -cn \
@@ -106,6 +142,9 @@ END_COMMIT
     --arg name "${path##*/}" \
     --arg branch "$branch" \
     --arg head "$(printf %.7s "$head")" \
+    --arg head_full "$head" \
+    --arg base "$base" \
+    --arg risk "$risk" \
     --arg remote "$remote" \
     --arg age "$age" \
     --arg committed "$committed" \
@@ -116,10 +155,11 @@ END_COMMIT
     --argjson behind "${behind:-0}" \
     --argjson unpushed "${unpushed:-0}" \
     --arg merged "$merged" \
-    '{id: $id, path: $path, name: $name, branch: $branch, head: $head, remote: $remote,
-      age: $age, committed: ($committed | tonumber? // null), main: $main, locked: $locked,
-      prunable: $prunable, ahead: $ahead, behind: $behind, unpushed: $unpushed,
-      merged: (if $merged == "" then null else $merged == "true" end)}
+    '{id: $id, path: $path, name: $name, branch: $branch, head: $head,
+      head_full: $head_full, remote: $remote, age: $age, committed: ($committed | tonumber? // null),
+      main: $main, locked: $locked, prunable: $prunable, ahead: $ahead, behind: $behind,
+      unpushed: $unpushed, merged: (if $merged == "" then null else $merged == "true" end),
+      risk: $risk, base: $base}
      | with_entries(if .value == "" then .value = null else . end)'
 }
 
@@ -254,30 +294,158 @@ up = { view = '{vars.repos_view}', cursor = '{absolute(vars.repo)}', help = "Lis
 # Uses zoxide's `z` if your shell has it, and plain `cd` otherwise.
 open = { run = 'if command -v z >/dev/null; then z {{id}}; else cd -- {{id}}; fi', mode = "handoff", help = "Go to worktree" }
 # Asks first, and Git itself refuses a worktree with changes in it. The branch
-# stays. It runs in the background and lists again when it's done; what it
-# prints to stderr is the error to read if it fails (`e`). It changes the
-# repository's count of worktrees too, so that row of `git-repos` is made stale.
-remove = { confirm = '{"Remove worktree " + item.name + "?"}', run = '''
-if [ {{main}} = true ]; then
+# stays. The main worktree is left out, and before removing, the worktree is
+# re-checked to still be at the listed path, HEAD, and branch. It runs in the
+# background and lists again when it's done; what it prints to stderr is the
+# error to read if it fails (`e`). It changes the repository's count of
+# worktrees too, so that row of `git-repos` is made stale.
+remove = { confirm = '{"Remove worktree " + item.name + "?"}', when = '{item.main != true}', run = '''
+path={{id}}
+head_full={{head_full}}
+branch={{branch}}
+found=false found_number=0 found_head= found_branch=
+block_path= block_head= block_branch= block_number=0
+flush() {
+  [ -n "$block_path" ] || return 0
+  if [ "$block_path" = "$path" ]; then
+    found=true
+    found_number=$block_number
+    found_head=$block_head
+    found_branch=$block_branch
+  fi
+  block_path= block_head= block_branch=
+}
+worktrees=$(git -C "$repo" worktree list --porcelain) || {
+  echo "Could not list worktrees in $repo; nothing was removed" >&2
+  exit 1
+}
+while IFS= read -r line; do
+  case $line in
+    "worktree "*)
+      flush
+      block_number=$((block_number+1))
+      block_path=${line#worktree }
+      block_head=
+      block_branch=
+      ;;
+    "HEAD "*) block_head=${line#HEAD } ;;
+    "branch "*) block_branch=${line#branch refs/heads/} ;;
+    "detached") block_branch= ;;
+    "") flush ;;
+  esac
+done <<EOF
+$worktrees
+EOF
+flush
+if [ "$found" != true ]; then
+  echo "Worktree $path is no longer listed; nothing was removed" >&2
+  exit 1
+fi
+if [ "$found_number" = 1 ]; then
   echo 'That is the repository itself' >&2
   exit 1
 fi
-git -C "$repo" worktree remove {{id}}
+if [ "$found_head" != "$head_full" ]; then
+  echo "Worktree $path has a different HEAD since it was listed; nothing was removed" >&2
+  exit 1
+fi
+if [ "$found_branch" != "$branch" ]; then
+  echo "Worktree $path has a different branch since it was listed; nothing was removed" >&2
+  exit 1
+fi
+git -C "$repo" worktree remove -- "$path"
 ''', mode = "background", refresh = "list", unselect = true, invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree" }
 # Also deletes its branch. `git branch -d` refuses one that isn't merged, which
 # a squash merge never looks like, so a branch whose remote is gone is deleted
-# with `-D` instead.
-remove_branch = { confirm = '''{item.branch == null
+# with `-D` instead, unless merging it would change the default branch or
+# conflict: then the question says the work will be lost, and if Git cannot
+# check it says the work may be lost. The main worktree is left out, and both
+# the worktree and branch are re-checked against the listed path, HEAD, and
+# branch before anything is removed.
+remove_branch = { confirm = '''{count > 1
+  ? (items.exists(i, i.risk == "changes" || i.risk == "conflict")
+      ? "Remove " + string(count) + " worktrees and delete their branches, some of whose work will be lost since it is not in the default branch?"
+      : items.exists(i, i.risk == "unknown")
+      ? "Remove " + string(count) + " worktrees and delete their branches, forcing those whose remote is gone; could not check whether some are merged, so their work may be lost?"
+      : "Remove " + string(count) + " worktrees and delete their branches, if they are merged, forcing those whose remote is gone?")
+  : item.branch == null
   ? "Remove worktree " + item.name + "?"
   : "Remove worktree " + item.name + " and delete branch " + item.branch
-    + (item.remote == "gone" ? ", forcing it, since its remote is gone?" : ", if it is merged?")}''', run = '''
-if [ {{main}} = true ] || [ -z {{branch}} ]; then
+    + (item.risk == "changes"
+      ? ", whose work will be lost since it is not in " + item.base + "?"
+      : item.risk == "conflict"
+      ? ", whose work will be lost since merging it into " + item.base + " conflicts?"
+      : item.risk == "unknown"
+      ? ", forcing it since its remote is gone; could not check whether it is merged, so its work may be lost?"
+      : (item.remote == "gone" ? ", forcing it, since its remote is gone?" : ", if it is merged?"))}''', when = '{item.main != true}', run = '''
+path={{id}}
+head_full={{head_full}}
+branch={{branch}}
+if [ -z "$branch" ]; then
   echo 'There is no worktree and branch to remove' >&2
+  exit 1
+fi
+found=false found_number=0 found_head= found_branch=
+block_path= block_head= block_branch= block_number=0
+flush() {
+  [ -n "$block_path" ] || return 0
+  if [ "$block_path" = "$path" ]; then
+    found=true
+    found_number=$block_number
+    found_head=$block_head
+    found_branch=$block_branch
+  fi
+  block_path= block_head= block_branch=
+}
+worktrees=$(git -C "$repo" worktree list --porcelain) || {
+  echo "Could not list worktrees in $repo; nothing was removed" >&2
+  exit 1
+}
+while IFS= read -r line; do
+  case $line in
+    "worktree "*)
+      flush
+      block_number=$((block_number+1))
+      block_path=${line#worktree }
+      block_head=
+      block_branch=
+      ;;
+    "HEAD "*) block_head=${line#HEAD } ;;
+    "branch "*) block_branch=${line#branch refs/heads/} ;;
+    "detached") block_branch= ;;
+    "") flush ;;
+  esac
+done <<EOF
+$worktrees
+EOF
+flush
+if [ "$found" != true ]; then
+  echo "Worktree $path is no longer listed; nothing was removed" >&2
+  exit 1
+fi
+if [ "$found_number" = 1 ]; then
+  echo 'That is the repository itself' >&2
+  exit 1
+fi
+if [ "$found_head" != "$head_full" ]; then
+  echo "Worktree $path has a different HEAD since it was listed; nothing was removed" >&2
+  exit 1
+fi
+if [ "$found_branch" != "$branch" ]; then
+  echo "Worktree $path has a different branch since it was listed; nothing was removed" >&2
+  exit 1
+fi
+current=$(git -C "$repo" rev-parse -q --verify "refs/heads/$branch^{commit}" 2>/dev/null) || {
+  echo "Branch $branch no longer exists; nothing was removed" >&2
+  exit 1
+}
+if [ "$current" != "$head_full" ]; then
+  echo "Branch $branch has moved since it was listed; nothing was removed" >&2
   exit 1
 fi
 flag=-d
 [ {{remote}} = gone ] && flag=-D
-git -C "$repo" worktree remove {{id}} && git -C "$repo" branch "$flag" -- {{branch}}
+git -C "$repo" worktree remove -- "$path" && git -C "$repo" branch "$flag" -- "$branch"
 ''', mode = "background", refresh = "list", unselect = true, invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree and branch" }
 fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }
 # The branches as seen from this worktree, so switching there switches it.

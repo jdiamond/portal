@@ -18,7 +18,9 @@ repo = "."
 repos_view = "git-repos"
 
 # One row per local branch. `remote` and `merged` mean what they do in
-# `git-worktrees`.
+# `git-worktrees`. `risk` says whether merging a `gone` branch into the default
+# branch would `changes` or `conflict`; `base` names that default branch, and
+# `commit` is the full tip commit for re-checking before deleting.
 #
 # There can be hundreds of branches, so Git is asked about all of them at once,
 # and `jq` puts the answers together.
@@ -45,30 +47,72 @@ if [ -z "$base" ]; then
 fi
 
 # Each line says what it is about first: `R` a branch on a remote, `B` that there
-# is something to have merged into, `M` a merged branch, and `H` a local one.
-# No branch name can hold the separator. The worktree's path is last, since a
-# path can hold anything.
+# is something to have merged into, `M` a merged branch, `K` how a gone branch
+# merges into the default branch, and `H` a local one. No branch name can hold
+# the separator. The worktree's path is last, since a path can hold anything.
 remotes=$(git -C "$repo" for-each-ref --format='R%1f%(refname:lstrip=3)' refs/remotes) || exit 1
-merged=
+base_ok=false
+base_tree=
 if [ -n "$base" ] && git -C "$repo" rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1; then
+  base_ok=true
+  base_tree=$(git -C "$repo" rev-parse -q --verify "$base^{tree}" 2>/dev/null) || base_ok=false
+fi
+merged=
+if [ "$base_ok" = true ]; then
   merged=$(echo B; git -C "$repo" for-each-ref --merged="$base" --format='M%1f%(refname)' refs/heads) || exit 1
 fi
 heads=$(git -C "$repo" for-each-ref \
-  --format='H%1f%(HEAD)%1f%(refname)%1f%(upstream)%1f%(upstream:track)%1f%(committerdate:unix)%1f%(committerdate:relative)%1f%(worktreepath)' \
+  --format='H%1f%(HEAD)%1f%(refname)%1f%(upstream)%1f%(upstream:track)%1f%(committerdate:unix)%1f%(committerdate:relative)%1f%(objectname)%1f%(worktreepath)' \
   refs/heads) || exit 1
 
-printf '%s\n' "$remotes" "$merged" "$heads" | jq -Rnc --arg common "$common" '
+# Whether deleting a gone branch would lose work: merging it into the default
+# branch changes nothing, changes the tree, conflicts, or cannot be checked.
+sep=$(printf '\037')
+risks=
+while IFS=$sep read -r marker head ref upstream track rest; do
+  [ "$marker" = H ] || continue
+  [ "$track" = "[gone]" ] || continue
+  name=${ref#refs/heads/}
+  risk=
+  if [ "$base_ok" != true ]; then
+    risk=unknown
+  elif git -C "$repo" merge-base --is-ancestor "$ref" "$base" 2>/dev/null; then
+    :
+  else
+    out=$(git -C "$repo" merge-tree --write-tree "$base" "$ref" 2>/dev/null)
+    status=$?
+    if [ "$status" -eq 0 ]; then
+      tree=$(printf '%s\n' "$out" | head -n 1)
+      if [ -z "$tree" ]; then
+        risk=unknown
+      elif [ "$tree" != "$base_tree" ]; then
+        risk=changes
+      fi
+    elif [ "$status" -eq 1 ]; then
+      risk=conflict
+    else
+      risk=unknown
+    fi
+  fi
+  [ -z "$risk" ] || risks="$risks
+K${sep}${name}${sep}${risk}"
+done <<EOF
+$heads
+EOF
+
+printf '%s\n' "$remotes" "$merged" "$risks" "$heads" | jq -Rnc --arg common "$common" --arg base "$base" '
   def count($word): [capture($word + " (?<n>[0-9]+)").n | tonumber] | first // null;
   foreach (inputs | split("\u001f")) as $line (
-    {remote: {}, merged: {}, base: false};
+    {remote: {}, merged: {}, risk: {}, base: false};
     if $line[0] == "R" then .remote[$line[1]] = true
     elif $line[0] == "B" then .base = true
     elif $line[0] == "M" then .merged[$line[1]] = true
+    elif $line[0] == "K" then .risk[$line[1]] = $line[2]
     else . end;
     select($line[0] == "H")
     | . as $known
-    | $line[1:] as [$head, $ref, $upstream, $track, $committed, $age]
-    | ($line[7:] | join("\u001f")) as $at
+    | $line[1:] as [$head, $ref, $upstream, $track, $committed, $age, $commit]
+    | ($line[8:] | join("\u001f")) as $at
     | ($ref | ltrimstr("refs/heads/")) as $name
     # A bare repository has its `HEAD` there, which is not checking it out.
     | (if $at == $common then "" else $at end) as $path
@@ -83,6 +127,9 @@ printf '%s\n' "$remotes" "$merged" "$heads" | jq -Rnc --arg common "$common" '
        ahead: $ahead, behind: $behind,
        even: ($upstream != "" and $track == ""),
        merged: (if $known.base then $known.merged[$ref] == true else null end),
+       risk: ($known.risk[$name] // null),
+       base: (if $base == "" then null else $base end),
+       commit: $commit,
        age: $age, committed: ($committed | tonumber? // null),
        worktree: (if $current or $path == "" then null else $path | split("/") | last end),
        worktree_path: (if $path == "" then null else $path end)}
@@ -161,15 +208,45 @@ up = { view = '{vars.repos_view}', cursor = '{absolute(vars.repo)}', help = "Lis
 switch = { run = 'git -C "$repo" switch --quiet --no-guess -- {{name}}', mode = "background", refresh = "list", invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Switch to branch" }
 # `git branch -d` refuses one that isn't merged into its upstream, or into
 # `HEAD` without one. A squash merge never looks merged, so a branch whose
-# remote is gone is deleted with `-D` instead. Leave `background_limit` unset:
-# each writes `.git/config`, and Git fails rather than wait while another does.
+# remote is gone is deleted with `-D` instead, unless merging it into the
+# default branch would change something or conflict: then the question says
+# the work will be lost, and if Git cannot check it says the work may be lost.
+# Before deleting, re-check that the branch still exists at the commit that was
+# listed, so a stale selection can't delete a different one. Leave
+# `background_limit` unset: each writes `.git/config`, and Git fails rather than
+# wait while another does.
 delete = { confirm = '''{count == 1
-  ? "Delete branch " + item.name
-    + (item.remote == "gone" ? ", forcing it, since its remote is gone?" : ", if it is merged?")
-  : "Delete branches, if they are merged, forcing those whose remote is gone?"}''', run = '''
+  ? (item.risk == "changes"
+      ? "Delete branch " + item.name + ", whose work will be lost since it is not in " + item.base + "?"
+      : item.risk == "conflict"
+      ? "Delete branch " + item.name + ", whose work will be lost since merging it into " + item.base + " conflicts?"
+      : item.risk == "unknown"
+      ? "Delete branch " + item.name + ", forcing it since its remote is gone; could not check whether it is merged, so its work may be lost?"
+      : "Delete branch " + item.name
+        + (item.remote == "gone" ? ", forcing it, since its remote is gone?" : ", if it is merged?"))
+  : (items.exists(i, i.risk == "changes" || i.risk == "conflict")
+      ? "Delete " + string(count) + " branches, some of whose work will be lost since it is not in the default branch?"
+      : items.exists(i, i.risk == "unknown")
+      ? "Delete " + string(count) + " branches, forcing those whose remote is gone; could not check whether some are merged, so their work may be lost?"
+      : "Delete branches, if they are merged, forcing those whose remote is gone?")}''', run = '''
+ref={{id}}
+name={{name}}
+commit={{commit}}
+if [ "$ref" != "refs/heads/$name" ]; then
+  echo "Branch $name no longer matches its listed reference; nothing was deleted" >&2
+  exit 1
+fi
+current=$(git -C "$repo" rev-parse -q --verify "$ref^{commit}" 2>/dev/null) || {
+  echo "Branch $name no longer exists; nothing was deleted" >&2
+  exit 1
+}
+if [ "$current" != "$commit" ]; then
+  echo "Branch $name has moved since it was listed; nothing was deleted" >&2
+  exit 1
+fi
 flag=-d
 [ {{remote}} = gone ] && flag=-D
-git -C "$repo" branch --quiet "$flag" -- {{name}}
+git -C "$repo" branch --quiet "$flag" -- "$name"
 ''', mode = "background", run_on = "selected_or_current", refresh = "list", unselect = true, help = "Delete selected branches" }
 fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }
 # The full name of the branch, so that a tag of the same name isn't taken.
