@@ -1722,25 +1722,126 @@ fn the_branches_view_says_how_each_branch_stands() {
 }
 
 #[test]
-fn listing_branches_in_a_treeless_clone_does_not_need_the_base_tree() {
+fn listing_branches_and_worktrees_in_a_treeless_clone_does_not_need_the_base_tree() {
     let home = Home::new();
     home.repo("seed");
     let remote = home.path("remote.git");
+    let worktree = home.path("gone-wt");
     home.run(&format!(
         "git clone -q --bare seed '{remote}' \
          && git -C '{remote}' config uploadpack.allowFilter true \
          && git clone -q --filter=tree:0 --no-checkout --no-local 'file://{remote}' code/local \
-         && git -C code/local branch merged main \
+         && git -C code/local branch gone main \
+         && git -C code/local update-ref refs/remotes/origin/gone refs/heads/main \
+         && git -C code/local branch --set-upstream-to=origin/gone gone \
+         && git -C code/local update-ref -d refs/remotes/origin/gone \
+         && git -C code/local worktree add -q --no-checkout '{worktree}' gone \
          && rm -rf '{remote}'",
-        remote = remote.display()
+        remote = remote.display(),
+        worktree = worktree.display()
     ));
     let repo = home.path("code/local");
 
     let rows = listed_branches(&home, &repo);
-
     assert_eq!(rows["main"]["merged"], true, "{}", rows["main"]);
-    assert_eq!(rows["merged"]["merged"], true, "{}", rows["merged"]);
+    assert_eq!(rows["gone"]["remote"], "gone");
+    assert_eq!(rows["gone"]["merged"], true, "{}", rows["gone"]);
+    assert!(rows["gone"]["risk"].is_null(), "{}", rows["gone"]);
     assert!(rows["main"]["base"].is_string(), "{}", rows["main"]);
+
+    let worktrees = listed_worktrees(&home, &repo);
+    assert_eq!(worktrees["local"]["branch"], "main");
+    assert_eq!(worktrees["gone-wt"]["branch"], "gone");
+    assert_eq!(worktrees["gone-wt"]["remote"], "gone");
+    assert_eq!(
+        worktrees["gone-wt"]["merged"], true,
+        "{}",
+        worktrees["gone-wt"]
+    );
+    assert!(
+        worktrees["gone-wt"]["risk"].is_null(),
+        "{}",
+        worktrees["gone-wt"]
+    );
+}
+
+#[test]
+fn a_signed_base_commit_does_not_confuse_the_base_tree() {
+    let home = Home::new();
+    home.repo("seed");
+    home.run(
+        "git clone -q --bare seed remote.git && git clone -q remote.git code/local \
+         && ssh-keygen -q -t ed25519 -N '' -f key \
+         && git -C code/local config gpg.format ssh \
+         && git -C code/local config user.signingkey \"$PWD/key\" \
+         && git -C code/local config log.showSignature true \
+         && git -C code/local switch -q -c gone main \
+         && echo squash > code/local/squash-file && git -C code/local add squash-file \
+         && git -C code/local commit -qm gone \
+         && git -C code/local push -q -u origin gone \
+         && git -C remote.git update-ref -d refs/heads/gone \
+         && git -C code/local switch -q main \
+         && git -C code/local worktree add -q ../../gone-wt gone \
+         && echo squash > code/local/squash-file && git -C code/local add squash-file \
+         && git -C code/local -c commit.gpgSign=true commit -qm signed-on-main \
+         && git -C code/local push -q origin main \
+         && git -C code/local fetch -q --prune",
+    );
+    let repo = home.path("code/local");
+
+    let rows = listed_branches(&home, &repo);
+    assert_eq!(rows["gone"]["remote"], "gone");
+    assert_eq!(rows["gone"]["merged"], false);
+    assert!(rows["gone"]["risk"].is_null(), "{}", rows["gone"]);
+
+    let worktrees = listed_worktrees(&home, &repo);
+    assert_eq!(worktrees["gone-wt"]["remote"], "gone");
+    assert_eq!(worktrees["gone-wt"]["merged"], false);
+    assert!(
+        worktrees["gone-wt"]["risk"].is_null(),
+        "{}",
+        worktrees["gone-wt"]
+    );
+}
+
+#[test]
+fn a_local_base_name_that_is_also_a_path_still_has_a_base_tree() {
+    let home = Home::new();
+    home.repo("code/collide");
+    home.run(
+        "cd code/collide \
+         && mkdir main && echo dir > main/file && git add main && git commit -qm dir \
+         && git switch -q -c squash main \
+         && echo same > same-file && git add same-file && git commit -qm squash \
+         && git remote add origin . \
+         && git update-ref refs/remotes/origin/squash main \
+         && git branch --set-upstream-to=origin/squash squash \
+         && git update-ref -d refs/remotes/origin/squash \
+         && git switch -q main \
+         && echo same > same-file && git add same-file && git commit -qm same-on-main \
+         && git worktree add -q ../../squash-wt squash",
+    );
+    let repo = home.path("code/collide");
+
+    let rows = listed_branches(&home, &repo);
+    assert_eq!(rows["main"]["merged"], true, "{}", rows["main"]);
+    assert_eq!(rows["squash"]["remote"], "gone");
+    assert_eq!(rows["squash"]["merged"], false, "{}", rows["squash"]);
+    assert!(rows["squash"]["risk"].is_null(), "{}", rows["squash"]);
+
+    let worktrees = listed_worktrees(&home, &repo);
+    assert_eq!(worktrees["squash-wt"]["branch"], "squash");
+    assert_eq!(worktrees["squash-wt"]["remote"], "gone");
+    assert_eq!(
+        worktrees["squash-wt"]["merged"], false,
+        "{}",
+        worktrees["squash-wt"]
+    );
+    assert!(
+        worktrees["squash-wt"]["risk"].is_null(),
+        "{}",
+        worktrees["squash-wt"]
+    );
 }
 
 #[test]
