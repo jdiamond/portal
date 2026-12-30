@@ -1200,7 +1200,7 @@ impl App {
         let asked = {
             let view = self.lists.shown().view();
             let args = view.current_args();
-            question.ask_with_items(&view.scope(item.as_ref(), &args), targets.len(), &targets)
+            question.ask(&view.scope(item.as_ref(), &args), &targets)
         };
         match asked {
             Ok(mut question) => {

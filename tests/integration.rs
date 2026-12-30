@@ -983,7 +983,8 @@ fn trashing_asks_about_one_by_name_and_about_many_by_number() {
     let question = command.confirm.as_ref().expect("it asks");
     let ask = |kind: &str, count| {
         let item = item_of(&json!({ "id": "/x/y", "name": "y", "kind": kind }));
-        question.ask(&scope(&view, Some(&item)), count).unwrap()
+        let items = vec![item.clone(); count];
+        question.ask(&scope(&view, Some(&item)), &items).unwrap()
     };
 
     assert_eq!(ask("file", 1), "Move y to the trash?");
@@ -1504,7 +1505,9 @@ fn removing_asks_what_it_will_do_before_it_does() {
             item.set_value(field, value.clone());
         }
         let question = command.confirm.as_ref().expect("it asks");
-        question.ask(&scope(&view, Some(&item)), 1).unwrap()
+        question
+            .ask(&scope(&view, Some(&item)), std::slice::from_ref(&item))
+            .unwrap()
     };
 
     assert_eq!(ask("remove", "merged"), "Remove worktree merged?");
@@ -1738,6 +1741,24 @@ fn a_branch_behind_and_one_tracking_a_local_branch_are_told_apart() {
 }
 
 #[test]
+fn a_branch_tracking_a_deleted_local_branch_is_not_gone_and_has_no_risk() {
+    let home = Home::new();
+    let repo = home.repo_with_remote();
+    home.run(
+        "cd code/local \
+         && git branch base main && git branch --track orphan base && git switch -q orphan \
+         && echo orphan > orphan-file && git add orphan-file && git commit -qm orphan \
+         && git branch -q -D base",
+    );
+
+    let rows = listed_branches(&home, &repo);
+
+    assert_eq!(rows["orphan"]["remote"], "local");
+    assert!(rows["orphan"]["risk"].is_null(), "{}", rows["orphan"]);
+    assert_eq!(rows["orphan"]["merged"], false);
+}
+
+#[test]
 fn the_branches_view_lists_what_it_can_of_unusual_repositories() {
     let home = Home::new();
     home.run("git init -q code/unborn");
@@ -1870,8 +1891,9 @@ fn deleting_a_branch_asks_and_says_when_it_forces() {
     };
     let ask = |name: &str, count: usize| {
         let item = item_of(&rows[name]);
+        let items = vec![item.clone(); count];
         let question = command.confirm.as_ref().expect("it asks");
-        question.ask(&scope(&view, Some(&item)), count).unwrap()
+        question.ask(&scope(&view, Some(&item)), &items).unwrap()
     };
 
     assert_eq!(ask("merged", 1), "Delete branch merged, if it is merged?");
@@ -1929,7 +1951,9 @@ fn gone_branches_warn_when_their_work_would_be_lost() {
     let question = command.confirm.as_ref().expect("it asks");
     let ask = |name: &str| {
         let item = item_of(&rows[name]);
-        question.ask(&scope(&view, Some(&item)), 1).unwrap()
+        question
+            .ask(&scope(&view, Some(&item)), std::slice::from_ref(&item))
+            .unwrap()
     };
 
     assert_eq!(
@@ -1971,12 +1995,24 @@ fn gone_branches_warn_when_their_work_would_be_lost() {
     let safe = item_of(&rows["gone-merged"]);
     let risky = item_of(&rows["gone-clean"]);
     let multiple = question
-        .ask_with_items(&scope(&view, Some(&safe)), 2, &[safe.clone(), risky])
+        .ask(&scope(&view, Some(&safe)), &[safe.clone(), risky.clone()])
         .unwrap();
     assert!(multiple.contains("work will be lost"), "{multiple}");
+    assert!(multiple.contains("gone-clean"), "{multiple}");
+    assert!(!multiple.contains("some of"), "{multiple}");
+    let conflict_item = item_of(&rows["gone-conflict"]);
+    let both_risky = question
+        .ask(
+            &scope(&view, Some(&safe)),
+            &[safe.clone(), risky, conflict_item],
+        )
+        .unwrap();
+    assert!(both_risky.contains("work will be lost"), "{both_risky}");
+    assert!(both_risky.contains("2 of them"), "{both_risky}");
+    assert!(both_risky.contains("gone-clean"), "{both_risky}");
     let safe_other = item_of(&rows["gone-squash"]);
     let all_safe = question
-        .ask_with_items(&scope(&view, Some(&safe)), 2, &[safe.clone(), safe_other])
+        .ask(&scope(&view, Some(&safe)), &[safe.clone(), safe_other])
         .unwrap();
     assert!(!all_safe.contains("lost"), "{all_safe}");
 
@@ -2027,11 +2063,59 @@ fn a_gone_branch_with_no_default_branch_says_it_could_not_check() {
         .confirm
         .as_ref()
         .unwrap()
-        .ask(&scope(&view, Some(&item)), 1)
+        .ask(&scope(&view, Some(&item)), std::slice::from_ref(&item))
         .unwrap();
     assert!(asked.contains("could not check"), "{asked}");
     assert!(asked.contains("may be lost"), "{asked}");
     assert!(!asked.contains("work will be lost"), "{asked}");
+}
+
+#[test]
+fn the_default_branch_itself_gone_has_unknown_risk_in_both_views() {
+    let home = Home::new();
+    let repo = home.repo_with_remote();
+    home.run(
+        "cd code/local \
+         && echo work > work && git add work && git commit -qm work \
+         && git -C ../../remote.git update-ref -d refs/heads/main \
+         && git fetch -q --prune \
+         && git symbolic-ref -d refs/remotes/origin/HEAD",
+    );
+
+    let rows = listed_branches(&home, &repo);
+    assert_eq!(rows["main"]["remote"], "gone");
+    assert_eq!(rows["main"]["base"], "main");
+    assert_eq!(rows["main"]["risk"], "unknown", "{}", rows["main"]);
+
+    let worktrees = listed_worktrees(&home, &repo);
+    assert_eq!(worktrees["local"]["branch"], "main");
+    assert_eq!(worktrees["local"]["remote"], "gone");
+    assert_eq!(worktrees["local"]["base"], "main");
+    assert_eq!(
+        worktrees["local"]["risk"], "unknown",
+        "{}",
+        worktrees["local"]
+    );
+}
+
+#[test]
+fn deleting_a_branch_whose_remote_is_restored_does_not_force_it() {
+    let home = Home::new();
+    let repo = repo_with_gone_work(&home);
+    let rows = listed_branches(&home, &repo);
+    let stale = &rows["gone-clean"];
+
+    // The remote branch is back at a commit that doesn't have the local work.
+    home.run("git -C code/local update-ref refs/remotes/origin/gone-clean origin/main");
+    let refused = act_on_branch(&home, &repo, "delete", stale);
+
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("not fully merged"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(branches(&home, &repo).contains(&"gone-clean".to_string()));
 }
 
 #[test]
@@ -2179,7 +2263,7 @@ fn removing_a_worktree_with_gone_branch_work_warns_it_will_be_lost() {
             .confirm
             .as_ref()
             .unwrap()
-            .ask(&scope(&view, Some(&item)), 1)
+            .ask(&scope(&view, Some(&item)), std::slice::from_ref(&item))
             .unwrap()
     };
     let warned = ask("remove_branch", "gone-work");
@@ -2211,10 +2295,41 @@ fn removing_a_worktree_with_gone_branch_work_warns_it_will_be_lost() {
         .confirm
         .as_ref()
         .unwrap()
-        .ask(&scope(&view, Some(&item)), 1)
+        .ask(&scope(&view, Some(&item)), std::slice::from_ref(&item))
         .unwrap();
     assert!(conflict.contains("work will be lost"), "{conflict}");
     assert!(conflict.contains("conflicts"), "{conflict}");
+}
+
+#[test]
+fn removing_a_worktree_whose_branch_remote_is_restored_does_not_force_it() {
+    let home = Home::new();
+    let repo = repo_with_worktrees(&home);
+    home.run(
+        "cd code/local \
+         && git worktree add -q ../../gone-work -b gone-work \
+         && echo work > ../../gone-work/work && git -C ../../gone-work add work \
+         && git -C ../../gone-work commit -qm work \
+         && git -C ../../gone-work push -q -u origin gone-work \
+         && git -C ../../remote.git update-ref -d refs/heads/gone-work \
+         && git fetch -q --prune",
+    );
+    let rows = listed_worktrees(&home, &repo);
+    let stale = &rows["gone-work"];
+    assert_eq!(stale["remote"], "gone");
+
+    // The remote branch is back, tracking a commit without this branch's work.
+    home.run("git -C code/local update-ref refs/remotes/origin/gone-work origin/main");
+    let refused = act_on_worktree_row(&home, &repo, "remove_branch", stale);
+
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("not fully merged"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(!home.path("gone-work").exists());
+    assert!(branches(&home, &repo).contains(&"gone-work".to_string()));
 }
 
 #[test]

@@ -111,14 +111,15 @@ END_COMMIT
   fi
   # Whether deleting a gone branch would lose work: merging it into the default
   # branch changes nothing, changes the tree, conflicts, or cannot be checked.
+  # The default branch itself cannot be compared with itself.
   risk=
   if [ "$remote" = gone ]; then
-    if [ "$base_ok" != true ]; then
+    if [ "$rev" = "refs/heads/$base" ] || [ "$base_ok" != true ]; then
       risk=unknown
-    elif git -C "$repo" merge-base --is-ancestor "$rev" "$base" 2>/dev/null; then
+    elif [ "$merged" = true ]; then
       :
     else
-      out=$(git -C "$repo" merge-tree --write-tree "$base" "$rev" 2>/dev/null)
+      out=$(GIT_NO_LAZY_FETCH=1 git -C "$repo" merge-tree --write-tree "$base" "$rev" 2>/dev/null)
       status=$?
       if [ "$status" -eq 0 ]; then
         tree=$(printf '%s\n' "$out" | head -n 1)
@@ -362,13 +363,7 @@ git -C "$repo" worktree remove -- "$path"
 # check it says the work may be lost. The main worktree is left out, and both
 # the worktree and branch are re-checked against the listed path, HEAD, and
 # branch before anything is removed.
-remove_branch = { confirm = '''{count > 1
-  ? (items.exists(i, i.risk == "changes" || i.risk == "conflict")
-      ? "Remove " + string(count) + " worktrees and delete their branches, some of whose work will be lost since it is not in the default branch?"
-      : items.exists(i, i.risk == "unknown")
-      ? "Remove " + string(count) + " worktrees and delete their branches, forcing those whose remote is gone; could not check whether some are merged, so their work may be lost?"
-      : "Remove " + string(count) + " worktrees and delete their branches, if they are merged, forcing those whose remote is gone?")
-  : item.branch == null
+remove_branch = { confirm = '''{item.branch == null
   ? "Remove worktree " + item.name + "?"
   : "Remove worktree " + item.name + " and delete branch " + item.branch
     + (item.risk == "changes"
@@ -444,7 +439,14 @@ if [ "$current" != "$head_full" ]; then
   exit 1
 fi
 flag=-d
-[ {{remote}} = gone ] && flag=-D
+if [ {{remote}} = gone ]; then
+  upstream=$(git -C "$repo" for-each-ref --format='%(upstream)' "refs/heads/$branch" 2>/dev/null)
+  track=$(git -C "$repo" for-each-ref --format='%(upstream:track)' "refs/heads/$branch" 2>/dev/null)
+  case $upstream in
+    refs/remotes/*)
+      if [ "$track" = "[gone]" ]; then flag=-D; fi ;;
+  esac
+fi
 git -C "$repo" worktree remove -- "$path" && git -C "$repo" branch "$flag" -- "$branch"
 ''', mode = "background", refresh = "list", unselect = true, invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree and branch" }
 fetch = { run = 'git -C "$repo" fetch --prune --quiet', mode = "background", refresh = "list", help = "Fetch, dropping branches deleted on the remote" }

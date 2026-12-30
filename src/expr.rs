@@ -75,6 +75,9 @@ struct Expression {
     /// Every field it selects from a map, including from an `items` element,
     /// so each item in `items` has the same keys.
     all_fields: Vec<String>,
+    /// Whether the expression reads `items`, so questions that don't need it
+    /// skip building its maps.
+    uses_items: bool,
 }
 
 /// The text and class an element works out for an item.
@@ -235,12 +238,14 @@ impl Expression {
                 anyhow::bail!("there is no function `{function}`");
             }
         }
+        let uses_items = references.variables().contains(&"items");
         let fields = item_fields(&program.expression().expr);
         let all_fields = all_fields(&program.expression().expr);
         Ok(Self {
             program: Arc::new(program),
             fields,
             all_fields,
+            uses_items,
         })
     }
 
@@ -405,19 +410,10 @@ impl Argument {
         self.evaluate_counting(scope, None, &[])
     }
 
-    /// The text of a question, with `count` items to act on.
-    pub fn ask(&self, scope: &Scope, count: usize) -> Result<String, String> {
-        self.ask_with_items(scope, count, &[])
-    }
-
-    /// The text of a question, with the items the action will run on.
-    pub fn ask_with_items(
-        &self,
-        scope: &Scope,
-        count: usize,
-        items: &[Item],
-    ) -> Result<String, String> {
-        self.evaluate_counting(scope, Some(count), items)?
+    /// The text of a question, with the items the action will run on. `count`
+    /// is their number, and `items` their maps; both come from `items`.
+    pub fn ask(&self, scope: &Scope, items: &[Item]) -> Result<String, String> {
+        self.evaluate_counting(scope, Some(items.len()), items)?
             .ok_or_else(|| "gave no text (`null`)".to_string())
     }
 
@@ -472,14 +468,6 @@ impl Argument {
         let mut context = Context::with_env(ENV.clone());
         add_helpers(&mut context);
         let named: Vec<&str> = expression.fields.iter().map(String::as_str).collect();
-        let mut item_names: Vec<&str> = expression.all_fields.iter().map(String::as_str).collect();
-        for item in items {
-            for (name, _) in item.fields() {
-                if !item_names.contains(&name) {
-                    item_names.push(name);
-                }
-            }
-        }
         context.add_variable_from_value(
             "item",
             scope.item.map_or(Cel::Null, |item| item_map(item, &named)),
@@ -498,11 +486,22 @@ impl Argument {
                 "count",
                 Cel::Int(i64::try_from(count).unwrap_or(i64::MAX)),
             );
-            let list: Vec<Cel> = items
-                .iter()
-                .map(|item| item_map(item, &item_names))
-                .collect();
-            context.add_variable_from_value("items", Cel::List(Arc::new(list)));
+            if expression.uses_items {
+                let mut item_names: Vec<&str> =
+                    expression.all_fields.iter().map(String::as_str).collect();
+                for item in items {
+                    for (name, _) in item.fields() {
+                        if !item_names.contains(&name) {
+                            item_names.push(name);
+                        }
+                    }
+                }
+                let list: Vec<Cel> = items
+                    .iter()
+                    .map(|item| item_map(item, &item_names))
+                    .collect();
+                context.add_variable_from_value("items", Cel::List(Arc::new(list)));
+            }
         }
         execute(&expression.program, &context)
     }
@@ -739,15 +738,18 @@ fn absolute_path(path: &str) -> Result<String, String> {
     Ok(format!("/{}", parts.join("/")))
 }
 
-/// The fields an expression reads off `item`, as `item.name` or `item["name"]`.
+/// Whether a field is read off `item`.
 fn is_item(expression: &Expr) -> bool {
     matches!(expression, Expr::Ident(name) if name == "item")
 }
 
+/// The fields an expression reads off `item`, as `item.name` or `item["name"]`.
 fn item_fields(expression: &Expr) -> Vec<String> {
     fields_selected(expression, true)
 }
 
+/// Every field an expression selects from a map, so each map in `items` has
+/// the same keys.
 fn all_fields(expression: &Expr) -> Vec<String> {
     fields_selected(expression, false)
 }
@@ -1249,7 +1251,7 @@ mod tests {
         assert!(evaluate("{view.label}").is_err());
         assert!(!argument("{view.name}").needs_item());
         let question = Argument::question("{view.name}").unwrap();
-        assert_eq!(question.ask(&scope(None, &vars), 1), Ok("v".into()));
+        assert_eq!(question.ask(&scope(None, &vars), &[]), Ok("v".into()));
         // A title is about the view it is written in.
         let error = Argument::title("{view.name}").unwrap_err();
         assert!(error.to_string().contains("no variable `view`"), "{error}");
@@ -1336,9 +1338,10 @@ mod tests {
         let item = item(&[("name", Value::from("alpha"))]);
         let vars = vars("");
         let ask = |source: &str, count| {
+            let items = vec![item.clone(); count];
             Argument::question(source)
                 .unwrap()
-                .ask(&scope(Some(&item), &vars), count)
+                .ask(&scope(Some(&item), &vars), &items)
         };
 
         assert_eq!(ask("Sure?", 1), Ok("Sure?".into()));
@@ -1374,12 +1377,12 @@ mod tests {
 
         assert_eq!(
             question
-                .ask_with_items(&scope(Some(&first), &vars), 2, &[first.clone(), second])
+                .ask(&scope(Some(&first), &vars), &[first.clone(), second])
                 .unwrap(),
             "2 risky"
         );
         assert_eq!(
-            question.ask_with_items(&scope(Some(&first), &vars), 1, std::slice::from_ref(&first)),
+            question.ask(&scope(Some(&first), &vars), std::slice::from_ref(&first)),
             Ok("safe".into())
         );
         // A `with` still sees no `items`.
