@@ -90,7 +90,7 @@ skips the names the view on screen doesn't have. The short help and the hints
 along the bottom don't show a key for a built-in action that is in a list.
 
 The global keys Portal ships with are in
-[`config/defaults.toml`](../config/defaults.toml). Yours add to them or replace
+[`src/config.toml`](../src/config.toml). Yours add to them or replace
 them:
 
 ```toml
@@ -186,7 +186,7 @@ hold any number of them. A theme with the name of one that ships with Portal, or
 of one defined earlier, changes it instead of replacing it. This makes
 `[themes.catppuccin-mocha.classes]` with `critical = "red bold underline"` in
 your config a small tweak. A tweak sets `label` the same way. The built-in themes
-are in [`config/themes/`](../config/themes/).
+are in [`src/themes/`](../src/themes/).
 
 ## Frame
 

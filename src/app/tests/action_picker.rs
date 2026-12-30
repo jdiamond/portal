@@ -720,7 +720,7 @@ command = "true"
 /// The default keys, with commands bound straight to more of them, and a
 /// view whose own keys add to and override those.
 fn every_kind_of_key(default: &str) -> App {
-    let defaults = include_str!("../../../config/defaults.toml");
+    let defaults = include_str!("../../config.toml");
     let config = Config::with_views(
         &format!(
             r#"

@@ -252,7 +252,7 @@ async fn leaving_selected_only_keeps_the_new_top_row_after_a_reload() {
     let list = temp.path().join("list");
     std::fs::write(&list, "alpha\nbravo\ncharlie\ndelta\n").unwrap();
     let config = Config::with_views(
-        include_str!("../../../config/defaults.toml"),
+        include_str!("../../config.toml"),
         &[(
             "v",
             &format!("[list]\ncommand = \"cat '{}'\"\n", list.display()),
@@ -276,7 +276,7 @@ async fn leaving_selected_only_keeps_the_new_top_row_after_a_reload() {
 #[test]
 fn a_cursor_placement_made_while_showing_selected_only_stays_on_leaving() {
     let config = Config::with_views(
-        include_str!("../../../config/defaults.toml"),
+        include_str!("../../config.toml"),
         &[(
             "v",
             r#"

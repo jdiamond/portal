@@ -901,7 +901,7 @@ impl App {
 
     /// Do what a built-in or view action says. Keys and the action picker both
     /// go through here.
-    fn dispatch_action(&mut self, action: Action) {
+    pub(crate) fn dispatch_action(&mut self, action: Action) {
         match action {
             Action::Nothing => {}
             Action::Quit => {
@@ -1728,7 +1728,7 @@ impl App {
     }
 
     /// Clear the active sort, cancelling any score command it was running.
-    fn unsort(&mut self) {
+    pub(crate) fn unsort(&mut self) {
         self.lists.shown_mut().apply_sort(None);
     }
 

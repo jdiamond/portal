@@ -113,10 +113,23 @@ impl App {
 
 fn app_with_repos(names: &[(&str, &str)]) -> App {
     let config = Config::with_views(
-        include_str!("../../config/defaults.toml"),
+        include_str!("../config.toml"),
         &[(
-            "git-repos",
-            include_str!("../../config/views/git-repos.toml"),
+            "repos",
+            r#"
+search_fields = ["search_name"]
+default_sort = "frecency"
+[list]
+command = "true"
+
+[sorts.name]
+field = "name"
+
+[sorts.frecency]
+label = "most used"
+score = "true"
+order = "desc"
+"#,
         )],
     )
     .unwrap();
@@ -403,7 +416,7 @@ fn cycle_to_tab(app: &mut App, label: &str) {
 /// The default keys and two rows, the second current, with a default
 /// action that is on `z` too.
 async fn help_app() -> App {
-    let defaults = include_str!("../../config/defaults.toml");
+    let defaults = include_str!("../config.toml");
     let config = Config::with_views(
         &format!(
             r"{defaults}
@@ -502,7 +515,7 @@ fn searchable_app(names: &[&str]) -> App {
     let config = Config::with_views(
         &format!(
             "{}\n",
-            include_str!("../../config/defaults.toml")
+            include_str!("../config.toml")
                 .replace("\"?\" = \"help\"", "\"?\" = \"search_backward\"")
         ),
         &[("v", "[list]\ncommand = \"true\"\n")],
@@ -898,7 +911,7 @@ fn selecting_app(names: &[&str]) -> (App, tempfile::TempDir) {
     let log = temp.path().join("log").display().to_string();
     let listed = temp.path().join("listed").display().to_string();
     let config = Config::with_views(&format!(r"{defaults}
-", defaults = include_str!("../../config/defaults.toml")), &[("v", &format!(r#"
+", defaults = include_str!("../config.toml")), &[("v", &format!(r#"
 default_sort = "name"
 
 [list]

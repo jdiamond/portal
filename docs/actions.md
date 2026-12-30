@@ -118,7 +118,7 @@ command doesn't run, and the error log says so.
 A setting for one mode is named after it, and has no effect in the others, so a
 tweak can change an action's `mode` alone.
 
-See [`config/views/npm-global.toml`](../config/views/npm-global.toml) for a complete view.
+See [`src/views/npm-global.toml`](../src/views/npm-global.toml) for a complete view.
 
 ## Shell modes
 

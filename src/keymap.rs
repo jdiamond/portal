@@ -974,10 +974,9 @@ mod tests {
         IndexMap::new()
     }
 
-    /// Build a keymap from the embedded defaults.toml (what the app actually uses).
+    /// Build a keymap from the embedded default config (what the app actually uses).
     fn default_keymap() -> HashMap<Key, Action> {
-        let config =
-            crate::config::Config::from_str(include_str!("../config/defaults.toml")).unwrap();
+        let config = crate::config::Config::from_str(include_str!("config.toml")).unwrap();
         build_keymap(&config.keybindings, &no_actions())
     }
 
@@ -1290,8 +1289,7 @@ mod tests {
     }
 
     fn default_config_keybindings() -> HashMap<String, KeyBindingConfig> {
-        let config =
-            crate::config::Config::from_str(include_str!("../config/defaults.toml")).unwrap();
+        let config = crate::config::Config::from_str(include_str!("config.toml")).unwrap();
         config.keybindings
     }
 

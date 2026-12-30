@@ -579,7 +579,7 @@ pub(super) fn timed_app(global: &str, view: &str) -> App {
     let config = Config::with_views(
         &format!(
             "{global}\n{}\n",
-            include_str!("../../../config/defaults.toml").replace("filter_on = \"change\"\n", "")
+            include_str!("../../config.toml").replace("filter_on = \"change\"\n", "")
         ),
         &[("v", &format!("{view}\n[list]\ncommand = \"true\"\n"))],
     )
@@ -612,7 +612,7 @@ fn a_filter_applies_as_it_is_typed_unless_something_says_otherwise() {
     assert_eq!(app.next_wake(), None, "nothing waits");
 
     // The shipped defaults say the same.
-    let shipped = Config::from_str(include_str!("../../../config/defaults.toml")).unwrap();
+    let shipped = Config::from_str(include_str!("../../config.toml")).unwrap();
     assert_eq!(shipped.filter_on, Some(FilterOn::Change));
     assert_eq!(shipped.filter_debounce, None);
 }
@@ -1029,7 +1029,7 @@ fn reopening_the_filter_prompt_types_at_the_end_of_the_filter() {
 /// An app whose list command can never be started, for the NUL in it, with `a`
 /// as its filter.
 fn unstartable_app() -> App {
-    let config = Config::with_views(&format!("{}\n", include_str!("../../../config/defaults.toml")), &[("v", "filter_on = \"enter\"\n[vars]\nq = \"a\"\n[list]\ncommand = \"\\u0000\"\nfilter_var = \"q\"\n")])
+    let config = Config::with_views(&format!("{}\n", include_str!("../../config.toml")), &[("v", "filter_on = \"enter\"\n[vars]\nq = \"a\"\n[list]\ncommand = \"\\u0000\"\nfilter_var = \"q\"\n")])
     .unwrap();
     App::new(config, None, None)
 }

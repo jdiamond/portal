@@ -329,7 +329,7 @@ fn an_error_at_a_prompt_takes_only_the_room_of_its_count() {
 #[test]
 fn the_idle_line_at_40_columns_starts_with_help() {
     let config = Config::with_views(
-        &format!("{}\n", include_str!("../../../config/defaults.toml")),
+        &format!("{}\n", include_str!("../../config.toml")),
         &[("v", "[list]\ncommand = \"true\"\n")],
     )
     .unwrap();

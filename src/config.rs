@@ -19,6 +19,7 @@ use crate::keymap::{
     ActionConfig, ActionKind, KeyBindingConfig, Names, Refresh, check_keys, parse_action, parse_key,
 };
 use crate::ui::theme::{parse_color, parse_style};
+use crate::views::{BUILTIN_VIEWS, builtin_view};
 
 #[derive(Debug, Default)]
 pub struct Config {
@@ -169,8 +170,8 @@ struct ThemeFile {
 
 /// Theme files that ship with Portal.
 const BUILTIN_THEME_FILES: [&str; 2] = [
-    include_str!("../config/themes/default.toml"),
-    include_str!("../config/themes/catppuccin.toml"),
+    include_str!("themes/default.toml"),
+    include_str!("themes/catppuccin.toml"),
 ];
 
 /// Where theme files are, relative to the config file.
@@ -326,57 +327,6 @@ struct ConfigFile {
 const DEFAULT_VIEW_FILES: [&str; 1] = ["views/*.toml"];
 /// The view Portal starts on when the config doesn't say.
 const DEFAULT_VIEW: &str = "dirs";
-
-struct Builtin {
-    name: &'static str,
-    contents: &'static str,
-}
-
-/// Views that ship with Portal. A view file of the same name replaces one.
-const BUILTIN_VIEWS: [Builtin; 9] = [
-    Builtin {
-        name: "dirs",
-        contents: include_str!("../config/views/dirs.toml"),
-    },
-    Builtin {
-        name: "file-system",
-        contents: include_str!("../config/views/file-system.toml"),
-    },
-    Builtin {
-        name: "git-repos",
-        contents: include_str!("../config/views/git-repos.toml"),
-    },
-    Builtin {
-        name: "git-worktrees",
-        contents: include_str!("../config/views/git-worktrees.toml"),
-    },
-    Builtin {
-        name: "git-branches",
-        contents: include_str!("../config/views/git-branches.toml"),
-    },
-    Builtin {
-        name: "git-commits",
-        contents: include_str!("../config/views/git-commits.toml"),
-    },
-    Builtin {
-        name: "npm-global",
-        contents: include_str!("../config/views/npm-global.toml"),
-    },
-    Builtin {
-        name: "brew",
-        contents: include_str!("../config/views/brew.toml"),
-    },
-    Builtin {
-        name: "ssh",
-        contents: include_str!("../config/views/ssh.toml"),
-    },
-];
-
-/// The view file behind a built-in view.
-fn builtin_view(name: &str) -> Option<&'static str> {
-    let view = BUILTIN_VIEWS.iter().find(|view| view.name == name)?;
-    Some(view.contents)
-}
 
 /// A view's `startup_single_match_action`: an action name, or `false` to turn
 /// the startup shortcut off for this view.
@@ -1017,7 +967,7 @@ impl Config {
     /// Read the config, and open the view named here, or else the config's
     /// `default_view`.
     pub fn load_view(path_override: Option<PathBuf>, view: Option<&str>) -> Result<Self> {
-        let mut config = Config::from_str(include_str!("../config/defaults.toml"))?;
+        let mut config = Config::from_str(include_str!("config.toml"))?;
 
         let explicit = path_override.is_some();
         let path = match path_override {
@@ -3750,7 +3700,7 @@ drop = false
 
     #[test]
     fn defaults_toml_passes_validation() {
-        assert!(Config::from_str(include_str!("../config/defaults.toml")).is_ok());
+        assert!(Config::from_str(include_str!("config.toml")).is_ok());
     }
 
     #[test]

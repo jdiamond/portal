@@ -278,7 +278,7 @@ async fn each_view_has_its_own_selection_and_keeps_it() {
         &format!(
             r"{defaults}
 ",
-            defaults = include_str!("../../../config/defaults.toml")
+            defaults = include_str!("../../config.toml")
         ),
         &[
             (
@@ -387,7 +387,7 @@ fn details_are_refreshed_for_the_rows_that_ran() {
         &format!(
             r"{defaults}
 ",
-            defaults = include_str!("../../../config/defaults.toml")
+            defaults = include_str!("../../config.toml")
         ),
         &[(
             "v",
@@ -426,7 +426,7 @@ fn a_command_whose_reader_quit_counts_as_a_success() {
     let temp = tempfile::tempdir().unwrap();
     let log = temp.path().join("log").display().to_string();
     let config = Config::with_views(&format!(r"{defaults}
-", defaults = include_str!("../../../config/defaults.toml")), &[("v", &format!(r#"
+", defaults = include_str!("../../config.toml")), &[("v", &format!(r#"
 [list]
 command = "true"
 [details]
@@ -533,7 +533,7 @@ async fn selected_or_current_falls_back_to_the_current_row_only_when_none_select
     let temp = tempfile::tempdir().unwrap();
     let log = temp.path().join("log").display().to_string();
     let config = Config::with_views(
-        include_str!("../../../config/defaults.toml"),
+        include_str!("../../config.toml"),
         &[(
             "v",
             &format!(
@@ -656,7 +656,7 @@ async fn list_results_update_the_copies_of_selected_items() {
     )
     .unwrap();
     let config = Config::with_views(
-        include_str!("../../../config/defaults.toml"),
+        include_str!("../../config.toml"),
         &[(
             "v",
             &format!(
@@ -731,7 +731,7 @@ async fn details_updates_replace_selected_copies_and_hidden_ones_are_not_fetched
     .unwrap();
     std::fs::write(&branch, "old").unwrap();
     let config = Config::with_views(
-        include_str!("../../../config/defaults.toml"),
+        include_str!("../../config.toml"),
         &[(
             "v",
             &format!(
@@ -804,7 +804,7 @@ fg_fail = { run = "echo {{missing}} >> 'DIR/log'", mode = "foreground", run_on =
 fg_some = { run = "echo {{name}}:{{branch}} >> 'DIR/log'", mode = "foreground", run_on = "selected", unselect = true }
 "#;
     let config = Config::with_views(
-        include_str!("../../../config/defaults.toml"),
+        include_str!("../../config.toml"),
         &[(
             "v",
             &template.replace("DIR", &temp.path().display().to_string()),
@@ -988,7 +988,7 @@ say = { run = "echo {{name}}:$tag >> 'LOG'", mode = "background", run_on = "sele
         template.replace("TAG", "two").replace("LOG", &log)
     );
     let config = Config::with_views(
-        include_str!("../../../config/defaults.toml"),
+        include_str!("../../config.toml"),
         &[("one", &one), ("two", &two)],
     )
     .unwrap();
@@ -1017,7 +1017,7 @@ say = { run = "echo {{name}}:$tag >> 'LOG'", mode = "background", run_on = "sele
 #[tokio::test]
 async fn a_view_action_back_to_the_same_location_keeps_the_selection() {
     let config = Config::with_views(
-        include_str!("../../../config/defaults.toml"),
+        include_str!("../../config.toml"),
         &[
             (
                 "one",
@@ -1076,7 +1076,7 @@ async fn a_selected_item_that_leaves_and_returns_hidden_keeps_its_details() {
     .unwrap();
     std::fs::write(&branch, "old").unwrap();
     let config = Config::with_views(
-        include_str!("../../../config/defaults.toml"),
+        include_str!("../../config.toml"),
         &[(
             "v",
             &format!(
@@ -1136,7 +1136,7 @@ async fn an_action_list_runs_the_next_action_when_a_selected_one_has_no_selectio
     let temp = tempfile::tempdir().unwrap();
     let log = temp.path().join("log").display().to_string();
     let config = Config::with_views(
-        include_str!("../../../config/defaults.toml"),
+        include_str!("../../config.toml"),
         &[(
             "v",
             &format!(

@@ -43,7 +43,7 @@ of `view_files` and the built-in views, so a set of related files can be kept
 together anywhere. The view picker doesn't list that folder.
 
 `--config PATH` uses another config file. The global keys are in
-[`config/defaults.toml`](../config/defaults.toml). Those, the built-in views, and
+[`src/config.toml`](../src/config.toml). Those, the built-in views, and
 the built-in [themes](config.md#theme) are embedded in the binary, so editing them in
 this repository takes effect after `just install`.
 

@@ -21,4 +21,5 @@ mod terminal;
 pub mod ui;
 pub mod updates;
 pub mod view;
+mod views;
 pub mod workers;

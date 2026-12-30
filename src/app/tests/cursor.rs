@@ -14,7 +14,7 @@ fn names_app(lines: &str, format: &str) -> (App, tempfile::TempDir) {
         &format!(
             r"{defaults}
 ",
-            defaults = include_str!("../../../config/defaults.toml")
+            defaults = include_str!("../../config.toml")
         ),
         &[
             (
@@ -410,7 +410,7 @@ fn going_to_c() -> (App, tempfile::TempDir) {
     let dir = temp.path().display();
     std::fs::write(temp.path().join("list"), "a\nb\nc\n").unwrap();
     let config = Config::with_views(
-        include_str!("../../../config/defaults.toml"),
+        include_str!("../../config.toml"),
         &[
             (
                 "w",

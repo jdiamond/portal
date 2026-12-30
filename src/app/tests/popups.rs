@@ -476,7 +476,7 @@ async fn page_keys_move_through_a_picker() {
 
 /// An app asking a question of many lines, with the default keys.
 fn long_question() -> App {
-    let defaults = include_str!("../../../config/defaults.toml");
+    let defaults = include_str!("../../config.toml");
     let config = Config::with_views(defaults, ASKING.1).unwrap();
     let mut app = App::new(config, None, None);
     let words: Vec<String> = (1..=200).map(|i| format!("w{i}.")).collect();
