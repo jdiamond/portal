@@ -178,17 +178,17 @@ which branches were deleted on the remote.
 | `Enter` | Go to the worktree's directory |
 | `h` | Go up to the list of repositories, listed afresh, with the cursor on this one |
 | `d` | Remove the worktree, after asking. Git refuses one with changes in it, and the branch stays. The repository's own worktree is left out |
-| `D` | Remove the worktree and delete its branch, after asking. The repository's own worktree is left out. A branch whose remote is `gone` is deleted with `-D` when it is still gone at deletion time, since a squash merge never looks merged to `-d`; if merging it into the default branch would change anything or conflict, the question says its work will be lost, and if that cannot be checked it says the work may be lost. If its upstream is no longer gone, `-d` is used instead. Any other branch is deleted with `-d`, which refuses an unmerged one |
+| `D` | Remove the worktree and delete its branch, after asking. The repository's own worktree is left out. A branch whose remote is `gone` is deleted with `-D` when it is still gone at deletion time, since a squash merge never looks merged to `-d`; if merging it into the default branch would change anything or conflict, the question says its work will be lost, and if that cannot be checked it says the work may be lost. If its upstream is no longer gone, it refuses and removes nothing. Any other branch is deleted with `-d`, which refuses an unmerged one |
 | `f` | Fetch, dropping the branches that were deleted on the remote |
 | `b` | Go to the [branches](#git-branches), as seen from this worktree |
 | `c` | Go to the worktree's [commits](#git-commits), from its own `HEAD` |
 
 Before removing, `d` and `D` check that the worktree is still at the path,
 branch, and commit that were listed, and `D` also checks that its branch still
-exists at that commit. If not, they refuse and change nothing. Because the
-`gone` check merges the branch into the default branch, a branch already
-squash-merged there can still warn if later edits to the default branch make
-that merge conflict.
+exists at that commit and, if its remote was `gone`, that it still is. If not,
+they refuse and change nothing. Because the `gone` check merges the branch into
+the default branch, a branch already squash-merged there can still warn if
+later edits to the default branch make that merge conflict.
 
 The repository is the `repo` var, which `.` makes the one Portal started in. The
 title bar shows its full path.
@@ -219,7 +219,7 @@ A narrow terminal leaves out the columns on the right.
 | Key | Action in `git-branches` |
 |---|---|
 | `Enter` | Switch to the branch. Git refuses if changes would be lost or another worktree has it; `e` shows what it said |
-| `d` | Delete the [selected branches](using-portal.md#selecting-rows), or this one, after asking, one at a time. One that Git refuses doesn't stop the others. Unselects what it deletes. A branch whose remote is `gone` is deleted with `-D` when it is still gone at deletion time; if merging it into the default branch would change anything or conflict, the question says its work will be lost, and if that cannot be checked it says the work may be lost. If its upstream is no longer gone, `-d` is used instead. Any other branch is deleted with `-d`, which refuses one that isn't merged into its upstream, or into `HEAD` if it has none, whatever the Merged column says. With several selected, the question names a branch that would lose work and how many. Before deleting, each branch is checked to still exist at the commit that was listed; one that moved or is gone is refused and stays |
+| `d` | Delete the [selected branches](using-portal.md#selecting-rows), or this one, after asking, one at a time. One that Git refuses doesn't stop the others. Unselects what it deletes. A branch whose remote is `gone` is deleted with `-D` when it is still gone at deletion time; if merging it into the default branch would change anything or conflict, the question says its work will be lost, and if that cannot be checked it says the work may be lost. If its upstream is no longer gone, `-d` is used instead. Any other branch is deleted with `-d`, which refuses one that isn't merged into its upstream, or into `HEAD` if it has none, whatever the Merged column says. With several selected, the question names the branches that would lose work and any whose merge could not be checked. Before deleting, each branch is checked to still exist at the commit that was listed; one that moved or is gone is refused and stays |
 | `f` | Fetch, dropping the branches that were deleted on the remote |
 | `c` | Go to the branch's [commits](#git-commits) |
 | `w` | Go to the [worktrees](#git-worktrees) |

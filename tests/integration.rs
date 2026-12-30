@@ -1722,6 +1722,28 @@ fn the_branches_view_says_how_each_branch_stands() {
 }
 
 #[test]
+fn listing_branches_in_a_treeless_clone_does_not_need_the_base_tree() {
+    let home = Home::new();
+    home.repo("seed");
+    let remote = home.path("remote.git");
+    home.run(&format!(
+        "git clone -q --bare seed '{remote}' \
+         && git -C '{remote}' config uploadpack.allowFilter true \
+         && git clone -q --filter=tree:0 --no-checkout --no-local 'file://{remote}' code/local \
+         && git -C code/local branch merged main \
+         && rm -rf '{remote}'",
+        remote = remote.display()
+    ));
+    let repo = home.path("code/local");
+
+    let rows = listed_branches(&home, &repo);
+
+    assert_eq!(rows["main"]["merged"], true, "{}", rows["main"]);
+    assert_eq!(rows["merged"]["merged"], true, "{}", rows["merged"]);
+    assert!(rows["main"]["base"].is_string(), "{}", rows["main"]);
+}
+
+#[test]
 fn a_branch_behind_and_one_tracking_a_local_branch_are_told_apart() {
     let home = Home::new();
     let repo = home.repo_with_remote();
@@ -1994,26 +2016,113 @@ fn gone_branches_warn_when_their_work_would_be_lost() {
     // question names.
     let safe = item_of(&rows["gone-merged"]);
     let risky = item_of(&rows["gone-clean"]);
-    let multiple = question
-        .ask(&scope(&view, Some(&safe)), &[safe.clone(), risky.clone()])
-        .unwrap();
-    assert!(multiple.contains("work will be lost"), "{multiple}");
-    assert!(multiple.contains("gone-clean"), "{multiple}");
-    assert!(!multiple.contains("some of"), "{multiple}");
     let conflict_item = item_of(&rows["gone-conflict"]);
-    let both_risky = question
-        .ask(
-            &scope(&view, Some(&safe)),
-            &[safe.clone(), risky, conflict_item],
-        )
-        .unwrap();
+    let risky_named = |name: &str| {
+        let mut item = risky.clone();
+        item.id = format!("refs/heads/{name}");
+        item.set_value("name", json!(name));
+        item.set_value("risk", json!("changes"));
+        item
+    };
+    let unknown_named = |name: &str| {
+        let mut item = safe.clone();
+        item.id = format!("refs/heads/{name}");
+        item.set_value("name", json!(name));
+        item.set_value("remote", json!("gone"));
+        item.set_value("risk", json!("unknown"));
+        item
+    };
+    let ask_items = |items: &[Item]| question.ask(&scope(&view, Some(&items[0])), items).unwrap();
+
+    let one_risky = ask_items(&[safe.clone(), risky.clone()]);
+    assert!(
+        one_risky.contains("Branch gone-clean has work"),
+        "{one_risky}"
+    );
+    assert!(one_risky.contains("work will be lost"), "{one_risky}");
+    assert!(!one_risky.contains("could not check"), "{one_risky}");
+
+    let both_risky = ask_items(&[safe.clone(), risky.clone(), conflict_item.clone()]);
     assert!(both_risky.contains("work will be lost"), "{both_risky}");
-    assert!(both_risky.contains("2 of them"), "{both_risky}");
-    assert!(both_risky.contains("gone-clean"), "{both_risky}");
+    assert!(
+        both_risky.contains("Branches gone-clean and gone-conflict have work"),
+        "{both_risky}"
+    );
+    assert!(!both_risky.contains("2 of them"), "{both_risky}");
+
+    let many_risky = ask_items(&[
+        safe.clone(),
+        risky.clone(),
+        conflict_item,
+        risky_named("gone-three"),
+    ]);
+    assert!(
+        many_risky.contains("Branches gone-clean and 2 others have work"),
+        "{many_risky}"
+    );
+    assert!(many_risky.contains("work will be lost"), "{many_risky}");
+
+    let unknown_a = unknown_named("unknown-a");
+    let unknown_b = unknown_named("unknown-b");
+    let unknown_c = unknown_named("unknown-c");
+    let one_unknown = ask_items(&[safe.clone(), unknown_a.clone()]);
+    assert!(
+        one_unknown.contains(
+            "Could not check whether branch unknown-a is merged, so its work may be lost"
+        ),
+        "{one_unknown}"
+    );
+    let two_unknown = ask_items(&[safe.clone(), unknown_a.clone(), unknown_b.clone()]);
+    assert!(two_unknown.contains("Could not check"), "{two_unknown}");
+    assert!(
+        two_unknown.contains("branches unknown-a and unknown-b are merged"),
+        "{two_unknown}"
+    );
+    assert!(
+        two_unknown.contains("their work may be lost"),
+        "{two_unknown}"
+    );
+
+    let many_unknown = ask_items(&[
+        safe.clone(),
+        unknown_a.clone(),
+        unknown_b.clone(),
+        unknown_c.clone(),
+    ]);
+    assert!(
+        many_unknown.contains("unknown-a and 2 others are merged"),
+        "{many_unknown}"
+    );
+    assert!(
+        many_unknown.contains("their work may be lost"),
+        "{many_unknown}"
+    );
+
+    let mixed_one = ask_items(&[risky.clone(), unknown_a.clone()]);
+    assert!(mixed_one.contains("work will be lost"), "{mixed_one}");
+    assert!(mixed_one.contains("could not check"), "{mixed_one}");
+    assert!(
+        mixed_one.contains("Branch gone-clean has work"),
+        "{mixed_one}"
+    );
+    assert!(
+        mixed_one.contains("whether branch unknown-a is merged, so its work may be lost"),
+        "{mixed_one}"
+    );
+
+    let mixed_many_unknown = ask_items(&[risky.clone(), unknown_a, unknown_b, unknown_c]);
+    assert!(
+        mixed_many_unknown.contains("Branch gone-clean has work"),
+        "{mixed_many_unknown}"
+    );
+    assert!(
+        mixed_many_unknown
+            .contains("whether unknown-a and 2 others are merged, so their work may be lost"),
+        "{mixed_many_unknown}"
+    );
+
     let safe_other = item_of(&rows["gone-squash"]);
-    let all_safe = question
-        .ask(&scope(&view, Some(&safe)), &[safe.clone(), safe_other])
-        .unwrap();
+    let all_safe = ask_items(&[safe.clone(), safe_other]);
     assert!(!all_safe.contains("lost"), "{all_safe}");
 
     // Both kinds are still deleted as before.
@@ -2302,7 +2411,7 @@ fn removing_a_worktree_with_gone_branch_work_warns_it_will_be_lost() {
 }
 
 #[test]
-fn removing_a_worktree_whose_branch_remote_is_restored_does_not_force_it() {
+fn removing_a_worktree_whose_branch_remote_is_restored_refuses_and_removes_nothing() {
     let home = Home::new();
     let repo = repo_with_worktrees(&home);
     home.run(
@@ -2324,11 +2433,13 @@ fn removing_a_worktree_whose_branch_remote_is_restored_does_not_force_it() {
 
     assert!(!refused.status.success());
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("not fully merged"),
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("remote is no longer gone since it was listed; nothing was removed"),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
-    assert!(!home.path("gone-work").exists());
+    assert!(home.path("gone-work").exists());
+    assert!(home.path("gone-work").join("work").exists());
     assert!(branches(&home, &repo).contains(&"gone-work".to_string()));
 }
 

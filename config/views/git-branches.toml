@@ -55,7 +55,7 @@ base_ok=false
 base_tree=
 if [ -n "$base" ] && git -C "$repo" rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1; then
   base_ok=true
-  base_tree=$(git -C "$repo" rev-parse -q --verify "$base^{tree}" 2>/dev/null) || base_ok=false
+  base_tree=$(GIT_NO_LAZY_FETCH=1 git -C "$repo" log -1 --format=%T "$base" 2>/dev/null) || base_ok=false
 fi
 merged=
 if [ "$base_ok" = true ]; then
@@ -232,14 +232,34 @@ delete = { confirm = '''{count == 1
       : "Delete branch " + item.name
         + (item.remote == "gone" ? ", forcing it, since its remote is gone?" : ", if it is merged?"))
   : (items.filter(i, i.risk == "changes" || i.risk == "conflict").size() > 0
-      ? (items.filter(i, i.risk == "changes" || i.risk == "conflict").size() == 1
-          ? "Delete " + string(count) + " branches? Branch " + items.filter(i, i.risk == "changes" || i.risk == "conflict")[0].name + " has work not in the default branch, and that work will be lost?"
-          : "Delete " + string(count) + " branches? " + string(items.filter(i, i.risk == "changes" || i.risk == "conflict").size()) + " of them (" + items.filter(i, i.risk == "changes" || i.risk == "conflict")[0].name + " and others) have work not in the default branch, and that work will be lost?")
-      : items.filter(i, i.risk == "unknown").size() > 0
-      ? (items.filter(i, i.risk == "unknown").size() == 1
-          ? "Delete " + string(count) + " branches? Could not check whether branch " + items.filter(i, i.risk == "unknown")[0].name + " is merged, so its work may be lost?"
-          : "Delete " + string(count) + " branches? Could not check whether " + string(items.filter(i, i.risk == "unknown").size()) + " of them (" + items.filter(i, i.risk == "unknown")[0].name + " and others) are merged, so their work may be lost?")
-      : "Delete branches, if they are merged, forcing those whose remote is gone?")}''', run = '''
+      && items.filter(i, i.risk == "unknown").size() > 0
+    ? "Delete " + string(count) + " branches? "
+      + (items.filter(i, i.risk == "changes" || i.risk == "conflict").size() == 1
+        ? "Branch " + items.filter(i, i.risk == "changes" || i.risk == "conflict")[0].name + " has work not in the default branch, and that work will be lost"
+        : items.filter(i, i.risk == "changes" || i.risk == "conflict").size() == 2
+        ? "Branches " + items.filter(i, i.risk == "changes" || i.risk == "conflict")[0].name + " and " + items.filter(i, i.risk == "changes" || i.risk == "conflict")[1].name + " have work not in the default branch, and that work will be lost"
+        : "Branches " + items.filter(i, i.risk == "changes" || i.risk == "conflict")[0].name + " and " + string(items.filter(i, i.risk == "changes" || i.risk == "conflict").size() - 1) + " others have work not in the default branch, and that work will be lost")
+      + "; "
+      + (items.filter(i, i.risk == "unknown").size() == 1
+        ? "could not check whether branch " + items.filter(i, i.risk == "unknown")[0].name + " is merged, so its work may be lost?"
+        : items.filter(i, i.risk == "unknown").size() == 2
+        ? "could not check whether branches " + items.filter(i, i.risk == "unknown")[0].name + " and " + items.filter(i, i.risk == "unknown")[1].name + " are merged, so their work may be lost?"
+        : "could not check whether " + items.filter(i, i.risk == "unknown")[0].name + " and " + string(items.filter(i, i.risk == "unknown").size() - 1) + " others are merged, so their work may be lost?")
+    : items.filter(i, i.risk == "changes" || i.risk == "conflict").size() > 0
+    ? "Delete " + string(count) + " branches? "
+      + (items.filter(i, i.risk == "changes" || i.risk == "conflict").size() == 1
+        ? "Branch " + items.filter(i, i.risk == "changes" || i.risk == "conflict")[0].name + " has work not in the default branch, and that work will be lost?"
+        : items.filter(i, i.risk == "changes" || i.risk == "conflict").size() == 2
+        ? "Branches " + items.filter(i, i.risk == "changes" || i.risk == "conflict")[0].name + " and " + items.filter(i, i.risk == "changes" || i.risk == "conflict")[1].name + " have work not in the default branch, and that work will be lost?"
+        : "Branches " + items.filter(i, i.risk == "changes" || i.risk == "conflict")[0].name + " and " + string(items.filter(i, i.risk == "changes" || i.risk == "conflict").size() - 1) + " others have work not in the default branch, and that work will be lost?")
+    : items.filter(i, i.risk == "unknown").size() > 0
+    ? "Delete " + string(count) + " branches? Could not check whether "
+      + (items.filter(i, i.risk == "unknown").size() == 1
+        ? "branch " + items.filter(i, i.risk == "unknown")[0].name + " is merged, so its work may be lost?"
+        : items.filter(i, i.risk == "unknown").size() == 2
+        ? "branches " + items.filter(i, i.risk == "unknown")[0].name + " and " + items.filter(i, i.risk == "unknown")[1].name + " are merged, so their work may be lost?"
+        : items.filter(i, i.risk == "unknown")[0].name + " and " + string(items.filter(i, i.risk == "unknown").size() - 1) + " others are merged, so their work may be lost?")
+    : "Delete branches, if they are merged, forcing those whose remote is gone?")}''', run = '''
 ref={{id}}
 name={{name}}
 commit={{commit}}

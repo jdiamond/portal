@@ -62,7 +62,7 @@ base_ok=false
 base_tree=
 if [ -n "$base" ] && git -C "$repo" rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1; then
   base_ok=true
-  base_tree=$(git -C "$repo" rev-parse -q --verify "$base^{tree}" 2>/dev/null) || base_ok=false
+  base_tree=$(GIT_NO_LAZY_FETCH=1 git -C "$repo" log -1 --format=%T "$base" 2>/dev/null) || base_ok=false
 fi
 
 # Each local branch with its upstream, whether that's gone, and its last commit,
@@ -361,8 +361,8 @@ git -C "$repo" worktree remove -- "$path"
 # with `-D` instead, unless merging it would change the default branch or
 # conflict: then the question says the work will be lost, and if Git cannot
 # check it says the work may be lost. The main worktree is left out, and both
-# the worktree and branch are re-checked against the listed path, HEAD, and
-# branch before anything is removed.
+# the worktree and branch are re-checked against the listed path, HEAD, branch,
+# and (for a gone branch) stale remote state before anything is removed.
 remove_branch = { confirm = '''{item.branch == null
   ? "Remove worktree " + item.name + "?"
   : "Remove worktree " + item.name + " and delete branch " + item.branch
@@ -442,10 +442,16 @@ flag=-d
 if [ {{remote}} = gone ]; then
   upstream=$(git -C "$repo" for-each-ref --format='%(upstream)' "refs/heads/$branch" 2>/dev/null)
   track=$(git -C "$repo" for-each-ref --format='%(upstream:track)' "refs/heads/$branch" 2>/dev/null)
+  gone_now=false
   case $upstream in
     refs/remotes/*)
-      if [ "$track" = "[gone]" ]; then flag=-D; fi ;;
+      if [ "$track" = "[gone]" ]; then gone_now=true; fi ;;
   esac
+  if [ "$gone_now" != true ]; then
+    echo "Branch $branch's remote is no longer gone since it was listed; nothing was removed" >&2
+    exit 1
+  fi
+  flag=-D
 fi
 git -C "$repo" worktree remove -- "$path" && git -C "$repo" branch "$flag" -- "$branch"
 ''', mode = "background", refresh = "list", unselect = true, invalidates = { view = "git-repos", item = '{absolute(vars.repo)}' }, help = "Remove worktree and branch" }
